@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -143,6 +145,7 @@ internal fun MessagesScreen(
     onStartChat: (name: String, phone: String, initialMessage: String) -> Boolean,
     onRequestPermissions: () -> Unit = {},
 ) {
+    var handoff by remember(uiState.draftOwner) { mutableStateOf<NewChatHandoff?>(null) }
     val activeThread = uiState.activeThread
     if (activeThread == null) {
         ConversationListScreen(
@@ -182,6 +185,7 @@ internal fun MessagesScreen(
             revision = uiState.draftRevision,
             owner = requireNotNull(uiState.draftOwner),
             visit = uiState.conversationVisit,
+            handoff = handoff,
             onRequestReplyDraft = onRequestReplyDraft,
             onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
@@ -200,6 +204,7 @@ internal fun MessagesScreen(
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
+            onTransfer = { handoff = it.handoff(draft, uiState.conversationVisit + 1) },
         )
     }
 }
@@ -229,7 +234,8 @@ private fun ConversationListScreen(
     onRequestPermissions: () -> Unit,
 ) {
     val view = LocalView.current
-    val layout = remember(view) { MessageListLayout(view) }
+    val list = rememberLazyListState()
+    val layout = remember(view, list) { MessageListLayout(view, list) }
     fun report() {
         if (layout.attached) mounts.list(DrawnMessageList(layout.mount, uiState.searchQuery))
     }
@@ -305,6 +311,7 @@ private fun ConversationListScreen(
         },
     ) { innerPadding ->
         LazyColumn(
+            state = list,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -581,6 +588,7 @@ private fun ConversationThreadScreen(
     revision: Long,
     owner: String,
     visit: Long,
+    handoff: NewChatHandoff?,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
@@ -601,7 +609,7 @@ private fun ConversationThreadScreen(
     val view = LocalView.current
     val listState = rememberLazyListState()
     val carrier = rememberCarrierComposer(
-        thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange,
+        thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange, handoff,
     )
     val readLayout = remember(readVisit, view, listState) {
         readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
@@ -1210,6 +1218,7 @@ private fun NewChatDialog(
     onDraftChange: (NewChatField, String) -> NewChatDraft?,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Boolean,
+    onTransfer: (MessageDraftEditor) -> Unit,
 ) {
     val editor = rememberNewChatEditor(owner, draft, visible, onDraftChange)
     if (!visible) return
@@ -1256,7 +1265,7 @@ private fun NewChatDialog(
                 if (latestDraft === draft && editor.mayLeave(draft) &&
                     onCreate(draft.recipient, draft.phoneNumber, draft.message)
                 ) {
-                    editor.edit("", emptyList())
+                    if (draft.message.isBlank()) editor.edit("", emptyList()) else onTransfer(editor)
                 }
             },
             controlModifier = { field ->
@@ -1344,15 +1353,15 @@ internal fun NewConversationSheetContent(
     }
 }
 
-private class MessageListLayout(private val view: View) {
+private class MessageListLayout(private val view: View, private val list: LazyListState) {
     var attached = false
     var viewport: LayoutCoordinates? = null
     val content = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val mount = MountedMessageList(content.mount, startChat.mount)
 
-    fun showsRow(row: LayoutCoordinates, bottom: Float): Boolean {
-        if (!attached || !view.isAttachedToWindow || !view.isShown || !row.fullyVisible()) return false
+    fun showsRow(key: String, row: LayoutCoordinates, bottom: Float): Boolean {
+        if (!attached || !view.isAttachedToWindow || !view.isShown || !list.showsItem(key) || !row.fullyVisible()) return false
         val bounds = row.boundsInWindow()
         val window = viewport?.takeIf { it.isAttached }?.boundsInWindow() ?: return false
         val button = startChat.coordinates?.takeIf { it.isAttached }?.boundsInWindow()
@@ -1365,7 +1374,7 @@ private class MessageListLayout(private val view: View) {
 private class MessageRowLayout(list: MessageListLayout, thread: MessageThread, position: Int) {
     var coordinates: LayoutCoordinates? = null
     val mount = MountedMessageRow(list.mount, thread, position) { bottom ->
-        coordinates?.let { list.showsRow(it, bottom) } == true
+        coordinates?.let { list.showsRow(thread.id, it, bottom) } == true
     }
 }
 

@@ -5,6 +5,8 @@ import { Option, Schema } from "effect"
 import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
 import { turnDay } from "./turn-day.vibe"
 
+const listAction = "SLACK_LIST_CONVERSATIONS"
+const readAction = "SLACK_READ_MESSAGES"
 const searchAction = "SLACK_SEARCH_MESSAGES"
 const sendAction = "SLACK_SEND_MESSAGE"
 const slackContexts = ["general"] as const
@@ -78,6 +80,9 @@ export function withSlackActions(module: AgentModule, timeZone?: string): AgentM
     action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
     if (wrappedActions.has(action)) continue
     wrappedActions.add(action)
+    if (action.name === listAction || action.name === readAction) {
+      action.description += ` ${slackSearchGuidance}`
+    }
     if (action.name === searchAction) {
       action.description += ` ${slackSearchGuidance}`
       withLocalSearchDates(action, timeZone)

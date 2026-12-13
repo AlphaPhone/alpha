@@ -189,6 +189,7 @@ data class NotesEditor internal constructor(
 
 sealed interface NotesListCover {
     data object BLOCKED : NotesListCover
+    class Move(val noteId: String) : NotesListCover
 }
 
 sealed interface NotesListMode {
@@ -218,6 +219,8 @@ data class NotesUiState(
     val agentLive: Boolean = false,
     val folders: List<NoteFolder> = emptyList(),
     val selectedFolderId: String? = null,
+    val publishesFolderDetails: Boolean = true,
+    val moveSheet: NotesListCover.Move? = null,
 ) {
     val showsSearch: Boolean get() = listMode == NotesListMode.SEARCH
 
@@ -226,6 +229,9 @@ data class NotesUiState(
 
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+
+    val movingNote: NoteEntry?
+        get() = moveSheet?.let { sheet -> notes.singleOrNull { it.id == sheet.noteId } }
 
     val selectedFolder: NoteFolder?
         get() = selectedFolderId?.let { id -> folders.firstOrNull { it.id == id } }
@@ -523,18 +529,44 @@ class NotesStore(
     }
 
     fun selectFolder(folderId: String?) {
-        _uiState.update { state ->
-            val resolved = folderId?.takeIf { id -> state.folders.any { it.id == id } }
-            state.copy(selectedFolderId = resolved)
+        _uiState.update { it.withFolderFilter(folderId, publish = true) }
+    }
+
+    private fun NotesUiState.withFolderFilter(folderId: String?, publish: Boolean): NotesUiState {
+        val resolved = folderId?.takeIf { id -> folders.any { it.id == id } }
+        return copy(selectedFolderId = resolved, publishesFolderDetails = publish || resolved == null)
+    }
+
+    internal fun selectFolderFromScreen(before: NotesUiState, folderId: String?): NotesUiState? {
+        if (before.editor != null || before.moveSheet != null || before.listMode is NotesListMode.Panel ||
+            uiState.value !== before || before.selectedFolderId == folderId ||
+            (before.selectedFolderId != null && folderId != null)
+        ) return null
+        val after = before.withFolderFilter(folderId, publish = false)
+        return after.takeIf { it.selectedFolderId == folderId && _uiState.compareAndSet(before, after) }
+    }
+
+    internal fun showMoveSheet(noteId: String?, before: NotesUiState = uiState.value): NotesUiState? {
+        if (uiState.value !== before || before.listMode is NotesListMode.Panel) return null
+        if (noteId == null) {
+            if (before.moveSheet == null) return null
+        } else {
+            if (before.moveSheet != null || before.notes.none { it.id == noteId }) return null
+            if (before.editor != null && (before.editor.noteId != noteId || before.editor.analysis != NotesAnalysis.Idle)) return null
         }
+        val after = before.copy(
+            editor = before.editor?.copy(menuOpen = false),
+            moveSheet = noteId?.let { NotesListCover.Move(it) },
+        )
+        return after.takeIf { _uiState.compareAndSet(before, after) }
     }
 
     fun toggleFolderFilter(folderId: String) {
         _uiState.update { state ->
             if (state.selectedFolderId == folderId) {
-                state.copy(selectedFolderId = null)
+                state.withFolderFilter(null, publish = true)
             } else if (state.folders.any { it.id == folderId }) {
-                state.copy(selectedFolderId = folderId)
+                state.withFolderFilter(folderId, publish = true)
             } else {
                 state
             }
@@ -545,7 +577,7 @@ class NotesStore(
         _uiState.update { state ->
             val activeFilter = state.selectedFolderId ?: return@update state
             val note = state.notes.firstOrNull { it.id == noteId } ?: return@update state
-            if (note.folderId == activeFilter) state else state.copy(selectedFolderId = null)
+            if (note.folderId == activeFilter) state else state.withFolderFilter(null, publish = true)
         }
     }
 
@@ -690,6 +722,7 @@ class NotesStore(
         _uiState.updateAndGet { state ->
             if (expected == null || state === expected) state.copy(
                 editor = editor,
+                moveSheet = null,
                 listMode = if (state.searchQuery.isEmpty()) NotesListMode.LIST else NotesListMode.SEARCH,
                 recentlyDeletedNote = null,
             ) else state
@@ -721,6 +754,7 @@ class NotesStore(
                     state.copy(
                         notes = state.notes.filterNot { it.id == currentId },
                         editor = null,
+                        moveSheet = null,
                     )
                 }
                 if (shouldSyncDelete) {
@@ -729,13 +763,13 @@ class NotesStore(
                 return
             }
             val shouldFlush = target?.hasContent == true && synchronized(metaLock) { currentId in dirtyNoteIds }
-            _uiState.update { it.copy(editor = null) }
+            _uiState.update { it.copy(editor = null, moveSheet = null) }
             if (shouldFlush) {
                 onSyncEvent?.invoke(NotesSyncEvent.Upsert(currentId, immediate = true))
             }
             return
         }
-        _uiState.update { it.copy(editor = null) }
+        _uiState.update { it.copy(editor = null, moveSheet = null) }
     }
 
     fun createNote(
@@ -762,6 +796,7 @@ class NotesStore(
             state.copy(
                 notes = listOf(fresh) + state.notes,
                 editor = if (openInEditor) NotesEditor(id) else state.editor?.clearReadyAnalysis(),
+                moveSheet = if (openInEditor) null else state.moveSheet,
                 listMode = if (openInEditor && state.searchQuery.isEmpty()) NotesListMode.LIST else state.listMode,
                 recentlyDeletedNote = null,
             )
@@ -902,6 +937,7 @@ class NotesStore(
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
                 editor = state.editor?.takeUnless { it.noteId == noteId }?.clearReadyAnalysis(),
+                moveSheet = state.moveSheet?.takeUnless { it.noteId == noteId },
                 recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
             )
         }
@@ -1584,6 +1620,7 @@ class NotesStore(
                 state.copy(
                     notes = updatedNotes,
                     editor = updatedEditor,
+                    moveSheet = state.moveSheet?.takeUnless { it.noteId == local.id },
                     voiceRecording = updatedRecording,
                     recentlyDeletedNote = updatedDeleted,
                 )
@@ -1761,6 +1798,7 @@ class NotesStore(
                 displayedRevision = snapshot.revision,
                 trashedNotes = snapshot.trash,
                 editor = nextEditor,
+                moveSheet = state.moveSheet?.takeIf { sheet -> sortedNotes.any { it.id == sheet.noteId } },
                 folders = updatedFolders,
                 selectedFolderId = nextSelectedFolder,
             )
@@ -1803,11 +1841,14 @@ class NotesStore(
 object NotesContextBuilder {
     fun fromState(state: NotesUiState): ForegroundContextSnapshot {
         val editing = state.editingNote
+        if (editing?.ownerOnly == true || state.movingNote?.ownerOnly == true) {
+            return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", sensitive = true)
+        }
+        if (state.moveSheet != null) {
+            return ForegroundContextSnapshot(view = "notes", route = "/notes", screen = "move", summary = "Move to folder")
+        }
         if (editing == null && state.listMode is NotesListMode.Panel) {
             return ForegroundContextSnapshot(view = "notes", route = "/notes", screen = "list", summary = state.listMode.heading)
-        }
-        if (editing?.ownerOnly == true) {
-            return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", sensitive = true)
         }
         if (editing != null && state.editor?.visit?.publishesDetails == false) {
             return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", summary = "Note editor")
@@ -1819,10 +1860,10 @@ object NotesContextBuilder {
                 put("checklistCount", editing.checklist.size.toString())
                 put("uncheckedCount", editing.uncheckedItems.size.toString())
                 put("voiceClipCount", editing.voiceClips.size.toString())
-                if (editing.folderId != null) {
+                if (editing.folderId != null && state.publishesFolderDetails) {
                     put("folderId", editing.folderId)
                 }
-                if (folder != null) {
+                if (folder != null && state.publishesFolderDetails) {
                     put("folderName", folder.name)
                 }
             }
@@ -1843,7 +1884,7 @@ object NotesContextBuilder {
                 put("noteCount", state.notes.size.toString())
                 put("searchActive", state.searchQuery.isNotBlank().toString())
                 put("folderCount", state.folders.size.toString())
-                if (activeFolder != null) {
+                if (activeFolder != null && state.publishesFolderDetails) {
                     put("selectedFolderId", activeFolder.id)
                     put("selectedFolderName", activeFolder.name)
                 }

@@ -1,6 +1,7 @@
 import { alphaAssistantDraft } from "./ask.ts";
 import { elizaCalendar } from "./calendar.ts";
 import { cameraKeys, elizaCamera } from "./camera.ts";
+import { takeBillingReturn } from "./cloud.ts";
 import { alphaScan, elizaFiles, selectedDocuments } from "./files.ts";
 import { alphaInboxAttachments, alphaInboxNotices } from "./inbox.ts";
 import { agentNotices, slackConsent } from "./messaging.ts";
@@ -55,11 +56,8 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
       ...windows(world.launcher, emit),
       imageProvisioning: () => Promise.resolve({ admitted: world.image }),
-      takeBillingReturn: () => {
-      const session = world.checkout?.returned ?? null;
-      if (world.checkout) world.checkout.returned = null;
-      return Promise.resolve({ session });
-    } }),
+      takeBillingReturn: () => takeBillingReturn(world.checkout),
+    }),
     ElizaNotifications: (emit) => ({ ...elizaNotices(world.settings)(emit),
       ...workflowNoticesHost(world.workflows.nativeNotices, () => world.signedIn
         ? { kind: "owned", userId: world.notes.ownerIdentity, organizationId: "organization", agentId: world.notes.owner, epoch: 1 }

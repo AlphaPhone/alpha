@@ -18,6 +18,7 @@ import ai.alphacompute.os.settings.oobe.OobeNavigationMode
 import ai.alphacompute.os.settings.oobe.OobeStep
 import ai.alphacompute.os.settings.oobe.OobeUiState
 import ai.alphacompute.os.settings.screens.ByokLlmKeyEditorContent
+import ai.alphacompute.os.settings.screens.PlanSwitchDialog
 import ai.alphacompute.os.settings.screens.ByokVoiceKeyEditorContent
 import android.Manifest
 import android.app.Activity
@@ -191,6 +192,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 systemDarkTheme = true,
             ) {
                 val reviewed = accountState
+                if (oobeState.step == OobeStep.POWER_AI && oobeState.selectedAiOption == OobeAiOption.ALPHA_CLOUD) {
+                    PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
+                }
                 AlphaWelcomeWizardScreen(
                     oobeState = oobeState,
                     accountState = accountState,
@@ -1358,8 +1362,9 @@ private fun PowerYourAiStepContent(
                                 }
                             }
 
+                            accountState.checkoutNotice?.let { WizardNoticeCard(text = it, isError = false) }
                             val plan = accountState.plan
-                            if (plan != null && !plan.includedPlanUsage && accountState.offers.isNotEmpty()) {
+                            if (plan != null && !plan.lifetimePro && accountState.offers.isNotEmpty()) {
                                 accountState.offers.take(3).forEach { offer ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1380,9 +1385,13 @@ private fun PowerYourAiStepContent(
                                         }
                                         Button(
                                             onClick = { onChoosePlan(offer.key) },
-                                            enabled = accountState.busyAction == null && plan.subscriptionPlanKey != offer.key,
+                                            enabled = accountState.canChoosePlan(offer),
                                         ) {
-                                            Text(if (plan.subscriptionPlanKey == offer.key) "Current plan" else "Buy plan")
+                                            Text(when {
+                                                plan.planSource == "free" -> "Buy plan"
+                                                plan.subscriptionPlanKey == offer.key -> "Current plan"
+                                                else -> "Review change"
+                                            })
                                         }
                                     }
                                 }
@@ -1391,7 +1400,8 @@ private fun PowerYourAiStepContent(
                             if (accountState.hasBillingCustomer) {
                                 OutlinedButton(
                                     onClick = onOpenBillingPortal,
-                                    enabled = accountState.busyAction == null && !accountState.loading && !accountState.awaitingPortalReturn,
+                                    enabled = accountState.busyAction == null && !accountState.loading &&
+                                        !accountState.awaitingBillingPageReturn && accountState.checkoutPendingUntil == null,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text("Manage billing")

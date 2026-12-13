@@ -420,10 +420,11 @@ class NotesLogicTest {
         assertEquals("heading", heading.role)
         assertFalse(perform(assistant, heading.id, ScreenInput.Press))
         assertFalse(perform(assistant, heading.id, ScreenInput.Fill("private")))
-        store.showListMode(NotesListMode.LIST)
-        placed = toolbar
-        assertNull(offer())
-        frames.listCoverChanged(NotesListMode.TRASH, false)
+        placed = placed + NotesScreenControl.CLOSE_TRASH
+        val closeTrash = requireNotNull(offer()).targets.single()
+        assertEquals("Close recently deleted", closeTrash.label)
+        returnToList(closeTrash.id)
+        assertFalse(perform(assistant, closeTrash.id, ScreenInput.Press))
 
         suspend fun newFolder() = enterOption("New folder", NotesScreenControl.FOLDER_NAME, NotesScreenControl.CANCEL)
         val draft = newFolder()
@@ -1234,6 +1235,7 @@ class NotesLogicTest {
         assertEquals("Standup", store.uiState.value.editingNote?.title)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun contextBuilderAndScreenActionsRespectActiveFolderFilter() = runTest {
         val store = createStore(initialSeedNotes = fixtureNotes())
@@ -1249,13 +1251,22 @@ class NotesLogicTest {
 
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
-        val frames = NotesScreenFrames { _, _ -> true }
+        val drawn = Channel<NotesScreenFrame?>()
+        val frames = NotesScreenFrames { state, control ->
+            drawn.receive()?.let { it.state === state && control in it.visible } == true
+        }
         val packing = store.uiState.value.notes.first { it.id == "note-packing" }
-        val placed = setOf<NotesScreenControl>(NotesScreenControl.SavedCard(packing, 1))
-        val offer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value, placed)))
+        var placed = setOf<NotesScreenControl>(NotesScreenControl.SavedCard(packing, 1))
+        var popup: NotesScreenCover.Options? = null
+        fun frame() = frames.capture(store.uiState.value, placed, popup)
+        fun offer() = actions.offer(assistant, frame())
+        fun press(id: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), id, ScreenInput.Press)
+        }
+        fun id(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
         assertEquals(
             listOf("Open note in position 1"),
-            offer.targets.filter { it.label.startsWith("Open note in position ") }.map { it.label },
+            requireNotNull(offer()).targets.filter { it.label.startsWith("Open note in position ") }.map { it.label },
         )
 
         store.openNote("note-packing")
@@ -1263,6 +1274,108 @@ class NotesLogicTest {
         assertEquals(trips.id, editorCtx.metadata["folderId"])
         assertEquals("Trips", editorCtx.metadata["folderName"])
         assertFalse(editorCtx.toBoundedSnapshotJson().contains("Passport"))
+
+        val editor = setOf(NotesScreenControl.MORE_OPTIONS, NotesScreenControl.MOVE_CHIP, NotesScreenControl.TITLE)
+        placed = editor
+        val staleTitle = id("Title")
+        suspend fun closeMoveSheet() {
+            val sheet = requireNotNull(store.uiState.value.moveSheet)
+            assertNull(offer())
+            frames.listCoverChanged(sheet, true)
+            assertNull(offer())
+            placed = placed + NotesScreenControl.CLOSE_MOVE
+            val shown = requireNotNull(offer())
+            assertEquals("notes-move", shown.layer)
+            assertEquals("Close move to folder", shown.targets.single().label)
+            assertTrue(NotesContextBuilder.fromState(store.uiState.value).metadata.isEmpty())
+            drawn.send(frame())
+            frames.listCoverChanged(NotesListCover.BLOCKED, true)
+            assertNull(offer())
+            frames.listCoverChanged(NotesListCover.BLOCKED, false)
+            assertEquals(false, press(shown.targets.single().id).await())
+            val closing = press(id("Close move to folder"))
+            assertNull(store.uiState.value.moveSheet)
+            assertNull(offer())
+            frames.listCoverChanged(sheet, false)
+            placed = editor
+            drawn.send(frame())
+            assertEquals(true, closing.await())
+            assertEquals(packing, store.uiState.value.editingNote)
+        }
+        val chip = press(id("Move to folder"))
+        assertFalse(chip.isCompleted)
+        closeMoveSheet()
+        assertEquals(true, chip.await())
+        assertEquals(false, actions.perform(assistant, frame(), staleTitle, ScreenInput.Fill("stale title")))
+
+        store.setEditorMenuOpen(true)
+        val options = NotesScreenCover.Options(requireNotNull(store.uiState.value.editor).visit)
+        popup = options
+        frames.coverChanged(options, true)
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Move to folder" })
+        placed = placed + NotesScreenControl.MOVE_MENU
+        val menu = press(id("Move to folder"))
+        assertNull(offer())
+        frames.coverChanged(options, false)
+        popup = null
+        closeMoveSheet()
+        assertEquals(true, menu.await())
+
+        store.closeEditor()
+        store.selectFolder(null)
+        val empty = requireNotNull(store.createFolder("Private plans"))
+        val second = NotesScreenControl.FolderChip(empty.id, 2)
+        placed = setOf(second, NotesScreenControl.FolderChip(trips.id, 2))
+        val onlyVisible = requireNotNull(offer()).targets.single()
+        assertEquals("Open folder in position 2", onlyVisible.label)
+        placed = emptySet()
+        assertEquals(false, press(onlyVisible.id).await())
+        placed = setOf(second)
+        val opening = press(id("Open folder in position 2"))
+        assertEquals(empty.id, store.uiState.value.selectedFolderId)
+        val snapshot = NotesContextBuilder.fromState(store.uiState.value).toBoundedSnapshotJson()
+        assertFalse(snapshot.contains(empty.name))
+        assertFalse(snapshot.contains(empty.id))
+        assertFalse(opening.isCompleted)
+        placed = setOf(NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL)
+        drawn.send(frame())
+        assertEquals(true, opening.await())
+        val staleFilter = id("Clear folder filter")
+        val all = press(id("Show all notes"))
+        placed = setOf(NotesScreenControl.LIST_OPTIONS)
+        drawn.send(frame())
+        assertEquals(true, all.await())
+        assertNull(store.uiState.value.selectedFolderId)
+        store.selectFolder(trips.id)
+        placed = setOf(NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL)
+        assertEquals(false, press(staleFilter).await())
+        assertEquals("Clear folder filter", requireNotNull(offer()).targets.single().label)
+        val clear = press(id("Clear folder filter"))
+        placed = setOf(NotesScreenControl.LIST_OPTIONS)
+        drawn.send(frame())
+        assertEquals(true, clear.await())
+        assertNull(store.uiState.value.selectedFolderId)
+
+        store.updateSearch("Flight")
+        val pill = MountedSearchPill { SearchPillDrawing("Flight", clearVisible = true) }
+        frames.searchPills.foregroundChanged(true)
+        frames.searchPills.placed(pill, true)
+        placed = setOf(NotesScreenControl.CLOSE_SEARCH, NotesScreenControl.SavedCard(packing, 1))
+        val search = id(NOTES_SEARCH_LABEL)
+        val holding = requireNotNull(store.showMoveSheet(packing.id)?.moveSheet)
+        frames.listCoverChanged(holding, true)
+        placed = placed + NotesScreenControl.CLOSE_MOVE
+        val close = requireNotNull(offer()).targets.single()
+        assertEquals("Close move to folder", close.label)
+        assertEquals(false, actions.perform(assistant, frame(), search, ScreenInput.Fill("covered")))
+        val returning = press(close.id)
+        assertFalse(returning.isCompleted)
+        frames.listCoverChanged(holding, false)
+        placed = placed - NotesScreenControl.CLOSE_MOVE
+        drawn.send(frame())
+        assertEquals(true, returning.await())
+        assertEquals("Flight", store.uiState.value.searchQuery)
+        assertEquals(packing, store.uiState.value.notes.single { it.id == packing.id })
     }
 
     @Test

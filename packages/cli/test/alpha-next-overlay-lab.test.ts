@@ -250,6 +250,25 @@ test("Back dismisses the keyboard, full-height sheet and detent without sending 
   expect(fixture.restored()).toBe(true);
 });
 
+test("a retired sheet can keep window focus briefly without another Back reaching the host", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let lingering = 0;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (args[3] === "KEYCODE_BACK") lingering = 3;
+    if (args.join(" ") === "shell dumpsys window displays" && lingering > 0) {
+      lingering--;
+      return "mCurrentFocus=Window{42 u0 " + sheet + "}";
+    }
+    return result;
+  };
+  const result = await exercise(fixture);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(fixture.actions.filter(action => action === "KEYCODE_BACK")).toHaveLength(7);
+  expect(fixture.restored()).toBe(true);
+});
+
 test("a failed screen assertion survives a separate failure to clean up the sheet", async () => {
   const fixture = lab(true, true, true, 4);
   const stages = await rejectedRun(fixture);
@@ -293,10 +312,89 @@ test.each([
   expect(fixture.restored()).toBe(true);
 });
 
+test.each([
+  ["launch", "com.google.android.gms/com.google.android.gms.auth.uiflows.minutemaid.MinuteMaidActivity"],
+  ["wrapper", "com.google.android.gms/.auth.uiflows.addaccount.WrapperControlledActivity"],
+  ["resumed", "com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity"],
+  ["before Assist", "com.google.android.gms/.auth.uiflows.addaccount.PreAddAccountActivity"],
+  ["warm Calendar", ""],
+])("Google Calendar reports live account setup and preserves the rapid check on %s", async (when, setup) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  const calendar = "com.google.android.calendar";
+  let start = -1;
+  let windows = 0;
+  let launches = 0;
+  fixture.adb = (...args) => {
+    const command = args.join(" ");
+    if (command.startsWith("shell am start")) {
+      if (args.includes(calendar + "/.Activity")) start = fixture.actions.length;
+      if (start >= 0) launches++;
+    }
+    const result = read(...args);
+    if (command.startsWith("shell cmd package query-activities")) return result.replace(stock.calendar, calendar);
+    if (!result.includes(calendar + "/.Activity")) return result;
+    if (command === "shell dumpsys activity activities") {
+      return result.replace(calendar + "/.Activity", when === "resumed" ? setup : calendar + "/.allinone.AllInOneCalendarActivity");
+    }
+    if (command !== "shell dumpsys window displays") return result;
+    windows++;
+    const current = when === "launch" || when === "wrapper" || (when === "before Assist" && windows === 2)
+      ? setup : calendar + "/" + calendar + ".allinone.AllInOneCalendarActivity";
+    return result.replace(calendar + "/.Activity", current)
+      + "\nmLastFocus=Window{43 u0 com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity}";
+  };
+  const result = await exercise(fixture, "all");
+  expect(start).toBeGreaterThan(0);
+  const { entries, stages } = result.data as { entries: { packageName: string }[]; stages: { stage: string; status: string }[] };
+  if (!setup) {
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(entries).toContainEqual(expect.objectContaining({ packageName: calendar, restored: 1 }));
+    return;
+  }
+  expect(result.ok).toBe(false);
+  expect(entries.at(-1)).toMatchObject({ packageName: calendar, restored: 0, openMs: [], failure: "Google Play Services account setup is active. No input was sent to it" });
+  expect(stages.slice(1).map(step => step.status)).toEqual(["blocked", "blocked", "blocked", "blocked", "blocked"]);
+  expect(launches).toBe(1);
+  expect(fixture.actions.slice(start)).toEqual([]);
+  expect(JSON.stringify(result)).not.toContain("auth.uiflows");
+});
+
 test("consent violations restore the original preference and cannot continue to voice", async () => {
   const fixture = lab(true, true, true, 3);
   const stages = await rejectedScreen(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
+});
+
+test.each([
+  { reason: "no serving resident", serving: false, epoch: "7" },
+  { reason: "a zero serving epoch", serving: true, epoch: "0" },
+  { reason: "a disconnected Core", serving: false, epoch: "0" },
+])("an enabled Screen tile with $reason blocks before screenshot input", async ({ serving, epoch }) => {
+  const fixture = lab(false, serving);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("servingEpoch=7", "servingEpoch=" + epoch);
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "passed" }));
+  expect(stages).toContainEqual(expect.objectContaining({
+    stage: "screen-handoff", status: "blocked", detail: "A serving resident agent is required to attach a screenshot",
+  }));
+  expect(fixture.actions.filter(action => action === "20")).toHaveLength(5);
+  expect(fixture.actions).not.toContain("30");
+  expect(fixture.actions).not.toContain("35");
+});
+
+test("losing the resident at Take screenshot blocks the second tap", async () => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    return result.includes("screenshotChoice=[") ? result.replace("residentServing=true", "residentServing=false") : result;
+  };
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
+  expect(fixture.actions).toContain("30");
+  expect(fixture.actions).not.toContain("35");
 });
 
 test("the explicit screenshot choice is used only when the Screen tile needs a second step", async () => {
@@ -482,8 +580,14 @@ test.each([
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
-  const fixture = lab(false, false);
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    return fixture.actions.includes("40") ? result.replace("residentServing=true", "residentServing=false") : result;
+  };
   const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "passed" }));
   expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
@@ -493,9 +597,9 @@ function liveNode(text: string, attrs = "", kind = "TextView") {
   return `<node class="android.widget.${kind}" bounds="[2,4][12,16]" text="${text.replaceAll('"', "&quot;")}" ${attrs}/>`;
 }
 
-function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }) {
+function liveUi(pkg: string, nodes: string, review?: { title: string; detail: string }, dock?: Parameters<typeof parseLiveWindow>[3]) {
   const xml = "<hierarchy>" + nodes.replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
-  const parsed = parseLiveWindow(xml, pkg, review);
+  const parsed = parseLiveWindow(xml, pkg, review, dock);
   if (!parsed) throw new Error("Expected a usable window");
   return parsed;
 }
@@ -620,6 +724,74 @@ test("a Files provider without a launcher opens its own picker and a wrong foreg
   }
 });
 
+// spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"
+async function externalPolicyCase(change = "") {
+  const files = "com.google.android.documentsui";
+  const launcher = "com.android.launcher";
+  let foreground = files;
+  return nativeRun("floats-other-apps", command => {
+    const home = foreground === launcher;
+    const activity = foreground + "/com.android.Activity";
+    const focus = "mCurrentFocus=Window{bc u0 " + activity + "}";
+    const id = home && change === "replaced" ? "dd" : "aa";
+    const window = "  Window #7 Window{" + id + " u0 AskAlphaOverlay}:\n";
+    const hidden = "isVisible=false isOnScreen=false";
+    if (command.startsWith("pm list packages -U ")) return "package:" + core + " uid:" + (change === "uid" ? "10009" : "10237");
+    if (command.startsWith("pm list packages ")) {
+      const pkg = command.split(" ").at(-1);
+      return pkg === files || (change === "other failure" && pkg === "org.mozilla.firefox") ? "package:" + pkg : "";
+    }
+    if (command.startsWith("cmd package resolve-activity ")) return command.split(" ").at(-1) + "/com.android.Activity";
+    if (command.startsWith("am start -W ")) return command.includes(files) ? "Status: ok" : "Error";
+    if (command === "input keyevent KEYCODE_HOME") { foreground = launcher; return ""; }
+    if (command === "input tap 40 4") return "";
+    if (command.includes("mCurrentFocus")) return focus;
+    if (command.startsWith("settings --user current get secure ")) return change === "accessibility" ? "null\n1" : "null\n0";
+    if (command.startsWith("dumpsys activity service ")) return change === "service" ? "" : "mode=PILL windowType=2038 sheet=none";
+    if (command === "dumpsys window windows") return window + (home && change !== "no recovery" ? visible : hidden);
+    if (command !== "dumpsys window") throw new Error("Unexpected command " + command);
+    const surface = "mDisplayId=0 mHasSurface=true mWindowRemovalAllowed=false ";
+    const shown = "isReadyForDisplay()=true Surface: shown=true isVisible=true isOnScreen=true";
+    const dump = [
+      focus, "mFocusedApp=ActivityRecord{ee u0 " + activity + " t29}",
+      "isKeyguardShowing=false mTopFocusedDisplayId=0",
+      home ? "* Task{fe #29 type=home U=0 visible=true visibleRequested=true}" : "",
+      window + "  mOwnerUid=10237 package=" + core + " appop=SYSTEM_ALERT_WINDOW ty=APPLICATION_OVERLAY",
+      surface + (home ? shown : "isReadyForDisplay()=false Surface: shown=false " + hidden),
+      home ? "" : "mPolicyVisibility=false mLegacyPolicyVisibilityAfterAnim=false mAppOpVisibility=true parentHidden=false "
+        + "mPermanentlyHidden=false mHiddenWhileSuspended=false mForceHideNonSystemOverlayWindow=true",
+      "  Window #9 Window{bc u0 " + activity + "}:",
+      "    package=" + foreground + " taskId=29 ty=BASE_APPLICATION",
+      "      pfl=NO_MOVE_ANIMATION " + (home ? "" : "HIDE_NON_SYSTEM_OVERLAY_WINDOWS ") + "FIT_INSETS_CONTROLLED",
+      surface + shown,
+    ].join("\n");
+    if (home) return change === "not Home" ? dump.replace("type=home", "type=standard") : dump;
+    if (change === "mixed") return dump + windowBlock(sheet);
+    if (change === "duplicate") return dump + windowBlock("AskAlphaOverlay", hidden);
+    if (change === "conflict") return dump + "\nmCurrentFocus=null";
+    if (change === "another host") return dump.replace("HIDE_NON_SYSTEM_OVERLAY_WINDOWS", "")
+      + windowBlock("other/.Host", "pfl=HIDE_NON_SYSTEM_OVERLAY_WINDOWS\n" + shown);
+    return change.includes("=") ? dump.replace(change, "") : dump;
+  });
+}
+
+test("only explicit Android policy with the same Core dock back on Home needs setup", async () => {
+  const result = await externalPolicyCase();
+  expect(result.verdict).toBe("needs-setup");
+  expect(result.screenshot).toContain("floats-com.google.android.documentsui");
+  expect(result.evidence).toContain("HIDE_NON_SYSTEM_OVERLAY_WINDOWS");
+  expect(result.evidence).toContain("same dock returned on Home");
+});
+
+test.each([
+  "uid", "service", "accessibility", "replaced", "not Home", "no recovery", "mixed", "duplicate", "conflict",
+  "another host", "other failure", "ty=APPLICATION_OVERLAY", "package=" + core, "mHasSurface=true", "shown=false",
+  "isOnScreen=false", "isVisible=false", "isVisible=true", "mAppOpVisibility=true", "mPolicyVisibility=false",
+  "mForceHideNonSystemOverlayWindow=true", "pfl=NO_MOVE_ANIMATION HIDE_NON_SYSTEM_OVERLAY_WINDOWS",
+])("missing or contradictory overlay policy evidence fails for %s", async change => {
+  expect((await externalPolicyCase(change)).verdict).toBe("fail");
+});
+
 test("the second Back requires both a live Core pill and a visible dock", async () => {
   for (const variant of ["restored", "no service", "no dock", "sheet still visible", "unmeasured sheet"]) {
     let detent = "";
@@ -696,10 +868,16 @@ test.each([
 
 test('the dock opens over Calendar and Back must restore its activity (spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone")', async () => {
   const activity = "ai.alphacompute.native.calendar/ai.alphacompute.nativeapp.calendar.CalendarActivity";
-  for (const variant of ["restored", "wrong host", "other sheet", "did not close", "sheet without frame"]) {
+  for (const variant of ["restored", "fallback", "wrong host", "other sheet", "did not close", "sheet without frame",
+    "wrong type", "sheet changed", "dock changed", "service changed", "ambiguous service"]) {
     let opened = false;
     let backed = false;
     const result = await nativeRun("calendar-dock-and-back", command => {
+      if (command.startsWith("settings --user current get secure ")) {
+        if (variant === "ambiguous service") return "null\n0\n1";
+        if (variant === "fallback" || (backed && variant === "service changed")) return "null\n0";
+        return core + "/ai.alphacompute.control.AlphaAccessibilityService\n1";
+      }
       if (command === "input tap 40 4" || command.startsWith("am start -W ")) return "";
       if (command.startsWith("input swipe ")) opened = true;
       else if (command === "input keyevent KEYCODE_BACK" && opened) {
@@ -714,11 +892,14 @@ test('the dock opens over Calendar and Back must restore its activity (spec/app/
       } else if (command.includes("topResumedActivity=")) {
         return "topResumedActivity=ActivityRecord{42 u0 " + (opened && variant === "wrong host" ? notes : activity) + " t1}";
       } else if (command.startsWith("dumpsys activity service")) {
-        return "windowType=2032 " + (opened ? "mode=SHEET sheet=[0,300][800,1200] composer=[30,600][620,670]" : "mode=PILL");
+        const fallback = ["fallback", "wrong type", "ambiguous service"].includes(variant)
+          || (opened && variant === "sheet changed") || (backed && variant === "dock changed");
+        return (fallback ? "windowType=2038 " : "windowType=2032 ")
+          + (opened ? "mode=SHEET sheet=[0,300][800,1200] composer=[30,600][620,670]" : "mode=PILL");
       } else throw new Error("Unexpected command " + command);
       return "";
     });
-    expect(result.verdict, variant + ": " + result.evidence).toBe(variant === "restored" ? "pass" : "fail");
+    expect(result.verdict, variant + ": " + result.evidence).toBe(variant === "restored" || variant === "fallback" ? "pass" : "fail");
   }
 });
 
@@ -826,6 +1007,30 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
   expect(choose.after(timeline("Thursday, December 3, 2026"))).toBe(false);
   expect(choose.after(timeline("Wednesday, December 2, 2026, has events"))).toBe(true);
   expect(choose.after(timeline("Wednesday, December 2, 2026, Meeting"))).toBe(false);
+  const emptyDraft = [liveNode("Cancel"), liveNode("Save"), liveNode("Date"), liveField("Title"), liveField("Location"), liveField("Notes")].join("");
+  const draftDate = liveStep("calendar-date", 1, liveUi(calendar, emptyDraft + selected("Tuesday, December 1, 2026, today")
+    + liveNode("", 'clickable="true" content-desc="Wednesday, December 2, 2026"')));
+  expect(draftDate.prompt).toBe("Press Choose date 2026-12-02");
+  expect(draftDate.after(timeline("Wednesday, December 2, 2026"))).toBe(false);
+  expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Wednesday, December 2, 2026")))).toBe(true);
+  expect(draftDate.after(liveUi(calendar, emptyDraft + selected("Thursday, December 3, 2026")))).toBe(false);
+  const photoScene = (timer: string) => liveUi("ai.alphacompute.native.camera", liveNode("Take photo") + liveNode("Switch camera")
+    + liveNode("Video") + liveNode("", 'content-desc="Timer: ' + timer + '"'));
+  expect(liveStep("camera-timer", 1).after(photoScene("3s"))).toBe(true);
+  expect(liveStep("camera-timer", 1).after(photoScene("Off"))).toBe(false);
+  expect(liveStep("camera-timer", 3).after(photoScene("Off"))).toBe(true);
+  const closeTrash = liveStep("notes-trash", 2);
+  const trashSheet = (top: number) => {
+    const content = liveNode("Close recently deleted") + liveNode("No recently deleted notes.").replace("[2,4][12,16]", "[20,55][175,78]");
+    const tree = "<hierarchy>" + content.replaceAll("<node ", '<node package="ai.alphacompute.native.notes" ') + "</hierarchy>";
+    const view = parseLiveWindow(tree, "ai.alphacompute.native.notes", undefined,
+      { window: { top, bottom: top + 78, left: 0, right: 190 }, density: 1.375 });
+    if (!view) throw new Error("Missing recently deleted sheet");
+    return view;
+  };
+  expect(closeTrash.after(trashSheet(90))).toBe(true);
+  expect(closeTrash.after(trashSheet(55))).toBe(false);
+  expect(closeTrash.reply.test("Recently deleted\nVisible controls include Close recently deleted, New note.")).toBe(false);
   const practice = liveUi(calendar, header + selected("Saturday, December 12, 2026, today, has events") + warning
     + liveNode("Willow practice") + liveNode("All day"));
   expect(initialBlocker("Calendar", practice)).toBeUndefined();
@@ -884,6 +1089,15 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+
+  const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
+  const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
+    + ["New reminder", "Today", "Scheduled", "All", "Reminders", "17", "17"].map((label) => liveNode(label)).join(""));
+  const sourceButton = (source: string) => liveNode("", `content-desc="Alert source, ${source}" clickable="true" enabled="true"`, "Button");
+  expect(searchReminders?.initial(overview(sourceButton("This device")))).toBe(true);
+  expect(searchReminders?.initial(overview(sourceButton("Alpha") + liveNode("This device")))).toBe(false);
+  expect(searchReminders?.initial(overview(sourceButton("This device") + sourceButton("Alpha")))).toBe(false);
+  expect(searchReminders?.initial(overview(liveNode("Alert source, This device")))).toBe(false);
 
   const list = liveStep("reminders-list", 2);
   const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
@@ -991,11 +1205,11 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(lengthPicker.after(durations("15m"))).toBe(false);
   expect(lengthPicker.after(durations("10m", liveNode("Vibrate")))).toBe(false);
   const pkg = "ai.alphacompute.native.files";
-  const folderList = (first: number, count: number, top: number, barTop: number) => {
-    const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + i * 60 + '][200,' + (i + 1) * 60 + ']">'
+  const folderList = (first: number, count: number, top: number, barTop: number, clipped = false) => {
+    const rows = Array.from({ length: count }, (_, i) => '<node clickable="true" bounds="[0,' + (clipped ? Math.max(i * 60, top) : i * 60) + '][200,' + (i + 1) * 60 + ']">'
       + liveNode("Row " + String(first + i).padStart(2, "0")) + "</node>").join("");
-    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder")
-      + '<node scrollable="true" bounds="[0,' + top + '][200,600]">' + rows + "</node>")
+    const tree = "<hierarchy>" + (liveNode("AlphaRows5594") + liveNode("Parent folder") + liveNode("Files options")
+      + '<node scrollable="true" bounds="[0,' + top + '][200,1200]">' + rows + "</node>")
       .replaceAll("<node ", `<node package="${pkg}" `) + "</hierarchy>";
     const parsed = parseLiveWindow(tree, pkg, undefined, { window: { top: barTop, bottom: barTop + 78, left: 10, right: 190 }, density: 1.375 });
     if (!parsed) throw new Error("Expected a visible folder list");
@@ -1004,12 +1218,25 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const atBar = liveStep("files-clearance", 0, folderList(1, 3, 0, 109));
   const clear = "Files\nVisible controls include Parent folder, Files options, Open folder in position 1, Open folder in position 2";
   expect(atBar.reply.test(clear + ".")).toBe(true);
+  for (const header of ["Refresh", "Parent folder", "Files options, Files options"]) {
+    expect(atBar.reply.test(clear.replace("Files options", header) + ".")).toBe(false);
+  }
+  const capped = clear + Array.from({ length: 12 }, (_, i) => ", Open folder in position " + (i + 3)).join("");
+  for (const tall of [folderList(1, 15, 0, 849), folderList(1, 16, 0, 909)]) {
+    const reply = liveStep("files-clearance", 0, tall).reply;
+    expect(reply.test(capped + ".")).toBe(true);
+    expect(reply.test(capped + ", Open folder in position 15.")).toBe(false);
+    expect(reply.test(capped.replace(", Open folder in position 14", "."))).toBe(false);
+  }
+  expect(() => liveStep("files-scroll", 0, folderList(47, 19, 0, 1140))).toThrow("fully visible");
   expect(atBar.reply.test(clear + ", Open folder in position 3.")).toBe(false);
   expect(atBar.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(atBar.after(liveUi(pkg, liveNode("Parent folder") + liveNode("Row 01")))).toBe(false);
   const folders = liveStep("files-scroll", 0, folderList(60, 5, 20, 250));
-  const shown = "Files\nVisible controls include Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
+  const shown = "Files\nVisible controls include Files options, Parent folder, Open folder in position 61, Open folder in position 62, Open folder in position 63.";
   expect(folders.reply.test(shown)).toBe(true);
+  expect(folders.after(folderList(60, 5, 20, 250, true))).toBe(true);
+  expect(() => liveStep("files-scroll", 0, folderList(61, 4, 20, 250, true))).toThrow("fully visible");
   expect(folders.reply.test(shown + " Row 61")).toBe(false);
   expect(folders.reply.test(shown + " Open folder in position 1.")).toBe(false);
   for (const stale of [59, 60, 64]) {
@@ -1051,13 +1278,32 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean) => liveUi("ai.alphacompute.native.contacts",
-    liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveField("").repeat(8)
+  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993) => liveUi("ai.alphacompute.native.contacts",
+    liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
+    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
+    + ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"].map((label, index) => {
+      const base = [335, 440, 628, 733, 921, 1026, 1131, 1250][index] ?? 0;
+      if (base - 88 >= bottom) return "";
+      return liveNode(label) + liveField("", label === "Job title" ? last : "").replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
+    }).join("")
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
-    + choice("Email Personal", !email) + choice("Email Work", email));
+    + choice("Email Personal", !email) + choice("Email Work", email), undefined,
+    { window: { left: 192, top: dock, right: 347, bottom: dock + 86 }, density: 1.375 });
+  expect(liveStep("contacts-types", 0).after(contact(false, false, 1167))).toBe(false);
+  expect(liveStep("contacts-draft", 0).after(contact(false, false, 994))).toBe(false);
+  expect(liveStep("contacts-draft", 0).after(contact(false, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
-  expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
+  const typed = liveStep("contacts-types", -1, contact(true, true));
+  expect(typed.after(contact(true, true))).toBe(true);
+  expect(typed.after(contact(true, true, 993, "Existing title"))).toBe(false);
+  const listing = "New contact\nVisible controls include Name, Phone, Second phone (optional), Email, Company, Phone Mobile, Phone Home, Phone Work (selected), Phone Other, Email Personal, Email Work (selected), Email Other, Cancel.";
+  expect(typed.reply.test(listing)).toBe(true);
+  expect(typed.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(false);
+  expect(typed.reply.test(listing.replace("Company, ", ""))).toBe(false);
+  const tall = liveStep("contacts-types", -1, contact(true, true, 1275, "", 1275));
+  expect(tall.reply.test(listing.replace("Company,", "Company, Job title, Address, Notes,"))).toBe(true);
+  expect(tall.reply.test(listing)).toBe(false);
   const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
     ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
       .map((name) => liveNode(name)).join(""));
@@ -1076,6 +1322,14 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(city.after(current(liveNode("Paris options")))).toBe(false);
   expect(city.after(current(liveNode("London options")))).toBe(true);
   const clockReply = stableReply(step);
+  const options = liveStep("notes-trash", 0);
+  const change = stableReply(options);
+  const expired = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("I couldn’t start that action because the screen changed or expired."));
+  expect(change.observe(expired("Press New note"), idleSheet)).toBeUndefined();
+  expect(change.observe(expired(options.prompt), idleSheet)).toBeUndefined();
+  expect(change.observe(expired(options.prompt), overlayState("mode=SHEET turnInFlight=true"))).toBeUndefined();
+  expect(change.observe(expired(options.prompt), idleSheet)).toBeUndefined();
+  expect(() => change.observe(expired(options.prompt), idleSheet)).toThrow("No retry");
   const day = liveStep("calendar-events", 0);
   const reading = stableReply(day);
   const half = overlayState("mode=SHEET sheetDetent=HALF turnInFlight=false");

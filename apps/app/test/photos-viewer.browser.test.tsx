@@ -1642,13 +1642,23 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
     await expect.poll(() => offeredId(label)).toBeDefined();
     const id = offeredId(label) ?? "";
     const previousTime = original.currentTime;
+    const started = performance.now();
+    const readbackLimit = 1_200;
+    const at = (elapsed: number, read = () => bridge?.status(id)) => {
+      const clock = vi.spyOn(performance, "now").mockReturnValue(started + elapsed);
+      try {
+        return read();
+      } finally {
+        clock.mockRestore();
+      }
+    };
     const requestedSeeks: number[] = [];
     const writeTime = vi.spyOn(original, "currentTime", "set").mockImplementation((seconds) => {
       requestedSeeks.push(seconds);
     });
     const seeking = vi.spyOn(original, "seeking", "get").mockImplementation(() => requestedSeeks.length > 0);
     try {
-      expect(bridge?.perform(id, String(value))).toBe("pending");
+      expect(at(0, () => bridge?.perform(id, String(value))), label).toBe("pending");
       const tenths = Math.round(value * 10);
       await expect.element(slider).toHaveAttribute("aria-valuenow", String(label === "Video position" ? tenths : value));
       await until(alpha, runtime, Viewer, (state) => label === "Video position"
@@ -1657,13 +1667,14 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
           && state.edit[label === "Start seconds" ? "start" : "end"] === tenths);
       await expect.poll(() => requestedSeeks).toEqual([value]);
       expect([original.currentTime, original.seeking, original.paused]).toEqual([previousTime, true, true]);
-      expect(bridge?.status(id)).toBe("pending");
+      expect(at(readbackLimit - 2), label).toBe("pending");
     } finally {
       seeking.mockRestore();
       writeTime.mockRestore();
     }
     original.currentTime = value;
-    await expect.poll(() => bridge?.status(id)).toBe("applied");
+    await expect.poll(() => at(readbackLimit - 1), { message: label }).toBe("applied");
+    expect(at(readbackLimit), label).toBe("uncertain");
     expect(document.querySelector("video")).toBe(original);
     expect(original.seeking).toBe(false);
     expect(original.currentTime).toBeCloseTo(value, 2);

@@ -23,9 +23,20 @@ async function preview(file: string) {
   return { action, phone, page, scenario };
 }
 
-it.each(["launcher", "native"])('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
-  const { phone, page, action } = await preview("account");
+const accountBuilds = ["launcher", "native"] as const;
+
+async function billingPreview(build: (typeof accountBuilds)[number]) {
+  const account = await preview("account");
+  const { page } = account;
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  else await page.reload();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  return account;
+}
+
+it.each(accountBuilds)('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
+  const { phone, page, action } = await billingPreview(build);
   await phone.getByRole("tab", { name: "Billing" }).click();
   const plan = phone.locator('[data-proto-id="billing-standing-card"]');
   const current = await plan.textContent();
@@ -39,13 +50,109 @@ it.each(["launcher", "native"])('Keeps the current plan on returning from the %s
   await manage.click();
   expect(await code.inputValue()).toBe("");
   await code.fill("123456");
+  await phone.getByRole("button", { name: "Verify", exact: true }).click();
+  expect(await action("resumed").count()).toBe(0);
   await action("manageBilling").click();
   expect(await manage.count()).toBe(0);
   expect(await phone.getByRole("button", { name: "Apply", exact: true }).isDisabled()).toBe(true);
   await action("resumed").click();
   await manage.waitFor();
+  await manage.click();
+  expect(await action("resumed").count()).toBe(1);
+  await page.clock.fastForward(1_801_000);
+  expect(await action("resumed").count()).toBe(0);
   expect(await plan.textContent()).toBe(current);
   expect(await action("checkPayment").count()).toBe(0);
+  await page.clock.fastForward(1_801_000);
+  await manage.click();
+  expect(await code.inputValue()).toBe("");
+});
+
+it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms it (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (build) => {
+  const { phone, page, action, scenario } = await billingPreview(build);
+  await scenario("no-plan");
+  const tab = (name: string) => phone.getByRole("tab", { name, exact: true });
+  const selected = action("reviewPlan").and(phone.getByRole("button", { name: /^Subscribe to Plus/ }));
+  const plan = phone.locator('[data-proto-id="billing-standing-card"]').getByRole("heading");
+  const pending = phone.locator('[data-proto-id="billing-waiting-stripe"]').getByRole("status");
+  const held = async () => {
+    expect(await plan.textContent()).toBe("No plan");
+    for (const name of ["reviewPlan", "choosePlan", "resumed", "checkPayment"]) expect(await action(name).count()).toBe(0);
+    expect(await phone.getByRole("button", { name: "Redeem code" }).isDisabled()).toBe(true);
+  };
+  expect(await selected.textContent()).toContain("$30/mo");
+  expect(await phone.getByRole("button", { name: /^Subscribe to Pro/ }).textContent()).toContain("$100/mo");
+  await selected.click();
+  expect(await phone.locator('[data-proto-id="billing-purchase-review"]').textContent()).toContain("$30.00");
+  await tab("Overview").click();
+  await tab("Billing").click();
+  expect(await action("choosePlan").count()).toBe(0);
+  await selected.click();
+  await action("choosePlan").click();
+  expect(await pending.textContent()).toBe("Opening Stripe…");
+  await held();
+  await page.clock.runFor(3000);
+  await action("resumed").click();
+  expect(await plan.textContent()).toBe("No plan");
+  expect(await action("reviewPlan").count()).toBe(0);
+  await action("checkPayment").click();
+  await held();
+  await page.clock.runFor(3000);
+  expect(await plan.textContent()).toContain("Alpha Plus");
+  expect(await pending.count()).toBe(0);
+  expect(await phone.getByRole("button", { name: "Manage billing" }).count()).toBe(1);
+
+  await scenario("no-plan");
+  await selected.click();
+  await action("choosePlan").click();
+  await tab("Overview").click();
+  await page.clock.runFor(3000);
+  await tab("Billing").click();
+  await held();
+  await page.clock.fastForward(86_400_000);
+  await selected.click();
+  await action("choosePlan").click();
+  await page.clock.fastForward(1_801_000);
+  await held();
+  await scenario("no-plan");
+  await page.clock.runFor(3000);
+  expect(await pending.count()).toBe(0);
+  await selected.click();
+  await action("choosePlan").click();
+  await page.clock.runFor(3000);
+  await action("resumed").click();
+  await action("checkPayment").click();
+  await tab("Overview").click();
+  await action("askSignOut").and(phone.getByRole("button", { name: "Sign out", exact: true })).click();
+  await phone.getByRole("dialog", { name: "Sign out of Alpha?" }).getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.clock.runFor(3000);
+  await tab("Billing").click();
+  expect(await pending.count()).toBe(0);
+  expect(await plan.count()).toBe(0);
+  expect(await action("reviewPlan").count()).toBe(0);
+});
+
+it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
+  const { phone, page } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
+  const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
+  const options = phone.getByRole("button", { name: "Files options" });
+  const browse = phone.getByRole("button", { name: "Browse storage" });
+  await storage.click();
+  await options.click();
+  expect(await browse.count()).toBe(0);
+  await phone.getByRole("button", { name: "Grid view" }).click();
+  await phone.locator('[data-native-control="Open folder in position 1"]').click();
+  await options.click();
+  await browse.waitFor();
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await prompt.fill("Press Browse storage");
+  await prompt.press("Enter");
+  await storage.waitFor();
+  await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+  expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
 });
 
 it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
@@ -232,6 +339,37 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
   expect(await results.innerText()).toBe(kept);
 });
 
+it('Discards muted speech and finishes one reply in the native Talk pill across apps (spec/app/voice/index.md, "Story: Mute, interrupt and stop"; spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
+  const { action, phone, scenario, page } = await preview("assistant");
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  await scenario("voice");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const interim = phone.locator('[data-proto-id="asst-voice-interim"]');
+  await interim.waitFor();
+  await action("mute").click();
+  expect(await interim.count()).toBe(0);
+  await button("Voice activity").click();
+  await button("Voice activity").click();
+  expect(await action("sendTurn").isDisabled()).toBe(true);
+  expect(await interim.count()).toBe(0);
+  await action("unmute").click();
+  await button("Voice activity").click();
+  await action("sendTurn").click();
+  await button("Minimize Ask Alpha").click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  const voice = phone.getByRole("region", { name: "Voice conversation" });
+  await page.clock.runFor(2000);
+  expect(await voice.getByRole("status").textContent()).toBe("Speaking");
+  await page.clock.runFor(4000);
+  expect(await voice.getByRole("status").textContent()).toBe("Listening");
+  await button("Open conversation").click();
+  expect(await phone.getByRole("button", { name: /Move my 2 PM review/ }).count()).toBe(0);
+  expect(await button("What is next on my schedule today?").count()).toBe(1);
+  expect(await phone.getByRole("button", { name: /Want me to join 5 minutes early/ }).count()).toBe(1);
+});
+
 it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story: Listen to a message, a note or a page"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
   const { action, phone } = await preview("assistant");
   const reply = phone.getByRole("button", { name: /Here is your morning snapshot/ });
@@ -378,6 +516,38 @@ it('Keeps the session when signing out is cancelled (spec/app/account/session.md
   await signOut.click();
   await phone.getByRole("button", { name: "Keep signed in" }).click();
   await signOut.waitFor();
+});
+
+it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { action, phone, scenario, page } = await preview("inbox");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await scenario("signed-out");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
+  const describe = async () => {
+    await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+    const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+    await prompt.fill("Describe this screen");
+    await prompt.press("Enter");
+    const answer = await phone.locator("[data-screen-reply]").last().innerText();
+    await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+    return answer;
+  };
+  expect(await action("compose").count()).toBe(0);
+  expect(await phone.getByRole("button", { name: "Mail options" }).count()).toBe(0);
+  expect(await describe()).toMatch(/Sign in to Alpha\s+No controls are available/);
+  await action("openSearch").click();
+  const query = phone.getByRole("searchbox", { name: "Search mail" });
+  await query.fill("private subject");
+  expect((await describe()).trim()).toBe("I can’t use this screen.");
+  await query.press("Enter");
+  const account = phone.getByRole("dialog", { name: "Account", exact: true });
+  await account.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  expect(await account.count()).toBe(0);
+  expect(await query.inputValue()).toBe("private subject");
+  await phone.getByRole("button", { name: "Back to inbox" }).click();
+  await phone.getByRole("button", { name: "Sign in", exact: true }).click();
+  await account.waitFor();
 });
 
 it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/drafts.md, "Story: Write a message")', async () => {

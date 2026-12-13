@@ -292,8 +292,15 @@ class SlackApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SlackApiResult.Error("Malformed Slack search response.")
-                val matches = json.arrayOrNull("matches")?.objects()?.mapNotNull(::parseSearchMatch).orEmpty()
+                val malformed = SlackApiResult.Error("Malformed Slack search response.")
+                val rows = res.json?.arrayOrNull("matches")?.items ?: return malformed
+                val seen = mutableSetOf<Pair<String, String>>()
+                val matches = rows.map { row ->
+                    if (row !is JsonObject) return malformed
+                    val match = parseSearchMatch(row) ?: return malformed
+                    if (!seen.add(match.channel to match.ts)) return malformed
+                    match
+                }
                 SlackApiResult.Ok(matches)
             }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
@@ -309,8 +316,15 @@ class SlackApiClient(
         )
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
-                val json = res.json ?: return SlackApiResult.Error("Malformed Slack users response.")
-                val users = json.arrayOrNull("users")?.objects()?.mapNotNull(::parseUser).orEmpty()
+                val malformed = SlackApiResult.Error("Malformed Slack users response.")
+                val rows = res.json?.arrayOrNull("users")?.items ?: return malformed
+                val seen = mutableSetOf<String>()
+                val users = rows.map { row ->
+                    if (row !is JsonObject) return malformed
+                    val user = parseUser(row) ?: return malformed
+                    if (!seen.add(user.id)) return malformed
+                    user
+                }
                 SlackApiResult.Ok(users)
             }
             is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
@@ -492,7 +506,8 @@ class SlackApiClient(
                 channelName = json.nonBlankStringOrNull("channelName") ?: channel,
                 ts = ts,
                 user = json.stringOrNull("user").orEmpty(),
-                userName = json.nonBlankStringOrNull("userName") ?: "Member",
+                userName = json.nonBlankStringOrNull("userName")
+                    ?: SlackTextFormatter.knownSystemUserName(json.stringOrNull("user")) ?: "Member",
                 text = json.stringOrNull("text").orEmpty(),
             )
         }
@@ -502,12 +517,13 @@ class SlackApiClient(
             val accountId = json.nonBlankStringOrNull("accountId") ?: return null
             val channel = json.nonBlankStringOrNull("channel") ?: return null
             val text = json.stringOrNull("text").orEmpty()
+            val rawDestination = json.nonBlankStringOrNull("destination") ?: channel
             return SlackDraft(
                 id = id,
                 accountId = accountId,
                 teamName = json.nonBlankStringOrNull("teamName") ?: accountId,
                 channel = channel,
-                destination = json.nonBlankStringOrNull("destination") ?: channel,
+                destination = SlackTextFormatter.knownSystemUserName(rawDestination) ?: rawDestination,
                 text = text,
                 revision = json.intOrNull("revision") ?: 1,
                 phase = json.nonBlankStringOrNull("phase") ?: "open",

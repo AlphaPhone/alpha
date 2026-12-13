@@ -38,7 +38,7 @@ class RemindersLogicTest {
     }
 
     private class FakeRemindersProbe(
-        private val connected: Boolean = true,
+        var connected: Boolean = true,
         private val responder: (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
@@ -231,6 +231,138 @@ class RemindersLogicTest {
         assertFalse(ReminderAlarmContract.matchesBanner(snoozed, ringing.revision, due))
         assertFalse(ReminderAlarmContract.canFire(snoozed, due + 1, utcZone))
         assertTrue(ReminderAlarmContract.canFire(snoozed, due + 900_000L, utcZone))
+    }
+
+    private val banner = ReminderItem(
+        id = "reviewed", title = "Call", dueDate = "2026-12-08", dueMinute = 840,
+        notifiedAtMs = fixedNowMs, revision = 4,
+    )
+
+    private fun bannerDisk() = InMemoryRemindersPersistence().apply {
+        commitSnapshot(emptyList(), listOf(banner), ReminderRevisions(2, mapOf(banner.id to banner.revision)))
+    }
+
+    private fun bannerReply(request: BrokerRequestFrame, item: ReminderItem): BrokerResponseFrame {
+        val row = RemindersJsonCodec.encodeRestoreBody(item).substringAfter(':').dropLast(1)
+        val body = """{"item":$row,"snapshot":{"version":3,"updatedAtMs":$fixedNowMs,"lists":[],"items":[$row]}}"""
+        return BrokerResponseFrame(request.callId, 200, body)
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun bannerCommitsOnceBeforeSendingOnlyTheReviewedChange() = runTest {
+        val attempts = mutableSetOf<String>()
+        for (action in ReminderBannerAction.entries) {
+            val disk = bannerDisk()
+            val scheduler = RecordingAlarmScheduler()
+            val probe = FakeRemindersProbe { request ->
+                val changed = disk.loadItems().single()
+                assertEquals(5, changed.revision)
+                assertTrue(attempts.add(request.callId))
+                val body = request.bodyJson.orEmpty()
+                assertTrue(body.contains(""""expectedRevision":4"""))
+                assertTrue(body.contains(""""idempotencyKey":"${request.callId}""""))
+                assertFalse(body.contains(banner.title))
+                when (action) {
+                    ReminderBannerAction.COMPLETE -> {
+                        assertTrue(changed.completed)
+                        assertEquals("POST", request.method)
+                        assertEquals(RemindersApiRoutes.complete(banner.id), request.path)
+                        assertEquals(listOf(banner.id), scheduler.cancelled)
+                    }
+                    ReminderBannerAction.SNOOZE -> {
+                        val until = fixedNowMs + 15 * 60_000L
+                        assertEquals(until, scheduler.scheduled[banner.id])
+                        assertEquals("POST", request.method)
+                        assertEquals(RemindersApiRoutes.snooze(banner.id), request.path)
+                        assertTrue(body.contains(""""untilMs":$until"""))
+                    }
+                    ReminderBannerAction.DISMISS -> {
+                        assertFalse(changed.completed)
+                        assertEquals(listOf(banner.id), scheduler.cancelled)
+                        assertEquals("PATCH", request.method)
+                        assertEquals(RemindersApiRoutes.item(banner.id), request.path)
+                        assertTrue(body.contains(""""notifiedAtMs":$fixedNowMs"""))
+                    }
+                }
+                bannerReply(request, changed.copy(updatedAtMs = fixedNowMs + 1L))
+            }
+            repeat(2) {
+                ReminderAlarmContract.applyBanner(
+                    action, banner, 4, fixedNowMs, fixedNowMs - 1L,
+                    utcZone, disk, scheduler, RemindersAgentClient(probe),
+                )
+            }
+            assertEquals(1, probe.requests.size)
+            assertEquals(5, disk.loadRevisions().items[banner.id])
+            assertEquals(fixedNowMs + 1L, disk.loadItems().single().updatedAtMs)
+        }
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun bannerIgnoresStaleTapsAndNeverSendsDeviceOrUnacknowledgedRows() = runTest {
+        val scheduler = RecordingAlarmScheduler()
+        val disk = bannerDisk()
+        val probe = FakeRemindersProbe()
+        suspend fun act(revision: Int, occurrence: Long, client: RemindersAgentClient?) {
+            ReminderAlarmContract.applyBanner(
+                ReminderBannerAction.COMPLETE, banner, revision, occurrence, fixedNowMs, utcZone, disk, scheduler, client,
+            )
+        }
+        val agent = RemindersAgentClient(probe)
+        act(3, fixedNowMs, agent)
+        act(4, fixedNowMs - 1L, agent)
+        assertEquals(banner, disk.loadItems().single())
+        assertTrue(scheduler.cancelled.isEmpty())
+        act(4, fixedNowMs, null)
+        assertTrue(disk.loadItems().single().completed)
+        disk.commitSnapshot(emptyList(), listOf(banner), ReminderRevisions())
+        act(4, fixedNowMs, agent)
+        assertTrue(disk.loadItems().single().completed)
+        assertTrue(probe.requests.isEmpty())
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun lateBannerReplyCannotCrossAnOwnerChangeOrReplaceANewerEdit() = runTest {
+        for (changeOwner in listOf(true, false)) {
+            val disk = bannerDisk()
+            lateinit var probe: FakeRemindersProbe
+            probe = FakeRemindersProbe { request ->
+                val claimed = disk.loadItems().single()
+                if (changeOwner) probe.connected = false
+                else disk.upsertItem(claimed.copy(title = "Newer edit", revision = 6))
+                bannerReply(request, claimed.copy(title = "Late reply"))
+            }
+            ReminderAlarmContract.applyBanner(
+                ReminderBannerAction.COMPLETE, banner, 4, fixedNowMs, fixedNowMs,
+                utcZone, disk, RecordingAlarmScheduler(), RemindersAgentClient(probe),
+            )
+            assertEquals(1, probe.requests.size)
+            assertEquals(if (changeOwner) banner.title else "Newer edit", disk.loadItems().single().title)
+            assertEquals(4, disk.loadRevisions().items[banner.id])
+        }
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun unknownBannerDeliveryDoesNotReplayWhenReopening() = runTest {
+        val disk = bannerDisk()
+        val probe = FakeRemindersProbe { request ->
+            bannerReply(request, disk.loadItems().single()).copy(callId = "unrelated-attempt")
+        }
+        val scheduler = RecordingAlarmScheduler()
+        ReminderAlarmContract.applyBanner(
+            ReminderBannerAction.SNOOZE, banner, 4, fixedNowMs, fixedNowMs,
+            utcZone, disk, scheduler, RemindersAgentClient(probe),
+        )
+        scheduler.scheduled.clear()
+        newStore(disk, probe, scheduler, owner = "a".repeat(64))
+        assertEquals(4, disk.loadRevisions().items[banner.id])
+        assertEquals(5, disk.loadItems().single().revision)
+        assertEquals(fixedNowMs + 900_000L, scheduler.scheduled[banner.id])
+        assertEquals(1, probe.requests.size)
     }
 
     @Test

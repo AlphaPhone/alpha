@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.wallet
 
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -656,7 +658,9 @@ private fun WalletReadyContent(
     onResolveAgentApproval: (AgentApprovalItem, Boolean) -> Unit,
     onTurnOff: () -> Unit,
 ) {
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
@@ -697,7 +701,7 @@ private fun WalletReadyContent(
             }
         }
 
-        item {
+        item(key = "wallet-balance") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -762,7 +766,7 @@ private fun WalletReadyContent(
                         color = palette.secondary,
                         modifier = Modifier
                             .weight(1f)
-                            .screenPlacement(placements, WalletSheet.NONE, WALLET_RECEIVE)
+                            .screenPlacement(placements, WalletSheet.NONE, WALLET_RECEIVE) { list.showsGroup("wallet-balance") }
                             .height(48.dp),
                     ) {
                         Row(

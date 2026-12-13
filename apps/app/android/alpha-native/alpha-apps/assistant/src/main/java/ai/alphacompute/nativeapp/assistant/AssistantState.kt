@@ -668,25 +668,14 @@ class AssistantStore(
             it.copy(
                 voiceVisit = it.voiceVisit + 1L,
                 voiceInput = AssistantVoiceInput(VoiceCaptureMode.PREPARING),
+                voicePhase = VoiceUiPhase.STARTING,
+                isVoiceMicMuted = false,
                 voiceRmsLevel = 0f,
                 selectedTurnId = null,
                 isAttachSheetOpen = false,
             )
         }.voiceVisit + 1L
-        val mode = startVoiceListeningInternal(visit, onAutoSubmitFinal)
-        val listening = mode == VoiceCaptureMode.LISTENING_SPEECH_API
-        _uiState.update { state ->
-            val input = state.voiceInput
-            if (state.voiceVisit == visit && input?.mode == VoiceCaptureMode.PREPARING) {
-                state.copy(
-                    voiceInput = input.copy(mode = mode),
-                    voicePhase = if (listening) VoiceUiPhase.LISTENING else VoiceUiPhase.MUTED,
-                    isVoiceMicMuted = !listening,
-                )
-            } else {
-                state
-            }
-        }
+        startVoiceListeningInternal(visit, onAutoSubmitFinal)
     }
 
     private fun changeRecognizingInput(
@@ -1131,10 +1120,10 @@ class AssistantStore(
         return lines.joinToString("\n")
     }
 
-    private fun startVoiceListeningInternal(visit: Long, onAutoSubmitFinal: ((Long, String) -> Unit)?): VoiceCaptureMode {
+    private fun startVoiceListeningInternal(visit: Long, onAutoSubmitFinal: ((Long, String) -> Unit)?) {
         if (!voiceAllowed() || playback !== Playback.Idle) {
             retireVoice()
-            return VoiceCaptureMode.IDLE
+            return
         }
         val attempt = ++captureAttempt
         fun admitted(): Boolean {
@@ -1143,15 +1132,27 @@ class AssistantStore(
             retireVoice()
             return false
         }
-        return voiceBridge.beginCaptureWithLevel(
-            onPartial = partial@{ partial ->
-                if (!admitted()) return@partial
+        var audioEnded = false
+        fun markListening(partial: String? = null) {
+            if (audioEnded || !admitted()) return
+            changeRecognizingInput(
+                visit,
+                { it.copy(mode = VoiceCaptureMode.LISTENING_SPEECH_API, transcript = partial ?: it.transcript) },
+                { it.copy(voicePhase = VoiceUiPhase.LISTENING) },
+            )
+        }
+        val mode = voiceBridge.beginCaptureWithLevel(
+            onReady = { markListening() },
+            onAudioEnded = ended@{
+                if (audioEnded || !admitted()) return@ended
+                audioEnded = true
                 changeRecognizingInput(
                     visit,
-                    { it.copy(transcript = partial) },
-                    { state -> if (state.isVoiceMicMuted) state else state.copy(voicePhase = VoiceUiPhase.LISTENING) },
+                    { it.copy(mode = VoiceCaptureMode.LISTENING_SPEECH_API) },
+                    { it.copy(voicePhase = VoiceUiPhase.TRANSCRIBING, voiceRmsLevel = 0f) },
                 )
             },
+            onPartial = { markListening(it) },
             onFinal = received@{ finalText ->
                 if (!admitted()) return@received
                 val accepted = changeRecognizingInput(
@@ -1185,7 +1186,7 @@ class AssistantStore(
             onRmsLevel = { level ->
                 _uiState.update { state ->
                     if (attempt != captureAttempt || state.voiceVisit != visit || state.isVoiceMicMuted || state.isSending ||
-                        state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API
+                        state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API || audioEnded
                     ) {
                         state
                     } else {
@@ -1194,6 +1195,20 @@ class AssistantStore(
                 }
             },
         )
+        if (attempt != captureAttempt || mode == VoiceCaptureMode.PREPARING) return
+        val listening = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        _uiState.update { state ->
+            val input = state.voiceInput
+            if (state.voiceVisit == visit && input?.mode == VoiceCaptureMode.PREPARING) {
+                state.copy(
+                    voiceInput = input.copy(mode = mode),
+                    voicePhase = if (listening) VoiceUiPhase.LISTENING else VoiceUiPhase.MUTED,
+                    isVoiceMicMuted = !listening,
+                )
+            } else {
+                state
+            }
+        }
     }
 
     private fun resumeVoiceListeningIfActive() {
@@ -1206,26 +1221,16 @@ class AssistantStore(
         val visit = state.voiceVisit
         _uiState.update { current ->
             if (current.voiceVisit == visit && current.voiceInput != null) {
-                current.copy(voiceInput = AssistantVoiceInput(VoiceCaptureMode.PREPARING))
-            } else {
-                current
-            }
-        }
-        val mode = startVoiceListeningInternal(visit, voiceAutoSubmitCallback)
-        val listening = mode == VoiceCaptureMode.LISTENING_SPEECH_API
-        _uiState.update { current ->
-            val input = current.voiceInput
-            if (current.voiceVisit == visit && input?.mode == VoiceCaptureMode.PREPARING) {
                 current.copy(
-                    voiceInput = input.copy(mode = mode),
-                    voicePhase = if (listening) VoiceUiPhase.LISTENING else VoiceUiPhase.MUTED,
-                    isVoiceMicMuted = !listening,
+                    voiceInput = AssistantVoiceInput(VoiceCaptureMode.PREPARING),
+                    voicePhase = VoiceUiPhase.STARTING,
                     voiceRmsLevel = 0f,
                 )
             } else {
                 current
             }
         }
+        startVoiceListeningInternal(visit, voiceAutoSubmitCallback)
     }
 
     fun release() {

@@ -687,6 +687,29 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(runner.isActive());
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    public void delayedSignInSettlementCannotUndoANewerStopWithLiveCredentials() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var stopped = AlphaAgentCredentials.owner(app);
+        assertTrue(AlphaAgentService.hasCloudCredentials(app));
+        AlphaAgentService.stopForOwner(app);
+        AlphaAgentService.resetAutoStartStateForTest();
+
+        AlphaAgentService.onCloudSignInSettled(app, "signed-in-as");
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        AlphaAgentService.onCloudSignInSettled(app, null);
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+
+        store.signOut();
+        signIn(store, "alice", "first");
+        assertNotEquals(stopped.generation(), AlphaAgentCredentials.owner(app).generation());
+        AlphaAgentService.onCloudSignInSettled(app, "signed-in-as");
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+        store.signOut();
+    }
+
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void retryExhaustionDoesNotPreventTheNextOwnerFromStarting() throws Exception {

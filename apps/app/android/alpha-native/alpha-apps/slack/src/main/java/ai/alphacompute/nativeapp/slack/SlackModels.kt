@@ -196,7 +196,7 @@ data class SlackUser(
     val image: String? = null,
 ) {
     val displayName: String
-        get() = realName.ifBlank { name.ifBlank { id } }
+        get() = SlackTextFormatter.memberLabel(id, realName) ?: SlackTextFormatter.memberLabel(id, name) ?: id
 }
 
 data class SlackSearchMatch(
@@ -227,6 +227,7 @@ data class SlackDraft(
 
 object SlackTextFormatter {
     private val tokenRegex = Regex("<([^<>]+)>")
+    private val memberToken = Regex("<@([UW][A-Z0-9]{1,31})(?:\\|([^<>]*))?>")
     private val standardMemberIdRegex = Regex("^[UW][A-Z0-9]{7,}$")
     private val lookupableMemberIdRegex = Regex("^[UW][A-Z0-9]{2,}$")
     private val directChannelIdRegex = Regex("^D[A-Z0-9]{6,}$")
@@ -436,9 +437,32 @@ object SlackTextFormatter {
         return "Direct message"
     }
 
+    internal fun memberTokens(raw: String): Sequence<MatchResult> = memberToken.findAll(raw)
+
+    internal fun memberLabel(id: String, value: String?): String? =
+        value?.trim()?.trimStart('@')?.takeUnless { it.isBlank() || it == id || isRawSlackMemberId(it) }
+
+    internal fun namedMember(id: String, directory: Map<String, SlackUser>): SlackUser? =
+        directory[id]?.takeIf { it.id == id && memberLabel(id, it.displayName) != null }
+
+    internal fun senderName(id: String, label: String, directory: Map<String, SlackUser>): String =
+        namedMember(id, directory)?.displayName ?: memberLabel(id, label) ?: knownSystemUserName(id) ?: "Member"
+
+    internal fun mentionName(
+        id: String,
+        label: String?,
+        directory: Map<String, SlackUser>,
+        unknown: Set<String>,
+    ): String {
+        val name = namedMember(id, directory)?.displayName ?: memberLabel(id, label) ?: knownSystemUserName(id)
+            ?: if (id in unknown) "Unknown member" else "Looking up…"
+        return "@${name.trimStart('@')}"
+    }
+
     fun formatMessageText(
         raw: String,
         directory: Map<String, SlackUser> = emptyMap(),
+        unknown: Set<String> = emptySet(),
     ): String {
         if (raw.isEmpty()) return ""
         val unwrapped = tokenRegex.replace(raw) { match ->
@@ -451,14 +475,7 @@ object SlackTextFormatter {
                     val name = label?.takeIf { it.isNotBlank() } ?: target.drop(1)
                     "#${name.trimStart('#')}"
                 }
-                target.startsWith("@") -> {
-                    val uid = target.drop(1)
-                    val resolved = directory[uid]?.displayName
-                        ?: label?.takeIf { it.isNotBlank() }
-                        ?: knownSystemUserName(uid)
-                        ?: "member"
-                    "@${resolved.trimStart('@')}"
-                }
+                target.startsWith("@") -> mentionName(target.drop(1), label, directory, unknown)
                 target.startsWith("!") -> {
                     val directive = target.drop(1)
                     when {
@@ -496,6 +513,42 @@ object SlackTextFormatter {
             return words.first().take(2).uppercase(Locale.ROOT)
         }
         return "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
+    }
+}
+
+/** Restores original Slack tokens outside the edited span. Typing a matching name cannot create a mention. */
+internal class SlackMentionEdit(
+    private val raw: String,
+    directory: Map<String, SlackUser>,
+    unknown: Set<String>,
+) {
+    private val originals = mutableListOf<Pair<IntRange, String>>()
+    val text = buildString {
+        var pos = 0
+        for (token in SlackTextFormatter.memberTokens(raw)) {
+            append(raw, pos, token.range.first)
+            val start = length
+            append(SlackTextFormatter.mentionName(token.groupValues[1], token.groupValues[2], directory, unknown))
+            originals += (start until length) to token.value
+            pos = token.range.last + 1
+        }
+        append(raw, pos, raw.length)
+    }
+
+    fun edited(next: String): String {
+        if (text == next) return raw
+        val prefix = text.commonPrefixWith(next).length
+        val suffix = minOf(text.commonSuffixWith(next).length, minOf(text.length, next.length) - prefix)
+        val result = StringBuilder(next)
+        for ((range, token) in originals.asReversed()) {
+            val shift = when {
+                range.last < prefix -> 0
+                range.first >= text.length - suffix -> next.length - text.length
+                else -> continue
+            }
+            result.replace(range.first + shift, range.last + 1 + shift, token)
+        }
+        return result.toString()
     }
 }
 

@@ -182,6 +182,9 @@ public final class NativeAppScreensTest {
         assertNull(parse("photos", "photos-albums", button("Back to albums")));
         assertNotNull(parse("files", "files-library", button("Parent folder")));
         assertNull(parse("files", "files-home", button("Parent folder")));
+        assertNotNull(parse("files", "files-tools", button("Browse storage")));
+        assertNull(parse("files", "files-tools", field("Browse storage")));
+        assertNull(parse("files", "files-library", button("Browse storage")));
         assertNotNull(parse("clock", "clock-stopwatch", button("Pause")));
         assertNull(parse("clock", "clock-alarms", button("Pause")));
         for (String pattern : List.of("contacts-list:Open contact", "maps-results:Open result", "photos-albums:Open album",

@@ -378,6 +378,7 @@ private fun CameraTopChromeBar(
     onCycleDocumentFilter: () -> Unit,
     onCancelExternalCapture: () -> Unit,
 ) {
+    val timerLabel = cameraTimerButtonLabel(uiState.timerOption)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -437,11 +438,12 @@ private fun CameraTopChromeBar(
             } else if (!uiState.isRecordingVideo && uiState.timerOption != TimerOption.OFF) {
                 Row(
                     modifier = Modifier
+                        .cameraControl(timerLabel)
                         .clip(CircleShape)
                         .clickable(onClick = onCycleTimer)
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                         .semantics {
-                            contentDescription = cameraTimerButtonLabel(uiState.timerOption)
+                            contentDescription = timerLabel
                             role = Role.Button
                         },
                     verticalAlignment = Alignment.CenterVertically,
@@ -467,9 +469,10 @@ private fun CameraTopChromeBar(
                 IconButton(
                     onClick = onCycleTimer,
                     modifier = Modifier
+                        .cameraControl(timerLabel)
                         .size(48.dp)
                         .semantics {
-                            contentDescription = cameraTimerButtonLabel(uiState.timerOption)
+                            contentDescription = timerLabel
                             role = Role.Button
                         },
                 ) {

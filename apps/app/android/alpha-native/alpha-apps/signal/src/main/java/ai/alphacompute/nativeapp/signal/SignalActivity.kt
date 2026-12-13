@@ -425,11 +425,10 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     if (currentVoice === voice) currentVoice = null
                 }
             }
-            LaunchedEffect(isActivityResumed, screenForeground, uiState, reviewingVoice) {
-                if (screenForeground && !reviewingVoice && voice.stage == null && sessions.ownsScreen(store, uiState)) {
-                    contextPublisher.publish(contextSnapshot)
-                } else contextPublisher.clear()
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeUnless { reviewingVoice }, uiState) {
+                screenForeground && voice.stage == null && sessions.ownsScreen(store, uiState)
             }
+
             if (reviewingVoice) SignalVoiceDialog(voice)
 
             BackHandler(enabled = !uiState.isLinked && uiState.onboardingChoice != SignalOnboardingChoice.HUB) {

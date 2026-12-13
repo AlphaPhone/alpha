@@ -99,9 +99,11 @@ function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
   const shown = catalog && selected?.tag === "PurchaseReview" && catalog.ticket === selected.ticket
     ? offers?.find((offer) => tierOf(offer) === selected.tier) : undefined;
   const closeReview = { type: "closePurchaseReview" } as const;
+  const managing = catalog !== undefined && (state?.goal === "Portal" ||
+    (state?.goal === "Pay" && (state.visit.open || state.notice === "BrowserUnopened")));
   return (
-    <details open={fromBilling || undefined} aria-busy={state?.offers.status === "Loading" || undefined} className="group mt-4 border-t border-border pt-3" onToggle={(event) => {
-      if (event.currentTarget.open && fromBilling) return;
+    <details open={fromBilling || managing || undefined} aria-busy={state?.offers.status === "Loading" || undefined} className="group mt-4 border-t border-border pt-3" onToggle={(event) => {
+      if (event.currentTarget.open && (fromBilling || managing)) return;
       if (!event.currentTarget.open && fromBilling) shownSection.set(undefined);
       runtime.runFork(event.currentTarget.open ? openCatalog() : closeCatalog(shelf.publishCatalog));
     }}>
@@ -130,7 +132,7 @@ function Plans({ runtime, shelf, canSubscribe, subscription, lifetimePlan }: {
       ) : failed || offers ? <p role="status" className="text-sm text-muted-foreground">{failed ? "Plans unavailable" : "No plans available"}</p>
         : <Spinner label="Reading plans" className="text-muted-foreground" />}
       {subscription && catalog?.buyer && offers ? (
-        <ManagePlan key={subscription.id} runtime={runtime} subscription={subscription} offers={lifetimePlan ? [] : offers}
+        <ManagePlan key={`${subscription.id}:${catalog.ticket}`} runtime={runtime} subscription={subscription} offers={lifetimePlan ? [] : offers}
           refresh={shelf.refresh} manageBilling={manageSubscription(catalog.buyer, subscription, catalog.ticket)} />
       ) : null}
       {canSubscribe && shown && catalog && selected?.tag === "PurchaseReview" ? (
@@ -158,7 +160,7 @@ const notices: Record<Billing.Notice, string> = {
 
 function PurchaseStatus({ runtime }: { runtime: Shown<Resident | CheckoutRuntime>["runtime"] }) {
   const { state, can, send } = useBilling(runtime);
-  if (!state) return null;
+  if (!state || state.goal !== "Subscribe") return null;
   const stop = { type: "stopWaiting", now: 0 } as const;
   const check = { type: "checkPayment", now: 0 } as const;
   if (!state.visit.open && !notices[state.notice] && !can(check)) return null;

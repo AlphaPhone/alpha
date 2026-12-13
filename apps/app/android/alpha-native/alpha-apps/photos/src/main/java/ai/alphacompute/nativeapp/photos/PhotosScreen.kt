@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.photos
 
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import android.media.MediaPlayer
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -132,9 +134,14 @@ internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 internal val LocalPhotoPlacements = staticCompositionLocalOf<PhotoPlacements?> { null }
 
 @Composable
-private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Boolean)? = null): Modifier {
+private fun Modifier.photoTarget(
+    target: PhotoTarget,
+    playback: (() -> Boolean)? = null,
+    current: () -> Boolean = { true },
+): Modifier {
     val placements = LocalPhotoPlacements.current ?: return this
     val latest by rememberUpdatedState(playback)
+    val check = rememberUpdatedState(current)
     val mount = remember(placements, target) {
         if (playback == null) PhotoMount() else PhotoMount { latest?.invoke() == true }
     }
@@ -144,7 +151,7 @@ private fun Modifier.photoTarget(target: PhotoTarget, playback: (() -> Boolean)?
     DisposableEffect(mount) {
         onDispose { placements.report(target, mount, null) }
     }
-    return onGloballyPositioned { placements.report(target, mount, it, inset) }
+    return onGloballyPositioned { placements.report(target, mount, it, inset) { check.value() } }
 }
 
 @Composable
@@ -857,7 +864,9 @@ private fun PhotoGrid(
         if (grouped) PhotosOrganizer.groupByDate(items) else listOf(PhotosDateGroup("", items))
     }
 
+    val grid = rememberLazyGridState()
     LazyVerticalGrid(
+        state = grid,
         columns = GridCells.Fixed(3),
         modifier = Modifier
             .fillMaxSize()
@@ -867,10 +876,12 @@ private fun PhotoGrid(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         var start = 0
+        var headers = 0
         for (group in groups) {
             val offset = start
             start += group.items.size
             if (group.label.isNotEmpty()) {
+                headers++
                 item(
                     key = "header_${group.label}",
                     span = { GridItemSpan(maxLineSpan) },
@@ -902,6 +913,7 @@ private fun PhotoGrid(
                     }
                 }
             }
+            val gridOffset = offset + headers
             itemsIndexed(
                 items = group.items,
                 key = { _, item -> item.uriString },
@@ -909,6 +921,7 @@ private fun PhotoGrid(
                 key(item) {
                     PhotoGridTile(
                         position = offset + index + 1,
+                        current = { grid.showsItem(item.uriString, gridOffset + index) },
                         item = item,
                         palette = palette,
                         thumbnailCache = thumbnailCache,
@@ -923,6 +936,7 @@ private fun PhotoGrid(
 @Composable
 private fun PhotoGridTile(
     position: Int,
+    current: () -> Boolean,
     item: PhotoItem,
     palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
@@ -942,7 +956,7 @@ private fun PhotoGridTile(
         modifier = Modifier
             .aspectRatio(1f)
             .background(palette.secondary)
-            .then(if (bitmap != null) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString)) else Modifier)
+            .then(if (bitmap != null) Modifier.photoTarget(PhotoTarget.Item(position, item.uriString), current = current) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = item.displayName },
     ) {
@@ -1006,7 +1020,9 @@ private fun AlbumsGrid(
         )
         return
     }
+    val grid = rememberLazyGridState()
     LazyVerticalGrid(
+        state = grid,
         columns = GridCells.Fixed(2),
         modifier = Modifier
             .fillMaxSize()
@@ -1024,6 +1040,7 @@ private fun AlbumsGrid(
             key(album.coverItem) {
                 AlbumTile(
                     position = index + 1,
+                    current = { grid.showsItem(album.bucketId, index) },
                     album = album,
                     palette = palette,
                     thumbnailCache = thumbnailCache,
@@ -1037,6 +1054,7 @@ private fun AlbumsGrid(
 @Composable
 private fun AlbumTile(
     position: Int,
+    current: () -> Boolean,
     album: PhotoAlbum,
     palette: PhotosOgPalette,
     thumbnailCache: PhotoThumbnailCache,
@@ -1056,7 +1074,7 @@ private fun AlbumTile(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .photoTarget(PhotoTarget.Album(position, album.bucketId))
+            .photoTarget(PhotoTarget.Album(position, album.bucketId), current = current)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

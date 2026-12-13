@@ -888,8 +888,10 @@ public final class AlphaHeadlessDeviceActionClient {
             return ContactWriteStatus.UNAVAILABLE;
         }
 
-        default boolean openCalendarCreateDraft(CalendarCreateLocalOperation op) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt openCalendarCreateDraft(
+            CalendarCreateLocalOperation op, long servingEpoch
+        ) {
+            return null;
         }
 
         default CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op) {
@@ -2627,13 +2629,16 @@ public final class AlphaHeadlessDeviceActionClient {
             return executeContactDelete(rpc, state, id, digest, attemptId, del);
         }
         if (op instanceof CalendarCreateLocalOperation cal) {
-            if (!actionExecutor.openCalendarCreateDraft(cal)) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
+            var acknowledgment = actionExecutor.openCalendarCreateDraft(cal, state.servingEpoch());
+            var outcome = calendarDraftOutcome(cal, acknowledgment);
+            switch (outcome) {
+                case APPLIED -> postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                    new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
+                case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                default -> postReceiptBody(rpc, state, id, digest, attemptId,
+                    new JSONObject().put("outcome", "unknown").put("operationId", id));
             }
-            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
-                new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
-            return ExecutionOutcome.APPLIED;
+            return outcome;
         }
         if (op instanceof CalendarEditLocalOperation edit) {
             return executeCalendarEditLocal(rpc, state, id, digest, attemptId, edit);
@@ -3624,6 +3629,35 @@ public final class AlphaHeadlessDeviceActionClient {
         return uri.toString();
     }
 
+    static String calendarDraftUri(CalendarCreateLocalOperation op) {
+        Instant start = parseInstantOrNull(op.start());
+        Instant end = parseInstantOrNull(op.end());
+        return buildCalendarCreateUri(op.title(), start == null ? null : start.toEpochMilli(),
+            end == null ? null : end.toEpochMilli(), op.location(), op.description());
+    }
+
+    private static ExecutionOutcome calendarDraftOutcome(
+        CalendarCreateLocalOperation op, AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt
+    ) {
+        if (receipt == null) return ExecutionOutcome.UNAVAILABLE;
+        if (!receipt.switched()) {
+            if (receipt.errorCode() == null || receipt.resultJson() != null) return ExecutionOutcome.UNKNOWN;
+            return switch (receipt.errorCode()) {
+                case "RouteRefused", "Unauthorized", "NotFound", "NotReady", "TooLarge" -> ExecutionOutcome.UNAVAILABLE;
+                default -> ExecutionOutcome.UNKNOWN;
+            };
+        }
+        if (receipt.errorCode() != null || receipt.resultJson() == null) return ExecutionOutcome.UNKNOWN;
+        try {
+            JSONObject result = new JSONObject(receipt.resultJson());
+            if (result.length() == 2 && "calendar".equals(result.opt("view"))
+                && calendarDraftUri(op).equals(result.opt("route"))) return ExecutionOutcome.APPLIED;
+        } catch (JSONException malformed) {
+            return ExecutionOutcome.UNKNOWN;
+        }
+        return ExecutionOutcome.UNKNOWN;
+    }
+
     /** Builds the {@code alpha://calendar/new} draft URI targeting native Calendar. */
     static String buildCalendarCreateUri(
         String title,
@@ -3985,17 +4019,15 @@ public final class AlphaHeadlessDeviceActionClient {
                 return deleteAndroidContact(appContext, query);
             }
 
-            @Override public boolean openCalendarCreateDraft(CalendarCreateLocalOperation op) {
-                Instant startInst = parseInstantOrNull(op.start());
-                Instant endInst = parseInstantOrNull(op.end());
-                String deepUri = buildCalendarCreateUri(
-                    op.title(),
-                    startInst == null ? null : startInst.toEpochMilli(),
-                    endInst == null ? null : endInst.toEpochMilli(),
-                    op.location(),
-                    op.description()
-                );
-                return launchSignedAlphaUri(appContext, "calendar", deepUri, "") != null;
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openCalendarCreateDraft(
+                CalendarCreateLocalOperation op, long servingEpoch
+            ) {
+                var owner = AlphaAgentService.servingSession(appContext);
+                if (owner == null || owner.epoch() != servingEpoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) {
+                    return null;
+                }
+                return launchSignedAlphaUriWithReceipt(appContext, "calendar", calendarDraftUri(op), "",
+                    ACTION_RECEIPT_TIMEOUT_MS, owner);
             }
 
             @Override public CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op) {

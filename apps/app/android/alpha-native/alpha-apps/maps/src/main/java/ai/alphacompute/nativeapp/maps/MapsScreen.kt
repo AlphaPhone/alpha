@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.maps
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -573,12 +575,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawParentTileFallb
 }
 
 @Composable
-private fun Modifier.trackMapsPlacement(placements: MapsPlacements, placement: MapsPlacement): Modifier {
+private fun Modifier.trackMapsPlacement(
+    placements: MapsPlacements,
+    placement: MapsPlacement,
+    current: () -> Boolean = { true },
+): Modifier {
     val visit = remember(placements, placement) { Any() }
+    val check = rememberUpdatedState(current)
     DisposableEffect(placements, placement, visit) {
         onDispose { placements.report(placement, visit, null) }
     }
-    return onGloballyPositioned { placements.report(placement, visit, it) }
+    return onGloballyPositioned { placements.report(placement, visit, it) { check.value() } }
 }
 
 private class MapSearchPlacement {
@@ -1029,7 +1036,9 @@ private fun SearchResultsSheet(
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
             }
         }
+        val list = rememberLazyListState()
         LazyColumn(
+            state = list,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 260.dp)
@@ -1041,7 +1050,7 @@ private fun SearchResultsSheet(
                     onClick = { onSelectPlace(place) },
                     modifier = Modifier.trackMapsPlacement(
                         placements, MapsPlacement.Result(index + 1, place.id),
-                    ),
+                    ) { list.showsItem(place.id, index) },
                     shape = RoundedCornerShape(14.dp),
                     color = colors.surfaceContainer,
                     border = BorderStroke(1.dp, colors.outlineVariant),

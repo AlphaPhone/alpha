@@ -404,6 +404,78 @@ class SignalAppTest {
         assertEquals("Verified", store.uiState.value.safetyNumberSheet?.state)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun phoneSyncCooldownIsTemporaryAndNeverRetriesOrHidesAnEmptyListOrRealError() = runTest {
+        val fake = FakeSignalProbe().apply { state = "connected" }
+        var requests = 0
+        var status = 429
+        var code = "RATE_LIMITED"
+        var revision = 1
+        fake.intercept = { frame ->
+            when (frame.path.substringBefore('?')) {
+                "/api/signal/account/status" -> BrokerResponseFrame(
+                    frame.callId, 200,
+                    """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:test"}}""",
+                )
+                "/api/signal/account/chats" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[]}""")
+                "/api/signal/account/sync" -> {
+                    requests++
+                    BrokerResponseFrame(frame.callId, status, """{"ok":false,"requested":false,"code":"$code","error":"Please wait."}""")
+                }
+                else -> null
+            }
+        }
+        val client = BinderResidentAgentClient(fake, "signal-cooldown")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client), linkedDeviceOnly = true)
+        store.refreshStatusAndData()
+        fun sync() = async(start = CoroutineStart.UNDISPATCHED) { store.syncFromPhone() }
+        val started = testScheduler.currentTime
+        val busy = sync()
+        assertTrue(store.uiState.value.syncCoolingDown)
+        assertFalse(store.uiState.value.canRequestSync)
+        assertFalse(store.uiState.value.syncingFromPhone)
+        assertFalse(store.syncFromPhone())
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertNull(store.uiState.value.errorBanner)
+        assertFalse(store.uiState.value.statusMessage.isNullOrBlank())
+        assertFalse(busy.await())
+        assertEquals(3_000L, testScheduler.currentTime - started)
+        assertTrue(store.uiState.value.canRequestSync)
+        assertNull(store.uiState.value.statusMessage)
+        assertEquals(1, requests)
+
+        for ((http, reason) in listOf(429 to "OTHER", 503 to "RATE_LIMITED", 502 to "UNCONFIRMED")) {
+            status = http
+            code = reason
+            assertFalse(store.syncFromPhone())
+            assertEquals("Please wait.", store.uiState.value.errorBanner)
+            assertFalse(store.uiState.value.syncCoolingDown)
+        }
+        status = 429
+        code = "RATE_LIMITED"
+        val retired = sync()
+        assertEquals("Please wait.", store.uiState.value.errorBanner)
+        revision++
+        store.refreshStatusAndData()
+        assertNull(store.uiState.value.statusMessage)
+        assertTrue(store.uiState.value.canRequestSync)
+        kotlinx.coroutines.delay(1_000L)
+        val current = sync()
+        assertFalse(retired.await())
+        assertTrue(store.uiState.value.syncCoolingDown)
+        assertFalse(current.await())
+        assertEquals(6, requests)
+
+        val remote = SignalStore(SignalApiClient(client))
+        remote.refreshStatusAndData()
+        assertFalse(remote.syncFromPhone())
+        assertEquals("Please wait.", remote.uiState.value.errorBanner)
+        assertNull(remote.uiState.value.statusMessage)
+    }
+
     @Test
     fun phoneSyncRequiresForegroundAndConfirmationAndDropsRetiredReceipts() = runTest {
         val fake = FakeSignalProbe().apply { state = "connected" }
@@ -1470,6 +1542,18 @@ class SignalAppTest {
         store.openChat("aci:maya")
         val state = store.uiState.value
         val chat = requireNotNull(state.activeChat)
+        val visible = SignalContextBuilder.fromState(state)
+        assertFalse(visible.sensitive)
+        assertEquals("Signal conversation", visible.summary)
+        assertEquals("/signal/chat", visible.route)
+        assertNull(visible.focusedEntityId)
+        assertTrue(visible.metadata.isEmpty())
+        val wire = visible.toBoundedSnapshotJson()
+        assertFalse(wire.contains(chat.title))
+        assertFalse(wire.contains(chat.id))
+        val listContext = SignalContextBuilder.fromState(state.copy(activeChatId = null))
+        assertEquals("Signal chats", listContext.summary)
+        assertTrue(listContext.metadata.isEmpty())
         val outbound = state.messages.first { it.isOutbound }
         val secret = "Your verification code is 482-910"
         val unrelated = List(4) { SignalAttachment("sample$it", "image/png", fileName = "sample$it.png") }
@@ -2423,5 +2507,40 @@ class SignalAppTest {
 
         store.refreshStatusAndData(isBackgroundPoll = true)
         assertEquals("Recipient session unavailable.", store.uiState.value.errorBanner)
+    }
+
+    @Test
+    fun parseProposalAllowsEmptyChatOnlyForDeviceAndPolicyOps() {
+        val linkProposal = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":31,"opKind":"LinkCompanion","chat":"","title":"","targetMsg":0,"text":"sgnl://linkdevice","revision":1}""")!!,
+        )
+        assertNotNull(linkProposal)
+        assertEquals("", linkProposal!!.chatId)
+        assertEquals("Signal devices", linkProposal.chatTitle)
+
+        val unlinkProposal = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":32,"opKind":"UnlinkDevice","chat":"","title":"","targetMsg":3,"text":"unlink","revision":1}""")!!,
+        )
+        assertNotNull(unlinkProposal)
+        assertEquals("", unlinkProposal!!.chatId)
+        assertEquals("Signal devices", unlinkProposal.chatTitle)
+
+        val policyProposal = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":33,"opKind":"ChangePolicy","chat":"","title":"","targetMsg":0,"text":"","revision":1}""")!!,
+        )
+        assertNotNull(policyProposal)
+        assertEquals("", policyProposal!!.chatId)
+        assertEquals("Signal settings", policyProposal.chatTitle)
+
+        assertNull(
+            SignalApiClient.parseProposal(
+                JsonParser.parseObjectOrNull("""{"id":34,"opKind":"SendText","chat":"","title":"","targetMsg":0,"text":"hello","revision":1}""")!!,
+            ),
+        )
+        assertNull(
+            SignalApiClient.parseProposal(
+                JsonParser.parseObjectOrNull("""{"id":35,"opKind":"DeleteMsg","chat":"","title":"","targetMsg":10,"text":"me","revision":1}""")!!,
+            ),
+        )
     }
 }

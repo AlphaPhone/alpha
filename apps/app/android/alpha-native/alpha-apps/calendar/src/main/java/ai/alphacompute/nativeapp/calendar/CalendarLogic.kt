@@ -205,6 +205,18 @@ data class CalendarDraft(
 
     internal fun hasOtherDestination(calendars: List<CalendarAccount>): Boolean =
         canSelectCalendar && calendars.any { !matchesCalendar(it) }
+
+    internal fun quickDates(today: LocalDate): List<LocalDate> {
+        val first = minOf(today, startDate)
+        return (0L until 14L).map(first::plusDays)
+    }
+
+    internal fun shiftedBy(days: Long): CalendarDraft? {
+        val start = runCatching { startDate.plusDays(days) }.getOrNull() ?: return null
+        val end = runCatching { endDate.plusDays(days) }.getOrNull() ?: return null
+        if (!CalendarDateMath.supports(start) || !CalendarDateMath.supports(end)) return null
+        return copy(startDate = start, endDate = end)
+    }
 }
 
 sealed interface CalendarDraftControl {
@@ -212,6 +224,18 @@ sealed interface CalendarDraftControl {
 
     data object AllDay : CalendarDraftControl {
         override val label = "All day"
+    }
+
+    data class QuickDate(val date: LocalDate) : CalendarDraftControl {
+        override val label = "Choose date $date"
+    }
+
+    data class Destination(val position: Int, val account: CalendarAccount) : CalendarDraftControl {
+        override val label = "Select calendar in position $position"
+    }
+
+    data object DestinationSummary : CalendarDraftControl {
+        override val label = "Calendar"
     }
 }
 
@@ -1256,11 +1280,8 @@ class CalendarStore(
     }
 
     fun shiftDraftStartDate(visit: Long, deltaDays: Long): Boolean {
-        val current = editableDraft(visit) ?: return false
-        val newStart = runCatching { current.startDate.plusDays(deltaDays) }.getOrNull() ?: return false
-        val newEnd = runCatching { current.endDate.plusDays(deltaDays) }.getOrNull() ?: return false
-        if (!CalendarDateMath.supports(newStart) || !CalendarDateMath.supports(newEnd)) return false
-        updateScreen { it.copy(draft = current.copy(startDate = newStart, endDate = newEnd)) }
+        val shifted = editableDraft(visit)?.shiftedBy(deltaDays) ?: return false
+        updateScreen { it.copy(draft = shifted) }
         return true
     }
 
@@ -1685,26 +1706,13 @@ object CalendarContextBuilder {
                 view = "calendar",
                 route = if (draft.isEditing) "alpha://calendar/edit" else "alpha://calendar/new",
                 screen = if (draft.isEditing) "edit_event" else "new_event",
-                focusedEntityId = draft.editingEvent?.id,
-                summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event on ${draft.startDate}",
-                sensitive = false,
-                metadata = mapOf(
-                    "date" to draft.startDate.toString(),
-                    "allDay" to draft.isAllDay.toString(),
-                ),
+                summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event",
             )
             selected != null -> ForegroundContextSnapshot(
                 view = "calendar",
-                route = "alpha://calendar/event/${selected.id}",
+                route = "alpha://calendar/event",
                 screen = "event_detail",
-                focusedEntityId = selected.id,
-                summary = "${selected.title} (${CalendarDateMath.formatEventTimeRange(selected, zone)})",
-                sensitive = false,
-                metadata = mapOf(
-                    "source" to selected.source.name.lowercase(Locale.ROOT),
-                    "allDay" to selected.isAllDay.toString(),
-                    "date" to state.selectedDate.toString(),
-                ),
+                summary = "Calendar event details",
             )
             state.panel == CalendarPanel.Month -> ForegroundContextSnapshot(
                 view = "calendar",

@@ -1238,7 +1238,7 @@ private fun SignalChatsListScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text(SIGNAL_SYNC_LABEL) },
-                                enabled = !uiState.syncingFromPhone,
+                                enabled = uiState.canRequestSync,
                                 onClick = {
                                     onOverlayChange(null)
                                     onSyncFromPhone()
@@ -1443,7 +1443,7 @@ private fun SignalChatsListScreen(
                             action = {
                                 FilledTonalButton(
                                     onClick = onSyncFromPhone,
-                                    enabled = !uiState.syncingFromPhone,
+                                    enabled = uiState.canRequestSync,
                                     shape = CircleShape,
                                 ) {
                                     if (uiState.syncingFromPhone) {

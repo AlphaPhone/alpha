@@ -82,6 +82,10 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             refreshActiveListing()
         },
         openFolder = ::handleEntryClick,
+        browseStorage = { from ->
+            isActivityResumed && visit.value != null && AlphaCrossAppIntents.isUnlocked(this) &&
+                storageGranted() && store.browseStorage(from)
+        },
         navigateBack = {
             if (store.navigateUp()) {
                 refreshActiveListing()
@@ -218,6 +222,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         thumbnailLoader = thumbnailLoader,
                         onSelectSection = handlers.selectSection,
                         onOpenAllFiles = handlers.openAll,
+                        onBrowseStorage = { handlers.browseStorage(it) },
                         onNavigateBreadcrumb = { path ->
                             store.navigateToDirectory(path)
                             refreshActiveListing()

@@ -1764,36 +1764,15 @@ object TelegramContextBuilder {
                 metadata = mapOf("stage" to (state.status?.stage?.wireName ?: "Unknown")),
             )
         }
-        val active = state.activeChat
         if (!state.canOfferScreen()) {
             return ForegroundContextSnapshot(view = "telegram", route = "/telegram", screen = "private", sensitive = true)
         }
-        if (active != null) {
-            return ForegroundContextSnapshot(
-                view = "telegram",
-                route = "/telegram/chat/${active.chat}",
-                screen = "conversation",
-                focusedEntityId = active.chat,
-                summary = active.title,
-                sensitive = false,
-                metadata = mapOf(
-                    "kind" to active.kind,
-                    "messageCount" to state.messages.size.toString(),
-                    "redacted" to "false",
-                ),
-            )
-        }
-        val totalUnread = state.chats.sumOf { it.unread }
+        val conversation = state.activeChatId != null
         return ForegroundContextSnapshot(
             view = "telegram",
-            route = "/telegram",
-            screen = "chats",
-            summary = "${state.chats.size} chats, $totalUnread unread",
-            sensitive = false,
-            metadata = mapOf(
-                "chatCount" to state.chats.size.toString(),
-                "unreadCount" to totalUnread.toString(),
-            ),
+            route = if (conversation) "/telegram/chat" else "/telegram",
+            screen = if (conversation) "conversation" else "chats",
+            summary = if (conversation) "Telegram conversation" else "Telegram chats",
         )
     }
 }

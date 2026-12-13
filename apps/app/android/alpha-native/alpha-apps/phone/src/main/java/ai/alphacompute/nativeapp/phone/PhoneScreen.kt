@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryAction
 import ai.alphacompute.nativeapp.common.ui.AlphaEntryField
@@ -48,6 +49,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -108,6 +110,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -595,8 +598,10 @@ private fun RecentsTab(
     val context = LocalContext.current
     val grouped = remember(recents, searchQuery) { recentCallGroups(recents, searchQuery) }
     val notice = recentsNotice(recentsSource, callLogAsked, searchQuery, grouped.isNotEmpty(), recentsFilter)
+    val list = rememberLazyListState()
 
     LazyColumn(
+        state = list,
         modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
@@ -628,8 +633,12 @@ private fun RecentsTab(
                 val matchedContact = entry.contactId?.let { id -> contacts.firstOrNull { it.id == id } }
                 val isBlocked = PhoneBlockingUtils.isBlocked(entry.phoneNumber, blockedNumbers)
                 val geometry = remember(entry.id, position) { RecentRowGeometry() }
-                val mount = remember(geometry) {
-                    MountedRecentRow(entry.id, position, geometry::headlineVisible, geometry::panelDrawn)
+                val mount = remember(geometry, list) {
+                    MountedRecentRow(
+                        entry.id, position,
+                        { bottom -> list.showsItem(entry.id) && geometry.headlineVisible(bottom) },
+                        geometry::panelDrawn,
+                    )
                 }
                 val transition = remember(mount) { MutableTransitionState(isExpanded) }
                 val settled = transition.isIdle && transition.currentState == isExpanded
@@ -783,6 +792,8 @@ private fun RecentsTab(
                     }
 
                     AnimatedVisibility(visibleState = transition) {
+                        val actions = rememberLazyListState()
+                        val contactVisible = { list.showsItem(entry.id) && actions.showsItem("act-contact") }
                         DisposableEffect(mount) {
                             onDispose {
                                 geometry.panel = null
@@ -790,6 +801,7 @@ private fun RecentsTab(
                             }
                         }
                         LazyRow(
+                            state = actions,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onGloballyPositioned {
@@ -824,7 +836,9 @@ private fun RecentsTab(
                                     val target = RecentContactTarget(entry.id, matchedContact.id)
                                     FilledTonalButton(
                                         onClick = { onOpenContact(target) },
-                                        modifier = Modifier.mountedPhoneRow(target, onContactDrawn, ::MountedRecentContact, isExpanded),
+                                        modifier = Modifier.mountedPhoneRow(
+                                            target, onContactDrawn, ::MountedRecentContact, isExpanded, contactVisible,
+                                        ),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -837,7 +851,9 @@ private fun RecentsTab(
                                     val source = ContactDraftSource.Recent(entry.id, entry.phoneNumber)
                                     FilledTonalButton(
                                         onClick = { onAddContact(source) },
-                                        modifier = Modifier.mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource, isExpanded),
+                                        modifier = Modifier.mountedPhoneRow(
+                                            source, onContactDraftSourceDrawn, ::MountedContactDraftSource, isExpanded, contactVisible,
+                                        ),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -897,8 +913,10 @@ private fun ContactsTab(
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(contacts, searchQuery) { positionedContacts(contacts, searchQuery) }
+    val list = rememberLazyListState()
 
     LazyColumn(
+        state = list,
         modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
@@ -935,7 +953,9 @@ private fun ContactsTab(
                 AlphaSectionLabel(text = "Favorites")
             }
             item(key = "favorites-row") {
+                val favorites = rememberLazyListState()
                 LazyRow(
+                    state = favorites,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
@@ -947,7 +967,9 @@ private fun ContactsTab(
                                 .width(68.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { onContactClick(contact) }
-                                .mountedContactRow(entry, onContactRowDrawn)
+                                .mountedContactRow(entry, onContactRowDrawn) {
+                                    list.showsItem("favorites-row") && favorites.showsItem("fav-${contact.id}", entry.position.number - 1)
+                                }
                                 .padding(vertical = 6.dp),
                         ) {
                             ContactPhotoAvatar(
@@ -1011,7 +1033,7 @@ private fun ContactsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onContactClick(contact) }
-                        .mountedContactRow(entry, onContactRowDrawn)
+                        .mountedContactRow(entry, onContactRowDrawn) { list.showsItem(contact.id) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1067,7 +1089,8 @@ private class ContactRowGeometry {
 private fun Modifier.mountedContactRow(
     source: PositionedContact,
     onDrawn: (MountedContactRow, Boolean) -> Unit,
-): Modifier = mountedPhoneRow(source, onDrawn, ::MountedContactRow, source.position.number in screenRowPositions)
+    current: () -> Boolean,
+): Modifier = mountedPhoneRow(source, onDrawn, ::MountedContactRow, source.position.number in screenRowPositions, current)
 
 @Composable
 private fun <Source : Any, Mount : Any> Modifier.mountedPhoneRow(
@@ -1075,10 +1098,12 @@ private fun <Source : Any, Mount : Any> Modifier.mountedPhoneRow(
     onDrawn: (Mount, Boolean) -> Unit,
     mount: (Source, (Float) -> Boolean) -> Mount,
     shown: Boolean = true,
+    current: () -> Boolean,
 ): Modifier {
     if (!shown) return this
     val geometry = remember(source) { ContactRowGeometry() }
-    val mounted = remember(source) { mount(source) { bottom -> geometry.bounds?.fullyVisible(bottom) == true } }
+    val check = rememberUpdatedState(current)
+    val mounted = remember(source) { mount(source) { bottom -> check.value() && geometry.bounds?.fullyVisible(bottom) == true } }
     DisposableEffect(mounted) {
         onDispose {
             geometry.bounds = null
@@ -1108,7 +1133,9 @@ private fun KeypadTab(
     val matches = remember(dialInput, contacts) { T9DialMatcher.matchContacts(dialInput, contacts) }
 
     val details: @Composable ColumnScope.() -> Unit = {
+        val list = rememberLazyListState()
         LazyColumn(
+            state = list,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -1122,7 +1149,9 @@ private fun KeypadTab(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onAddToContacts(source) }
-                            .mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource)
+                            .mountedPhoneRow(source, onContactDraftSourceDrawn, ::MountedContactDraftSource) {
+                                list.showsItem("keypad-add-contact")
+                            }
                             .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,

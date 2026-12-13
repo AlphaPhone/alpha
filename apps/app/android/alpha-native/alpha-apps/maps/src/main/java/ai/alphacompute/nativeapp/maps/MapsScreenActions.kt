@@ -32,12 +32,12 @@ internal sealed interface MapsPlacement {
 }
 
 internal class MapsPlacements(private val changed: () -> Unit) {
-    private data class Placed(val visit: Any, val coordinates: LayoutCoordinates)
+    private data class Placed(val visit: Any, val coordinates: LayoutCoordinates, val current: () -> Boolean)
     private val placed = mutableMapOf<MapsPlacement, Placed>()
 
-    fun report(key: MapsPlacement, visit: Any, coordinates: LayoutCoordinates?) {
+    fun report(key: MapsPlacement, visit: Any, coordinates: LayoutCoordinates?, current: () -> Boolean = { true }) {
         if (coordinates != null) {
-            placed[key] = Placed(visit, coordinates)
+            placed[key] = Placed(visit, coordinates, current)
         } else if (placed[key]?.visit === visit) {
             placed.remove(key)
         } else {
@@ -56,7 +56,9 @@ internal class MapsPlacements(private val changed: () -> Unit) {
         val viewport = visibleBounds(MapsPlacement.ResultsViewport)
         val top = visibleBounds(MapsPlacement.Top)
         return placed.keys.filterIsInstance<MapsPlacement.Target>().filter { target ->
-            val coordinates = placed[target]?.coordinates?.takeIf { it.isAttached } ?: return@filter false
+            val item = placed.getValue(target)
+            val coordinates = item.coordinates
+            if (!coordinates.isAttached || !item.current()) return@filter false
             val bounds = coordinates.boundsInWindow()
             !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width && bounds.height + 1 >= coordinates.size.height &&
                 (top == null || bounds.top >= top.bottom) &&

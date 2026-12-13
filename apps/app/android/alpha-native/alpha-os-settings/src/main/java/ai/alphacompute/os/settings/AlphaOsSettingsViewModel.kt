@@ -10,8 +10,10 @@ import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingController
+import ai.alphacompute.os.settings.account.CheckoutReservations
 import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.PlanSwitchReview
 import ai.alphacompute.os.settings.account.GoogleDriveAccess
 import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
@@ -116,6 +118,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
     private val accountController = AccountBillingController(
         bridge = platformBridge,
+        reservations = CheckoutReservations.forSettings(appContext),
         onSignOutCompleted = {
             if (!providerKeysController.state.value.hasSavedLlmKey && client.state.value.localAi.installedCount == 0) {
                 oobePreferences.setDeviceConfiguredFlag(false)
@@ -350,7 +353,11 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
 
-    fun chooseBillingPlan(planKey: String, reviewed: AccountBillingUiState) = accountController.startPlanCheckout(planKey, reviewed)
+    fun chooseBillingPlan(planKey: String, reviewed: AccountBillingUiState) = accountController.chooseBillingPlan(planKey, reviewed)
+
+    fun decidePlanSwitch(review: PlanSwitchReview, confirm: Boolean) = accountController.decidePlanSwitch(review, confirm)
+
+    fun leaveBilling() = accountController.leaveBilling()
 
     fun openBillingPortal(reviewed: AccountBillingUiState) = accountController.openBillingPortal(reviewed)
 

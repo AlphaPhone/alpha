@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -266,12 +267,38 @@ class CameraLogicTest {
         val stale = requireNotNull(offer()).targets.single().id
         render(photo, "Video", "Switch camera")
         assertEquals(false, actions.perform(caller, frames.current(store.uiState.value), stale, ScreenInput.Press))
+        render(photo, "Timer: Off", "Take photo")
+        val timer = press("Timer: Off")
+        assertEquals(TimerOption.THREE, store.uiState.value.timerOption)
+        render(photo, "Timer: Off")
+        yield()
+        assertNull(offer())
+        assertFalse(timer.isCompleted)
+        render(photo, "Timer: 3s", "Video")
+        assertEquals(true, timer.await())
+        assertFalse(store.uiState.value.isCapturingPhoto)
+        assertNull(store.uiState.value.countdownRemainingSec)
         val switch = press("Video")
         assertEquals(CameraMode.VIDEO, store.uiState.value.mode)
         render(null, "Photo")
         assertFalse(switch.isCompleted)
-        render(video, "Photo", "Light on", "Start recording")
+        render(video, "Photo", "Light on", "Start recording", "Timer: 3s")
         assertEquals(true, switch.await())
+        val longer = press("Timer: 3s")
+        render(video, "Timer: 10s", "Start recording")
+        assertEquals(true, longer.await())
+        assertEquals(1, requireNotNull(offer()).targets.size)
+        val off = press("Timer: 10s")
+        render(video, "Timer: Off", "Light on")
+        assertEquals(true, off.await())
+        assertEquals(TimerOption.OFF, store.uiState.value.timerOption)
+        assertFalse(store.uiState.value.isRecordingVideo)
+        assertNull(store.uiState.value.countdownRemainingSec)
+        val interruptedTimer = press("Timer: Off")
+        store.setTimer(TimerOption.TEN)
+        store.setTimer(TimerOption.THREE)
+        render(video, "Timer: 3s", "Light on")
+        assertNull(interruptedTimer.await())
         val light = press("Light on")
         assertEquals(FlashMode.ON, store.uiState.value.flashMode)
         render(video, "Light off", applied = false)

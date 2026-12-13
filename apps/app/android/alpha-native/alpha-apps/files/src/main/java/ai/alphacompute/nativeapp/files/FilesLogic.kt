@@ -221,6 +221,12 @@ data class FilesUiState(
     val breadcrumbs: List<BreadcrumbItem>
         get() = FilesOrganizer.buildBreadcrumbs(rootPath, currentDirectoryPath)
 
+    internal val canBrowseStorage: Boolean
+        get() = hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && section == FilesSection.BROWSE &&
+            menu == FilesMenu.LIBRARY && !hasOwnerDialog && previewState == null && selectedInfoEntry == null &&
+            !showsFilter && kindFilter == null && listing == FilesListing.READY && storageSummary != null &&
+            FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null
+
     val canNavigateUp: Boolean
         get() = section == FilesSection.BROWSE &&
             FilesOrganizer.normalizePath(currentDirectoryPath) != FilesOrganizer.normalizePath(rootPath)
@@ -492,6 +498,9 @@ class FilesStore(
 
     private fun FilesUiState.home() = copy(
         isHomeScreen = true,
+        section = FilesSection.RECENTS,
+        currentDirectoryPath = rootPath,
+        entries = emptyList(),
         searchQuery = "",
         filterOpen = false,
         kindFilter = null,
@@ -503,6 +512,12 @@ class FilesStore(
 
     fun returnToHome() {
         _uiState.update { it.home() }
+    }
+
+    internal fun browseStorage(from: FilesUiState): Boolean {
+        if (from !== uiState.value || !from.canBrowseStorage) return false
+        returnToHome()
+        return true
     }
 
     fun openNewFolderFromHome() {
@@ -579,9 +594,6 @@ class FilesStore(
         if (gone && current.previewState != null) closePreview()
         _uiState.value = if (gone) {
             uiState.value.home().copy(
-                section = FilesSection.RECENTS,
-                currentDirectoryPath = current.rootPath,
-                entries = emptyList(),
                 newFolderDraft = null,
                 renameTarget = null,
                 deleteTarget = null,

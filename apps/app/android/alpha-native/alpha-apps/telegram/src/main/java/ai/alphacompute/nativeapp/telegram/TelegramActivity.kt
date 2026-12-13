@@ -186,10 +186,9 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 }
             }
 
-            LaunchedEffect(isActivityResumed, screenForeground, uiState) {
-                if (screenForeground && isActivityResumed && !uiState.checkingIdentity && store === residentStore &&
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot, uiState) {
+                screenForeground && !uiState.checkingIdentity && store === residentStore &&
                     activeSession != null && activeSession === agentClient.ownerSession.value && uiState === store.uiState.value
-                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
             }
 
             if (uiState.checkingIdentity) {

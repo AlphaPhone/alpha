@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 object ClockDbSchema {
     const val DB_NAME = "alpha_clock.db"
-    const val DB_VERSION = 2
+    const val DB_VERSION = 3
 
     const val TABLE_ALARMS = "alarms"
     const val TABLE_TIMERS = "timers"
@@ -29,6 +29,7 @@ object ClockDbSchema {
     const val COL_SNOOZE_MINUTES = "snooze_minutes"
     const val COL_NEXT_TRIGGER_MS = "next_trigger_ms"
     const val COL_IS_RINGING = "is_ringing"
+    const val COL_MISSED = "missed"
     const val COL_CREATED_AT_MS = "created_at_ms"
 
     const val COL_DURATION_MS = "duration_ms"
@@ -55,6 +56,7 @@ object ClockDbSchema {
             $COL_SNOOZE_MINUTES INTEGER NOT NULL DEFAULT 10,
             $COL_NEXT_TRIGGER_MS INTEGER NOT NULL DEFAULT 0,
             $COL_IS_RINGING INTEGER NOT NULL DEFAULT 0,
+            $COL_MISSED INTEGER NOT NULL DEFAULT 0,
             $COL_CREATED_AT_MS INTEGER NOT NULL DEFAULT 0
         )
     """.trimIndent()
@@ -109,6 +111,12 @@ class AlphaClockDatabase(context: Context, ownerScope: String? = null) : SQLiteO
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 3 && newVersion >= 3) {
+            val table = ClockDbSchema.TABLE_ALARMS
+            val column = ClockDbSchema.COL_MISSED
+            val present = db.rawQuery("SELECT * FROM $table LIMIT 0", null).use { it.getColumnIndex(column) >= 0 }
+            if (!present) db.execSQL("ALTER TABLE $table ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")
+        }
     }
 }
 
@@ -136,6 +144,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 val enIdx = cursor.getColumnIndexOrThrow(ClockDbSchema.COL_ENABLED)
                 val snoozeIdx = cursor.getColumnIndexOrThrow(ClockDbSchema.COL_SNOOZE_MINUTES)
                 val nextIdx = cursor.getColumnIndexOrThrow(ClockDbSchema.COL_NEXT_TRIGGER_MS)
+                val missedIdx = cursor.getColumnIndexOrThrow(ClockDbSchema.COL_MISSED)
                 val ringIdx = cursor.getColumnIndexOrThrow(ClockDbSchema.COL_IS_RINGING)
                 val createdIdx = cursor.getColumnIndexOrThrow(ClockDbSchema.COL_CREATED_AT_MS)
                 while (cursor.moveToNext()) {
@@ -152,6 +161,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                         snoozeMinutes = cursor.getInt(snoozeIdx).coerceIn(1, 60),
                         nextTriggerEpochMs = cursor.getLong(nextIdx),
                         isRinging = cursor.getInt(ringIdx) == 1,
+                        missed = cursor.getInt(missedIdx) == 1,
                         createdAtMs = cursor.getLong(createdIdx),
                     )
                 }
@@ -175,6 +185,7 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 put(ClockDbSchema.COL_SNOOZE_MINUTES, alarm.snoozeMinutes)
                 put(ClockDbSchema.COL_NEXT_TRIGGER_MS, alarm.nextTriggerEpochMs)
                 put(ClockDbSchema.COL_IS_RINGING, if (alarm.isRinging) 1 else 0)
+                put(ClockDbSchema.COL_MISSED, if (alarm.missed) 1 else 0)
                 put(ClockDbSchema.COL_CREATED_AT_MS, alarm.createdAtMs)
             }
             dbHelper.writableDatabase.insertWithOnConflict(

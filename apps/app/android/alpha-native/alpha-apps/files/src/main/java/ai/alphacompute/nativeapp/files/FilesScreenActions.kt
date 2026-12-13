@@ -11,6 +11,7 @@ internal const val FILES_SEARCH_LABEL = "Search files"
 internal const val FILES_OPEN_SAF_LABEL = "Pick document"
 internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
 internal const val FILES_UP_FOLDER_LABEL = "Parent folder"
+internal const val FILES_BROWSE_STORAGE_LABEL = "Browse storage"
 internal const val FILES_NEW_FOLDER_LABEL = "New folder"
 internal const val FILES_CLOSE_PREVIEW_LABEL = "Close preview"
 internal const val FILES_PREV_PAGE_LABEL = "Previous page"
@@ -92,6 +93,7 @@ internal class FilesScreenHandlers(
     val selectSection: (FilesSection) -> Unit,
     val openAll: () -> Unit,
     val openFolder: (FileEntry) -> Unit,
+    val browseStorage: (FilesUiState) -> Boolean,
     val navigateBack: () -> Unit,
     val refresh: () -> Unit,
     val openPreview: (FileEntry) -> Unit,
@@ -212,6 +214,14 @@ internal fun FilesStore.filesScreenSurface(
             "files-preview"
         }
         state.menu == FilesMenu.LIBRARY -> {
+            if (state.canBrowseStorage) {
+                button(FILES_BROWSE_STORAGE_LABEL) {
+                    if (!handlers.browseStorage(state)) false else confirm {
+                        it.state.atHome && it.state.menu == null && it.state.listing == FilesListing.READY &&
+                            it.state.storageSummary === state.storageSummary && FILES_ALL_LABEL in it.visible
+                    }
+                }
+            }
             change(FILES_FILTER_LABEL, ::openFilter) {
                 it.state.menu == null && FILES_SEARCH_LABEL in it.visible && it.state.showsFilter
             }

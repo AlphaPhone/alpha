@@ -3,6 +3,9 @@ package ai.alphacompute.nativeapp.clock
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -16,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,6 +39,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -85,9 +89,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -104,6 +111,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -121,10 +129,10 @@ internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 
 internal val LocalClockScreenMounts = staticCompositionLocalOf<ClockScreenMounts?> { null }
 
-private class CityResultMount(val result: CityResult)
+internal class ClockControlMount(val label: String, val result: CityResult?, val current: State<Boolean>?)
 
 internal class ClockScreenMounts(private val changed: () -> Unit) {
-    private val controls = mutableMapOf<Any, Pair<String, LayoutCoordinates>>()
+    private val controls = mutableMapOf<ClockControlMount, LayoutCoordinates>()
     private val fieldText = mutableMapOf<String, String>()
     private val covers = mutableSetOf<Any>()
     private val searchFrames = SearchPillFrames<ClockScreenPage.CityPicker> { it.query }
@@ -132,14 +140,14 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
     val covered: Boolean get() = covers.isNotEmpty()
 
     fun visibleControls(page: ClockScreenPage, rowBottom: Float): Map<String, Any> = buildMap {
-        for ((token, control) in controls) {
-            val (label, placement) = control
-            if (!placement.isAttached) continue
+        for ((token, placement) in controls) {
+            val label = token.label
+            if (!placement.isAttached || token.current?.value == false) continue
             val bounds = placement.boundsInWindow()
             val inWindow = placement.size.width > 0 && placement.size.height > 0 &&
                 bounds.width + 1 >= placement.size.width && bounds.height + 1 >= placement.size.height
             if (!inWindow) continue
-            if (token is CityResultMount) {
+            if (token.result != null) {
                 if (bounds.bottom > rowBottom || token.result.picker != page || token.result.label != label) continue
                 if (put(label, token to bounds) != null) {
                     clear()
@@ -160,14 +168,14 @@ internal class ClockScreenMounts(private val changed: () -> Unit) {
         }
     }
 
-    fun placed(token: Any, label: String, placement: LayoutCoordinates) {
-        controls[token] = label to placement
+    fun placed(token: ClockControlMount, placement: LayoutCoordinates) {
+        controls[token] = placement
         changed()
     }
 
-    fun remove(token: Any) {
-        val removed = controls.remove(token) ?: return
-        fieldText.remove(removed.first)
+    fun remove(token: ClockControlMount) {
+        controls.remove(token) ?: return
+        fieldText.remove(token.label)
         changed()
     }
 
@@ -196,28 +204,38 @@ private class DrawnPlacement {
 }
 
 @Composable
-private fun Modifier.clockControl(label: String, result: CityResult? = null, drawing: Any? = null): Modifier {
+private fun Modifier.clockControl(
+    label: String,
+    result: CityResult? = null,
+    drawing: Any? = null,
+    current: (() -> Boolean)? = null,
+): Modifier {
     val mounts = LocalClockScreenMounts.current ?: return this
-    val token = remember(label, result, drawing) { result?.let(::CityResultMount) ?: Any() }
+    val visible = if (current == null) null else {
+        val check = rememberUpdatedState(current)
+        remember { derivedStateOf { check.value() } }
+    }
+    if (visible?.value == false) return this
+    val token = remember(label, result, drawing, visible) { ClockControlMount(label, result, visible) }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
-    if (drawing == null) return onGloballyPositioned { mounts.placed(token, label, it) }
+    if (drawing == null) return onGloballyPositioned { mounts.placed(token, it) }
     val layout = remember(token) { DrawnPlacement() }
     return onGloballyPositioned {
         layout.coordinates = it
-        if (layout.drawn) mounts.placed(token, label, it)
+        if (layout.drawn) mounts.placed(token, it)
     }.drawWithContent {
         drawContent()
         if (!layout.drawn) {
             layout.drawn = true
-            layout.coordinates?.let { mounts.placed(token, label, it) }
+            layout.coordinates?.let { mounts.placed(token, it) }
         }
     }
 }
 
 @Composable
-private fun ClockMenuCover(visible: Boolean) {
+internal fun ClockMenuCover(visible: Boolean) {
     val mounts = LocalClockScreenMounts.current ?: return
     val token = remember { Any() }
     DisposableEffect(mounts, token, visible) {
@@ -309,6 +327,7 @@ internal fun ClockScreen(
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onDraftTimeChange: (Long, Int, Int) -> Unit,
     onDraftToggleDay: (Long, Int) -> Unit,
@@ -341,6 +360,8 @@ internal fun ClockScreen(
     onCitySearchChange: (String) -> Unit,
     onAddCity: (CityResult) -> Unit,
     onRemoveCity: (String) -> Unit,
+    notificationControl: ClockNotificationControl?,
+    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
     sourceSelector: @Composable () -> Unit = {},
@@ -348,7 +369,7 @@ internal fun ClockScreen(
 ) {
     val palette = rememberOgClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
-    val showNewTimerPage = uiState.selectedTab == ClockTab.TIMER && uiState.timerCreatorVisit != null
+    val timerVisit = uiState.timerCreatorVisit?.takeIf { uiState.selectedTab == ClockTab.TIMER }
 
     LaunchedEffect(uiState.statusBanner) {
         val message = uiState.statusBanner ?: return@LaunchedEffect
@@ -362,7 +383,7 @@ internal fun ClockScreen(
         onDismissStatusBanner()
     }
 
-    BackHandler(enabled = showNewTimerPage && uiState.ringingAlert == null &&
+    BackHandler(enabled = timerVisit != null && uiState.ringingAlert == null &&
         uiState.alarmDraft == null && !uiState.showAddCitySheet,
         onBack = onCloseTimerCreator,
     )
@@ -380,7 +401,8 @@ internal fun ClockScreen(
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
         )
-        showNewTimerPage && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+        timerVisit != null && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+            visit = timerVisit,
             uiState = uiState,
             palette = palette,
             onUpdateCreator = onUpdateTimerCreator,
@@ -396,6 +418,7 @@ internal fun ClockScreen(
                 onNewAlarm = onNewAlarm,
                 onEditAlarm = onEditAlarm,
                 onToggleAlarm = onToggleAlarm,
+                onAcknowledgeMissed = onAcknowledgeMissed,
                 onDeleteAlarm = onDeleteAlarm,
                 onOpenNewTimerPage = onOpenTimerCreator,
                 onStartPresetTimer = onStartPresetTimer,
@@ -409,6 +432,8 @@ internal fun ClockScreen(
                 onResetStopwatch = onResetStopwatch,
                 onOpenAddCity = onOpenAddCity,
                 onRemoveCity = onRemoveCity,
+                notificationControl = notificationControl,
+                onNotificationControl = onNotificationControl,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 sourceSelector = sourceSelector,
             )
@@ -451,6 +476,45 @@ internal fun ClockScreen(
 }
 
 @Composable
+private fun ClockAccessRow(
+    palette: OgClockPalette,
+    message: String,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.warn.copy(alpha = 0.14f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.foreground,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClick) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ClockMainShell(
     uiState: ClockUiState,
     palette: OgClockPalette,
@@ -459,6 +523,7 @@ private fun ClockMainShell(
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onOpenNewTimerPage: () -> Unit,
     onStartPresetTimer: (Long, String) -> Unit,
@@ -472,6 +537,8 @@ private fun ClockMainShell(
     onResetStopwatch: () -> Unit,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
+    notificationControl: ClockNotificationControl?,
+    onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     sourceSelector: @Composable () -> Unit,
 ) {
@@ -501,48 +568,30 @@ private fun ClockMainShell(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            sourceSelector()
-            if (!uiState.canScheduleExactAlarms && uiState.selectedTab == ClockTab.ALARMS) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.warn.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Exact alarms off",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onOpenExactAlarmSettings) {
-                            Text(
-                                text = "Open settings",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.foreground,
-                            )
-                        }
-                    }
-                }
+            notificationControl?.let { control ->
+                ClockAccessRow(palette, control.message, control.button) { onNotificationControl(control) }
+            }
+            if (!uiState.canScheduleExactAlarms && (uiState.selectedTab == ClockTab.ALARMS || uiState.selectedTab == ClockTab.TIMER)) {
+                ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
-            OgClockTabsBar(
-                selectedTab = uiState.selectedTab,
-                palette = palette,
-                onSelectTab = onSelectTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val scale = LocalDensity.current.fontScale
+                    OgClockTabsBar(
+                        selectedTab = uiState.selectedTab,
+                        palette = palette,
+                        onSelectTab = onSelectTab,
+                        showLabels = maxWidth >= 236.dp * scale,
+                        showIcons = maxWidth >= 350.dp * scale || maxWidth < 236.dp * scale,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                sourceSelector()
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -559,6 +608,7 @@ private fun ClockMainShell(
                     palette = palette,
                     onEditAlarm = onEditAlarm,
                     onToggleAlarm = onToggleAlarm,
+                    onAcknowledgeMissed = onAcknowledgeMissed,
                     onDeleteAlarm = onDeleteAlarm,
                     onNewAlarm = onNewAlarm,
                     modifier = Modifier.weight(1f),
@@ -590,6 +640,8 @@ private fun ClockMainShell(
 
 @Composable
 private fun OgClockTabsBar(
+    showLabels: Boolean,
+    showIcons: Boolean,
     selectedTab: ClockTab,
     palette: OgClockPalette,
     onSelectTab: (ClockTab) -> Unit,
@@ -632,15 +684,15 @@ private fun OgClockTabsBar(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     ) {
-                        Icon(
+                        if (showIcons) Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = fg,
                             modifier = Modifier.size(14.dp),
                         )
-                        Text(
+                        if (showLabels) Text(
                             text = tab.label,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -661,6 +713,7 @@ private fun OgEmptyState(
     icon: ImageVector,
     title: String,
     actionLabel: String,
+    current: () -> Boolean,
     palette: OgClockPalette,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
@@ -693,7 +746,7 @@ private fun OgEmptyState(
                 contentColor = Color.White,
             ),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-            modifier = Modifier.height(48.dp).clockControl(actionLabel),
+            modifier = Modifier.height(48.dp).clockControl(actionLabel, current = current),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
@@ -795,6 +848,7 @@ private fun WorldClockTabContent(
                     icon = Icons.Outlined.Public,
                     title = "No cities",
                     actionLabel = ADD_CITY_LABEL,
+                    current = { list.showsGroup("world-empty", 1) },
                     palette = palette,
                     onAction = onOpenAddCity,
                 )
@@ -813,7 +867,7 @@ private fun WorldClockTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.clockControl(ADD_CITY_LABEL).height(44.dp),
+                        modifier = Modifier.clockControl(ADD_CITY_LABEL) { list.showsItem("world-add-row", 1) }.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -830,9 +884,10 @@ private fun WorldClockTabContent(
                 }
             }
 
-            items(uiState.worldCities, key = { it.id }) { city ->
+            itemsIndexed(uiState.worldCities, key = { _, city -> city.id }) { index, city ->
                 WorldCityCard(
                     city = city,
+                    current = { list.showsItem(city.id, index + 2) },
                     nowEpochMs = uiState.nowEpochMs,
                     localZone = localZone,
                     palette = palette,
@@ -846,6 +901,7 @@ private fun WorldClockTabContent(
 @Composable
 private fun WorldCityCard(
     city: WorldCityRecord,
+    current: () -> Boolean,
     nowEpochMs: Long,
     localZone: ZoneId,
     palette: OgClockPalette,
@@ -862,7 +918,7 @@ private fun WorldCityCard(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
-        modifier = Modifier.fillMaxWidth().clockControl(city.cardKey),
+        modifier = Modifier.fillMaxWidth().clockControl(city.cardKey, current = current),
     ) {
         Row(
             modifier = Modifier
@@ -963,11 +1019,14 @@ private fun AlarmsTabContent(
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (String) -> Unit,
+    onAcknowledgeMissed: (AlarmRecord) -> Unit,
     onDeleteAlarm: (String) -> Unit,
     onNewAlarm: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -985,6 +1044,7 @@ private fun AlarmsTabContent(
                     icon = Icons.Outlined.Alarm,
                     title = "No alarms",
                     actionLabel = NEW_ALARM_LABEL,
+                    current = { list.showsGroup("alarms-empty", 0) },
                     palette = palette,
                     onAction = onNewAlarm,
                 )
@@ -1038,7 +1098,7 @@ private fun AlarmsTabContent(
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.clockControl(NEW_ALARM_LABEL).height(44.dp),
+                        modifier = Modifier.clockControl(NEW_ALARM_LABEL) { list.showsItem("alarms-header-row", 0) }.height(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -1061,6 +1121,7 @@ private fun AlarmsTabContent(
                     palette = palette,
                     onClick = { onEditAlarm(alarm.id) },
                     onToggle = { onToggleAlarm(alarm.id) },
+                    onAcknowledgeMissed = { onAcknowledgeMissed(alarm) },
                     onDelete = { onDeleteAlarm(alarm.id) },
                 )
             }
@@ -1074,6 +1135,7 @@ private fun OgAlarmCard(
     palette: OgClockPalette,
     onClick: () -> Unit,
     onToggle: () -> Unit,
+    onAcknowledgeMissed: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val (timeDigits, timePeriod) = AlarmScheduleCalculator.formatAlarmTimeParts(alarm.hour, alarm.minute)
@@ -1085,7 +1147,7 @@ private fun OgAlarmCard(
     val customSound = alarm.ringtoneTitle.takeIf {
         it.isNotBlank() && !it.equals("Default alarm", ignoreCase = true)
     }.orEmpty()
-    val detailLine = listOf(alarm.label.trim(), repeatText, customSound)
+    val detailLine = listOf(if (alarm.missed) "Missed alarm" else "", alarm.label.trim(), repeatText, customSound)
         .filter { it.isNotEmpty() }
         .joinToString(" \u00B7 ")
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1160,6 +1222,15 @@ private fun OgAlarmCard(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = palette.popover,
                 ) {
+                    if (alarm.missed) {
+                        DropdownMenuItem(
+                            text = { Text("Dismiss missed alarm", color = palette.foreground) },
+                            onClick = {
+                                menuExpanded = false
+                                onAcknowledgeMissed()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Edit", color = palette.foreground) },
                         leadingIcon = {
@@ -1209,7 +1280,9 @@ private fun TimerTabContent(
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val list = rememberLazyListState()
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -1255,7 +1328,7 @@ private fun TimerTabContent(
                         color = AlphaElectricBlue,
                         modifier = Modifier
                             .weight(1f)
-                            .clockControl(NEW_TIMER_LABEL)
+                            .clockControl(NEW_TIMER_LABEL) { list.showsItem("presets-row", 0) }
                             .height(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1277,6 +1350,7 @@ private fun TimerTabContent(
                     icon = Icons.Outlined.Timer,
                     title = "No timers",
                     actionLabel = NEW_TIMER_LABEL,
+                    current = { list.showsGroup("timers-empty", 1) },
                     palette = palette,
                     onAction = onOpenNewTimerPage,
                 )
@@ -1535,6 +1609,7 @@ private fun OgTimerCard(
 
 @Composable
 private fun NewTimerPage(
+    visit: Long,
     uiState: ClockUiState,
     palette: OgClockPalette,
     onUpdateCreator: (Int?, Int?, Int?, String?) -> Unit,
@@ -1556,7 +1631,7 @@ private fun NewTimerPage(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .windowInsetsPadding(rememberAppBarOwnerInsets(visit)),
         ) {
             Row(
                 modifier = Modifier
@@ -1732,8 +1807,11 @@ private fun StopwatchTabContent(
     val isPaused = toggleLabel == RESUME_STOPWATCH_LABEL
     val lastLapTotal = stopwatch.laps.firstOrNull()?.totalElapsedMs ?: 0L
     val currentSplitMs = (stopwatch.currentElapsedMs - lastLapTotal).coerceAtLeast(0L)
+    val list = rememberLazyListState()
+    val controlsVisible = { list.showsItem("stopwatch-controls", 1) }
 
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -1824,7 +1902,7 @@ private fun StopwatchTabContent(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .then(if (stopwatch.canLap) Modifier.clockControl(LAP_STOPWATCH_LABEL) else Modifier),
+                            .then(if (stopwatch.canLap) Modifier.clockControl(LAP_STOPWATCH_LABEL, current = controlsVisible) else Modifier),
                     ) {
                         Text(
                             text = LAP_STOPWATCH_LABEL,
@@ -1844,7 +1922,7 @@ private fun StopwatchTabContent(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .clockControl(toggleLabel),
+                        .clockControl(toggleLabel, current = controlsVisible),
                 ) {
                     Icon(
                         imageVector = if (stopwatch.isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
@@ -1918,7 +1996,9 @@ private fun StopwatchTabContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(if (lap === stopwatch.laps.first()) Modifier.clockControl(lap.rowLabel) else Modifier)
+                                    .then(if (lap === stopwatch.laps.first()) Modifier.clockControl(lap.rowLabel) {
+                                        list.showsGroup("stopwatch-laps-table", 2)
+                                    } else Modifier)
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -2528,7 +2608,7 @@ private fun AddWorldCitySheetOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(rememberOwnerIme(picker.visit))
                     .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
             ) {
                 Box(
@@ -2593,7 +2673,9 @@ private fun AddWorldCitySheetOverlay(
                             .padding(vertical = 32.dp),
                     )
                 } else {
+                    val list = rememberLazyListState()
                     LazyColumn(
+                        state = list,
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2623,7 +2705,9 @@ private fun AddWorldCitySheetOverlay(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .then(if (result.enabled) Modifier.clockControl(result.label, result) else Modifier)
+                                                .then(if (result.enabled) Modifier.clockControl(result.label, result) {
+                                                    list.showsGroup("city-list-group", 0)
+                                                } else Modifier)
                                                 .clickable(enabled = result.enabled) { onSelectCity(result) }
                                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                                             verticalAlignment = Alignment.CenterVertically,

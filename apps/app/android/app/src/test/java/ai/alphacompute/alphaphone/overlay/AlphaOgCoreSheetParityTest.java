@@ -501,8 +501,15 @@ public final class AlphaOgCoreSheetParityTest {
             input.setText("");
             assertEquals("Talk", actionBtn.getContentDescription());
 
+            controller.onVoiceState(true, "Starting microphone...");
+            drainFrame();
+            TextView phase = org.robolectric.util.ReflectionHelpers.getField(controller, "sheetVoiceLabel");
+            assertTrue(phase.isShown());
+            assertEquals("Connecting", phase.getText().toString());
+            assertFalse(voiceWave.isClickable());
             controller.onVoiceState(true, "Listening...");
             drainFrame();
+            assertEquals("Listening", phase.getText().toString());
             assertEquals(View.VISIBLE, voiceStrip.getVisibility());
             assertNotNull(voiceWave);
             assertNotNull(voiceMute);
@@ -520,12 +527,35 @@ public final class AlphaOgCoreSheetParityTest {
                 }
             }
             assertTrue(foundInterim);
-
+            assertEquals("Finish speaking and send", voiceWave.getContentDescription());
+            assertNotNull(voiceWave.getForeground());
+            assertTrue(voiceWave.getLayoutParams().height >= Math.round(48f * app.getResources().getDisplayMetrics().density));
+            controller.onVoiceState(false, "Transcribing...");
+            controller.onVoicePartialTranscript("late partial");
+            drainFrame();
+            assertEquals("Transcribing", phase.getText().toString());
+            for (TextView label : collectTextViews(messagesList)) {
+                assertFalse("late partial".contentEquals(label.getText()));
+                assertFalse("What is the weather in Tokyo".contentEquals(label.getText()));
+            }
+            assertEquals("", input.getText().toString());
             voiceStop.performClick();
             controller.onVoiceState(false, "");
             drainFrame();
             assertEquals(View.GONE, voiceStrip.getVisibility());
             assertEquals(View.VISIBLE, ((View) input.getParent()).getVisibility());
+            assertFalse(voiceWave.isClickable());
+            assertEquals("", phase.getText().toString());
+            assertNull(voiceWave.getForeground());
+            assertEquals("", input.getText().toString());
+            controller.onVoicePlaybackState(true);
+            drainFrame();
+            assertEquals("Speaking", phase.getText().toString());
+            assertEquals("Interrupt reply and listen", voiceWave.getContentDescription());
+            assertTrue(voiceWave.isEnabled());
+            assertNull(voiceWave.getForeground());
+            controller.onVoicePlaybackState(false);
+            drainFrame();
         } finally {
             controller.onVoiceState(false, "");
             controller.collapseToPill();

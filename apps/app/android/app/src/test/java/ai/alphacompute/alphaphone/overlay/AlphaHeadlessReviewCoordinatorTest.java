@@ -781,4 +781,196 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         assertEquals(1, approvedBody.getInt("revision"));
         coordinator.close();
     }
+
+    @Test
+    public void parseSignalProposalHandlesRealElizaOpKindsConfirmLabelsAndEmptyChatDeviceOps() throws Exception {
+        JSONObject replyText = new JSONObject()
+            .put("id", 91L)
+            .put("opKind", "ReplyText")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 12)
+            .put("text", "On it")
+            .put("revision", 1);
+        AlphaHeadlessReviewCoordinator.SignalProposalItem replyItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(replyText);
+        assertNotNull(replyItem);
+        assertEquals("Signal reply to Jordan", replyItem.title());
+
+        JSONObject deleteMsg = new JSONObject()
+            .put("id", 92L)
+            .put("opKind", "DeleteMsg")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 501)
+            .put("text", "everyone")
+            .put("revision", 1);
+        AlphaHeadlessReviewCoordinator.SignalProposalItem deleteItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(deleteMsg);
+        assertNotNull(deleteItem);
+        assertEquals("Delete Signal message in Jordan", deleteItem.title());
+
+        JSONObject editMsg = new JSONObject()
+            .put("id", 93L)
+            .put("opKind", "EditMsg")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 501)
+            .put("text", "Updated text")
+            .put("revision", 1);
+        assertEquals("Edit Signal message in Jordan", AlphaHeadlessReviewCoordinator.parseSignalProposal(editMsg).title());
+
+        JSONObject react = new JSONObject()
+            .put("id", 94L)
+            .put("opKind", "React")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 501)
+            .put("text", "")
+            .put("revision", 1);
+        assertEquals("Signal reaction in Jordan", AlphaHeadlessReviewCoordinator.parseSignalProposal(react).title());
+
+        JSONObject verifySafety = new JSONObject()
+            .put("id", 95L)
+            .put("opKind", "VerifySafety")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 0)
+            .put("text", "verify")
+            .put("revision", 1);
+        assertEquals("Verify Signal safety number: Jordan", AlphaHeadlessReviewCoordinator.parseSignalProposal(verifySafety).title());
+
+        JSONObject setTimer = new JSONObject()
+            .put("id", 96L)
+            .put("opKind", "SetTimer")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 0)
+            .put("text", "3600")
+            .put("revision", 1);
+        assertEquals("Signal disappearing timer: Jordan", AlphaHeadlessReviewCoordinator.parseSignalProposal(setTimer).title());
+
+        JSONObject forwardMsg = new JSONObject()
+            .put("id", 97L)
+            .put("opKind", "ForwardMsg")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 501)
+            .put("text", "")
+            .put("revision", 1);
+        assertEquals("Forward Signal message to Jordan", AlphaHeadlessReviewCoordinator.parseSignalProposal(forwardMsg).title());
+
+        JSONObject unlinkDevice = new JSONObject()
+            .put("id", 98L)
+            .put("opKind", "UnlinkDevice")
+            .put("chat", "")
+            .put("title", "")
+            .put("targetMsg", 3)
+            .put("text", "")
+            .put("revision", 1);
+        AlphaHeadlessReviewCoordinator.SignalProposalItem unlinkItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(unlinkDevice);
+        assertNotNull(unlinkItem);
+        assertEquals("Unlink Signal device", unlinkItem.title());
+        assertTrue(unlinkItem.detail().contains("#3"));
+
+        JSONObject linkCompanion = new JSONObject()
+            .put("id", 99L)
+            .put("opKind", "LinkCompanion")
+            .put("chat", "")
+            .put("title", "")
+            .put("targetMsg", 0)
+            .put("text", "")
+            .put("revision", 1);
+        AlphaHeadlessReviewCoordinator.SignalProposalItem linkItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(linkCompanion);
+        assertNotNull(linkItem);
+        assertEquals("Link Signal companion device", linkItem.title());
+
+        JSONObject changePolicy = new JSONObject()
+            .put("id", 100L)
+            .put("opKind", "ChangePolicy")
+            .put("chat", "")
+            .put("title", "")
+            .put("targetMsg", 0)
+            .put("text", "")
+            .put("revision", 1);
+        AlphaHeadlessReviewCoordinator.SignalProposalItem policyItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(changePolicy);
+        assertNotNull(policyItem);
+        assertEquals("Update Signal Ask Alpha policy", policyItem.title());
+
+        assertNull(AlphaHeadlessReviewCoordinator.parseSignalProposal(new JSONObject()
+            .put("id", 101L).put("opKind", "SendText").put("chat", "aci:jordan").put("text", "").put("revision", 1)));
+        assertNull(AlphaHeadlessReviewCoordinator.parseSignalProposal(new JSONObject()
+            .put("id", 102L).put("opKind", "ReplyText").put("chat", "aci:jordan").put("text", "").put("revision", 1)));
+        assertNull(AlphaHeadlessReviewCoordinator.parseSignalProposal(new JSONObject()
+            .put("id", 103L).put("opKind", "EditMsg").put("chat", "aci:jordan").put("text", "").put("revision", 1)));
+        assertNull(AlphaHeadlessReviewCoordinator.parseSignalProposal(new JSONObject()
+            .put("id", 104L).put("opKind", "DeleteMsg").put("chat", "").put("text", "me").put("revision", 1)));
+        assertNull(AlphaHeadlessReviewCoordinator.parseSignalProposal(new JSONObject()
+            .put("id", 105L).put("opKind", "FutureOp").put("chat", "aci:jordan").put("text", "hi").put("revision", 1)));
+
+        FakeRpc rpc = new FakeRpc();
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS, 200,
+            new JSONObject().put("pending", deleteMsg).toString());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+        assertEquals("Approve", presenter.shown.get(0).approveLabel());
+
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS, 200,
+            new JSONObject().put("pending", unlinkDevice).toString());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+        assertEquals("Approve", presenter.shown.get(1).approveLabel());
+        assertEquals("Unlink Signal device", presenter.shown.get(1).title());
+
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS, 200,
+            new JSONObject().put("pending", replyText).toString());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+        assertEquals("Send", presenter.shown.get(2).approveLabel());
+        coordinator.close();
+    }
+
+    @Test
+    public void parseSlackDraftsNormalizesSystemUserDestinations() throws Exception {
+        JSONArray drafts = new JSONArray()
+            .put(new JSONObject()
+                .put("id", "dr-bot")
+                .put("accountId", "acc-1")
+                .put("teamName", "Alpha")
+                .put("channel", "D01BOT")
+                .put("destination", "USLACKBOT")
+                .put("text", "Hello")
+                .put("revision", 1)
+                .put("phase", "open"))
+            .put(new JSONObject()
+                .put("id", "dr-sys")
+                .put("accountId", "acc-1")
+                .put("teamName", "Alpha")
+                .put("channel", "D02SYS")
+                .put("destination", "USLACK")
+                .put("text", "Check status")
+                .put("revision", 1)
+                .put("phase", "open"))
+            .put(new JSONObject()
+                .put("id", "dr-chan")
+                .put("accountId", "acc-1")
+                .put("teamName", "Alpha")
+                .put("channel", "C123")
+                .put("destination", "#general")
+                .put("text", "Hi team")
+                .put("revision", 1)
+                .put("phase", "open"));
+
+        List<AlphaHeadlessReviewCoordinator.SlackDraftItem> parsed =
+            AlphaHeadlessReviewCoordinator.parseSlackDrafts(drafts);
+        assertEquals(3, parsed.size());
+        assertEquals("Slack message to Slackbot (Alpha)", parsed.get(0).title());
+        assertEquals("Slack message to Slack (Alpha)", parsed.get(1).title());
+        assertEquals("Slack message to #general (Alpha)", parsed.get(2).title());
+    }
 }

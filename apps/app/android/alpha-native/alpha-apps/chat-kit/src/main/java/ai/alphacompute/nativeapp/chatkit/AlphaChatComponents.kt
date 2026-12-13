@@ -187,6 +187,7 @@ fun ChatListRow(
     isMuted: Boolean = false,
     mentionCount: Int = 0,
     isEncrypted: Boolean = false,
+    previewContent: (@Composable (Modifier) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val isUnread = unreadCount > 0
@@ -241,7 +242,7 @@ fun ChatListRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    if (previewContent != null) previewContent(Modifier.weight(1f)) else Text(
                         text = preview.ifBlank { "No messages yet" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal,
@@ -423,6 +424,7 @@ fun ChatComposerBar(
     isSending: Boolean = false,
     sendEnabled: Boolean = value.isNotBlank() && !isSending,
     aiDraftLabel: String = "Draft Reply",
+    fieldModifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
@@ -479,7 +481,7 @@ fun ChatComposerBar(
                                     if (sendEnabled) onSend()
                                 },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = fieldModifier.fillMaxWidth(),
                         )
                     }
                 }

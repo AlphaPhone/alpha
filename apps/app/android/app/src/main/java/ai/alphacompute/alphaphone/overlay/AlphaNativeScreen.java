@@ -78,6 +78,9 @@ final class AlphaNativeScreen {
     private static final String FILES_FOLDER_DRAFT = "files-folder-draft";
     private static final Set<Control> FOLDER_DRAFT = Set.of(new Control("field", "Folder name"), new Control("button", "Cancel"));
     private static final String NATIVE_NOTES_TRASH = "notes-trash";
+    private static final String NATIVE_NOTES_MOVE = "notes-move";
+    private static final String MOVE_TO_FOLDER = "Move to folder";
+    private static final Pattern NOTES_FOLDER_POSITION = Pattern.compile("Open folder in position (?:[1-9][0-9]?|100)");
     private static final int NOTES_FOLDER_INPUT_LIMIT = 48;
     private static final Control NOTES_GRID = new Control("button", "Grid view");
     private static final Control NOTES_LIST = new Control("button", "List view");
@@ -116,11 +119,14 @@ final class AlphaNativeScreen {
     private static final String CALENDAR_NEW_EVENT = "calendar-new-event";
     private static final String CALENDAR_EDIT_EVENT = "calendar-edit-event";
     private static final String CALENDAR_DATE = "Choose date ";
+    private static final Pattern CALENDAR_HOUR = Pattern.compile("New event at (?:[01][0-9]|2[0-3]):00");
+    private static final Pattern CALENDAR_DESTINATION = Pattern.compile("Select calendar in position " + ROW_ORDINAL);
     private static final Control CALENDAR_MONTH_PICKER = new Control("button", "Open month picker");
     private static final Control CALENDAR_TODAY = new Control("button", "Today");
     private static final Control CALENDAR_ADD = new Control("button", "New event");
     private static final Control CALENDAR_CANCEL = new Control("button", "Cancel");
-    private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD);
+    private static final Control CALENDAR_DISMISS = new Control("button", "Dismiss");
+    private static final Set<Control> CALENDAR_OVERVIEW = Set.of(CALENDAR_MONTH_PICKER, CALENDAR_TODAY, CALENDAR_ADD, CALENDAR_DISMISS);
     private static final Set<Control> CALENDAR_MONTH = calendarMonth();
     private static final Set<Control> CALENDAR_DRAFT = withButtons(Set.of(CALENDAR_CANCEL, new Control("field", "Title"),
         new Control("field", "Location"), new Control("field", "Notes")),
@@ -192,7 +198,8 @@ final class AlphaNativeScreen {
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
-    private static final Set<Control> CAMERA_LENS = withButtons(Set.of(), "Switch camera", "0.5x", "1x", "2x");
+    private static final Set<Control> CAMERA_PREVIEW = withButtons(Set.of(), "Switch camera", "0.5x", "1x", "2x",
+        "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
@@ -397,15 +404,16 @@ final class AlphaNativeScreen {
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
                 "notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
-                    "New note", "Search notes", "Close search", "Notes options"),
+                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes"),
                 NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
                 NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
-                NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted")),
+                NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted")),
+                NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder")),
                 NATIVE_NOTES_FOLDER, FOLDER_DRAFT,
-                NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
+                NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER),
                 NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
-                    new Control("button", "Back"), new Control("button", "More options"),
+                    new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
                     new Control("button", "Add checklist"), new Control("button", "List item"),
                     new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
@@ -438,11 +446,11 @@ final class AlphaNativeScreen {
             "calendar-day", withButtons(CALENDAR_OVERVIEW, "Retry"),
             "calendar-agenda", withButtons(CALENDAR_OVERVIEW, "Day"),
             "calendar-month", CALENDAR_MONTH,
-            "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY,
+            "calendar-search", Set.of(CALENDAR_MONTH_PICKER, CALENDAR_ADD, CALENDAR_TODAY, CALENDAR_DISMISS,
                 new Control("button", "Close search"), new Control("field", "Search events")),
             CALENDAR_NEW_EVENT, CALENDAR_DRAFT,
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
-            "calendar-event-detail", Set.of(new Control("button", "Close event"), new Control("button", "Edit event")))),
+            "calendar-event-detail", withButtons(Set.of(CALENDAR_DISMISS), "Close event", "Edit event"))),
         new App(NATIVE_CLOCK, "Clock", Map.of(
             "clock-alarms", withButtons(CLOCK_TABS, "New alarm"),
             "clock-timer", withButtons(CLOCK_TABS, "New timer"),
@@ -497,15 +505,15 @@ final class AlphaNativeScreen {
             "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
         new App(NATIVE_CAMERA, "Camera", Map.of(
             "camera-permission", Set.of(new Control("heading", "Allow camera access")),
-            "camera-photo", withButtons(CAMERA_LENS, "Video", "Flash: Auto", "Flash: On", "Flash: Off"),
-            "camera-video", withButtons(CAMERA_LENS, "Photo", "Light on", "Light off"))),
+            "camera-photo", withButtons(CAMERA_PREVIEW, "Video", "Flash: Auto", "Flash: On", "Flash: Off"),
+            "camera-video", withButtons(CAMERA_PREVIEW, "Photo", "Light on", "Light off"))),
         new App(NATIVE_FILES, "Files", Map.of(
             "files-home", withButtons(FILES_CATEGORIES, "Search files"),
             "files-library", FILES_LIBRARY,
             "files-filter", filterControls(),
             FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
-                "Scan document", "New folder"),
+                "Scan document", "New folder", "Browse storage"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
@@ -582,6 +590,7 @@ final class AlphaNativeScreen {
     private static Set<Control> calendarMonth() {
         var days = new HashSet<Control>();
         for (int day = 1; day <= 31; day++) days.add(new Control("button", "Choose day " + day));
+        days.add(CALENDAR_DISMISS);
         return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
     }
 
@@ -640,6 +649,8 @@ final class AlphaNativeScreen {
                 && ThinNotesObservation.isReminderPosition(control.role(), control.label());
         }
         if (NATIVE_CALENDAR.equals(app.activity())) {
+            if (CALENDAR_NEW_EVENT.equals(layer)) return CALENDAR_DESTINATION.matcher(control.label()).matches();
+            if ("calendar-day".equals(layer) && CALENDAR_HOUR.matcher(control.label()).matches()) return true;
             return ("calendar-day".equals(layer) || "calendar-agenda".equals(layer) || "calendar-search".equals(layer))
                 && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
         }
@@ -704,6 +715,7 @@ final class AlphaNativeScreen {
                 || "clock-new-timer".equals(layer) && "field".equals(control.role());
         }
         if (NATIVE_CALENDAR.equals(app.activity())) {
+            if (CALENDAR_NEW_EVENT.equals(layer) && CALENDAR_DESTINATION.matcher(control.label()).matches()) return true;
             return (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer))
                 && (CALENDAR_CANCEL.equals(control) || "field".equals(control.role()));
         }
@@ -809,7 +821,9 @@ final class AlphaNativeScreen {
             boolean expandedRecent = false;
             boolean cityResult = false;
             boolean reminderRow = false;
-            LocalDate calendarWeek = null;
+            LocalDate earliestDate = null;
+            LocalDate latestDate = null;
+            boolean cameraTimer = false;
             long revision = -1;
             String layer = null;
             List<NativeSettingsScreen.Choice> choices = null;
@@ -879,21 +893,27 @@ final class AlphaNativeScreen {
                     OTHER_BROWSER_PAGE_CONTROLS.contains(control)) {
                     continue;
                 }
-                boolean weekDate = NATIVE_CALENDAR.equals(activity) && control.label().startsWith(CALENDAR_DATE);
-                if (weekDate) {
-                    if (!"calendar-day".equals(place) || !"button".equals(control.role())) return null;
+                if (NATIVE_CAMERA.equals(activity) && label.startsWith("Timer: ")) {
+                    if (cameraTimer) return null;
+                    cameraTimer = true;
+                }
+                boolean calendarDate = NATIVE_CALENDAR.equals(activity) && label.startsWith(CALENDAR_DATE);
+                if (calendarDate) {
+                    boolean draft = CALENDAR_NEW_EVENT.equals(place) || CALENDAR_EDIT_EVENT.equals(place);
+                    if ((!draft && !"calendar-day".equals(place)) || !"button".equals(control.role())) return null;
                     try {
-                        LocalDate day = LocalDate.parse(control.label().substring(CALENDAR_DATE.length()));
-                        if (day.getYear() < 1 || day.getYear() > 9999 || !control.label().equals(CALENDAR_DATE + day)) return null;
-                        LocalDate week = day.with(DayOfWeek.MONDAY);
-                        if (calendarWeek != null && !week.equals(calendarWeek)) return null;
-                        calendarWeek = week;
+                        LocalDate day = LocalDate.parse(label.substring(CALENDAR_DATE.length()));
+                        if (day.getYear() < 1 || day.getYear() > 9999 || !label.equals(CALENDAR_DATE + day)) return null;
+                        if (earliestDate == null || day.isBefore(earliestDate)) earliestDate = day;
+                        if (latestDate == null || day.isAfter(latestDate)) latestDate = day;
+                        if (draft ? latestDate.isAfter(earliestDate.plusDays(13))
+                            : !earliestDate.with(DayOfWeek.MONDAY).equals(latestDate.with(DayOfWeek.MONDAY))) return null;
                     } catch (DateTimeParseException invalid) {
                         return null;
                     }
                 }
                 var recent = RecentPosition.parse(app, place, control);
-                boolean position = weekDate || recent != null || opensNativeContactPosition(app, place, control)
+                boolean position = calendarDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
                 if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
@@ -969,6 +989,8 @@ final class AlphaNativeScreen {
                 case "notes-editor" -> "Note editor";
                 case NATIVE_NOTES_OPTIONS -> "Notes options";
                 case NATIVE_NOTES_SELECTION -> "Select notes";
+                case NATIVE_NOTES_TRASH -> "Recently deleted";
+                case NATIVE_NOTES_MOVE -> MOVE_TO_FOLDER;
                 case NATIVE_NOTES_FOLDER, FILES_FOLDER_DRAFT -> "New folder";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
@@ -1107,7 +1129,8 @@ final class AlphaNativeScreen {
                 || (panel != null && app.layers().containsKey(layer)
                     && "button".equals(control.role()) && panel.admitsPress(control.label()))
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-list".equals(layer)
-                    && "button".equals(control.role()) && SAVED_NOTE_OPEN.matcher(control.label()).matches())
+                    && "button".equals(control.role()) && (SAVED_NOTE_OPEN.matcher(control.label()).matches()
+                        || NOTES_FOLDER_POSITION.matcher(control.label()).matches()))
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
                     && (("field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches())
                         || ("button".equals(control.role()) && CHECKLIST_TOGGLE.matcher(control.label()).matches()))));
@@ -1124,7 +1147,7 @@ final class AlphaNativeScreen {
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
-                if (!"More options".equals(control.label())) return "outward";
+                if (!"More options".equals(control.label()) && !MOVE_TO_FOLDER.equals(control.label())) return "outward";
             }
             return "notes-list".equals(layer) && "New note".equals(control.label()) ? "outward" : null;
         }
@@ -1284,6 +1307,9 @@ final class AlphaNativeScreen {
                 }
                 if ("clock".equals(app) && clockAlarmDraft(layer) && CLOCK_CANCEL.equals(control)) {
                     return "Clock\n\nCancel can discard unsaved changes to the current alarm draft.";
+                }
+                if ("calendar".equals(app) && CALENDAR_NEW_EVENT.equals(layer) && CALENDAR_DESTINATION.matcher(control.label()).matches()) {
+                    return "Calendar\n\n" + control.label() + " for this draft. The event stays unsaved.";
                 }
                 if ("calendar".equals(app) && (CALENDAR_NEW_EVENT.equals(layer) || CALENDAR_EDIT_EVENT.equals(layer))
                     && CALENDAR_CANCEL.equals(control)) {

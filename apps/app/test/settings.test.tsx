@@ -118,6 +118,27 @@ async function settingsOver(running: Awaited<ReturnType<typeof open>>, world: Sc
   return { ...running, world, machines };
 }
 
+async function openAccountPlans(world: Scene) {
+  await settingsOpen(world);
+  await tap("Account");
+  await viewPlans();
+}
+
+async function viewPlans() {
+  const plans = await vi.waitFor(() => {
+    const control = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
+    if (!control) throw new Error("No Plans control");
+    return control;
+  });
+  if (!plans.closest("details")?.open) await drawn(() => plans.click());
+}
+
+function confirmBillingAccount(world: Scene, ok: boolean) {
+  if (!ok) return Promise.reject(new Error("Wrong confirmation"));
+  world.voice.billingVerified = world.voice.credentialId;
+  return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" as const });
+}
+
 describe("Settings", () => {
   it('Opens browser Notifications from App permissions and returns to Privacy (spec/app/settings/index.md, "The owner can open Notifications from App permissions")', async () => {
     const { alpha, machines } = await settingsOpen({ ...scene(), phone: false });
@@ -473,26 +494,46 @@ describe("Settings", () => {
   });
 
   it('only opens Manage billing with the current subscription and verified owner (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
-    const world = { ...scene(), phone: true, checkout: { starts: [], confirmations: [], opened: [], returned: null, paid: true } };
-    await settingsOpen(world);
-    await tap("Account");
-    await vi.waitFor(() => {
-      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
-      if (!plans) throw new Error("No Plans control");
-      return drawn(() => plans.click());
-    });
+    const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: true };
+    const world = { ...scene(), phone: true, checkout };
+    world.voice.startupSignIn = {
+      reauthenticate: (options) => {
+        if (!("email" in options) || options.email !== account.email) return Promise.reject(new Error("Wrong owner"));
+        return Promise.resolve({ request: 1, attempt: 1, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
+      },
+      verify: ({ code, attempt }) => confirmBillingAccount(world, code === "123456" && attempt === 1),
+    };
+    await openAccountPlans(world);
     await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
     await press("Manage billing");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open billing."));
     expect(world.checkout.opened).toEqual([]);
-    world.voice.billingVerified = world.voice.credentialId;
+    await vi.waitFor(() => expect(button("Email me a code")?.closest("details")?.open).toBe(true));
+    await press("Email me a code");
+    await vi.waitFor(() => expect(button("Verify code")).toBeDefined());
+    await fill("Confirmation code", "123456");
+    await press("Verify code");
     await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
+    expect(world.checkout.opened).toEqual([]);
     await press("Manage billing");
     await vi.waitFor(() => expect(world.checkout.opened).toEqual(["https://billing.stripe.com/portal"]));
     expect(button("Cancel plan")).toBeUndefined();
     expect(world.checkout.starts).toEqual([]);
     await press("Stop waiting");
     await vi.waitFor(() => expect(button("Cancel plan")).toBeDefined());
+
+    // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+    await press("Manage billing");
+    await vi.waitFor(() => expect(checkout.opened).toHaveLength(2));
+    await seen(false);
+    checkout.returned = "cs_test_other";
+    checkout.change = { revision: 3, ending: true, commands: [] };
+    await seen(true);
+    await vi.waitFor(() => expect(checkout.returned).toBeNull());
+    await viewPlans();
+    await vi.waitFor(() => expect(button("Keep plan")).toBeDefined());
+    expect(button("Stop waiting")).toBeUndefined();
+    expect(checkout).toMatchObject({ returned: null, starts: [], confirmations: [] });
   });
 
   it('Checks the same cancellation after a lost reply and keeps the plan only once (spec/app/account/change.md, "Story: Change or cancel my plan"; "Story: Keep plan changes to their sign-in")', async () => {
@@ -509,18 +550,10 @@ describe("Settings", () => {
         if (code === "123456" && method === undefined) {
           return Promise.resolve({ request: 1, attempt: 1, verdict: "factor-asked", factors: ["totp", "sms"], expiresAt: world.now + 60_000 });
         }
-        if (code !== "654321" || method !== "sms") return Promise.reject(new Error("Wrong confirmation"));
-        world.voice.billingVerified = world.voice.credentialId;
-        return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
+        return confirmBillingAccount(world, code === "654321" && method === "sms");
       },
     };
-    await settingsOpen(world);
-    await tap("Account");
-    await vi.waitFor(() => {
-      const plans = [...document.querySelectorAll("summary")].find((row) => row.textContent?.trim() === "View plans");
-      if (!plans) throw new Error("No Plans control");
-      return drawn(() => plans.click());
-    });
+    await openAccountPlans(world);
     const available = (name: string) => vi.waitFor(() => expect(button(name)).toBeDefined(), { timeout: 10_000 });
     await available("Cancel plan");
     await press("Cancel plan");

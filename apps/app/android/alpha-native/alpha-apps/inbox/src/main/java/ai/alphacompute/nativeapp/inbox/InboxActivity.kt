@@ -166,10 +166,9 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 else if (session === agentTransport.ownerSession.value) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
 
-            LaunchedEffect(isActivityResumed, screenForeground, obscured, uiState) {
-                if (isActivityResumed && screenForeground && obscured == covered && session === activeSession &&
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot, uiState) {
+                screenForeground && obscured == covered && session === activeSession &&
                     session === agentTransport.ownerSession.value && uiState === store.uiState.value
-                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
             }
 
             LaunchedEffect(isActivityResumed, uiState.pendingAuthUrl) {

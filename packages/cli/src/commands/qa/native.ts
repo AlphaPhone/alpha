@@ -69,6 +69,7 @@ export const nativeFlags = {
 const VERDICTS = ["pass", "fail", "needs-setup"] as const;
 const DOCK_WINDOW = "AskAlphaOverlay";
 const ACCESSIBILITY_OVERLAY = 2032;
+const APPLICATION_OVERLAY = 2038;
 const SHEET_WINDOW = "AskAlphaOverlaySheet";
 const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
 /** Camera keeps its preview clear and Assistant owns the full chat surface. */
@@ -85,6 +86,7 @@ const APP_BAR_CLEARANCE_DP = 64;
 const PILL_SHADOW_INSET_TOP_DP = 8;
 
 interface NativeWindow {
+  readonly block: string;
   readonly title: string;
   readonly visibility: "visible" | "hidden" | "unknown";
   readonly frame: Frame | undefined;
@@ -99,7 +101,7 @@ function windowBlocks(dump: string): readonly NativeWindow[] {
     const visibility = shown && !/\b(?:isOnScreen|isVisible)=false\b/.test(block) ? "visible"
       : hidden && !/\b(?:isOnScreen|isVisible)=true\b/.test(block) ? "hidden" : "unknown";
     const frame = visibility === "visible" ? frameNamed(block, "frame") : undefined;
-    return [{ title, visibility, frame }];
+    return [{ block, title, visibility, frame }];
   });
 }
 
@@ -151,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, bottom: b, text, description, attrs,
+    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -301,8 +303,12 @@ export function overlayState(dump: string): OverlayState | undefined {
   };
 }
 
+function overlayDump(phone: NativePhone) {
+  return phone.adb.shell(`dumpsys activity service ${ALPHA_PACKAGE}/.overlay.AlphaFloatingOverlayService`);
+}
+
 async function state(phone: NativePhone): Promise<OverlayState | undefined> {
-  return overlayState(await phone.adb.shell(`dumpsys activity service ${ALPHA_PACKAGE}/.overlay.AlphaFloatingOverlayService`));
+  return overlayState(await overlayDump(phone));
 }
 
 async function openSheet(phone: NativePhone): Promise<OverlayState | undefined> {
@@ -415,6 +421,80 @@ export function hostResult(summary: string, absent: string[], problems: string[]
   return missing ? setup(missing) : pass(summary, file);
 }
 
+function sole<T>(items: readonly T[]): T | undefined {
+  return items.length === 1 ? items[0] : undefined;
+}
+
+function soleDock(blocks: readonly NativeWindow[]) {
+  const overlay = sole(blocks.filter(w => w.title === DOCK_WINDOW || w.title === SHEET_WINDOW));
+  return overlay?.title === DOCK_WINDOW ? overlay : undefined;
+}
+
+function hasFields(block: string, fields: Record<string, string>) {
+  const words = block.split(/\s+/);
+  return Object.entries(fields).every(([key, value]) =>
+    sole(words.filter(word => word.startsWith(key + "="))) === key + "=" + value);
+}
+
+function confirmedSurface(block: string, shown: boolean) {
+  const visible = String(shown);
+  return hasFields(block, {
+    mDisplayId: "0", mHasSurface: "true", mWindowRemovalAllowed: "false",
+    "isReadyForDisplay()": visible, shown: visible, isOnScreen: visible, isVisible: visible,
+  }) && !/\bmViewVisibility=(?!0x0\b)/.test(block);
+}
+
+/** The same application overlay must be force-hidden over the focused host and visible again over Home. */
+function policyDock(dump: string, uid: string, focus: string, home: boolean): string | undefined {
+  const current = sole(dump.match(/^[ \t]*mCurrentFocus=.*$/gm) ?? [])?.trim();
+  const identity = /^mCurrentFocus=Window\{([0-9a-f]+) (u\d+) ([\w.]+\/[\w.$]+)\}$/.exec(current ?? "");
+  if (!identity || identity[3] !== focus || !hasFields(dump, { mTopFocusedDisplayId: "0", isKeyguardShowing: "false" })) return undefined;
+  const [, token, user] = identity;
+  if (user !== "u" + String(Math.floor(Number(uid) / 100_000))) return undefined;
+  const pkg = focus.split("/")[0];
+  const app = sole(dump.match(/^[ \t]*mFocusedApp=.*$/gm) ?? []);
+  const record = /ActivityRecord\{\S+ (u\d+) ([\w.]+\/[\w.$]+) t(\d+)\}/.exec(app ?? "");
+  if (!record || record[1] !== user || record[2].replace("/.", "/" + pkg + ".") !== focus) return undefined;
+  const blocks = windowBlocks(dump);
+  const target = sole(blocks.filter(w => w.title === focus))?.block;
+  const overlay = soleDock(blocks);
+  if (!target || !overlay || !target.includes(`Window{${token} ${user} ${focus}}:`) ||
+      !confirmedSurface(target, true) || !hasFields(target, { package: pkg, ty: "BASE_APPLICATION", taskId: record[3] })) return undefined;
+  const dock = overlay.block;
+  const id = /^[ \t]*Window #\d+ Window\{([0-9a-f]+) (u\d+) AskAlphaOverlay\}:/.exec(dock);
+  if (!id || id[2] !== user || id[1] === token || !confirmedSurface(dock, home) ||
+      !hasFields(dock, { mOwnerUid: uid, package: ALPHA_PACKAGE, appop: "SYSTEM_ALERT_WINDOW", ty: "APPLICATION_OVERLAY" })) return undefined;
+  const hides = (block: string) => /^ *pfl=(?:[A-Z_0-9]+ )*HIDE_NON_SYSTEM_OVERLAY_WINDOWS(?: |$)/m.test(block);
+  if (home) {
+    if (hides(target) || !dump.split("\n").some(line => line.includes(" #" + record[3] + " type=home ") && line.includes(" visible=true ")) ||
+        /\b(?:mForceHideNonSystemOverlayWindow=true|mPolicyVisibility=false)\b/.test(dock)) return undefined;
+  } else if (!hides(target) || (target.match(/^ *pfl=/gm)?.length !== 1) || blocks.some(w => w.block !== target && hides(w.block) && w.visibility !== "hidden") ||
+      !hasFields(dock, {
+        mPolicyVisibility: "false", mLegacyPolicyVisibilityAfterAnim: "false", mAppOpVisibility: "true",
+        parentHidden: "false", mPermanentlyHidden: "false", mHiddenWhileSuspended: "false",
+        mForceHideNonSystemOverlayWindow: "true",
+      })) return undefined;
+  return id[1] + " " + user;
+}
+
+async function accessibilityOff(phone: NativePhone) {
+  const accessibility = await phone.adb.shell("settings --user current get secure enabled_accessibility_services && settings --user current get secure accessibility_enabled");
+  return /^(?:null)?\r?\n0$/.test(accessibility.trimEnd());
+}
+
+async function externalDockPolicy(phone: NativePhone, inventory: readonly NativeWindow[], focus: string, home: boolean) {
+  const dock = soleDock(inventory);
+  if (dock?.visibility !== (home ? "visible" : "hidden")) return undefined;
+  const packages = await phone.adb.shell("pm list packages -U --user current " + ALPHA_PACKAGE);
+  const owner = /^package:([\w.]+) uid:([1-9]\d*)$/.exec(packages.trim());
+  if (!owner || owner[1] !== ALPHA_PACKAGE || !hasFields(await overlayDump(phone), { mode: "PILL", windowType: String(APPLICATION_OVERLAY), sheet: "none" })) return undefined;
+  if (!await accessibilityOff(phone)) return undefined;
+  const snapshot = await phone.adb.shell("dumpsys window");
+  const identity = policyDock(snapshot, owner[2], focus, home);
+  return identity && dock.block.includes("Window{" + identity + " " + DOCK_WINDOW + "}:")
+    ? owner[2] + "/" + identity : undefined;
+}
+
 /** Every criterion of native mode, in the order a run walks them. */
 export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   {
@@ -461,6 +541,8 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       let file: string | undefined;
       const seen: string[] = [];
       const unavailable: string[] = [];
+      const protectedHosts: string[] = [];
+      let blocked: { dock: string; file: string } | undefined;
       for (const pkg of OTHER_APPS) {
         if (!(await installed(phone, pkg))) continue;
         const route = await externalRoute(phone, pkg);
@@ -470,15 +552,35 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
           problems.push(`${pkg} did not open`);
           continue;
         }
-        const at = await waitFor(() => dock(phone), 6000);
+        const at = await waitFor(async () => restingDock(windowBlocks(await windows(phone))), 6000);
         file = await shot(phone, `floats-${pkg}`);
-        if (!(await focusedWindow(phone.adb)).startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
-        else if (at === undefined) problems.push(`missing over ${pkg}`);
+        const observed = windowBlocks(await windows(phone));
+        const focus = await focusedWindow(phone.adb);
+        if (!focus.startsWith(pkg + "/")) problems.push(`${pkg} lost focus`);
+        else if (at === undefined) {
+          const hidden = await externalDockPolicy(phone, observed, focus, false).catch(() => undefined);
+          if (hidden && (!blocked || blocked.dock === hidden)) {
+            protectedHosts.push(pkg);
+            blocked = { dock: hidden, file };
+          } else problems.push(`missing over ${pkg}`);
+        } else if (!soleDock(observed) || !restingDock(observed)) problems.push(`no unambiguous resting dock over ${pkg}`);
       }
       await home(phone);
       const summary = seen.length ? "Checked " + seen.join(", ") : "No external host opened";
-      const evidence = unavailable.length ? summary + ". No launch route for " + unavailable.join(", ") : summary;
+      let evidence = unavailable.length ? summary + ". No launch route for " + unavailable.join(", ") : summary;
+      if (blocked) {
+        const restored = await waitFor(async () => {
+          const inventory = windowBlocks(await windows(phone));
+          return restingDock(inventory) ? inventory : undefined;
+        }, 6000);
+        const recovered = restored && await externalDockPolicy(phone, restored, await focusedWindow(phone.adb), true).catch(() => undefined);
+        evidence += ". Android force-hid Core's application overlay over " + protectedHosts.join(", ")
+          + " (HIDE_NON_SYSTEM_OVERLAY_WINDOWS, mForceHideNonSystemOverlayWindow=true, Accessibility off)";
+        if (recovered !== blocked.dock) problems.push("The same dock did not recover on Home");
+        else evidence += ". The same dock returned on Home";
+      }
       if (problems.length) return fail(evidence + ". " + problems.join("; "), file);
+      if (blocked) return { ...setup(evidence), screenshot: blocked.file };
       return seen.length ? pass(evidence, file) : setup(evidence);
     },
   },
@@ -630,15 +732,16 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     run: async (phone) => {
       const pkg = nativePackage("Calendar");
       if (!(await launch(phone, pkg))) return setup("Calendar did not open");
+      const windowType = await accessibilityOff(phone) ? APPLICATION_OVERLAY : ACCESSIBILITY_OVERLAY;
       const ready = await waitFor(async () => {
         const resting = await state(phone);
-        return resting?.mode === "PILL" && resting.windowType === ACCESSIBILITY_OVERLAY ? await dock(phone) : undefined;
+        return resting?.mode === "PILL" && resting.windowType === windowType ? await dock(phone) : undefined;
       }, 6000);
       if (!ready || !await inFront(phone.adb, "Calendar") || !(await focusedWindow(phone.adb)).startsWith(pkg + "/")) {
-        return fail("Calendar and Core’s resting accessibility dock were not both present");
+        return fail("Calendar and Core’s resting dock were not both present for window type " + String(windowType));
       }
       const opened = await openSheet(phone);
-      if (opened?.windowType !== ACCESSIBILITY_OVERLAY || !opened.sheet || !await sheet(phone)
+      if (opened?.windowType !== windowType || !opened.sheet || !await sheet(phone)
           || !await inFront(phone.adb, "Calendar") || await focusedWindow(phone.adb) !== SHEET_WINDOW) {
         return fail("Core’s sheet did not take focus over Calendar");
       }
@@ -649,10 +752,13 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         await sleepMs(600);
       }
       const restored = await waitFor(async () => {
-        if ((await state(phone))?.mode !== "PILL" || !nativeHostAtRest(await windows(phone), pkg)) return undefined;
+        const after = await state(phone);
+        if (after?.mode !== "PILL" || after.windowType !== windowType || !nativeHostAtRest(await windows(phone), pkg)) return undefined;
         return await inFront(phone.adb, "Calendar") && (await focusedWindow(phone.adb)).startsWith(pkg + "/") ? true : undefined;
       }, 5000);
-      return restored ? pass("Core opened over Calendar and Back restored its dock", file) : fail("Back did not restore Calendar and its dock", file);
+      if (!restored) return fail("Back did not restore Calendar and its dock", file);
+      if ((await accessibilityOff(phone)) !== (windowType === APPLICATION_OVERLAY)) return fail("Accessibility changed during the Calendar check", file);
+      return pass("Core opened over Calendar and Back restored its dock on window type " + String(windowType), file);
     },
   },
   {
@@ -804,7 +910,8 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  const window = density && pkg === nativePackage("Files") ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
+  const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes") || pkg === nativePackage("Contacts"))
+    ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
   return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
 }
 
@@ -871,6 +978,8 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     return owner.attrs.includes('enabled="true"') ? true : owner.attrs.includes('enabled="false"') ? false : undefined;
   };
   const disabled = (label: string) => buttonEnabled(label) === false;
+  const deviceAlerts = controls.some(({ description }) => description === "Alert source, This device")
+    && buttonEnabled("Alert source, This device") === true && !has("Alert source, Alpha");
   const dialReadout = (expected: string) => {
     const displays = controls.filter(({ attrs }) => attrs.includes('class="android.widget.HorizontalScrollView"'));
     return displays.length === 1 && displays[0]?.text === expected;
@@ -893,6 +1002,13 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   }) : [];
   const selectedDates = dates.filter((date) => date.selected);
   const bar = dock && { ...dock.window, top: dock.window.top + Math.round(PILL_SHADOW_INSET_TOP_DP * dock.density) };
+  const aboveDock = (label: string) => {
+    const matches = controls.filter((node) => node.label === label || node.description === label);
+    return !!bar && matches.length === 1 && matches.every((node) => node.bottom <= bar.top);
+  };
+  const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
+    attrs.includes('class="android.widget.ScrollView"') && attrs.includes('scrollable="true"')) : [];
+  const contactViewport = dock && forms.length === 1 && forms[0] && forms[0].bottom <= dock.window.top ? forms[0] : undefined;
   const folderRows = bar && pkg === nativePackage("Files") && has("AlphaRows5594") ? controls.flatMap(({ text, parent, parentIndex }) => {
     const row = /^Row (\d{2})$/u.exec(text);
     if (!row || !parent?.includes('clickable="true"')) return [];
@@ -903,13 +1019,15 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     if (!bounds || !viewport || bounds.left >= bar.right || bounds.right <= bar.left) return [];
     return [{
       position: Number(row[1]),
+      height: bounds.bottom - bounds.top,
       clear: bounds.top >= viewport.top && bounds.bottom <= Math.min(bar.top, viewport.bottom),
       behindBar: bounds.top <= centre(bar).y && bounds.bottom > centre(bar).y,
     }];
   }) : [];
-  const visibleFolders = folderRows.filter((row) => row.clear).map((row) => row.position);
+  const rowHeight = Math.max(0, ...folderRows.map((row) => row.height));
+  const visibleFolders = folderRows.filter((row) => row.clear && row.height === rowHeight).map((row) => row.position);
   const overlapsFolder = folderRows.some((row) => row.behindBar);
-  return { visibleFolders, overlapsFolder, labels, has, selected, disabled, buttonEnabled, dialReadout, exposes, button, field, fields, review, dates,
+  return { visibleFolders, overlapsFolder, aboveDock, contactViewport, labels, has, selected, disabled, buttonEnabled, deviceAlerts, dialReadout, exposes, button, field, fields, review, dates,
     selectedDate: selectedDates.length === 1 ? selectedDates[0] : undefined };
 }
 
@@ -930,20 +1048,27 @@ const lowerAlarm = (duration: string, vibrate: boolean, silent = false): Matches
   && (silent ? has("Silent") && has("Select sound") : has("Default alarm") && has("Mute alarm sound"));
 const snoozePicker: Matches = ({ has, selected, fields }) => has("Close snooze duration") && !has("Cancel")
   && !has("Vibrate") && fields.length === 0 && ["5m", "10m", "15m", "20m", "30m"].every((label) => selected(label) === (label === "10m"));
-const firstFolders: Matches = ({ has, visibleFolders, overlapsFolder }) => has("Parent folder") && overlapsFolder
-  && visibleFolders.length > 0 && visibleFolders.every((position, index) => position === index + 1);
-const deepFolders: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594") && has("Parent folder")
-  && [61, 62, 63].every((position) => visibleFolders.includes(position)) && !has("Row 01") && !has("Empty folder");
+const folderList: Matches = ({ has, fields, visibleFolders }) => fields.length === 0 && has("AlphaRows5594")
+  && has("Parent folder") && has("Files options") && !has("Empty folder")
+  && visibleFolders.every((position, index) => position >= 1 && position <= 65 && position - index === visibleFolders[0]);
+function offeredFolders(ui: LiveWindow): readonly number[] {
+  const maxControls = 16;
+  const browseControls = 2;
+  return ui.visibleFolders.slice(0, maxControls - browseControls);
+}
+const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleFolders[0] === 1;
+const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
+  && [61, 62, 63].every((position) => ui.visibleFolders.includes(position)) && offeredFolders(ui).includes(61);
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
     if (!ready(before)) throw new LivePrerequisite("Keep the expected test folders fully visible above the Ask Alpha bar.");
-    const folders = before.visibleFolders.map((position) => "Open folder in position " + position).join(", ");
+    const folders = offeredFolders(before).map((position) => "Open folder in position " + position).join(", ");
     return {
       prompt,
       after: (ui) => ready(ui) && ui.visibleFolders.join() === before.visibleFolders.join(),
       reply: new RegExp("^Files\\s+Visible controls include "
-        + "(?:Parent folder|Files options|Refresh)(?:, (?:Parent folder|Files options|Refresh))*, " + folders + "\\.$", "u"),
+        + "(?:Files options, Parent folder|Parent folder, Files options), " + folders + "\\.$", "u"),
     };
   };
 }
@@ -951,10 +1076,40 @@ function readFolders(prompt: string, ready: Matches) {
 const pausedTestClip = (elapsed?: string): Matches => ({ has, labels }) => has("AlphaSeekLab5594.mp4")
   && has("Play") && !has("Pause") && has("Close photo") && has("Video position") && has("0:12")
   && labels.filter((label) => /^0:\d\d$/u.test(label)).length === 2 && (elapsed === undefined || has(elapsed));
-const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => ({ has, fields, selected }) =>
-  has("New contact") && has("Cancel") && has("Save") && fields.length === 8 && fields.every((field) => !field.text)
-  && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
-  && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
+const contactLabels = ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"] as const;
+
+function contactFields({ has, contactViewport, fields }: LiveWindow) {
+  if (!contactViewport || fields.length > contactLabels.length) return [];
+  const visible = fields.filter((field) => field.bottom <= contactViewport.bottom);
+  if (visible.length < 4 || fields.length > visible.length + 1 || !fields.every((field, index) =>
+    field.attrs.includes('enabled="true"') && field.top >= (fields[index - 1]?.bottom ?? contactViewport.top))) return [];
+  const labels = contactLabels.slice(0, visible.length);
+  return labels.every(has) ? labels : [];
+}
+
+const contactKinds = (workPhone: boolean, workEmail: boolean): Matches => (ui) => {
+  const { has, fields, selected } = ui;
+  return contactFields(ui).length > 0 && has("New contact") && has("Cancel") && has("Save") && fields.every((field) => !field.text)
+    && selected("Phone Mobile") === !workPhone && selected("Phone Work") === workPhone
+    && selected("Email Personal") === !workEmail && selected("Email Work") === workEmail;
+};
+
+function readContactTypes(work: boolean) {
+  return (before: LiveWindow): LiveStep => {
+    const labels = contactFields(before).join(", ");
+    const after = contactKinds(work, work);
+    if (!after(before)) throw new LivePrerequisite("Keep the empty contact form and its type choices clear of Ask Alpha.");
+    const options = work
+      ? "Phone Mobile, Phone Home, Phone Work (selected), Phone Other, Email Personal, Email Work (selected), Email Other"
+      : "Phone Mobile (selected), Phone Home, Phone Work, Phone Other, Email Personal (selected), Email Work, Email Other";
+    const controls = (labels + ", " + options + ", Cancel").replace(/[()]/gu, "\\$&");
+    return {
+      prompt: work ? "What controls are available" : "What controls are visible",
+      after: (ui) => after(ui) && contactFields(ui).join(", ") === labels,
+      reply: new RegExp("^New contact\\s+Visible controls include " + controls + "\\.$", "u"),
+    };
+  };
+}
 const world = ({ has, fields }: LiveWindow) => fields.length === 0 && has("No cities") && has("Add city");
 const cityPicker = ({ has, field }: LiveWindow) => has("Add city") && has("Close add city") && field?.text === "" && !has("Clear search");
 const london = ({ has, field }: LiveWindow) => has("Close add city") && field?.text === "London" && has("Clear search") && has("London");
@@ -1049,13 +1204,19 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const ownerText = shownPrompt ?? (privateDraft || review ? undefined : prompt);
       const text = ui.labels[end - 1];
       const minimize = ui.button("Minimize chat");
-      if (!text || !reply.test(text) || !minimize) return undefined;
+      if (!text || !minimize) return undefined;
+      const expired = ownerText !== undefined && text === "I couldn’t start that action because the screen changed or expired.";
+      if (!expired && !reply.test(text)) return undefined;
       if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
         clipped = !privateDraft && !review && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
         return undefined;
       }
-      if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       previous = text;
+      if (expired) {
+        if (last === text) throw new Error("Core refused the action because the screen changed or expired. No retry was submitted.");
+        return undefined;
+      }
+      if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       return last === text ? minimize : undefined;
     },
   };
@@ -1170,6 +1331,20 @@ const returnToToday: LiveStep = {
   prompt: "Press Today", reply: /^Done\.$/, after: (ui) => calendarDay(ui) && ui.selectedDate?.today === true,
 };
 
+const emptyEvent: Matches = ({ has, fields, selectedDate }) => has("Cancel") && has("Save") && has("Date")
+  && fields.length === 3 && fields.every((field) => field.text === "") && selectedDate !== undefined;
+
+function chooseDraftDate(today: boolean) {
+  return (ui: LiveWindow): LiveStep => {
+    const target = ui.dates.find((date) => !date.selected && date.today === today);
+    if (!emptyEvent(ui) || !target) throw new LivePrerequisite("Use a blank event with Today and another date visible.");
+    return {
+      prompt: "Press Choose date " + target.iso, reply: /^Done\.$/u,
+      after: (current) => emptyEvent(current) && current.selectedDate?.iso === target.iso,
+    };
+  };
+}
+
 const practiceDay: Matches = ({ has, fields, selectedDate }) => selectedDate?.today === true && fields.length === 0
   && has("Open month picker") && has("New event") && has("Willow practice") && has("All day")
   && !has("Willow exhibition") && !has("Close event") && !has("Checking calendars…");
@@ -1192,7 +1367,7 @@ const blankBrowser: Matches = ({ has, field }) => field?.text === "" && field.de
   && has("Menu") && !has("Back to page") && !has("Close menu");
 const addressDraft = (value: string): Matches => ({ has, field }) => field?.text === value && (field.description === "Address" || has("Address"))
   && has("Cancel editing") && has("Clear address") === (value !== "") && !has("Back to page");
-const reminderOverview: Matches = ({ field, has, labels }) => field?.text === "" && has("This device") && has("New reminder")
+const reminderOverview: Matches = ({ field, has, labels, deviceAlerts }) => field?.text === "" && deviceAlerts && has("New reminder")
   && has("Today") && has("Scheduled") && has("All") && has("Reminders") && labels.filter((label) => label === "17").length === 2;
 const reminderMatches: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear") && has("17 matches")
   && has("Orchid bench 01") && has("Orchid bench 02") && has("Scratch note 02") && !has("Save");
@@ -1208,10 +1383,12 @@ const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due dat
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
 function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: readonly string[],
-  count: number, label: string, value: string): LiveJourney {
+  expectedFields: number | Matches, label: string, value: string): LiveJourney {
   const { app, receipt } = draftEditors[open];
-  const draft = (expected: string): Matches => ({ has, fields, disabled }) => {
-    if (!form.every(has) || fields.length !== count) return false;
+  const draft = (expected: string): Matches => (ui) => {
+    const { has, fields, disabled } = ui;
+    if (!form.every(has)) return false;
+    if (typeof expectedFields === "number" ? fields.length !== expectedFields : !expectedFields(ui)) return false;
     if (app === "Messages") {
       if (expected === "" && fields.some((field) => field.text !== "")) {
         throw new Error("New conversation already contains text. Leave it untouched and start with an empty draft.");
@@ -1255,6 +1432,12 @@ const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("D
   && ui.buttonEnabled("Refresh workflows") === true;
 const newFolder: Matches = ({ has, field }) => has("New folder") && has("Cancel") && has("Create")
   && has("Folder name") && field?.text === "";
+const emptyNotes: Matches = ({ has }) => has("No notes") && has("Notes options") && !has("New folder") && !has("Close recently deleted");
+const notesOptions: LiveStep = {
+  prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create"),
+};
+const emptyTrash: Matches = ({ aboveDock, has }) =>
+  aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
@@ -1270,6 +1453,7 @@ const keypad = (two: boolean): Matches => ({ has, fields, labels, buttonEnabled,
   && !has("No recent calls") && fields.length === 0 && has("Backspace") === two
   && labels.filter((label) => label === "2").length === (two ? 2 : 1);
 const photoMode: Matches = ({ has }) => has("Take photo") && has("Switch camera") && has("Video") && !has("Start recording");
+const photoTimer = (setting: string): Matches => (ui) => photoMode(ui) && ui.has("Timer: " + setting) && !ui.has("Cancel capture");
 const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
@@ -1328,6 +1512,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
+    id: "live-camera-timer", app: "Camera", criterion: "Ask Alpha changes the timer twice and restores Off on the live preview without capturing",
+    initial: photoTimer("Off"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Camera photo mode\s+Visible controls include .*Timer: Off/u, after: photoTimer("Off") },
+      { prompt: "Press Timer: Off", reply: /^Done\.$/u, after: photoTimer("3s") },
+      { prompt: "Press Timer: 3s", reply: /^Done\.$/u, after: photoTimer("10s") },
+      { prompt: "Press Timer: 10s", reply: /^Done\.$/u, after: photoTimer("Off") },
+    ],
+  },
+  {
     id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
     initial: mapWith("Light map"),
     steps: [
@@ -1350,22 +1544,32 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-notes-folder", app: "Notes", criterion: "Ask Alpha opens New folder from Notes options and identifies the untouched name field",
-    initial: ({ has }) => has("No notes") && has("Notes options") && !has("New folder"),
+    initial: emptyNotes,
     steps: [
-      { prompt: "Press Notes options", reply: /^Done\.$/, after: ({ has }) => has("New folder") && has("Recently deleted") && !has("Create") },
+      notesOptions,
       { prompt: "Press New folder", reply: /^Done\.$/, after: newFolder },
       { prompt: "What controls are visible", reply: /^New folder\s+Visible controls include (?=.*Folder name)(?=.*Cancel)/u, after: newFolder },
     ],
   },
   {
+    id: "live-notes-trash", app: "Notes", criterion: "Ask Alpha identifies only the close action in empty Recently deleted and returns to the Notes list",
+    initial: emptyNotes,
+    steps: [
+      notesOptions,
+      { prompt: "Press Recently deleted", reply: /^Done\.$/u, after: emptyTrash },
+      { prompt: "What controls are visible", reply: /^Recently deleted\s+Visible controls include Close recently deleted\.?$/u, after: emptyTrash },
+      { prompt: "Press Close recently deleted", reply: /^Done\.$/u, after: emptyNotes },
+    ],
+  },
+  {
     id: "live-files-clearance", app: "Files",
     initial: firstFolders,
-    criterion: "Ask Alpha lists the last unobstructed folder and excludes folder rows overlapping the resting bar",
+    criterion: "Ask Alpha lists unobstructed folders up to the control limit and excludes rows overlapping the resting bar",
     steps: [readFolders("What controls are visible right now", firstFolders)],
   },
   {
     id: "live-files-scroll", app: "Files", initial: deepFolders,
-    criterion: "Ask Alpha lists exactly the fully visible folder positions after scrolling and opens the right empty folder past position 60",
+    criterion: "Ask Alpha lists the offered visible folders after scrolling and opens the right empty folder past position 60",
     steps: [
       readFolders("What controls are visible", deepFolders),
       { prompt: "Press Open folder in position 61", reply: /^Done\.$/u,
@@ -1477,6 +1681,15 @@ export const liveJourneys: readonly LiveJourney[] = [
     }],
   },
   draftJourney("New event", calendarDay, ["Cancel", "Save", "Date", "Later start"], 3, "Title", "Planning"),
+  {
+    id: "live-calendar-date", app: "Calendar", initial: calendarDay,
+    criterion: "Ask Alpha changes the selected date in an empty event draft and returns to Today without saving",
+    steps: [
+      { prompt: "Press New event", reply: /^Done\.$/u, after: (ui) => emptyEvent(ui) && ui.selectedDate?.today === true },
+      chooseDraftDate(false),
+      chooseDraftDate(true),
+    ],
+  },
   {
     id: "live-calendar-events", app: "Calendar", initial: practiceDay,
     criterion: "Ask Alpha opens today's local practice on the correct date, switches Schedule back to Day, fills Search events and opens the second result by position",
@@ -1592,16 +1805,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     criterion: "Ask Alpha chooses separate phone and email types and verifies both in the same empty contact without saving",
     steps: [
       { prompt: "Press New contact", reply: /^Done\.$/u, after: contactKinds(false, false) },
-      { prompt: "What controls are visible", after: contactKinds(false, false),
-        reply: /^New contact\s+Visible controls include (?=.*Phone Mobile \(selected\))(?=.*Email Personal \(selected\))(?=.*Phone Work)(?=.*Email Work)/u },
+      readContactTypes(false),
       { prompt: "Press Phone Work", reply: /^Done\.$/u, after: contactKinds(true, false) },
       { prompt: "Press Email Work", reply: /^Done\.$/u, after: contactKinds(true, true) },
-      { prompt: "What controls are available", after: contactKinds(true, true),
-        reply: /^New contact\s+Visible controls include (?=.*Phone Work \(selected\))(?=.*Email Work \(selected\))(?!.*(?:Mobile|Personal) \(selected\))/u },
+      readContactTypes(true),
     ],
   },
   draftJourney("New contact", ({ has }) => has("No contacts yet") && has("New contact") && !has("Save"),
-    ["Cancel", "New contact", "Save", "Mobile"], 8, "Name", "Kelly"),
+    ["Cancel", "New contact", "Save", "Mobile"], (ui) => contactFields(ui).length > 0, "Name", "Kelly"),
   draftJourney("Start chat", ({ has }) => has("Messages access off") && has("Start chat") && !has("New conversation"),
     ["New conversation", "Cancel", "Continue"], 3, "Recipient", "Alex"),
   {
