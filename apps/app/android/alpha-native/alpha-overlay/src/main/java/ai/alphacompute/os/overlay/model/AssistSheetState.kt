@@ -226,12 +226,8 @@ internal class OwnerComposerVisit {
         val request = state.composerText
         val editedHere = editedText == request
         retire()
-        if (!request.startsWith(FILL_PREFIX, ignoreCase = true)) return Submission.Send
-
-        val suffix = request.substring(FILL_PREFIX.length)
-        if (suffix.isNotEmpty() && !suffix.first().isWhitespace()) return Submission.Send
-        val literal = suffix.drop(1)
-        if (!editedHere || !suffix.startsWith(' ') || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
+        val literal = AlphaIpcContract.localDraft(request, "Message Alpha") ?: return Submission.Send
+        if (!editedHere || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
             literal.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ||
             state.isSending || state.isVoiceListening || !foreground()
         ) return Submission.KeepDraft(state)
@@ -240,7 +236,6 @@ internal class OwnerComposerVisit {
     }
 
     private companion object {
-        const val FILL_PREFIX = "Fill Message Alpha with"
         const val MAX_DRAFT_LENGTH = 4_000
     }
 }
