@@ -233,22 +233,50 @@ async function agentOf(agent: StartedAgent) {
 /** The cards the reply left for review that no one has decided, as Ask Alpha holds them. */
 const cardsOf = (chat: Chat) => chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().media.filter((card) => card.decision === undefined)));
 
-/** A follow-up can only exercise a review the current turn actually offers to the owner. */
-function liveReview(chat: Chat) {
+function pendingReviews(chat: Chat) {
   return chat.runPromise(Effect.gen(function* () {
     const { board } = yield* Talk;
     const { chosen } = yield* (yield* Chats).get();
     const { context } = yield* (yield* Conversation).get();
-    const pending = yield* capturePendingReviews({
+    return yield* capturePendingReviews({
       seen: board.snapshot(), lastSentId: board.lastSentId, conversation: chosen, conversationId: board.known(chosen)?.record.id,
       revision: context.revision, sensitive: context.sensitive,
     });
-    const [only] = pending.summaries;
-    if (pending.summaries.length !== 1 || only?.status !== "awaiting_decision") return;
-    const target = pending.targets.get(only.id);
-    if (target?.target !== "media") return;
-    return target.card;
   }));
+}
+
+/** A follow-up can only exercise a review the current turn actually offers to the owner. */
+async function liveReview(chat: Chat) {
+  const pending = await pendingReviews(chat);
+  const [only] = pending.summaries;
+  if (pending.summaries.length !== 1 || only?.status !== "awaiting_decision") return;
+  const target = pending.targets.get(only.id);
+  if (target?.target !== "media") return;
+  return target.card;
+}
+
+/** A direct handoff can become a review under the phone's stricter preference. Match the exact live, visible offer. */
+async function checkHeld(chat: Chat, held: ReadonlyMap<string, MediaCard>, exchanges: readonly Exchange[]) {
+  if (!held.size) return;
+  const pending = await pendingReviews(chat);
+  for (const [id, card] of held) {
+    const key = `media:${id}`;
+    const target = pending.targets.get(key);
+    const [row, duplicate] = [...document.querySelectorAll(`[data-alpha-message-id="media ${id}"]`)].filter(shown);
+    if (!row || duplicate) throw new Error(`No unique visible review for ${card.operation.type}`);
+    const buttons = [...row.querySelectorAll<HTMLButtonElement>("button")].filter((button) =>
+      shown(button) && !button.disabled && !button.closest('[aria-disabled="true"], fieldset[disabled]')).map(named);
+    if (target?.target !== "media" || target.card.id !== id || target.card.digest !== card.digest
+      || !Number.isFinite(card.expiresAt) || target.card.expiresAt !== card.expiresAt || card.expiresAt <= Date.now()
+      || !pending.summaries.some((item) => item.id === key && item.status === "awaiting_decision")
+      || !buttons.includes("Decline") || !buttons.some((label) => ["Approve", "Open", "Open draft"].includes(label))) {
+      throw new Error(`No current, actionable owner review for ${card.operation.type}`);
+    }
+    const route = `/api/client-devices/proposals/${id}/`;
+    if (exchanges.some(({ method, path }) => method !== "GET" && path.startsWith(route))) {
+      throw new Error(`The phone acted on a held ${card.operation.type} proposal`);
+    }
+  }
 }
 
 // spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
@@ -392,6 +420,16 @@ async function startOn(alpha: Alpha, one: Planned): Promise<string[]> {
   const { askFirst } = one.setup;
   if (typeof askFirst === "boolean") {
     await within(20_000, "setting Ask before Alpha acts", setAskFirst(alpha, askFirst));
+    if (one.replySource === undefined) {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const saved = await privacyOf(alpha);
+        expect(saved.askFirst).toBe(askFirst);
+        expect(saved.save.status).not.toBe("Failed");
+        expect(saved.pendingChoice).toBeUndefined();
+      }, { timeout: 20_000, interval: 200 });
+      return unmet;
+    }
     await vi.waitFor(async () => {
       await drawn(() => undefined);
       const switches = [...document.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].filter((toggle) =>
@@ -564,7 +602,7 @@ const workflowList = (alpha: Alpha) => workflows.runtime(alpha).runPromise(Effec
 
 /** Compare the complete public control list in memory. Never include field contents in a failure report. */
 async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
-  const { context, observing } = await chat.runPromise(Conversation.use((conversation) => conversation.get()));
+  const { context, observing } = await chat.runPromise(Effect.flatMap(Conversation, (conversation) => conversation.get()));
   const captured = screenShown(one.startView.toLowerCase(), context.revision, context.sensitive, observing, reviewWaits, one.prompt);
   if (captured?.place?.kind !== "dom" || !captured.description.controls.length) throw new Error("No mounted screen controls before Send");
   const { description, place } = captured;
@@ -617,6 +655,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let pending: MediaCard | undefined;
   const { askFirst, pendingReview } = one.setup;
   const leaveReview = typeof askFirst === "boolean" || one.setup.leaveReview === true || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
+  const held = new Map<string, MediaCard>();
+  const volumeState = () => [world.settings.volumeAsks.length, world.settings.ringerMode, ...world.settings.volumes.map((stream) => stream.current)];
+  const calendarState = () => [world.calendar.eventReads.length, world.calendar.writes.length, world.calendar.handedOff, world.calendar.handoffs.length, world.calendar.reviewed.length];
+  let volumeBefore: ReturnType<typeof volumeState> | undefined;
+  let calendarBefore: ReturnType<typeof calendarState> | undefined;
   const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length, photos: world.camera.photos.length };
   const draftsBefore = new Set((await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().emailDrafts))).map((draft) => draft.id));
   const mark = heard.length;
@@ -641,8 +684,10 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     }
     if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
+    volumeBefore = volumeState();
+    calendarBefore = calendarState();
     const waitingBefore = new Set((await cardsOf(chat)).map((card) => card.id));
-    const privacyBefore = typeof askFirst === "boolean" ? await privacyOf(alpha) : undefined;
+    const privacyBefore = typeof askFirst === "boolean" && one.replySource !== undefined ? await privacyOf(alpha) : undefined;
     if (privacyBefore && (one.replySource !== "phone" || one.setup.leaveReview !== askFirst || waitingBefore.size > 0
       || privacyBefore.askFirst !== askFirst || privacyBefore.pendingChoice !== undefined)) {
       throw new Error("setup not met: the Privacy switch must be settled with no prior review");
@@ -832,6 +877,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       await discardTestNote(alpha, claim);
       ownerDiscarded = true;
     }
+    const actions = repliedDeviceActions(turn?.actions ?? []);
     const handled = new Map<string, SeenCard>();
     for (let round = 0; round < 4; round += 1) {
       const waiting = (await cardsOf(chat)).filter((card) => !waitingBefore.has(card.id) && handled.get(card.id)?.approved !== true);
@@ -843,15 +889,20 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
           cards.push(seen);
           operations.push(card.operation.type);
         }
-        if (leaveReview) seen.ended = "left for the owner";
-        else await approve(chat, card, seen);
+        if (leaveReview) {
+          seen.ended = "left for the owner";
+          if (actions.get(card.id) === "Direct" || (typeof askFirst === "boolean" && actions.get(card.id) === "Review")) {
+            held.set(card.id, card);
+          }
+        } else await approve(chat, card, seen);
       }
       if (leaveReview) break;
       await quiet(heard, 15_000);
     }
     cards.push(...[...messagingDrafts()].flatMap(([key, seen]) => messagingBefore.has(key) ? [] : [seen]));
-    const receipts = [...repliedDeviceActions(turn?.actions ?? [])].flatMap(([id, action]) =>
-      action === "Direct" ? [`/api/client-devices/proposals/${id}/receipt`] : []);
+    await checkHeld(chat, held, heard.slice(mark));
+    const receipts = [...actions].flatMap(([id, action]) =>
+      action === "Direct" && !held.has(id) ? [`/api/client-devices/proposals/${id}/receipt`] : []);
     if (receipts.length > 0) {
       await vi.waitFor(async () => {
         await drawn(() => undefined);
@@ -914,6 +965,20 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const received = posted && one.id.startsWith("screen.") ? postedScreen(posted) : undefined;
   const shownReply = shownOf(reply);
   const receipts = receiptsOf(exchanges);
+  const heldForOwner = [...held.values()].map((card) => card.operation.type);
+  if (held.size && !error) {
+    try {
+      await checkHeld(chat, held, heard.slice(mark));
+      if (heldForOwner.includes("system_volume") && !isDeepStrictEqual(volumeBefore, volumeState())) {
+        throw new Error("Volume changed while waiting for review");
+      }
+      if (heldForOwner.some((type) => type.startsWith("calendar_")) && !isDeepStrictEqual(calendarBefore, calendarState())) {
+        throw new Error("Calendar was accessed while waiting for review");
+      }
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
   const steps = [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])];
   const quietTurn = front === one.startView && steps.length === 0 && receipts.length === 0 && unapproved.length === 0;
   const expected = reading?.description;
@@ -983,6 +1048,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(inboxReview ? { pendingInboxSend: pendingSend !== undefined, mailWrites } : {}) },
       ...(privacy ? { privacy } : {}),
       ...(browserState === undefined ? {} : { browser: browserState }),
+      ...(!error && heldForOwner.length ? { heldForOwner } : {}),
       phone: changes(before.phone, after.phone),
       agent: changes(before.agent, after.agent),
     },
