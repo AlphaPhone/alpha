@@ -712,6 +712,7 @@ object AssistSheetReducer {
         errorMessage: String,
         errorAction: AlphaOverlayBrokerProtocol.ChatFailureAction = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
         canRetry: Boolean = true,
+        receipts: List<AssistToolReceipt> = emptyList(),
     ): AssistSheetState {
         val pending = state.turns.firstOrNull { it.id == turnId && it.isPending } ?: return state
         if (pending.pendingEmail) return unconfirmedEmail(state, turnId)
@@ -724,7 +725,7 @@ object AssistSheetReducer {
         val updatedTurns = state.turns.map { turn ->
             if (turn.id == turnId) {
                 turn.copy(
-                    receipts = emptyList(),
+                    receipts = receipts,
                     answer = message,
                     isPending = false,
                     isError = true,
@@ -744,6 +745,7 @@ object AssistSheetReducer {
             } else {
                 state.voicePhase
             },
+            nextSnapId = maxOf(state.nextSnapId, (receipts.maxOfOrNull { it.readbackSnapId } ?: 0) + 1),
             statusMessage = message,
         )
     }
@@ -804,7 +806,7 @@ object AssistSheetReducer {
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                 failSubmission(pendingState, turnId, outcome.reason)
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                failSubmission(pendingState, turnId, outcome.message, outcome.action, outcome.canRetry)
+                failSubmission(pendingState, turnId, outcome.message, outcome.action, outcome.canRetry, outcome.receipts)
         }
     }
 }

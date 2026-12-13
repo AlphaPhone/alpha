@@ -1019,7 +1019,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                     AssistSheetReducer.failSubmission(sheetState, turnId, outcome.reason)
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message, outcome.action, outcome.canRetry)
+                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message, outcome.action, outcome.canRetry, outcome.receipts)
             }
             sheetState = settled
             val persistable = settled.turns.filter { !it.isPending && !it.isError && !it.isLocal }

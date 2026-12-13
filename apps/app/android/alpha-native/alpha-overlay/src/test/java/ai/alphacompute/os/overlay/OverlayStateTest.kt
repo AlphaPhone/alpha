@@ -57,6 +57,57 @@ import org.junit.Test
 class OverlayStateTest {
 
     @Test
+    fun successWithACodeIsStillAReply() {
+        val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(
+            """{"code":"OK","success":true,"error":null,"reply":{"code":"calendar","text":"Calendar checked."}}""",
+        )
+        assertEquals("Calendar checked.", parsed?.text)
+    }
+
+    @Test
+    fun nestedCutOffProofOutranksAnOuterDiagnosticAndUntrustedEffectsNeverClaimCompletion() {
+        val body = """{"error":"private diagnostic","reply":{"failureKind":"timeout","cutOffEffect":"applied"}}"""
+        val failed = AlphaOverlayBrokerProtocol.decodeChatOutcome(body, 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals("Done · reply cut off", failed.message)
+        assertTrue(failed.receipts.isEmpty())
+        assertFalse(failed.canRetry)
+        val uncertain = """{"failureKind":"timeout","effectReceipts":[{"outcome":"applied"}],
+            "actionResults":[{"action":"CLOCK_TIMER","data":{"text":"private diagnostic"}}]}"""
+        val other = AlphaOverlayBrokerProtocol.decodeChatOutcome(uncertain, 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals(AlphaOverlayBrokerProtocol.UNCONFIRMED_CHAT_MESSAGE, other.message)
+        assertFalse(other.canRetry)
+        assertNull(AlphaOverlayBrokerProtocol.parseChatResponse("""{"message":{"error":"private diagnostic"}}"""))
+    }
+
+    @Test
+    fun interruptedReplyRetainsOnlyVerifiedReceiptsAndNeverOffersReplay() {
+        val body = """{"failureKind":"timeout","cutOffEffect":"applied","reply":"private diagnostic","receipts":[
+            {"id":"calendar-7","title":"Calendar","detail":"Moved","verified":true,"readbackSnapId":7},
+            {"title":"private diagnostic","detail":"bad","verified":true,"readbackSnapId":"9"},
+            {"title":"private diagnostic","detail":"bad","verified":true,"readbackSnapId":10.5},
+            {"title":"private diagnostic","verified":"true","readbackSnapId":8},
+            {"title":"private diagnostic","verified":true}
+        ]}"""
+        assertNull(AlphaOverlayBrokerProtocol.parseChatResponse(body))
+        val failed = AlphaOverlayBrokerProtocol.decodeChatOutcome(body, 200, 1)
+            as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertFalse(failed.toString().contains("private diagnostic"))
+        val started = AssistSheetReducer.beginSubmission(AssistSheetState.defaultState(), "Check calendar")
+            as AssistSheetReducer.Submission.Broker
+        val settled = AssistSheetReducer.failSubmission(
+            started.state, started.turnId, failed.message, failed.action, failed.canRetry, failed.receipts,
+        )
+        val turn = settled.turns.single()
+        assertTrue(turn.isError)
+        assertEquals("Done · reply cut off", turn.answer)
+        assertEquals("calendar-7", turn.receipts.single().id)
+        assertEquals(8, settled.nextSnapId)
+        assertNull(AssistSheetReducer.prepareRetryTurn(settled, started.turnId))
+    }
+
+    @Test
     fun canceledMailDoesNotLeaveAQuestionOrAReplayAction() {
         val initial = AssistSheetState.defaultState()
         val started = requireNotNull(AssistSheetReducer.beginSubmission(
@@ -747,7 +798,6 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
     }
 
-    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
     private fun draftSession(scope: String = "a", visit: String? = "b", epoch: Int = 1) =
         requireNotNull(ResidentSession.read(JSONObject().put("state", "running").put("epoch", epoch)
             .put("ownerScope", scope.repeat(64)).put("assistantDraftVisit", visit?.repeat(64)).toString()))
@@ -789,6 +839,7 @@ class OverlayStateTest {
         assertEquals(empty, visit.reconnect(locked, next, "room"))
     }
 
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
     @Test
     fun mismatchRetiresDraftEvenIfTheOriginalOwnerAndChatReturn() {
         val empty = AssistSheetState()
