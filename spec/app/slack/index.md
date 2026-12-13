@@ -151,7 +151,9 @@ while workspace and channel names, the messages and reply draft stay on the phon
 In native Slack, a screen reader's **Show message actions** on a channel
 message or thread reply opens the same menu as a long press on that
 message. A regular tap leaves the menu closed. The thread button still
-opens the thread directly.
+opens the thread directly. Even with large text and a long sender name,
+the reply button and the existing thread stay reachable. The thread
+arrow follows the reading direction.
 
 The signed native Slack app also offers the visible workspace search,
 section filters, the options menu and the person search in **New message**.
