@@ -96,6 +96,11 @@ data class AssistantUiState(
     val voiceMode: VoiceCaptureMode
         get() = voiceInput?.mode ?: VoiceCaptureMode.IDLE
 
+    // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
+    internal val voiceHoldsScreen: Boolean
+        get() = isVoiceSheetOpen && voicePhase != VoiceUiPhase.IDLE &&
+            voiceMode != VoiceCaptureMode.MANUAL_FALLBACK && voiceMode != VoiceCaptureMode.MANUAL_INPUT_ONLY
+
     val voiceTranscript: String
         get() = voiceInput?.transcript.orEmpty()
 
