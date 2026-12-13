@@ -679,6 +679,14 @@ pure def sometimesZoomed(s: Camera): bool = ready(s) and s.zoom > oneTime and s.
 
 ### A photo is taken in Photo mode over a ready preview, one shutter at a time
 
+In standalone Camera, both lenses use the phone's orientation when the
+shutter fires, after any countdown, even when the controls stay in portrait.
+A photo requested by another app or by Alpha follows the same rule. An
+inline thumbnail returned to the caller shows the photo upright.
+Camera reads orientation only while resumed with camera access. When the
+phone lies flat it keeps the last clear reading from this visit, falling
+back to the display rotation until it has one.
+
 ```quint
 pure def canShutter(s: Camera, by: Actor): bool = by == Owner and ready(s) and s.mode == Photo and free(s)
 

@@ -68,6 +68,11 @@ pure val weight_chunk = 3
 
 ### A recording starts, with sound or without, only when none is under way
 
+Standalone Camera takes the phone's orientation when it starts recording,
+after any countdown. Turning the phone during the recording leaves the
+clip's orientation unchanged. Each recording uses the latest available
+orientation at its own start.
+
 ```quint
 pure def canStart(f: Film): bool = not(pending(f))
 
