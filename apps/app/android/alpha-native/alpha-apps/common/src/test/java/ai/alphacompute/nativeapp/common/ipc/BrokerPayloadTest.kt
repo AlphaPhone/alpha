@@ -1,9 +1,21 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaCloudCallback
+import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaRequestCallback
+import ai.alphacompute.ipc.IAlphaStreamCallback
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageInfo
+import android.content.pm.Signature
 import android.os.ParcelFileDescriptor
 import java.io.RandomAccessFile
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -21,6 +33,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -28,6 +42,90 @@ import org.robolectric.annotation.Config
 class BrokerPayloadTest {
     @get:Rule val tmp = TemporaryFolder()
     private val binary = BrokerRequestFrame("media", "GET", "/photo", expectsBinary = true)
+
+    // spec/app/platform/index.md, "Story: Talk to the resident agent"
+    @Test
+    fun retryReplacesThePendingBindingAndRetiresTheOldStatusListener() {
+        val connections = mutableListOf<ServiceConnection>()
+        val retired = mutableListOf<ServiceConnection>()
+        val app = RuntimeEnvironment.getApplication()
+        val caller = "test.alpha.caller"
+        val core = AlphaBinderContract.CORE_PACKAGE
+        val settings = "ai.alphacompute.os.settings"
+        fun install(name: String, signer: Int) {
+            shadowOf(app.packageManager).installPackage(PackageInfo().apply {
+                packageName = name
+                signatures = arrayOf(Signature(byteArrayOf(signer.toByte())))
+            })
+        }
+        install(caller, 1)
+        install(core, 1)
+        val opened = mutableListOf<Intent>()
+        val context = object : ContextWrapper(app) {
+            override fun getPackageName() = caller
+            override fun getApplicationContext(): Context = this
+            override fun bindService(intent: Intent, conn: ServiceConnection, flags: Int): Boolean {
+                assertEquals(core, intent.`package`)
+                connections += conn
+                return true
+            }
+            override fun unbindService(conn: ServiceConnection) { retired += conn }
+            override fun startActivity(intent: Intent) { opened += intent }
+        }
+        val subscriptions = LinkedBlockingQueue<Pair<String, IAlphaEventCallback>>()
+        val broker = object : IAlphaAgentBroker.Stub() {
+            override fun getStatusJson() = """{"state":"starting"}"""
+            override fun subscribeEvents(subId: String, topic: String, clientId: String, cb: IAlphaEventCallback) {
+                assertEquals("status", topic)
+                subscriptions.add(subId to cb)
+            }
+            override fun unsubscribeEvents(subId: String) = Unit
+            override fun lifecycleCommand(command: String): String = error("Unexpected lifecycle command")
+            override fun abort(id: String): Boolean = error("Unexpected abort")
+            override fun request(id: String, method: String, path: String, bytes: ByteArray?, fd: ParcelFileDescriptor?,
+                headers: String?, cb: IAlphaRequestCallback) = error("Unexpected request")
+            override fun requestStream(id: String, method: String, path: String, bytes: ByteArray?, fd: ParcelFileDescriptor?,
+                headers: String?, cb: IAlphaStreamCallback) = error("Unexpected stream")
+        }
+        val name = ComponentName(core, "$core.ipc.AlphaAgentBrokerService")
+        val client = ResilientAlphaAgentTransport(AndroidBinderBrokerProbe(context))
+        val running = """{"state":"running","epoch":1,"ownerScope":"${"b".repeat(64)}"}"""
+        try {
+            client.connect()
+            val pending = connections.single()
+            assertTrue(client.retryWhileWaiting())
+            assertSame(pending, retired.single())
+            pending.onServiceConnected(name, broker)
+            assertEquals(TransportMode.LOCAL_FALLBACK, client.connectionState.value.mode)
+            connections.last().onServiceConnected(name, broker)
+            val old = requireNotNull(subscriptions.poll(3, TimeUnit.SECONDS))
+            assertEquals(TransportMode.BINDER_LIVE, client.connectionState.value.mode)
+            assertTrue(client.retryWhileWaiting())
+            connections.last().onServiceConnected(name, broker)
+            val current = requireNotNull(subscriptions.poll(3, TimeUnit.SECONDS))
+            old.second.onEvent(old.first, 1, running)
+            assertNull(client.ownerSession.value)
+            current.second.onEvent(current.first, 1, running)
+            val owner = requireNotNull(client.ownerSession.value)
+            old.second.onEnd(old.first, "failed", "NotReady")
+            assertSame(owner, client.ownerSession.value)
+            assertFalse(client.retryWhileWaiting())
+            assertEquals(3, connections.size)
+        } finally {
+            client.disconnect()
+        }
+
+        assertTrue(opened.isEmpty())
+        shadowOf(app.getSystemService(android.os.UserManager::class.java)).setUserForeground(true)
+        install(settings, 2)
+        assertFalse(AlphaCrossAppIntents.openAlphaSettings(context))
+        assertTrue(opened.isEmpty())
+        install(settings, 1)
+        assertTrue(AlphaCrossAppIntents.openAlphaSettings(context))
+        assertEquals(settings, opened.single().`package`)
+        assertEquals("$settings.OPEN", opened.single().action)
+        assertNull(opened.single().extras)
+    }
 
     private fun descriptor(size: Int): ParcelFileDescriptor {
         val file = tmp.newFile()

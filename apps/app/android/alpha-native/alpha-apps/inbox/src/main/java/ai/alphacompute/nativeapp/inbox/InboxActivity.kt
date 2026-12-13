@@ -146,7 +146,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             val observed = agentTransport.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaAppTheme {
-                    AlphaCoreWaitingScreen(onRetry = agentTransport::connect)
+                    AlphaCoreWaitingScreen(agentTransport)
                 }
                 return@setContent
             }

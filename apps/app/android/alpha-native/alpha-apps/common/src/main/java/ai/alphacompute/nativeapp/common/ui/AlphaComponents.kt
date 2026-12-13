@@ -1,5 +1,10 @@
 package ai.alphacompute.nativeapp.common.ui
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.ResidentConnection
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.ipc.awaitConnectionAttempt
+import ai.alphacompute.nativeapp.common.ipc.retryWhileWaiting
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
@@ -45,8 +50,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +73,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -81,6 +89,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 
 val AlphaBrandBlue: Color = Color(0xFF0000FF)
 
@@ -120,7 +132,23 @@ fun rememberAppBarOwnerInsets(visit: Any): WindowInsets {
 // spec/app/account/session.md, "Story: Hold the account signed in"
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 @Composable
-fun AlphaCoreWaitingScreen(onRetry: () -> Unit) {
+fun AlphaCoreWaitingScreen(connection: ResidentConnection) {
+    val view = LocalView.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by connection.connectionState.collectAsStateWithLifecycle()
+    val bound = state.mode == TransportMode.BINDER_LIVE
+    var attempt by remember(connection) { mutableIntStateOf(0) }
+    var timedOut by remember(connection, attempt) { mutableStateOf(false) }
+    fun current() = lifecycle.currentState == Lifecycle.State.RESUMED && view.isShown && view.hasWindowFocus() &&
+        AlphaCrossAppIntents.isUnlocked(view.context) && connection.ownerSession.value == null
+
+    LaunchedEffect(connection, lifecycle, attempt) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            timedOut = false
+            connection.awaitConnectionAttempt(::current)
+            timedOut = true
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -132,14 +160,27 @@ fun AlphaCoreWaitingScreen(onRetry: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
             Text(
-                text = "Waiting for Alpha Core to connect",
+                text = when {
+                    bound && timedOut -> "Alpha isn’t ready"
+                    timedOut -> "Can’t reach Alpha"
+                    else -> "Connecting to Alpha…"
+                },
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
-            Button(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Retry")
+            if (bound && timedOut) {
+                Button(onClick = {
+                    if (current() && connection.connectionState.value.mode == TransportMode.BINDER_LIVE &&
+                        !AlphaCrossAppIntents.openAlphaSettings(view.context)
+                    ) {
+                        android.widget.Toast.makeText(view.context, "Alpha Settings unavailable", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Open Alpha Settings") }
             }
+            TextButton(onClick = {
+                if (current() && connection.retryWhileWaiting()) attempt++
+            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
         }
     }
 }

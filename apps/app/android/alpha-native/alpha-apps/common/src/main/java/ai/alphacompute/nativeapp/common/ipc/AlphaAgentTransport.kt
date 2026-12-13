@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaRequestCallback
 import ai.alphacompute.ipc.PfdStreams
+import ai.alphacompute.nativeui.theme.AlphaThemeContract
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -619,21 +621,38 @@ class AssistantReplyEnvelope(private val root: JSONObject, private val status: I
     }
 }
 
+// spec/app/platform/index.md, "Story: Talk to the resident agent"
+interface ResidentConnection {
+    val ownerSession: StateFlow<ResidentSession?>
+    val connectionState: StateFlow<AgentConnectionState>
+    fun connect()
+    fun disconnect()
+}
+
+// One retry per visible visit or owner request. Leave a connected broker observing startup.
+internal suspend fun ResidentConnection.awaitConnectionAttempt(current: () -> Boolean) {
+    delay(5_000)
+    if (current() && retryWhileWaiting(onlyPending = true)) delay(5_000)
+}
+
+// Retire the pending bind and its status subscription. Never replay the app's requests.
+internal fun ResidentConnection.retryWhileWaiting(onlyPending: Boolean = false): Boolean {
+    if (ownerSession.value != null || (onlyPending && connectionState.value.mode == TransportMode.BINDER_LIVE)) return false
+    disconnect()
+    connect()
+    return true
+}
+
 /**
  * Pure-Kotlin interface for all flagship apps to speak independently to the background Alpha agent.
  */
-interface AlphaAgentTransport {
-    val ownerSession: StateFlow<ResidentSession?>
+interface AlphaAgentTransport : ResidentConnection {
+    override val ownerSession: StateFlow<ResidentSession?>
         get() = ResidentSession.unavailable
-
-    val connectionState: StateFlow<AgentConnectionState>
 
     /** The resident agent's conversation this app's turns join, once one is resolved; Ask Alpha continues it. */
     val conversationId: String?
         get() = null
-
-    fun connect()
-    fun disconnect()
 
     suspend fun refreshRuntimeStatus()
     suspend fun sendAssistantPrompt(prompt: String, threadId: String? = null): AssistantAgentReply
@@ -1044,7 +1063,11 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                     }
                 }
                 val statusJson = service?.let { queryStatusJson(it) }
-                callback?.invoke(statusJson)
+                synchronized(bindLock) {
+                    if (connection === this && remoteBinder === service && callback === onConnectedCallback) {
+                        callback?.invoke(statusJson)
+                    }
+                }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
@@ -1129,9 +1152,8 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         if (conn != null) {
             runCatching { context.applicationContext.unbindService(conn) }
         }
-        if (connectSignal.isCompleted) {
-            connectSignal = CompletableDeferred()
-        }
+        connectSignal.complete(null)
+        connectSignal = CompletableDeferred()
     }
 
     private suspend fun awaitLiveBinder(waitTimeoutMs: Long = 2_000L): IBinder? {
@@ -1309,6 +1331,13 @@ object AlphaCrossAppIntents {
     fun trustedAskTarget(packageName: String) = ComponentName(packageName, "$packageName.AlphaTrustedAsk")
 
     fun hasTrustedCore(context: Context): Boolean = sameSigner(context, AlphaBinderContract.CORE_PACKAGE)
+
+    internal fun openAlphaSettings(context: Context): Boolean = runCatching {
+        val settings = AlphaThemeContract.SETTINGS_PACKAGE
+        if (!isUnlocked(context) || !hasTrustedCore(context) || !sameSigner(context, settings)) return false
+        context.startActivity(Intent("$settings.OPEN").setPackage(settings).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
 
     fun isTrustedAsk(context: Context, intent: Intent): Boolean =
         intent.component == trustedAskTarget(context.packageName) && hasTrustedCore(context)

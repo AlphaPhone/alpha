@@ -178,7 +178,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             val observed by transport.ownerSession.collectAsState()
             if (session == null || session !== observed) {
                 AlphaAppTheme {
-                    AlphaCoreWaitingScreen(onRetry = transport::connect)
+                    AlphaCoreWaitingScreen(transport)
                 }
                 return@setContent
             }
