@@ -3206,53 +3206,152 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     );
   });
 
-  it("local PII toggle route loads on enable, unloads on disable, persists across restarts, and fails closed when service is absent", async () => {
+  function piiRuntime() {
+    let active = false;
+    const detector = { modelType: "PII_SCRUB", provider: "eliza-local-inference", metadata: { local: true, displayModel: "nym-pii-multilingual-small" } };
+    const service = {
+      isEnabled: () => active,
+      setEnabled: vi.fn((on: boolean) => { active = on; return Promise.resolve(); }),
+    };
+    const scrub = vi.fn((_runtime: unknown, params: { rulesetVersion: string }) => Promise.resolve({
+      modelId: detector.metadata.displayModel, rulesetVersion: params.rulesetVersion, verdicts: [],
+    }));
+    const runtime = {
+      ...settingsFake(),
+      getService: (name: string) => name === PII_ENTITY_RECOGNIZER_SERVICE_NAME ? service : null,
+      getModelRegistrations: () => [detector],
+      getModel: (name: string) => name === "PII_SCRUB" ? scrub : undefined,
+    };
+    return { runtime, service, scrub, detector };
+  }
+
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("loads a verified local detector, restores a saved choice, and starts disabled without warming", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-pii-test-"));
-    try {
-      const settings = new Map<string, string | boolean | null>();
-      const calls: string[] = [];
-      let enabledFlag = false;
-      const runtime = {
-        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
-        getService: (name: string) => name === PII_ENTITY_RECOGNIZER_SERVICE_NAME
-          ? {
-            isEnabled: () => enabledFlag,
-            setEnabled: (on: boolean) => {
-              enabledFlag = on;
-              calls.push(on ? "load" : "unload");
-              return Promise.resolve();
-            },
-          }
-          : null,
-      };
-      expect(PII_ENTITY_RECOGNIZER_SERVICE_NAME).toBe("pii_entity_recognizer");
-      const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, runtime: runtime as never });
-      await plugin.init?.({}, runtime as never);
-      const routes = plugin.routes ?? [];
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const { runtime, service, scrub } = piiRuntime();
+    const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, runtime: runtime as never });
+    await plugin.init?.({}, runtime as never);
+    const routes = plugin.routes ?? [];
+    const initialStatus = await callRoute(routes, "GET", LOCAL_PII_ROUTE_PATH);
+    expect(initialStatus.body).toEqual({ enabled: true, loaded: false, available: true });
+    const enabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: true } });
+    expect(enabledRes.status).toBe(200);
+    expect(enabledRes.body).toEqual({ enabled: true, loaded: true, available: true });
+    expect(runtime.settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("true");
+    expect(scrub).toHaveBeenCalledOnce();
+    expect(service.setEnabled.mock.calls).toEqual([[true]]);
+    const restarted = new AlphaLocalPiiController({ stateDirectory: dir });
+    const next = piiRuntime();
+    await restarted.attachRuntime(next.runtime);
+    expect(await restarted.status()).toEqual(enabledRes.body);
+    expect(next.scrub).toHaveBeenCalledOnce();
+    const disabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: false } });
+    expect(disabledRes.status).toBe(200);
+    expect(disabledRes.body).toEqual({ enabled: false, loaded: false, available: true });
+    expect(runtime.settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("false");
+    expect(service.setEnabled.mock.calls).toEqual([[true], [false]]);
+    const cold = new AlphaLocalPiiController({ stateDirectory: dir });
+    const disabled = piiRuntime();
+    await cold.attachRuntime(disabled.runtime);
+    expect(await cold.status()).toEqual(disabledRes.body);
+    expect(disabled.service.setEnabled).not.toHaveBeenCalled();
+    expect(disabled.scrub).not.toHaveBeenCalled();
+  });
 
-      const initialStatus = await callRoute(routes, "GET", LOCAL_PII_ROUTE_PATH);
-      expect(initialStatus.status).toBe(200);
-      expect(initialStatus.body).toEqual({ enabled: true, loaded: false, available: true });
-
-      const enabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: true } });
-      expect(enabledRes.status).toBe(200);
-      expect(enabledRes.body).toEqual({ enabled: true, loaded: true, available: true });
-      expect(settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("true");
-
-      const disabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: false } });
-      expect(disabledRes.status).toBe(200);
-      expect(disabledRes.body).toEqual({ enabled: false, loaded: false, available: true });
-      expect(settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("false");
-      expect(calls).toEqual(["load", "unload"]);
-
-      const restarted = new AlphaLocalPiiController({ stateDirectory: dir, runtime });
-      expect(await restarted.status()).toEqual({ enabled: false, loaded: false, available: true });
-      expect(calls).toEqual(["load", "unload"]);
-
-      const missing = new AlphaLocalPiiController({ runtime: { setSetting: () => undefined, getService: () => null } });
-      expect(await missing.setEnabled(true)).toEqual({ enabled: true, loaded: false, available: false });
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+  it("does not claim protection without an installed local-only detector and a successful scan", async () => {
+    const { runtime, detector, scrub, service } = piiRuntime();
+    const other = { ...detector, provider: "cloud", metadata: { ...detector.metadata, local: false } };
+    for (const registrations of [[], [other], [detector, other]]) {
+      const controller = new AlphaLocalPiiController({ runtime: { ...runtime, getModelRegistrations: () => registrations } });
+      expect(await controller.setEnabled(true)).toEqual({ enabled: true, loaded: false, available: false });
     }
+    expect(service.setEnabled).not.toHaveBeenCalled();
+    expect(scrub).not.toHaveBeenCalled();
+    const { plugin } = createAlphaAppsPlugin({ runtime: runtime as never });
+    const post = (enabled: boolean) => callRoute(plugin.routes ?? [], "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled } });
+    scrub.mockRejectedValueOnce(new Error("detector missing"));
+    expect((await post(true)).status).toBe(503);
+    expect((await post(true)).status).toBe(200);
+    service.setEnabled.mockRejectedValueOnce(new Error("unload failed"));
+    expect((await post(false)).status).toBe(503);
+    expect((await post(false)).status).toBe(200);
+    expect([...runtime.settings.keys()]).toEqual([LOCAL_PII_ENABLED_SETTING]);
+    const absent = new AlphaLocalPiiController({ runtime: { getService: () => null, hasService: () => false } });
+    expect(await absent.setEnabled(true)).toEqual({ enabled: true, loaded: false, available: false });
+    expect(await absent.setEnabled(false)).toEqual({ enabled: false, loaded: false, available: true });
+    expect((await new AlphaLocalPiiController().setEnabled(false)).available).toBe(false);
+  });
+
+  it("serializes a disable behind a warm, rejects its stale receipt and binds readiness to the service", async () => {
+    const { runtime, service, scrub } = piiRuntime();
+    const controller = new AlphaLocalPiiController({ runtime });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const warm = service.setEnabled.getMockImplementation()!;
+    service.setEnabled.mockImplementationOnce(async (on) => {
+      entered.resolve();
+      await release.promise;
+      await warm(on);
+    });
+    const first = controller.setEnabled(true);
+    await entered.promise;
+    const last = controller.setEnabled(false);
+    release.resolve();
+    expect((await first).available).toBe(false);
+    expect(await last).toEqual({ enabled: false, loaded: false, available: true });
+    expect(service.setEnabled.mock.calls).toEqual([[true], [false]]);
+    expect(scrub).not.toHaveBeenCalled();
+    expect((await controller.setEnabled(true)).loaded).toBe(true);
+    const replacement = piiRuntime();
+    await replacement.service.setEnabled(true);
+    runtime.getService = replacement.runtime.getService;
+    expect((await controller.status()).loaded).toBe(false);
+  });
+
+  it("restores an enabled choice after startup without making plugin initialization wait on itself", async () => {
+    const { runtime, service } = piiRuntime();
+    const localPii = new AlphaLocalPiiController();
+    await localPii.setEnabled(true);
+    const ready = Promise.withResolvers<unknown>();
+    let started = false;
+    const deferred = {
+      ...runtime,
+      getService: (name: string) => started ? runtime.getService(name) : null,
+      hasService: () => started,
+      getServiceLoadPromise: () => ready.promise,
+    };
+    const { plugin } = createAlphaAppsPlugin({ localPii, runtime: deferred as never });
+    await plugin.init?.({}, deferred as never);
+    started = true;
+    ready.resolve(service);
+    expect((await localPii.status()).loaded).toBe(true);
+  });
+
+  it("never carries a late service lookup into a new runtime or confirms an unsaved preference", async () => {
+    const before = piiRuntime();
+    const after = piiRuntime();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<unknown>();
+    const controller = new AlphaLocalPiiController({
+      runtime: {
+        ...before.runtime,
+        getService: () => null,
+        getServiceLoadPromise: () => { entered.resolve(); return release.promise; },
+      },
+    });
+    const first = controller.setEnabled(true);
+    await entered.promise;
+    await controller.attachRuntime(after.runtime);
+    release.resolve(before.service);
+    expect((await first).available).toBe(false);
+    expect(before.service.setEnabled).not.toHaveBeenCalled();
+    expect((await controller.status()).loaded).toBe(true);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-pii-test-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, "alpha-local-pii.json"));
+    const failed = new AlphaLocalPiiController({ stateDirectory: dir, runtime: after.runtime });
+    expect((await failed.setEnabled(false)).available).toBe(false);
+    expect(after.service.isEnabled()).toBe(false);
   });
 });

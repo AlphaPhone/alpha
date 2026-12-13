@@ -347,7 +347,7 @@
         "4edf375b515d"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "0bb17e280287",
+        "37f998f4d16a",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -975,7 +975,7 @@
     },
     "spec/app/account/billing.md": {
       "@document": [
-        "50c46f046ccf"
+        "4df2f94ccbda"
       ],
       "## Story: Pay in the browser": [
         "e3907ce3dc44"
@@ -1041,19 +1041,19 @@
         "c54b3b38d3c1"
       ],
       "Story: Pay in the browser / Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing": [
-        "19991b5796a9",
-        "0c4bf97d6b0a",
-        "5b5b3f7148b4"
+        "a4eae948c3dc",
+        "68d4f8904640",
+        "60f456d7c689"
       ],
       "Story: Pay in the browser / Coming back to Alpha with a visit open confirms and checks once for that visit": [
         "99ac5d1db513",
         "7e0d8f371aa3",
-        "13142bc74970"
+        "ea244da2432b"
       ],
       "Story: Pay in the browser / A page the phone could not open in the browser is said so, and ends its visit as coming back does": [
         "fbf17e8a279a",
         "3f6e6ed0d793",
-        "13142bc74970"
+        "ea244da2432b"
       ],
       "Story: Pay in the browser / A visit is only ever acted on by confirming its checkout and checking the plan": [
         "e3b0c44298fc",
@@ -1136,7 +1136,7 @@
       "Story: Keep billing to its sign-in / A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell": [
         "45e5ab0a27a9",
         "996ed1a061b0",
-        "6b0bfd3685a5"
+        "2047bcf31978"
       ],
       "Story: Keep billing to its sign-in / A restart orphans the open visit, drops the checkout waiting, and holds new payments until the plan is checked when a confirmation's answer was lost": [
         "e3b0c44298fc",
@@ -8713,7 +8713,7 @@
         "e82d5e940e3b"
       ],
       "## Story: Add or change a contact": [
-        "e4065e3a3040"
+        "54cdf2205ed6"
       ],
       "Story: Add or change a contact / A new contact starts from a blank form, and a change from the contact as the phone holds it now": [
         "6188ab4842b2",

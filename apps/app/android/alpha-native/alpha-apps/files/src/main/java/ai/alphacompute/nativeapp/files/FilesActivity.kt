@@ -224,7 +224,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 val top by visit.collectAsState()
                 LaunchedEffect(isActivityResumed, top, contextSnapshot) {
                     if (isActivityResumed && top != null && top === visit.value) {
-                        contextPublisher.publish(contextSnapshot)
+                        reportScreenContext(contextPublisher, contextSnapshot)
                     }
                 }
 
