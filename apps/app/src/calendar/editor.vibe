@@ -37,6 +37,7 @@ import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from ".
 
 /** What the owner typed into the form, kept on the phone as it is typed: the spec counts the edits, this holds them. */
 export schema Fields {
+  readonly draftId?: Schema.Int
   readonly title: string
   readonly place: string
   readonly notes: string
@@ -90,11 +91,15 @@ const savedCreation = "saved:"
 
 const decodeFields = Schema.decodeUnknownEffect(Schema.fromJsonString(Fields))
 
-/** What `owner`'s slot holds that the phone cannot read as a form, as it was read; none where it holds nothing or a form. */
-effect function unreadableText(store: KeyValueStore.KeyValueStore, owner: number): (string | undefined)!KeyValueStore.KeyValueStoreError {
+effect function readSlot(store: KeyValueStore.KeyValueStore, owner: number) {
   const text = try store.get(formKey(owner))
-  if (text === undefined) return undefined
-  return (effect { try decodeFields(text); return undefined } catch () => text)
+  const fields = text === undefined ? undefined : (decodeFields(text) catch () => undefined)
+  return { text, fields }
+}
+
+effect function unreadableText(store: KeyValueStore.KeyValueStore, owner: number): (string | undefined)!KeyValueStore.KeyValueStoreError {
+  const slot = try readSlot(store, owner)
+  return slot.fields === undefined ? slot.text : undefined
 }
 
 /** The fields kept on the phone for `owner`, or none where no valid draft is stored. */
@@ -106,20 +111,26 @@ export effect function readKept(owner: number): Option.Option<Fields>!!KeyValueS
 }
 
 /** The fields kept on the phone for `owner`, or a blank form for `day` (or today when `day <= 0`) where none are, or none the phone can read. */
-export effect function kept(day: number, owner: number): Fields!!(KeyValueStore.KeyValueStore | Time) {
+export effect function kept(day: number, owner: number, draftId?: number): Fields!!(KeyValueStore.KeyValueStore | Time) {
   const now = try (try Time).latest()
   const found = try readKept(owner)
-  return Option.isSome(found) ? found.value : blank(day > 0 ? day : civilDay(now), now)
+  return Option.isSome(found) && (draftId === undefined || (found.value.draftId ?? 0) === draftId) ? found.value : blank(day > 0 ? day : civilDay(now), now)
 }
 
 // spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
 /** Keep `fields` on the phone in `owner`'s slot; whether the phone kept them. A slot the phone cannot read is never written over. */
-effect function keep(fields: Fields, owner: number): boolean!!KeyValueStore.KeyValueStore {
+effect function keep(fields: Fields, owner: number, current?: boolean!!KeyValueStore.KeyValueStore, opening?: Editor.Editor): boolean!!(KeyValueStore.KeyValueStore | Editor.Machine) {
   if (isolatedOwner(owner)) return false
   const store = try KeyValueStore.KeyValueStore
   return effect {
     if ((try unreadableText(store, owner)) !== undefined) return false
-    try store.set(formKey(owner), JSON.stringify(fields))
+    const state = try (try Editor.Machine).get()
+    if (state.owner !== owner || state.unreadable || Editor.awaitsDraft(state)) return false
+    if (opening !== undefined && (!Editor.canNewEvent(state) || state.issuedDraft !== opening.issuedDraft)) return false
+    if (opening === undefined && (!state.shown || (fields.draftId !== undefined && fields.draftId !== state.draftId))) return false
+    if (current !== undefined && !(try current)) return false
+    const draftId = opening === undefined ? state.draftId : Editor.opened(0, opening).draftId
+    try store.set(formKey(owner), JSON.stringify({ ...fields, draftId }))
     return true
   } catch () => false
 }
@@ -130,13 +141,44 @@ let unreadableShown: { readonly owner: number; readonly text: string } | undefin
 /** Tell the form whether the owner's slot holds a draft the phone cannot read. */
 export effect function checkSlot(): void!!(KeyValueStore.KeyValueStore | Editor.Machine) {
   const editor = try Editor.Machine
-  const who = try owner()
-  const text = isolatedOwner(who) ? undefined : (unreadableText(try KeyValueStore.KeyValueStore, who) catch () => undefined)
-  if (text === undefined && !isolatedOwner(who)) return
   const state = try editor.get()
-  if (state.owner !== who) return
-  unreadableShown = text === undefined ? undefined : { owner: who, text }
-  if (Editor.canSlotUnreadable(state)) try contained(editor.send({ type: "slotUnreadable" }, (now) => now.owner === who), "saying the kept draft cannot be read")
+  const who = state.owner
+  const isolated = isolatedOwner(who)
+  const slot = isolated ? undefined : (readSlot(try KeyValueStore.KeyValueStore, who) catch () => undefined)
+  if (!isolated && slot === undefined) return
+  const waiting = Editor.awaitsDraft(state)
+  const current = (now: Editor.Editor) => now.owner === who && now.issuedDraft === state.issuedDraft &&
+    JSON.stringify(now.parked) === JSON.stringify(state.parked)
+  const fields = slot?.fields
+  if (!isolated && !waiting && (fields !== undefined || slot?.text === undefined)) return
+  if (waiting && fields !== undefined && !state.unreadable) {
+    if (Editor.inFlight(state)) return
+    const held = Editor.returningDraft(state)
+    const matches = (fields.draftId ?? 0) === held.draftId && Number.isSafeInteger(fields.begin) && Number.isSafeInteger(fields.end)
+      && (held.form === "EditReminder" ? fields.reminderSpecId === held.target && fields.reminderRevision === held.draft.base : fields.reminderSpecId === undefined)
+    const offer: Event = { type: "offerDraft", owner: who, day: civilDay(fields.begin), start: fields.begin, end: fields.end }
+    if (matches && Number.isSafeInteger(offer.day) && Editor.enabled(state, offer)) {
+      try contained(editor.send(offer, current), "offering the returning owner's draft")
+      return
+    }
+  }
+  if (!current(try editor.get())) return
+  unreadableShown = slot?.text === undefined || fields !== undefined ? undefined : { owner: who, text: slot.text }
+  if (Editor.canSlotUnreadable(state)) try contained(editor.send({ type: "slotUnreadable" }, current), "saying the kept draft cannot be read")
+}
+
+// spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+export effect function resumeDraft(owner: number, draftId: number, revision: number) {
+  const editor = try Editor.Machine
+  const gate = try OwnerReady
+  const current = (s: Editor.Editor) => s.owner === owner && gate.confirmed.get() === owner && s.draftId === draftId && s.revision === revision && s.banner === "Available"
+  if (!current(try editor.get())) return
+  const read = try readKept(owner)
+  if (Option.isNone(read) || (read.value.draftId ?? 0) !== draftId) {
+    if (current(try editor.get())) try say("Calendar couldn't read the draft that was offered.", true)
+    return
+  }
+  try contained(editor.send({ type: "restore", revision }, current), "resuming the offered draft")
 }
 
 /** Remove the owner's unreadable slot, only while it holds exactly what was read when the owner was shown it; whether it was removed. */
@@ -165,6 +207,59 @@ export effect function typed(fields: Fields, edit: Event, current?: (state: Edit
   try contained(editor.send(edit, current), "counting an edit of the event")
 }
 
+// spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"; spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+service LiveDraft {
+  readonly owner: number
+  readonly fields: Fields
+  readonly current: (state: Editor.Editor) => boolean
+}
+
+export effect function keepShownDraft(choice: "retryKeeping" | "keepMyDraft", fields: Fields, before: Editor.Editor, mounted: () => boolean): boolean!!(Editor.Machine | View.Machine) {
+  const editor = try Editor.Machine
+  const view = try (try View.Machine).get()
+  if (!view.front || view.owner !== before.owner) return false
+  const current = (s: Editor.Editor) => mounted() && s.shown && !s.unreadable && s.owner === before.owner && s.form === before.form &&
+    s.draftId === before.draftId && s.target === before.target && s.day === before.day && s.revision === before.revision && s.write.id === before.write.id &&
+    s.draft.base === before.draft.base && s.draft.edits === before.draft.edits
+  return try contained(Effect.provideService(editor.send({ type: choice }, (s) => s.banner === before.banner && current(s)), LiveDraft, { owner: before.owner, fields, current }), "keeping the draft shown")
+}
+
+effect function keepRequestedDraft() {
+  const request = Context.getOption(try Effect.context<never>(), LiveDraft)
+  if (Option.isNone(request)) return
+  const { owner, fields, current } = request.value
+  const editor = try Editor.Machine
+  const view = try View.Machine
+  const active = effect {
+    const calendar = try view.get()
+    const state = try editor.get()
+    return calendar.front && calendar.owner === owner && current(state) && Editor.canDraftKept(state)
+  }
+  if ((try keep(fields, owner, active)) && (try active)) try contained(editor.send({ type: "draftKept" }, current), "acknowledging the kept draft")
+}
+
+// spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+export effect function takeOtherDraft(before: Editor.Editor) {
+  const editor = try Editor.Machine
+  const gate = try OwnerReady
+  const current = (s: Editor.Editor) => gate.confirmed.get() === before.owner && s.owner === before.owner &&
+    s.draftId === before.draftId && s.target === before.target && s.revision === before.revision && Editor.canTakeOtherDraft(s)
+  if (!current(try editor.get())) return undefined
+  const read = try readKept(before.owner)
+  if (Option.isNone(read)) return undefined
+  const other = read.value
+  if (before.form === "EditReminder" ? other.reminderSpecId !== before.target || other.reminderRevision !== before.revision : other.reminderSpecId !== undefined) return undefined
+  const fields = { ...other, draftId: before.draftId }
+  if ((other.draftId ?? 0) !== before.draftId) {
+    const unchanged = effect {
+      const latest = try readKept(before.owner)
+      return Option.isSome(latest) && JSON.stringify(latest.value) === JSON.stringify(other) && current(try editor.get())
+    }
+    if (!(try keep(fields, before.owner, unchanged))) return undefined
+  }
+  return (try contained(editor.send({ type: "takeOtherDraft" }, current), "taking the other draft")) ? fields : undefined
+}
+
 // spec/app/calendar/editor.md, "When the event moved on, the owner keeps their changes or takes the saved ones"
 /** Replace the owner's draft with the saved event's fields and accept the saved changes in the editor machine. */
 export effect function takeSaved(fields: Fields): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore) {
@@ -178,12 +273,13 @@ export effect function takeSaved(fields: Fields): boolean!!(Editor.Machine | Key
 export effect function startForm(edit: Event, day: number, row?: Row) {
   const editor = try Editor.Machine
   const state = try editor.get()
-  if (!Editor.enabled(state, edit)) return
+  const gate = try OwnerReady
+  if (gate.confirmed.get() !== state.owner || !Editor.enabled(state, edit)) return
   if (state.banner !== "Available") {
     const fields: Fields = row === undefined ? blank(day, try (try Time).latest()) : rowFields(row)
-    try ignore(keep(fields, state.owner))
+    try ignore(keep(fields, state.owner, undefined, state))
   }
-  const opened = try contained(editor.send(edit), "opening the form")
+  const opened = try contained(editor.send(edit, (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening the form")
   if (opened && edit.type === "newEvent" && View.asksAtNewEvent(try (try View.Machine).get())) try askForPhone()
 }
 
@@ -211,7 +307,8 @@ export effect function saveEvent(toPhone: boolean) {
 export effect function startReminderEdit(selected: number, item: ReminderItemRecord, begin: number) {
   const editor = try Editor.Machine
   const state = try editor.get()
-  if (!Editor.canEditReminder(state, selected, item.revision)) return
+  const gate = try OwnerReady
+  if (gate.confirmed.get() !== state.owner || !Editor.canEditReminder(state, selected, item.revision)) return
   const view = try View.Machine
   const shown = try view.get()
   const store = (try RemindersShelf).store
@@ -221,17 +318,19 @@ export effect function startReminderEdit(selected: number, item: ReminderItemRec
     calendar: "Reminders", reminderId: item.id, reminderSpecId: selected, reminderRevision: item.revision, reminderDateOnly: item.dueMinute === null,
     reminderRepeat: item.recurrence, reminderAlert: item.alertMinutes,
   }
-  if (!(try keep(fields, state.owner))) return
-  try contained(editor.send({ type: "editReminder", id: selected, revision: item.revision, day: civilDay(begin) }), "opening Calendar's reminder form")
+  if (!(try keep(fields, state.owner, undefined, state))) return
+  try contained(editor.send({ type: "editReminder", id: selected, revision: item.revision, day: civilDay(begin) },
+    (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening Calendar's reminder form")
 }
 
 // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
 /** Notes or Scan hand Calendar what they read as an event for `day`: kept as the form's draft, for the owner to review and save. */
 export effect function fromNote(fields: Fields, day: number) {
   const editor = try Editor.Machine
-  if (!Editor.canFromNote(try editor.get())) return false
-  if (!(try keep(fields, try owner()))) return false
-  const opened = try contained(editor.send({ type: "fromNote", day }), "opening the note's event")
+  const gate = try OwnerReady
+  const state = try editor.get()
+  if (gate.confirmed.get() !== state.owner || !Editor.canFromNote(state) || !(try keep(fields, state.owner, undefined, state))) return false
+  const opened = try contained(editor.send({ type: "fromNote", day }, (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening the note's event")
   if (opened && fields.title.trim() === "") {
     try ignore(editor.send({ type: "editTitle", blank: true }))
   }
@@ -268,7 +367,7 @@ effect function calendarForward(current: () => Promise<boolean>): boolean!!(Devi
 
 // spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone"
 /** Bring Calendar to the front with the writable phone calendar selected when Android names one. */
-effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore | PhoneCalendar) {
+effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore | PhoneCalendar | OwnerReady) {
   if (!(try calendarForward(current))) return false
   const phone = try PhoneCalendar
   const source = phone.present ? (phone.prepareSource() catch () => undefined) : undefined
@@ -345,8 +444,11 @@ function formChanges(row: Row): boolean {
 effect function openChange(row: Row, fields: Fields, current: () => Promise<boolean>) {
   const editor = try Editor.Machine
   const edit: Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring }
-  if (!Editor.enabled(try editor.get(), edit) || !(try calendarForward(current)) || !(try keep(fields, try owner()))) return false
-  if (!(try contained(editor.send(edit), "opening the event to change"))) return false
+  if (!Editor.enabled(try editor.get(), edit) || !(try calendarForward(current))) return false
+  const gate = try OwnerReady
+  const state = try editor.get()
+  if (gate.confirmed.get() !== state.owner || !Editor.enabled(state, edit) || !(try keep(fields, state.owner, undefined, state))) return false
+  if (!(try contained(editor.send(edit, (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening the event to change"))) return false
   const moved = fields.begin !== row.begin || fields.end !== row.end
   try typed(fields, moved ? { type: "setTiming", start: fields.begin, end: fields.end } : { type: "editTitle", blank: fields.title.trim() === "" })
   return (try editor.get()).shown
@@ -844,12 +946,7 @@ function carry(fx: Out) {
       answer("reset", effect {
         return { type: "slotReset", ok: try resetSlot() } as Event
       }, { type: "slotReset", ok: false });
-    when { tag: "KeepDraft" }:
-      answer("keep", effect {
-        const who = try owner()
-        const maybe = try readKept(who)
-        return Option.isSome(maybe) && (try keep(maybe.value, who)) ? ({ type: "draftKept" } as Event) : ({ type: "keepFailed" } as Event)
-      }, { type: "keepFailed" });
+    when { tag: "KeepDraft" }: run("keep", keepRequestedDraft());
   }
 }
 
@@ -900,7 +997,13 @@ import { storeChanged } from web
 
 // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
 /** Another page of Alpha kept a draft over this one's: the form asks the owner which to keep. */
-const elsewhere = hearing(Stream.filter(storeChanged(), (key) => key.includes("alpha.calendar.form.")), Editor.Machine, (): Event => ({ type: "replacedElsewhere" }))
+const elsewhere = started(effect {
+  const editor = try Editor.Machine
+  try Stream.runForEach(Stream.filter(storeChanged(), (key) => key.startsWith("alpha.calendar.form.")), effect (key) => {
+    const current = (s: Editor.Editor) => key === formKey(s.owner) && Editor.canReplacedElsewhere(s)
+    if (current(try editor.get())) try contained(editor.send({ type: "replacedElsewhere" }, current), "reporting the replaced draft")
+  })
+}, "watching for another Calendar draft")
 
 // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
 const scanned = started(effect {
@@ -935,7 +1038,10 @@ const left = hearing(Stream.filter(calendarInFront, (front) => !front), Editor.M
 /** The owner's slot is read once Calendar is built and again whenever the owner changes. */
 const slotChecked = started(effect {
   const editor = try Editor.Machine
-  try Stream.runForEach(Stream.changes(Stream.map(editor.changes, (s) => s.owner)), () => checkSlot())
+  const visits = Stream.changesWith(editor.changes, (a, b) => a.owner === b.owner &&
+    (Editor.awaitsDraft(a) && Editor.inFlight(a)) === (Editor.awaitsDraft(b) && Editor.inFlight(b)))
+  const again = Stream.filter(calendarInFront, (front) => front)
+  try Stream.runForEach(Stream.merge(visits, again), () => checkSlot())
 }, "reading the kept draft")
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
@@ -947,13 +1053,16 @@ function storedEditor(key: string, start = Editor.initial) {
       if (raw === undefined) return undefined
       const kept = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(raw) catch () => undefined
       if (kept === undefined) return raw
-      const state = Editor.parseState({ unreadable: Editor.initial.unreadable, ...kept })
+      const { unreadable, issuedDraft, draftId, parked, creationOrigin } = Editor.initial
+      const state = Editor.parseState({ unreadable, issuedDraft, draftId, parked, creationOrigin, ...kept })
       if (state === undefined) return raw
       if (cold && state.kept && !isolatedOwner(state.owner)) {
-        const text = unreadableText(store, state.owner) catch () => undefined
-        if (text !== undefined) return JSON.stringify(Editor.checkedRecord({ record: state, malformed: true }))
+        const slot = readSlot(store, state.owner) catch () => undefined
+        if (slot !== undefined && (slot.fields === undefined || (slot.fields.draftId ?? 0) !== state.draftId)) {
+          return JSON.stringify(Editor.checkedRecord({ record: state, malformed: true }))
+        }
       }
-      return "unreadable" in kept ? raw : JSON.stringify(state)
+      return "unreadable" in kept && "issuedDraft" in kept && "draftId" in kept && "parked" in kept && "creationOrigin" in kept ? raw : JSON.stringify(state)
     }
     const records = migratedStore(key, effect (raw: string | undefined) => {
       if (last !== undefined && last.raw === raw) return last.value

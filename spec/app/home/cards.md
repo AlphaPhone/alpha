@@ -318,7 +318,9 @@ pure def candidates(c: Cards, o: Others): List[Item] =
 An all-day item's dates are the owner's civil dates: the shell passes
 them in as the midnights of the phone's own time zone they begin and end
 at, as v121 read them, so today's all-day event stays until the owner's
-midnight wherever the phone is.
+midnight wherever the phone is. A reminder with a date but no time
+counts as all day. The morning alert leaves it on the card. Home checks
+again at local midnight and when a snooze ends, even without a sync.
 
 ```quint
 pure def ongoing(i: Item, now: int): bool = i.overdue or (if (i.allDay) i.end > now else i.end >= now)

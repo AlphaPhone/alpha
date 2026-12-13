@@ -210,6 +210,14 @@ public final class AlphaCoreSignInHost {
         }
     }
 
+    static void credentialRetired() {
+        AlphaCoreSignInHost host;
+        synchronized (SINGLETON_LOCK) {
+            host = sharedInstance;
+        }
+        if (host != null) host.handlePluginEvent(AlphaIpcContract.CREDENTIAL_RETIRED, new JSONObject());
+    }
+
     private void handlePluginEvent(String eventName, JSONObject data) {
         for (EventListener listener : listeners) {
             try {

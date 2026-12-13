@@ -217,6 +217,59 @@ class DriveTest {
         store.close()
     }
 
+    @Test fun temporaryAccountLookupFailureDoesNotStrandTheAccessPanel() = runTest {
+        for (initial in listOf(true, false)) {
+            val cloud = Cloud()
+            cloud.roster = JSONArray()
+            var attempts = 0
+            val failedAttempt = if (initial) 1 else 2
+            val api = DriveApi { frame, query, limit ->
+                if (frame.path != "$google/accounts" || ++attempts != failedAttempt) cloud.send(frame, query, limit)
+                else if (initial) BrokerResponseFrame(frame.callId, 0, "", "network")
+                else BrokerResponseFrame(frame.callId, 503, "")
+            }
+            val store = DriveStore(backgroundScope, api, { true }, StandardTestDispatcher(testScheduler))
+            store.connect()
+            runCurrent()
+            if (!initial) advanceTimeBy(30_001)
+            runCurrent()
+            assertTrue(store.state.value.message != null)
+            assertTrue(store.state.value.accounts.isEmpty())
+            assertTrue(cloud.sent.none { it.path == files })
+            cloud.roster.put(grant(other))
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertEquals(failedAttempt + 1, attempts)
+            assertEquals(other, store.state.value.account)
+            assertEquals("file_1", store.state.value.items.single().id)
+            assertFalse(store.state.value.canSelect)
+            assertEquals(1, cloud.sent.count { it.path == files })
+            assertTrue(cloud.writes.isEmpty())
+            store.close()
+        }
+    }
+
+    @Test fun anExplicitGrantRefusalStopsPollingEvenAfterATemporaryFailure() = runTest {
+        val cloud = Cloud()
+        var attempts = 0
+        cloud.special = { frame, _ ->
+            if (frame.path == "$google/accounts") throw DriveFailure(if (++attempts == 1) 503 else 403)
+            null
+        }
+        val store = connect(cloud)
+        advanceTimeBy(30_001)
+        runCurrent()
+        val refused = store.state.value
+        cloud.special = { _, _ -> null }
+        advanceTimeBy(60_001)
+        runCurrent()
+        assertEquals(2, cloud.sent.size)
+        assertTrue(store.state.value === refused)
+        assertTrue(refused.accounts.isEmpty())
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
+    }
+
     @Test fun lateDriveAccessRequiresAChoiceAndNeverLoadsForARetiredOwner() = runTest {
         for (retire in listOf(false, true)) {
             val cloud = Cloud()

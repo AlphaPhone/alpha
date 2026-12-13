@@ -279,6 +279,26 @@ public final class AlphaHeadlessNoticeRoutingTest {
         }
     }
 
+    // spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
+    @Test
+    public void chatNoticePreservesBothIdsAndRefusesAmbiguousRoutes() {
+        String conversation = "11111111-1111-4111-8111-111111111111";
+        String message = "22222222-2222-4222-8222-222222222222";
+        String link = "alphaphone://chat?notificationId=00000000-0000-4000-8000-000000000001&messageId=" + message;
+        String full = link + "&conversationId=" + conversation;
+        var target = AlphaHeadlessNoticeActivity.resolveNativeTarget(full);
+        assertNotNull(target);
+        assertEquals("alpha://assistant/thread/" + conversation + "?messageId=" + message, target.alphaUri());
+        String upper = full.replace(message, "ABCDEF22-2222-4222-8222-222222222222");
+        assertEquals("alpha://assistant/thread/" + conversation + "?messageId=abcdef22-2222-4222-8222-222222222222",
+            AlphaHeadlessNoticeActivity.resolveNativeTarget(upper).alphaUri());
+        for (String invalid : List.of(link, full + "&messageId=" + conversation, full + "&prompt=send",
+            full.replace("notificationId=", "notificationId=bad-"),
+            full + "#other", full.replace(message, "../other"), full.replace(conversation, "bogus"))) {
+            assertNull(invalid, AlphaHeadlessNoticeActivity.resolveNativeTarget(invalid));
+        }
+    }
+
     @Test
     public void coreManifestRegistersHeadlessNoticeTrampolineAndRemovesSlackOAuthCollision() throws Exception {
         Path manifestPath = Path.of("manifests/core/AndroidManifest.xml");

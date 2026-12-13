@@ -30,6 +30,7 @@ internal data class DriveState(
     val writing: Boolean = false,
     val message: String? = null,
     val listingTicket: Long = 0L,
+    val retryAccounts: Boolean = false,
 ) {
     val canSelect get() = account?.writable == true && !location.drives && !location.searching &&
         location.section != DriveSection.STORAGE && selected == null
@@ -83,24 +84,40 @@ internal class DriveStore(
         return page(base.copy(account = only))
     }
 
+    private suspend fun inventory(): List<DriveAccount>? = try {
+        api.accounts()
+    } catch (failure: DriveFailure) {
+        if ((failure.transportFailure && failure.status == 0) || failure.status in setOf(408, 500, 502, 503, 504)) null else throw failure
+    }
+
+    private fun retryInventory() = DriveState(
+        message = "Retrying Drive connection…", retryAccounts = true,
+    )
+
     fun connect() {
         if (!active() || model.value.writing) return
         watch?.cancel()
-        run(DriveState()) { landing(api.accounts()) }
+        run(DriveState()) {
+            val accounts = inventory() ?: return@run retryInventory()
+            landing(accounts)
+        }
         watch = scope.launch {
             while (active()) {
                 delay(30_000)
                 if (!active()) break
                 val snapshot = model.value
                 val accounts = snapshot.accounts
-                if (accounts.isEmpty() && snapshot != DriveState()) continue
+                if (accounts.isEmpty() && (snapshot.busy || (!snapshot.retryAccounts && snapshot != DriveState()))) continue
                 try {
-                    val refreshed = withContext(io) { api.accounts() }
+                    val refreshed = withContext(io) { inventory() }
                     if (accounts.isEmpty()) {
-                        if (refreshed.isNotEmpty() && active() && model.value === snapshot) {
-                            run(snapshot) { landing(refreshed) }
+                        if (!active() || model.value !== snapshot) continue
+                        when {
+                            refreshed == null -> model.value = retryInventory()
+                            refreshed.isEmpty() -> model.value = DriveState()
+                            else -> run(DriveState()) { landing(refreshed) }
                         }
-                    } else if (refreshed.toSet() != accounts.toSet()) throw DriveFailure(403)
+                    } else if (refreshed?.toSet() != accounts.toSet()) throw DriveFailure(403)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {

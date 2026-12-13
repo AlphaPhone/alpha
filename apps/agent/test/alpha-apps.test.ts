@@ -539,6 +539,8 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
   });
 });
 
+const reminderAttempt = "e2dc83a0-8008-5ca8-9ec7-547afb635780";
+
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
   // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   it("handles recurrence edge cases accurately", () => {
@@ -760,8 +762,11 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect([
       admitted("DELETE", "/api/alpha/reminders/items/rem-1"),
       admitted("DELETE", "/api/alpha/reminders/lists/list-1?mode=cascade"),
-      admitted("DELETE", "/api/alpha/reminders/items/rem-1?idempotencyKey=k"),
-    ]).toEqual(["Admitted", "Admitted", "RouteRefused"]);
+      admitted("DELETE", `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}`),
+      admitted("DELETE", `/api/alpha/reminders/lists/list-1?mode=reassign&idempotencyKey=${reminderAttempt}`),
+    ]).toEqual(["Admitted", "Admitted", "Admitted", "Admitted"]);
+    expect(admitted("DELETE", "/api/alpha/reminders/items/rem-1?idempotencyKey=k")).toBe("RouteRefused");
+    expect(admitted("DELETE", `/api/alpha/reminders/lists/list-1?idempotencyKey=${reminderAttempt}&idempotencyKey=${reminderAttempt}`)).toBe("RouteRefused");
   });
 
   it("completes a recurring reminder from its reviewed notification only once (spec/app/reminders/alerts.md, \"Story: Alert on due reminders and act from the banner\")", async () => {
@@ -883,6 +888,8 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const required = [
       { method: "DELETE" as const, target: "/api/alpha/reminders/items/rem-1" },
       { method: "DELETE" as const, target: "/api/alpha/reminders/lists/list-1?mode=cascade" },
+      { method: "DELETE" as const, target: `/api/alpha/reminders/items/rem-1?idempotencyKey=${reminderAttempt}` },
+      { method: "DELETE" as const, target: `/api/alpha/reminders/lists/list-1?mode=cascade&idempotencyKey=${reminderAttempt}` },
       { method: "DELETE" as const, target: "/api/lifeops/calendar/events/ev-1?expectedProviderVersion=v1&idempotencyKey=key-1&cancellationMode=organizer_cancel&notifyAttendees=false&recurrenceScope=instance" },
       { method: "POST" as const, target: "/api/views/interact-claim" },
       { method: "POST" as const, target: "/api/views/interact-result" },
@@ -907,6 +914,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
       expect({ ...check, tag: admission.tag }).toEqual({ ...check, tag: "Admitted" });
     }
+    expect(gate.admit({ method: "DELETE", target: "/api/alpha/reminders/items/rem-1?idempotencyKey=k", streamed: false, body: undefined }).tag).toBe("RouteRefused");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/photo?chat=channel%3A9&revision=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=0&id=-911", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");

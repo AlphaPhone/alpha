@@ -257,8 +257,13 @@ public final class AlphaApplication extends Application {
   var overlay = widgets == null ? null : AlphaFloatingOverlayController.shared(this);
   var lastOwner = new AtomicReference<>(widgets == null ? null : AlphaAgentCredentials.owner(this));
   CredentialReader.Listener observed = notice -> {
-   boolean changed = notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice || notice instanceof Notice.Announce;
+   boolean retired = notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice;
+   boolean changed = retired || notice instanceof Notice.Announce;
    if (main && changed) AlphaAgentService.retireStaleBridges();
+   if (main && retired) {
+    AlphaCoreSignInHost.credentialRetired();
+    MainActivity.notifyCredentialRetired();
+   }
    if (widgets != null && changed) {
     var current = AlphaAgentCredentials.owner(this);
     var previous = lastOwner.getAndSet(current);
