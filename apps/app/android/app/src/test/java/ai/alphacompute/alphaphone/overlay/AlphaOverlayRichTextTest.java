@@ -118,7 +118,7 @@ public final class AlphaOverlayRichTextTest {
         String placesRaw = "[MAPSCARD]\n{\"kind\":\"places\",\"query\":\"ramen\",\"near\":{\"name\":\"Mission\"},\"places\":[{\"name\":\"Marufuku\",\"formattedAddress\":\"1581 Webster St\"}]}\n[/MAPSCARD]";
         AlphaOverlayRichText.ParsedReply places = AlphaOverlayRichText.parse(placesRaw, false);
         assertEquals(1, places.cards().size());
-        assertEquals("\"ramen\" near Mission", places.cards().get(0).title());
+        assertEquals("Ramen near Mission", places.cards().get(0).title());
         assertEquals(1, places.cards().get(0).lines().size());
         assertEquals("geo:0,0?q=ramen", AlphaOverlayRichText.buildMapsUri(places.cards().get(0)).toString());
 
@@ -206,6 +206,37 @@ public final class AlphaOverlayRichTextTest {
         assertFalse(spoken.contains("MAPSCARD"));
         assertFalse(spoken.contains("*"));
         assertTrue(spoken.contains("First item"));
+    }
+
+    // spec/app/maps/index.md, "Story: Let the agent help with Maps"
+    @Test
+    public void repeatedPlacesKeepOneAnchoredActionAndLeaveOtherResultsAlone() {
+        String card = """
+            [MAPSCARD]
+            {"kind":"places","query":"coffee","near":{"name":"Ferry Building","latitude":37.7955,"longitude":-122.3937},"places":[
+              {"name":"Harbor","formattedAddress":"1, Ferry Building, Shop 46, San Francisco, CA 94111, USA"},
+              {"name":"Harbor","formattedAddress":"1, Ferry Building, Shop 46, San Francisco, CA 94111, USA"},
+              {"name":"Market","formattedAddress":"Market, 5 Embarcadero Ctr, San Francisco, CA 94111, USA"},
+              {"name":"Cafe","formattedAddress":"Cafe"},{"name":"Fourth"},{"name":"Fifth"},{"name":"Sixth"}],
+              "attribution":"Google Maps"}
+            [/MAPSCARD]
+            """;
+        for (boolean live : List.of(true, false)) {
+            var parsed = AlphaOverlayRichText.parse("Two options.\n" + card + card, live);
+            assertEquals("Two options.", parsed.displayMarkdown());
+            assertEquals(1, parsed.cards().size());
+            var result = parsed.cards().get(0);
+            assertEquals(List.of("Harbor · 1 Ferry Building, Shop 46", "Market · 5 Embarcadero Ctr", "Cafe", "Fourth", "Fifth"), result.lines());
+            assertEquals("Google Maps", result.attribution());
+            assertEquals("geo:37.795500,-122.393700?q=coffee", AlphaOverlayRichText.buildOpenMapsIntent(result).getDataString());
+        }
+        for (String other : List.of(card.replace("Sixth", "Another"), card.replace("37.7955", "37.82"),
+                card.replace("Google Maps", "Other source"), card.replace("coffee", "tea"),
+                "[MAPSCARD]{\"kind\":\"place\",\"place\":{\"name\":\"Ferry Building\"}}[/MAPSCARD]",
+                "[MAPSCARD]{\"kind\":\"route\",\"destination\":{\"name\":\"Ferry Building\"}}[/MAPSCARD]")) {
+            assertEquals(2, AlphaOverlayRichText.parse(card + other + "\n" + card, false).cards().size());
+        }
+        assertEquals(1, AlphaOverlayRichText.parse(card + card.replace("[/MAPSCARD]", ""), false).cards().size());
     }
 
     @Test

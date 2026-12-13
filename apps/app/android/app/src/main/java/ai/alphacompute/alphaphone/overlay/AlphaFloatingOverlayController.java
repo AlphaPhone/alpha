@@ -51,8 +51,11 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
 import android.transition.AutoTransition;
 import android.transition.TransitionManager;
 import android.util.Base64;
@@ -681,6 +684,12 @@ public final class AlphaFloatingOverlayController implements
             this.text = text;
             this.container = container;
             this.bubble = bubble;
+        }
+
+        void showReplyText(boolean show) {
+            int visibility = show ? View.VISIBLE : View.GONE;
+            bubble.setVisibility(visibility);
+            if (!user && bubble.getParent() instanceof View row && row != container) row.setVisibility(visibility);
         }
     }
 
@@ -3023,7 +3032,7 @@ public final class AlphaFloatingOverlayController implements
         entry.hasReplyText = false;
         entry.text = safeMessage;
         entry.bubble.setShimmerActive(false, false);
-        entry.bubble.setVisibility(View.VISIBLE);
+        entry.showReplyText(true);
         entry.bubble.setTextColor(activePalette.secondary());
         entry.bubble.setText(safeMessage);
         if (entry.cardsContainer == null) return;
@@ -8818,7 +8827,7 @@ public final class AlphaFloatingOverlayController implements
             entry.progressCue = safeLabel;
         }
         String header = resolveSingleProgressLabel(safeLabel, entry.progressCue, steps);
-        entry.bubble.setVisibility(View.VISIBLE);
+        entry.showReplyText(true);
         entry.bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.secondary());
         entry.bubble.setText(header);
         entry.bubble.setShimmerActive(true, false);
@@ -8844,7 +8853,7 @@ public final class AlphaFloatingOverlayController implements
         entry.bubble.setTextColor(activePalette.ink());
         entry.bubble.setText(formatted);
         boolean hasCardsOrChoices = !parsed.cards().isEmpty() || !parsed.choices().isEmpty();
-        entry.bubble.setVisibility(formatted.length() == 0 && hasCardsOrChoices ? View.GONE : View.VISIBLE);
+        entry.showReplyText(formatted.length() > 0 || !hasCardsOrChoices);
 
         if (entry.cardsContainer == null) return;
         entry.cardsContainer.removeAllViews();
@@ -8925,6 +8934,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private View buildStructuredCardView(Context ctx, AlphaOverlayRichText.CardSpec card, MessageEntry entry) {
+        boolean places = card.isMapsCard() && "places".equals(card.kind());
         LinearLayout cardBox = new LinearLayout(ctx);
         cardBox.setOrientation(LinearLayout.VERTICAL);
         cardBox.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -8956,17 +8966,35 @@ public final class AlphaFloatingOverlayController implements
         for (String line : card.lines()) {
             if (line == null || line.isBlank()) continue;
             TextView lineView = new TextView(ctx);
-            lineView.setText(line);
+            if (places) {
+                lineView.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
+                int split = line.indexOf(" · ");
+                var row = new SpannableString(line);
+                row.setSpan(new ForegroundColorSpan(activePalette.ink()), 0, split < 0 ? line.length() : split,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                lineView.setText(row);
+            } else {
+                lineView.setText(line);
+            }
             lineView.setTextColor(activePalette.secondary());
             lineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            lineLp.topMargin = dp(4);
+            lineLp.topMargin = dp(places ? 9 : 4);
             cardBox.addView(lineView, lineLp);
         }
 
+        LinearLayout footer = cardBox;
+        if (places) {
+            footer = new LinearLayout(ctx);
+            footer.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            footerLp.topMargin = dp(12);
+            cardBox.addView(footer, footerLp);
+        }
         if (card.attribution() != null && !card.attribution().isBlank()) {
             TextView attrView = new TextView(ctx);
             attrView.setText(card.attribution());
@@ -8976,8 +9004,14 @@ public final class AlphaFloatingOverlayController implements
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            attrLp.topMargin = dp(6);
-            cardBox.addView(attrView, attrLp);
+            if (places) {
+                attrLp.width = 0;
+                attrLp.weight = 1;
+                attrLp.setMarginEnd(dp(8));
+            } else {
+                attrLp.topMargin = dp(6);
+            }
+            footer.addView(attrView, attrLp);
         }
 
         String actionLabel = card.actionLabel() != null && !card.actionLabel().isBlank()
@@ -8992,15 +9026,23 @@ public final class AlphaFloatingOverlayController implements
             actionButton.setTypeface(Typeface.DEFAULT_BOLD);
             actionButton.setGravity(Gravity.CENTER);
             actionButton.setPadding(dp(14), dp(8), dp(14), dp(8));
-            actionButton.setBackground(roundedRect(activePalette.alphaBlue(), 0, 0, dp(18)));
+            actionButton.setBackground(roundedRect(activePalette.alphaBlue(), 0, 0, dp(places ? 24 : 18)));
             actionButton.setClickable(true);
             actionButton.setOnClickListener(v -> openStructuredCardAction(card));
             LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            btnLp.topMargin = dp(10);
-            cardBox.addView(actionButton, btnLp);
+            if (places) {
+                actionButton.setMinHeight(dp(48));
+                if (footer.getChildCount() > 0) {
+                    btnLp.width = 0;
+                    btnLp.weight = 1.5f;
+                }
+            } else {
+                btnLp.topMargin = dp(10);
+            }
+            footer.addView(actionButton, btnLp);
         }
 
         return cardBox;

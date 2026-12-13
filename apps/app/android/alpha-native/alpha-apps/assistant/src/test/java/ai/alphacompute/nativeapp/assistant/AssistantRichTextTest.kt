@@ -34,7 +34,10 @@ class AssistantRichTextTest {
         assertEquals(listOf("Share location"), card.lines)
         assertEquals("geo:0,0?q=coffee%20nearby", AssistantRichTextParser.buildMapsUriString(card))
         val anchoredRaw = """[MAPSCARD]{"kind":"places","query":"coffee & tea","near":{"name":"Ferry Building","latitude":37.7955,"longitude":-122.3937},"places":[{"name":"Cafe","latitude":37.7956,"longitude":-122.3938}]}[/MAPSCARD]"""
-        val anchored = AssistantRichTextParser.parse(anchoredRaw, streaming = false).cards.single()
+        val repeated = anchoredRaw + "\n" + anchoredRaw
+        val anchored = AssistantRichTextParser.parse(repeated, streaming = false).cards.single()
+        assertEquals("Coffee & tea near Ferry Building", anchored.title)
+        assertEquals(2, AssistantRichTextParser.parse(anchoredRaw + "\n" + anchoredRaw.replace("37.7956", "37.7960"), streaming = true).cards.size)
         assertEquals("geo:37.795500,-122.393700?q=coffee%20%26%20tea", AssistantRichTextParser.buildMapsUriString(anchored))
         val invalid = AssistantRichTextParser.parse(anchoredRaw.replace("37.7955", "91.0"), streaming = false).cards.single()
         assertEquals("geo:0,0?q=coffee%20%26%20tea", AssistantRichTextParser.buildMapsUriString(invalid))

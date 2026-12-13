@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.PlacePresentation;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -15,9 +16,11 @@ import android.text.style.TypefaceSpan;
 import android.text.style.UnderlineSpan;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -88,6 +91,7 @@ final class AlphaOverlayRichText {
             return new ParsedReply("", "", "", List.of(), List.of());
         }
         List<CardSpec> cards = new ArrayList<>();
+        Set<String> placeResults = new HashSet<>();
         List<ShareChoice> choices = new ArrayList<>();
         StringBuilder proseOut = new StringBuilder(rawText.length());
         String[] rawLines = rawText.split("\n", -1);
@@ -102,7 +106,7 @@ final class AlphaOverlayRichText {
             if (openFenceMarker == null) {
                 if (fence != null) {
                     if (outsideChunk.length() > 0) {
-                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.length - 1, proseOut, cards, choices);
+                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.length - 1, proseOut, cards, choices, placeResults);
                         outsideChunk.setLength(0);
                     }
                     openFenceMarker = fence;
@@ -124,7 +128,7 @@ final class AlphaOverlayRichText {
         }
 
         if (outsideChunk.length() > 0) {
-            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices);
+            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices, placeResults);
         }
 
         String displayMarkdown = normalizeBlankLines(proseOut.toString());
@@ -336,11 +340,12 @@ final class AlphaOverlayRichText {
         boolean streaming,
         StringBuilder proseOut,
         List<CardSpec> cards,
-        List<ShareChoice> choices
+        List<ShareChoice> choices,
+        Set<String> placeResults
     ) {
         String cleaned = stripTurnTags(chunk, streaming);
         cleaned = stripToolCallsAndMetaBlocks(cleaned, streaming, choices);
-        cleaned = extractStructuredCards(cleaned, streaming, cards);
+        cleaned = extractStructuredCards(cleaned, streaming, cards, placeResults);
         if (!cleaned.isEmpty()) {
             if (proseOut.length() > 0 && proseOut.charAt(proseOut.length() - 1) != '\n' && cleaned.charAt(0) != '\n') {
                 proseOut.append('\n');
@@ -421,7 +426,7 @@ final class AlphaOverlayRichText {
         return out;
     }
 
-    private static String extractStructuredCards(String text, boolean streaming, List<CardSpec> outCards) {
+    private static String extractStructuredCards(String text, boolean streaming, List<CardSpec> outCards, Set<String> placeResults) {
         StringBuilder kept = new StringBuilder(text.length());
         int cursor = 0;
         Matcher openMatcher = CARD_OPEN.matcher(text);
@@ -443,7 +448,7 @@ final class AlphaOverlayRichText {
                     return kept.toString();
                 }
                 String remainder = text.substring(openEnd).trim();
-                CardSpec recovered = parseCardPayload(tagName, remainder);
+                CardSpec recovered = parseCardPayload(tagName, remainder, placeResults);
                 if (recovered != null) {
                     outCards.add(recovered);
                 } else if (!remainder.startsWith("{")) {
@@ -453,7 +458,7 @@ final class AlphaOverlayRichText {
             }
             kept.append(text, cursor, openStart);
             String payload = text.substring(openEnd, closeMatcher.start()).trim();
-            CardSpec card = parseCardPayload(tagName, payload);
+            CardSpec card = parseCardPayload(tagName, payload, placeResults);
             if (card != null) {
                 outCards.add(card);
             } else if (!payload.isEmpty() && !payload.startsWith("{")) {
@@ -484,14 +489,16 @@ final class AlphaOverlayRichText {
         return (ticks % 2) == 1;
     }
 
-    private static CardSpec parseCardPayload(String tagName, String payload) {
+    private static CardSpec parseCardPayload(String tagName, String payload, Set<String> placeResults) {
         if (payload == null || payload.isBlank()) return null;
         String trimmed = payload.trim();
         if (!trimmed.startsWith("{")) return null;
         try {
             JSONObject obj = new JSONObject(trimmed);
             if ("MAPSCARD".equalsIgnoreCase(tagName)) {
-                return parseMapsCardObject(obj);
+                String kind = optClean(obj, "kind").toLowerCase(Locale.ROOT);
+                if (("place".equals(kind) || "places".equals(kind)) && !placeResults.add(obj.toString())) return null;
+                return parseMapsCardObject(obj, kind);
             }
             return parseGenericCardObject(tagName, obj);
         } catch (Exception ignored) {
@@ -499,8 +506,7 @@ final class AlphaOverlayRichText {
         }
     }
 
-    private static CardSpec parseMapsCardObject(JSONObject obj) {
-        String kind = optClean(obj, "kind").toLowerCase(Locale.ROOT);
+    private static CardSpec parseMapsCardObject(JSONObject obj, String kind) {
         String attribution = optClean(obj, "attribution");
         switch (kind) {
             case "place": {
@@ -519,28 +525,17 @@ final class AlphaOverlayRichText {
                 String query = optClean(obj, "query");
                 JSONObject near = obj.optJSONObject("near");
                 String nearName = near != null ? optClean(near, "name") : "";
-                String title;
-                if (!query.isEmpty() && !nearName.isEmpty()) {
-                    title = "\"" + query + "\" near " + nearName;
-                } else if (!query.isEmpty()) {
-                    title = "Places for \"" + query + "\"";
-                } else {
-                    title = "Nearby places";
-                }
+                String title = PlacePresentation.searchTitle(query, nearName);
                 List<String> lines = new ArrayList<>();
                 JSONArray places = obj.optJSONArray("places");
+                Set<String> seen = new HashSet<>();
                 if (places != null) {
-                    int limit = Math.min(places.length(), 5);
-                    for (int i = 0; i < limit; i++) {
+                    for (int i = 0; i < places.length() && lines.size() < 5; i++) {
                         JSONObject item = places.optJSONObject(i);
-                        if (item == null) continue;
-                        String pName = optClean(item, "name");
-                        String pAddr = optClean(item, "formattedAddress", "address");
-                        if (!pName.isEmpty() && !pAddr.isEmpty()) {
-                            lines.add(pName + " \u2022 " + pAddr);
-                        } else if (!pName.isEmpty()) {
-                            lines.add(pName);
-                        }
+                        String name = optClean(item, "name");
+                        if (name.isEmpty() || !seen.add(item.toString())) continue;
+                        String address = PlacePresentation.shortAddress(name, optClean(item, "formattedAddress", "address"));
+                        lines.add(address.isEmpty() ? name : name + " · " + address);
                     }
                 }
                 Double lat = near != null ? extractCoord(near, "latitude", "lat") : null;
