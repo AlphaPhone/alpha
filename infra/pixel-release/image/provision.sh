@@ -56,12 +56,13 @@ ln -s /opt/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm
 curl -fSL --retry 4 -o android-tools.zip https://dl.google.com/android/repository/build-tools_r36_linux.zip
 echo '5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b  android-tools.zip' | sha256sum -c -
 unzip -q android-tools.zip -d /opt/alpha-android
-for name in aapt apksigner; do
+for name in aapt aapt2 apksigner; do
   tool=$(find /opt/alpha-android -type f -name "$name")
   test -x "$tool"
   ln -s "$tool" "/usr/local/bin/$name"
 done
 aapt version
+aapt2 version
 apksigner version
 cd repo
 pnpm install --frozen-lockfile --ignore-scripts

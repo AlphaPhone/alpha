@@ -491,6 +491,106 @@ class AssistantOgParityTest {
         assertEquals(2, voice.beginCalls)
     }
 
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun audioInterruptionRetiresTheSpokenSendEvenAfterLeavingTheActivity() = runTest {
+        for (phase in listOf("thinking", "handoff", "stopped", "reply before listener", "failure before listener")) {
+            val reply = CompletableDeferred<AssistantAgentReply>()
+            val voice = LevelFakeVoiceBridge()
+            val speech = FakeSpeechOutput()
+            var allowed = true
+            val store = AssistantStore(
+                RecordingTransport { _, _ -> reply.await() }, voiceBridge = voice, speechOutput = speech, voiceAllowed = { allowed },
+            )
+            store.openVoiceSheet()
+            val sending = launch { store.submitPrompt("Spoken question", fromVoice = true) }
+            advanceUntilIdle()
+            assertNotNull(store.pendingSend)
+            if (phase == "handoff") assertTrue(requireNotNull(store.leaveVoiceScreen(true) { error("Late handoff") }).replyPending)
+            if (phase == "stopped") assertNull(store.leaveVoiceScreen(false) { error("Unexpected handoff") })
+            allowed = false
+            if (!phase.endsWith("before listener")) {
+                var interrupted = 0
+                store.retireVoice {
+                    assertNull(store.pendingSend)
+                    interrupted++
+                }
+                assertEquals(1, interrupted)
+                allowed = true
+            }
+            if (phase == "failure before listener") reply.completeExceptionally(IllegalStateException())
+            else reply.complete(AssistantAgentReply("Late answer"))
+            sending.join()
+            allowed = true
+            store.keepHandedOffReply()
+            val state = store.uiState.value
+            assertEquals(phase, listOf("Spoken question"), state.visibleTurns.map { it.text })
+            assertFalse(phase, state.isVoiceSheetOpen || state.isSending)
+            assertNull(phase, state.lastError)
+            assertTrue(phase, speech.spoken.isEmpty())
+            assertEquals(phase, 1, voice.beginCalls)
+        }
+    }
+
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aTypedSendSurvivesAudioLossIncludingTheManualVoiceFallback() = runTest {
+        for (manual in listOf(false, true)) {
+            val reply = CompletableDeferred<AssistantAgentReply>()
+            val voice = LevelFakeVoiceBridge(VoiceCaptureMode.MANUAL_INPUT_ONLY)
+            var allowed = true
+            val store = AssistantStore(RecordingTransport { _, _ -> reply.await() }, voiceBridge = voice, voiceAllowed = { allowed })
+            if (manual) store.openVoiceSheet() else store.updateComposer("Typed")
+            val sending = launch {
+                if (manual) store.submitPrompt("Typed", fromVoice = true) else store.submitPrompt()
+            }
+            advanceUntilIdle()
+            val pending = requireNotNull(store.pendingSend)
+            allowed = false
+            store.retireVoice { error("Cancelled a text message") }
+            assertTrue(pending === store.pendingSend)
+            reply.complete(AssistantAgentReply("Text answer"))
+            sending.join()
+            assertEquals(listOf("Typed", "Text answer"), store.uiState.value.visibleTurns.map { it.text })
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+        }
+    }
+
+    // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+    @Test
+    fun selectingATextChoiceDuringSpeechRetiresTheReplyBeforeSending() = runTest {
+        for (confirmed in listOf(true, false)) {
+            val order = mutableListOf<String>()
+            val transport = RecordingTransport { prompt, _ ->
+                order += prompt
+                AssistantAgentReply("Choose one")
+            }
+            val speech = FakeSpeechOutput()
+            val voice = LevelFakeVoiceBridge()
+            val store = AssistantStore(transport, voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet()
+            store.submitPrompt("Options", fromVoice = true)
+            val done = requireNotNull(speech.lastOnDone)
+            val failed = requireNotNull(speech.lastOnError)
+            speech.confirmStop = {
+                order += "stop"
+                done()
+                confirmed
+            }
+            store.submitPrompt("First")
+            done()
+            failed()
+            assertEquals(if (confirmed) listOf("Options", "stop", "First") else listOf("Options", "stop"), order)
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertEquals(!confirmed, store.uiState.value.lastError != null)
+            assertEquals(1, voice.beginCalls)
+            assertEquals(1, speech.spoken.size)
+            assertNull(store.leaveVoiceScreen(true) { error("Replaced reply handed off") })
+        }
+    }
+
     // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
     @Test
     fun interruptListensOnceAfterConfirmedSilenceWithoutMutingTheNextAnswer() = runTest {

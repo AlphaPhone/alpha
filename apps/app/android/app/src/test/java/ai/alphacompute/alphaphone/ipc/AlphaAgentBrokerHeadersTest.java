@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
@@ -56,6 +57,25 @@ public final class AlphaAgentBrokerHeadersTest {
 
     private static final String VALID_ENROLLMENT_KEY =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    @Test
+    public void commsRefreshUsesTheMutatedProviderAndSkipsReadsAndUnrelatedRoutes() {
+        String signal = "/api/signal/account/";
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("POST", signal + "sign%2Dout/"));
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("POST", signal + "read"));
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("POST", signal + "chats/a%3Ab/archive"));
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("DELETE", signal + "chats/a"));
+        assertEquals(Source.TELEGRAM, AlphaAgentBrokerService.changedComms("POST", "/api/telegram/account/delete"));
+        assertEquals(Source.TELEGRAM, AlphaAgentBrokerService.changedComms("POST", "/api/telegram/account/sign-out"));
+        String slack = "/api/slack/accounts/T1/";
+        assertEquals(Source.SLACK, AlphaAgentBrokerService.changedComms("POST", slack + "sign-out"));
+        assertEquals(Source.SLACK, AlphaAgentBrokerService.changedComms("POST", slack + "conversations/C2/mark?ts=1"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("GET", signal + "chats?limit=20"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("POST", signal + "front"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("POST", slack + "conversations/C2/mark/extra"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("DELETE", signal + "chats/a/mute"));
+    }
 
     // spec/app/home/cards.md, "Story: See my running timer first"
     @Test

@@ -608,14 +608,19 @@ effect function handed(place: number, kind: HandOff): void!!(Screen.Machine | Ti
   const where = `${spot.at.lat / 1e6},${spot.at.lng / 1e6}`
   const link = `https://www.openstreetmap.org/?mlat=${spot.at.lat / 1e6}&mlon=${spot.at.lng / 1e6}#map=17/${spot.at.lat / 1e6}/${spot.at.lng / 1e6}`
   const text = `${spot.name}${spot.address === undefined ? "" : `, ${spot.address}`}\n${link}`
-  const { trip, chosen } = try (try Screen.Machine).get()
-  const way = store.way(trip.route, chosen)
-  const arrival = way === undefined ? "" : new Date((try (try Time).now()) + way.seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
   try ignore(match (kind) {
     when "SharePlace": tryPromise(() => shared(spot.name, text));
     when "EmailPlace": sync(() => opened(`mailto:?subject=${encodeURIComponent(spot.name)}&body=${encodeURIComponent(text)}`));
     when "CopyLink": tryPromise(() => copied(link));
-    when "EtaShare": tryPromise(() => shared(spot.name, `On my way to ${spot.name}${arrival === "" ? "" : `, arriving around ${arrival}`}`));
+    when "EtaShare": effect {
+      const state = try (try Screen.Machine).get()
+      const way = store.way(state.trip.route, state.chosen)
+      if (state.place !== place || !Screen.canHandOn(state, "EtaShare") || way === undefined) return
+      const arrival = new Date((try (try Time).now()) + way.seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      const title = spot.google ? "Arrival time" : spot.name
+      const message = spot.google ? `Arriving around ${arrival}` : `On my way to ${spot.name}, arriving around ${arrival}`
+      try tryPromise(() => shared(title, message))
+    };
     when "Website": sync(() => {
       const target = spot.website === undefined ? undefined : safeWebUrl(spot.website)
       if (target !== undefined) opened(target)
