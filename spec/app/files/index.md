@@ -1041,6 +1041,14 @@ name, clear it or press Cancel on that same draft. Changing the draft,
 closing the dialog or leaving the listing invalidates the offer. Neither the draft
 nor its path is shared. Only the owner can press Create in this dialog.
 
+In native Files, Rename opened from the listing offers the visible **Name**
+field and **Cancel** for review. Ask Alpha can set or clear the draft name.
+It confirms the edit when the same dialog draws the requested value. A
+change of item, listing or draft retires the offer. The item, path and
+draft stay private. Cancel returns without changing storage. Only the
+owner can confirm Rename. A draft opened through a private preview stays
+private even if that preview closes.
+
 In native Files, I can scroll to read a long filename and the deletion
 warning before I decide. Delete, Rename and New folder keep both choices
 readable and reachable at twice the usual text size, including in landscape

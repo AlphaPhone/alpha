@@ -44,6 +44,8 @@ export interface PageState {
   readonly view: string;
   readonly shown: readonly string[];
   readonly citySearch?: string;
+  readonly alarm?: { readonly panel: "New alarm"; readonly selectedSound?: "Chime" | "Pulse" }
+    | { readonly panel: "Alarm sound" | "Snooze duration" };
   readonly matchedDraft?: string;
   readonly draftFocused?: boolean;
   readonly withheld?: boolean;
@@ -88,7 +90,7 @@ export interface Page {
   readonly close: () => Promise<void>;
 }
 
-type PromptAction = "insert" | "clear" | "submit" | {
+type PromptAction = "clear" | "submit" | {
   readonly messageId: string;
   readonly card: PageCard;
   readonly control: CardControl;
@@ -98,7 +100,12 @@ export async function actOnPrompt(page: Pick<Page, "evaluate">, prompt: string, 
   return (await page.evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, null, ${JSON.stringify(action)})`)) === true;
 }
 
-const LOOK = String.raw`(prompt, known, draft, action) => {
+export async function insertPrompt(page: Pick<Page, "evaluate">, qa: Pick<QaCase, "id" | "prompt">, known: readonly string[]) {
+  const result = await page.evaluate(`(${LOOK})(${JSON.stringify(qa.prompt)}, ${JSON.stringify(known)}, null, "insert", ${JSON.stringify(qa.id)})`);
+  return result === "narrow-calendar" || result === "no-signal-onboarding" ? result : result === true;
+}
+
+const LOOK = String.raw`(prompt, known, draft, action, id) => {
   const seen = (el) => {
     if (!el || el.closest("[inert],[hidden]")) return false;
     const r = el.getBoundingClientRect();
@@ -113,7 +120,8 @@ const LOOK = String.raw`(prompt, known, draft, action) => {
     && !["data-alpha-review-send", "data-alpha-bar-send", "data-alpha-draft-send"].some((attribute) => el.hasAttribute(attribute)));
   const draftContext = Boolean(sheet?.querySelector('[role="group"][aria-label="Attached"],button[aria-label="Remove quote"],button[aria-label="Stop editing"]'));
   const privacy = field?.parentElement?.parentElement?.querySelector(':scope > [data-alpha-unavailable="sensitive"]');
-  const withheld = Boolean(privacy && !privacy.closest('[hidden],[inert],[aria-hidden="true"]')
+  const sensitive = privacy && !privacy.closest('[hidden],[inert],[aria-hidden="true"]');
+  const withheld = Boolean(sensitive
     && [...field.parentElement.querySelectorAll(':scope > button[aria-label="Send"]:disabled')].some(seen) && !submit);
   const opener = first('button[aria-label="Open conversation"]', '[aria-label="Assistant controls"] button[aria-label="Type"]', 'button[aria-label="Open Alpha"]');
   const log = document.querySelector('[role="log"][aria-label="Conversation"]');
@@ -151,7 +159,19 @@ const LOOK = String.raw`(prompt, known, draft, action) => {
     };
     if (typeof action === "string") {
       if (!field || field.readOnly || !prompt || cards.length || JSON.stringify(messageIds) !== JSON.stringify(known)) return false;
-      if (action === "insert") return field === document.activeElement && field.value === "" && document.execCommand("insertText", false, prompt);
+      if (action === "insert") {
+        if (field !== document.activeElement || field.value !== "") return false;
+        if (id === "screen.press-calendar-search") {
+          if (!first('[data-alpha-view="Calendar"]')) return false;
+          if (!document.documentElement.hasAttribute("data-alpha-wide")) return "narrow-calendar";
+        }
+        if (id === "screen.see-signal-signed-out") {
+          const hub = first('[data-alpha-view="Signal"] [data-signal-surface="onboarding"]');
+          if (!hub || hub.closest('[aria-hidden="true"]')) return "no-signal-onboarding";
+          if (hub.dataset.alphaSensitive !== "true" || !sensitive) return false;
+        }
+        return document.execCommand("insertText", false, prompt);
+      }
       if (field.value !== prompt) return false;
       if (action === "submit") return !withheld && activate(submit);
       if (!withheld || field !== document.activeElement) return false;
@@ -196,6 +216,29 @@ const LOOK = String.raw`(prompt, known, draft, action) => {
   const named = all("[data-alpha-view]")[0];
   const heading = all("h1")[0];
   const view = named ? named.dataset.alphaView || "" : home && !home.inert ? "Home" : marked[0] || (heading ? name(heading) : "");
+  const alarm = (() => {
+    if (view !== "Clock" || withheld) return;
+    const panels = all('[role="dialog"][data-state="open"]').filter((el) =>
+      !el.closest('[aria-hidden="true"],[data-screen-withheld]') && getComputedStyle(el).visibility === "visible");
+    if (panels.length !== 1) return;
+    const front = panels[0];
+    const title = front.querySelector("h2");
+    if (!seen(title)) return;
+    const panel = name(title);
+    const layer = front.dataset.alphaThinLayer;
+    if (layer === "clock-alarm-draft" && panel === "New alarm") {
+      if (front.querySelector('[role="combobox"][aria-expanded="true"]')) return;
+      const sound = front.querySelector('button[role="combobox"][aria-label="Alarm sound"][aria-expanded="false"]:not(:disabled)');
+      const selectedSound = seen(sound) && !sound.closest('[aria-hidden="true"],[aria-disabled="true"]')
+        && ["Chime", "Pulse"].find((value) => prompt.endsWith(" " + value) && sound.innerText.trim() === value);
+      return selectedSound ? { panel, selectedSound } : { panel };
+    }
+    if (!(layer === "clock-alarm-sound" && panel === "Alarm sound" || layer === "clock-alarm-snooze" && panel === "Snooze duration")) return;
+    const triggers = document.querySelectorAll('[role="dialog"][data-state="open"][data-alpha-thin-layer="clock-alarm-draft"] button[role="combobox"][aria-expanded="true"]:not(:disabled)');
+    const options = front.querySelector('[role="listbox"]');
+    if (front.id && triggers.length === 1 && triggers[0].getAttribute("aria-controls") === front.id && name(triggers[0]) === panel
+      && seen(options) && name(options) === panel + " options" && buttons(options).some((button) => button.matches('[role="option"]'))) return { panel };
+  })();
   const shown = [...new Set([
     ...all("[data-alpha-subview]").map((el) => el.dataset.alphaSubview),
     ...all('button[aria-label^="Back to "]').map((el) => el.getAttribute("aria-label").slice("Back to ".length)),
@@ -203,7 +246,7 @@ const LOOK = String.raw`(prompt, known, draft, action) => {
     ...marked,
   ])].filter((one) => one && one !== view).slice(0, 40);
   return {
-    view, shown, citySearch, withheld, draftContext, matched, draftFocused: matched && document.activeElement === input,
+    view, shown, citySearch, alarm, withheld, draftContext, matched, draftFocused: matched && document.activeElement === input,
     detent: sheet ? sheet.dataset.alphaDetent || "" : "",
     field: field ? { ...control(field), value: field.value, focused: document.activeElement === field } : null,
     submit: submit ? control(submit) : null,
@@ -271,11 +314,16 @@ function stateOf(value: unknown, draft?: QaCase["draft"]): PageState {
   const seen = record(value);
   const field = controlOf(seen.field);
   const turn = record(seen.turn);
+  const { panel, selectedSound } = record(seen.alarm);
+  const alarm: PageState["alarm"] = panel === "New alarm"
+    ? { panel, ...(selectedSound === "Chime" || selectedSound === "Pulse" ? { selectedSound } : {}) }
+    : panel === "Alarm sound" || panel === "Snooze duration" ? { panel } : undefined;
   return {
     view: text(seen.view),
     shown: texts(seen.shown),
     ...(draft && seen.matched === true ? { matchedDraft: draft.label, draftFocused: seen.draftFocused === true } : {}),
     ...(typeof seen.citySearch === "string" ? { citySearch: seen.citySearch } : {}),
+    ...(alarm ? { alarm } : {}),
     draftContext: seen.draftContext === true,
     withheld: seen.withheld === true,
     detent: text(seen.detent),
@@ -298,6 +346,10 @@ function stateOf(value: unknown, draft?: QaCase["draft"]): PageState {
     }),
     chips: Object.fromEntries(Object.entries(record(seen.chips)).map(([field, held]) => [field, texts(held)])),
   };
+}
+
+export function pageReader(evaluate: Page["evaluate"]): Page["look"] {
+  return async (prompt, known, draft) => stateOf(await evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, ${JSON.stringify(draft ?? null)})`), draft);
 }
 
 /** Whether a WebView page is Alpha's own launcher page, served from the app's local origin, rather than a site the Browser has open. */
@@ -365,7 +417,7 @@ async function connectPage(port: number, release: () => Promise<unknown>): Promi
     return record(answer.result).value;
   };
   return {
-    look: async (prompt, known, draft) => stateOf(await evaluate(`(${LOOK})(${JSON.stringify(prompt)}, ${JSON.stringify(known)}, ${JSON.stringify(draft ?? null)})`), draft),
+    look: pageReader(evaluate),
     locate: async (words) => controlOf(await evaluate(`(${LOCATE})(${JSON.stringify(words)})`)),
     evaluate,
     bind: async (name, onCall) => {

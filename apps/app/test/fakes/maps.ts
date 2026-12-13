@@ -34,6 +34,7 @@ export function cloudRoute(id: string, from: CloudPlace["coordinate"], to: Cloud
 
 /** What the fake Cloud Maps holds and how it behaves; a journey changes it between steps. */
 export interface MapsScene {
+  reply?: Route;
   /** The coverage the account's deployment answers. */
   coverage: Capabilities;
   /** Every place a search can find, by the words of its name. */
@@ -54,6 +55,7 @@ export interface MapsScene {
   networkAnswer?: Promise<void>;
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
+  permissionRead?: () => Promise<void>;
   /** When set, Android's location prompt stays open until it settles. */
   answer?: Promise<void>;
   /** How precisely Android lets Alpha locate the phone, once location is allowed. */
@@ -215,6 +217,7 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     { status: 429, ...(wait > 0 ? { headers: { "retry-after": new Date(now() + wait * 1000).toUTCString() } } : {}) },
   );
   return [
+    (request, url) => scene.reply?.(request, url),
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/maps/capabilities") return;
       scene.coverageReads += 1;
@@ -298,7 +301,11 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
       scene.listeners.delete(told);
     });
     return {
-      checkPermissions: () => Promise.resolve({ location: scene.allowed, accuracy: scene.precision }),
+      checkPermissions: async () => {
+        const answer = { location: scene.allowed, accuracy: scene.precision };
+        if (scene.permissionRead) await scene.permissionRead();
+        return answer;
+      },
       requestPermissions: async () => {
         await scene.answer;
         if (scene.allowed === "prompt") scene.allowed = "granted";

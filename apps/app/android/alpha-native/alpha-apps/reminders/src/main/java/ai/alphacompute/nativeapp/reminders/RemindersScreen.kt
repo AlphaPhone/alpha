@@ -119,8 +119,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 
 internal val DockClearanceBottom = 112.dp
@@ -287,6 +289,8 @@ internal fun RemindersScreen(
     onToggleSubtask: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onUndoDelete: () -> Unit,
+    onUndoCompletion: (CompletionOffer) -> Unit,
+    onExpireCompletion: (CompletionOffer) -> Unit,
     onDismissUndoDelete: () -> Unit,
     onOpenListEditor: (ReminderList?) -> Unit,
     onUpdateListDraft: (Long, (ReminderListDraft) -> ReminderListDraft) -> Unit,
@@ -314,8 +318,20 @@ internal fun RemindersScreen(
         TrackRemindersCover(RemindersCover.OWNER, onCoverChanged)
     }
 
-    LaunchedEffect(uiState.statusNotice) {
-        if (uiState.statusNotice != null) {
+    val offer = uiState.completionOffer
+    LaunchedEffect(offer) {
+        if (offer != null) {
+            val elapsed = maxOf(
+                System.currentTimeMillis() - offer.startedMs,
+                android.os.SystemClock.elapsedRealtime() - offer.elapsedMs,
+            )
+            delay((5000L - elapsed).coerceIn(0L, 5000L))
+            onExpireCompletion(offer)
+        }
+    }
+
+    LaunchedEffect(uiState.statusNotice, uiState.completionProblem) {
+        if (uiState.statusNotice != null && uiState.completionProblem == null) {
             delay(3200L)
             onClearNotice()
         }
@@ -347,6 +363,7 @@ internal fun RemindersScreen(
         ReminderEditorFullPage(
             draft = draft,
             subPage = uiState.editorPage,
+            original = uiState.items.firstOrNull { it.id == draft.editingItemId && it.revision == draft.originalRevision },
             lists = uiState.lists,
             palette = palette,
             today = editorToday,
@@ -355,10 +372,7 @@ internal fun RemindersScreen(
             onSetEditorPage = onSetEditorPage,
             onSave = onSaveDraft,
             onClose = onCloseEditor,
-            onDelete = { id ->
-                onCloseEditor()
-                onDelete(id)
-            },
+            onDelete = onDelete,
             onControlPlaced = onControlPlaced,
             onViewportPlaced = onEditorViewportPlaced,
             onCoverChanged = onCoverChanged,
@@ -713,14 +727,19 @@ internal fun RemindersScreen(
         }
 
         val deletedItem = uiState.recentlyDeleted
-        val noticeText = uiState.statusNotice
-        if (deletedItem != null || noticeText != null) {
+        val problem = uiState.completionProblem
+        val noticeText = when {
+            deletedItem != null -> "Deleted \"${deletedItem.title}\""
+            offer != null -> "Completed"
+            else -> problem ?: uiState.statusNotice
+        }
+        if (noticeText != null) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
                     .padding(bottom = DockClearanceBottom),
-                shape = CircleShape,
+                shape = RoundedCornerShape(24.dp),
                 color = if (palette.isDark) Color(0xFF222222) else Color(0xFF141414),
                 shadowElevation = 6.dp,
             ) {
@@ -730,20 +749,26 @@ internal fun RemindersScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = if (deletedItem != null) "Deleted \"${deletedItem.title}\"" else noticeText.orEmpty(),
+                        text = noticeText,
                         color = Color.White,
                         fontSize = 14.sp,
-                        maxLines = 1,
+                        maxLines = if (problem == null) 1 else Int.MAX_VALUE,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (deletedItem != null) {
+                    if (deletedItem != null || offer != null || problem != null) {
                         TextButton(
-                            onClick = onUndoDelete,
+                            onClick = {
+                                when {
+                                    deletedItem != null -> onUndoDelete()
+                                    offer != null -> onUndoCompletion(offer)
+                                    else -> onClearNotice()
+                                }
+                            },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         ) {
                             Text(
-                                text = "Undo",
+                                text = if (offer != null || deletedItem != null) "Undo" else "Dismiss",
                                 color = Color(0xFF6699FF),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1860,6 +1885,7 @@ private fun CustomListFooterOptions(
 private fun ReminderEditorFullPage(
     draft: ReminderEditorDraft,
     subPage: ReminderEditorPage,
+    original: ReminderItem?,
     lists: List<ReminderList>,
     palette: OgRemindersPalette,
     today: String,
@@ -1901,12 +1927,7 @@ private fun ReminderEditorFullPage(
                     .selectableGroup(),
             ) {
                 OgListGroup(palette = palette) {
-                    val choices = if (subPage == ReminderEditorPage.LIST) {
-                        lists.map { list -> ReminderEditorChoice(list.name) { it.copy(listId = list.id) } }
-                    } else {
-                        subPage.fixedChoices()
-                    }
-                    choices.forEachIndexed { index, choice ->
+                    subPage.choices(lists).forEachIndexed { index, choice ->
                         if (index > 0) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 18.dp),
@@ -1918,8 +1939,7 @@ private fun ReminderEditorFullPage(
                             label = choice.label,
                             selected = choice.applyTo(draft) == draft,
                             palette = palette,
-                            modifier = if (subPage == ReminderEditorPage.LIST) Modifier
-                                else Modifier.onRemindersControlPlaced(choice.label, onControlPlaced),
+                            modifier = Modifier.onRemindersControlPlaced(choice.controlLabel, onControlPlaced),
                             onClick = {
                                 onUpdateDraft(choice.applyTo)
                                 onSetEditorPage(ReminderEditorPage.FORM)
@@ -2189,6 +2209,24 @@ private fun ReminderEditorFullPage(
                     onClick = { onSetEditorPage(ReminderEditorPage.PRIORITY) },
                     onControlPlaced = onControlPlaced,
                 )
+            }
+
+            if (original != null && (original.history.isNotEmpty() || original.completedAtMs != null)) {
+                val time = DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm XXX").withZone(zone)
+                Text("Completion history", color = palette.foreground, fontWeight = FontWeight.SemiBold)
+                if (original.history.isEmpty()) original.completedAtMs?.let { at ->
+                    Text("Completed ${time.format(Instant.ofEpochMilli(at))}", color = palette.foreground)
+                }
+                for (entry in original.history) {
+                    Text(
+                        text = buildString {
+                            append("Due ${time.format(Instant.ofEpochMilli(entry.dueAtMs))}")
+                            append("\nCompleted ${time.format(Instant.ofEpochMilli(entry.completedAtMs))}")
+                            if (entry.skippedDates > 0) append("\nSkipped dates: ${entry.skippedDates}")
+                        },
+                        color = palette.foreground,
+                    )
+                }
             }
 
             if (draft.editingItemId != null) {

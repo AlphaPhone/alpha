@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay.ui.assist
 
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -56,6 +57,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,7 +100,11 @@ import ai.alphacompute.os.overlay.model.ControlLadderTier
 import ai.alphacompute.os.overlay.model.InlineApprovalRequest
 import ai.alphacompute.os.overlay.model.OverlayCardSpec
 import ai.alphacompute.os.overlay.model.OverlayRichTextParser
-import ai.alphacompute.os.overlay.model.OverlayShareChoice
+import ai.alphacompute.os.overlay.canAnswerQuestion
+import ai.alphacompute.nativeapp.common.ipc.ReplyChoice
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
@@ -160,11 +166,14 @@ fun AssistSheetScreen(
     onForkFromTurn: (turnId: Int, includeAssistantReply: Boolean) -> Unit = { _, _ -> },
     onReturnToOriginal: () -> Unit = {},
     onOpenCard: (OverlayCardSpec) -> Unit = {},
-    onSelectChoice: (String) -> Unit = {},
+    questionAvailable: (String) -> Boolean = { false },
+    onSelectChoice: (AssistTurn, String, Int) -> Unit = { _, _, _ -> },
     onRetryTurn: (Int) -> Unit = {},
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
     modifier: Modifier = Modifier,
     editorVisit: Any? = null,
+    onReconnect: (() -> Unit)? = null,
+    onMinimizeCapture: (() -> Unit)? = null,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -237,10 +246,11 @@ fun AssistSheetScreen(
         var dismissed by remember { mutableStateOf(false) }
         val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val currentHeightDp = sheetHeightAnim.value
-        val compact = currentHeightDp < 240f
+        val compact = currentHeightDp.dp < ExpandedComposerMinHeight
         val connectNotice = if (!state.brokerConnected && state.turns.isEmpty() && !showVoiceInterim) {
             "Open Alpha Phone to connect."
         } else null
+        val reconnect = onReconnect.takeIf { connectNotice != null }
         val topRadiusDp = ChatSheetDragPhysics.sheetTopRadiusDp(
             heightDp = currentHeightDp,
             fullDp = bounds.fullDp,
@@ -426,11 +436,16 @@ fun AssistSheetScreen(
                     OgChatHeader(
                         isExpanded = position.expanded,
                         compact = compact,
-                        notice = if (compact) connectNotice else null,
+                        notice = if (compact || reconnect != null) connectNotice else null,
+                        onReconnect = reconnect,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
                         onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
                         onToggleExpand = { settle(position.copy(expanded = !position.expanded)) },
-                        onMinimize = { dismissSmoothly() },
+                        onMinimize = {
+                            val recording = state.voicePhase == OverlayVoiceUiPhase.LISTENING ||
+                                state.voicePhase == OverlayVoiceUiPhase.TRANSCRIBING
+                            if (recording && onMinimizeCapture != null) onMinimizeCapture() else dismissSmoothly()
+                        },
                         modifier = dragZoneModifier,
                     )
 
@@ -465,7 +480,7 @@ fun AssistSheetScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (!compact && connectNotice != null) {
+                                    if (!compact && connectNotice != null && reconnect == null) {
                                         Text(
                                             text = connectNotice,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -510,7 +525,14 @@ fun AssistSheetScreen(
                                                 onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
                                                 onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
                                                 onOpenCard = onOpenCard,
-                                                onSelectChoice = onSelectChoice,
+                                                questionAvailable = { name ->
+                                                    !searchOpen && state.turns.lastOrNull() === turn &&
+                                                        state.canAnswerQuestion && !turn.isError && !turn.isLocal &&
+                                                        !turn.pendingEmail && questionAvailable(name)
+                                                },
+                                                onSelectChoice = { name, index ->
+                                                    if (search == null) onSelectChoice(turn, name, index)
+                                                },
                                                 onRetryTurn = onRetryTurn.takeIf {
                                                     state.canSwitchChat && !state.attachSheetOpen && state.voicePartialTranscript.isEmpty()
                                                 },
@@ -617,6 +639,7 @@ fun AssistSheetScreen(
                         } else {
                             OgComposerRow(
                                 input = input,
+                                compact = compact,
                                 hasAttachments = state.attachedScreenshots.isNotEmpty(),
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
@@ -679,6 +702,7 @@ private fun OgChatHeader(
     isExpanded: Boolean,
     compact: Boolean,
     notice: String?,
+    onReconnect: (() -> Unit)?,
     isSensitiveScreen: Boolean,
     onReturnToOriginal: (() -> Unit)?,
     onToggleExpand: () -> Unit,
@@ -703,7 +727,15 @@ private fun OgChatHeader(
                 }
             }
             AlphaStarburstBadge(size = 34.dp)
-            if (notice != null) {
+            if (onReconnect != null) {
+                TextButton(
+                    onClick = onReconnect,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text("Reconnect", color = tokens.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (notice != null) {
                 Text(
                     text = notice,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1023,7 +1055,8 @@ private fun AssistTurnSection(
     onReadAloud: ((Int) -> Unit)?,
     onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
     onOpenCard: (OverlayCardSpec) -> Unit,
-    onSelectChoice: (String) -> Unit,
+    questionAvailable: (String) -> Boolean,
+    onSelectChoice: (String, Int) -> Unit,
     onRetryTurn: ((Int) -> Unit)?,
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit,
     modifier: Modifier = Modifier,
@@ -1173,9 +1206,7 @@ private fun AssistTurnSection(
                     linkColor = tokens.alphaBlue,
                 )
             }
-            val cleanAssistantText = remember(parsedReply, turn.answer) {
-                parsedReply.plainText.ifBlank { parsedReply.spokenText.ifBlank { turn.answer } }
-            }
+            val cleanAssistantText = parsedReply.plainText.ifBlank { parsedReply.spokenText }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.Start,
@@ -1296,17 +1327,18 @@ private fun AssistTurnSection(
                     }
                 }
 
-                if (parsedReply.choices.isNotEmpty()) {
+                val choices = parsedReply.choices.filter { questionAvailable(it.name) }
+                if (choices.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 30.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        parsedReply.choices.forEach { choice ->
+                        choices.forEach { choice ->
                             OverlayShareChoiceRow(
                                 choice = choice,
-                                onSelect = onSelectChoice,
+                                onSelect = { index -> onSelectChoice(choice.name, index) },
                             )
                         }
                     }
@@ -1324,6 +1356,15 @@ private fun AssistTurnSection(
                     )
                 }
             }
+        }
+
+        turn.calendar?.result?.let { result ->
+            Text(
+                text = result.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tokens.ink,
+                modifier = Modifier.padding(start = 30.dp),
+            )
         }
     }
 }
@@ -1415,19 +1456,21 @@ private fun OverlayStructuredCardView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OverlayShareChoiceRow(
-    choice: OverlayShareChoice,
-    onSelect: (String) -> Unit,
+    choice: ReplyChoice,
+    onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         choice.options.forEachIndexed { index, option ->
+            var position by remember(choice, index) { mutableStateOf<LayoutCoordinates?>(null) }
             val primary = index == 0
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -1435,7 +1478,15 @@ private fun OverlayShareChoiceRow(
                 border = if (primary) null else BorderStroke(width = 1.dp, color = tokens.border),
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .clickable(role = Role.Button) { onSelect(option.value) },
+                    .heightIn(min = 48.dp)
+                    .onGloballyPositioned { position = it }
+                    .clickable(role = Role.Button) {
+                        val here = position?.takeIf { it.isAttached } ?: return@clickable
+                        val bounds = here.boundsInWindow()
+                        if (!bounds.isEmpty && bounds.width + 1f >= here.size.width && bounds.height + 1f >= here.size.height) {
+                            onSelect(index)
+                        }
+                    },
             ) {
                 Text(
                     text = option.label,
@@ -1650,7 +1701,7 @@ internal fun AssistSheetInlineSearchBar(
 }
 
 @Composable
-private fun AttachMediaOverlaySheet(
+internal fun AttachMediaOverlaySheet(
     canCaptureScreenshot: Boolean,
     screenshotDisabledReason: String?,
     onDismiss: () -> Unit,
@@ -1691,7 +1742,7 @@ private fun AttachMediaOverlaySheet(
             shadowElevation = 16.dp,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AttachMediaActionRow(
@@ -1749,6 +1800,7 @@ private fun AttachMediaActionRow(
             .clip(RoundedCornerShape(14.dp))
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1975,6 +2027,7 @@ internal fun OgVoiceDockRow(
 @Composable
 private fun OgComposerRow(
     input: ComposerInput,
+    compact: Boolean,
     hasAttachments: Boolean,
     canAttachMore: Boolean,
     isSending: Boolean,
@@ -1999,14 +2052,14 @@ private fun OgComposerRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
                 onClick = onOpenAttach,
                 enabled = canAttachMore && !isSending,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .alpha(if (canAttachMore && !isSending) 1f else 0.35f),
             ) {
                 Icon(
@@ -2035,12 +2088,16 @@ private fun OgComposerRow(
                 BasicTextField(
                     value = input.value,
                     onValueChange = input.change,
-                    maxLines = 4,
+                    singleLine = compact,
+                    maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = tokens.ink),
                     cursorBrush = SolidColor(tokens.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message Alpha" },
+                    decorationBox = { field ->
+                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
+                    },
                 )
             }
 
@@ -2052,7 +2109,7 @@ private fun OgComposerRow(
                         onClick = onStopSending,
                         shape = CircleShape,
                         color = tokens.alphaBlue,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2069,7 +2126,7 @@ private fun OgComposerRow(
                         onClick = onSubmit,
                         shape = CircleShape,
                         color = tokens.alphaBlue,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2087,7 +2144,7 @@ private fun OgComposerRow(
                         shape = CircleShape,
                         color = tokens.dockSurface,
                         border = BorderStroke(1.dp, tokens.border),
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(

@@ -277,6 +277,42 @@ public final class AlphaMapsNavigationRelayTest {
         }
     }
 
+    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
+    @Test
+    public void retiredChatTurnNeverExecutesThePendingMapsCommandAndStillClosesItsOffer() throws Exception {
+        long now = 1_700_000_000_000L;
+        var live = new AtomicBoolean(true);
+        var phases = new CopyOnWriteArrayList<String>();
+        var retired = new CountDownLatch(1);
+        var executions = new AtomicInteger();
+        var channel = buildRelayChannel((payload, linkClosed) -> {
+            String phase = decodeBody(payload).getString("phase");
+            phases.add(phase);
+            JSONObject reply = new JSONObject().put("protocol", 1).put("request", JSONObject.NULL);
+            if ("poll".equals(phase)) {
+                live.set(false);
+                reply.put("request", new JSONObject().put("id", CMD_STOP_ID).put("expiresAt", now + 30_000L)
+                    .put("operation", new JSONObject().put("kind", "stop")));
+            }
+            if ("retire".equals(phase)) retired.countDown();
+            return jsonEnvelope(phases.size() > 3 ? 409 : 200, reply.toString());
+        });
+        var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, channel.policy().servingEpoch(), live::get);
+        var relay = new AlphaMapsNavigationRelay.Relay(origin, () -> true);
+        try (var session = AlphaMapsNavigationRelay.open(relay, CONV_ID, Map.of(), op -> {
+            executions.incrementAndGet();
+            return AlphaHeadlessViewOpenHandler.MapsNavigationOutcome.ok(new JSONObject());
+        }, 2_000L, 2_000L, 2_000L, 30_000L, () -> now)) {
+            assertTrue(retired.await(5, TimeUnit.SECONDS));
+            assertTrue(AlphaMapsNavigationRelay.awaitStoppedForTest(session, 5_000L));
+            assertFalse(session.isActive());
+            assertEquals(0, executions.get());
+            assertEquals(List.of("open", "poll", "retire"), phases);
+        } finally {
+            channel.retire(origin.epoch());
+        }
+    }
+
     @Test
     public void losingCustodyDuringPollRefusesTheCommandAndFurtherAgentPosts() throws Exception {
         assertRelayRetiredOnChange(true);

@@ -1469,6 +1469,12 @@ public final class ThinNotesObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    public static boolean resizesMapsSheet(Profile profile, String layer, String role, String label) {
+        return maps(profile) && "button".equals(role) && (("maps-place".equals(layer) && "Resize place sheet".equals(label))
+            || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
+    }
+
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-browse" -> maps(profile) && "button".equals(role)

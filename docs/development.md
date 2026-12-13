@@ -191,6 +191,9 @@ The matrix is `packages/cli/src/commands/qa/matrix/*.json`, one file per area. A
 the view it starts on, the case it follows (`after`) and what must hold: views, operations, actions,
 the card, the reply and the state. Use `qa run` for a simulated phone. Each conversation starts
 with fresh fixtures. Some cases require a live provider and are skipped locally.
+In `qa coverage`, a passing case with unmet setup remains open until the
+fixture is verified. A whole line requires judged passes for every case in
+the same environment.
 
 `qa device` can change real data, including in prerequisite turns. Choose a dedicated test phone
 and test accounts. Check the selected cases and their prerequisites before running them. The runner
@@ -1281,6 +1284,14 @@ and protected signer receipts for both ends of each run. For the cable run, also
 retain the source compiler receipt, corrected recovery attestation, channel and
 completed journal.
 
+For each full run, capture the [Pixel input check](#pixel-input-check) on
+the freshly provisioned source before starting the observation window and
+again on the target after recording the new boot. Keep those reports in
+`sourceInput` and `input` in the corresponding cable or unattended report.
+Record `bootIdSha256` with each independent `device.before` and `device.after`
+reading. Each input report must match the recorded boot and fingerprint.
+Use four distinct boots and keep the phone idle during the scheduled update.
+
 Before offering the scheduled update, start the [boot and log capture](#observe-a-production-os-update-on-the-pixel)
 with the private manifest from the source's protected enrollment receipt.
 Check that the origin records a test byte range with its response status and byte
@@ -1326,10 +1337,18 @@ same change. `pnpm --filter @repo/app -s aosp enrollment-check` verifies evidenc
 ledger transitions, the retained release identity and the production manifest. GitHub also
 checks the protected OS publication, original archive and the current channel before GCP runs.
 
+For fleet enrollment without the historical incremental, the `signed-update`
+evidence must include the [Pixel input check](#pixel-input-check) under `input`
+and the target boot’s independently recorded `bootIdSha256`. The report must
+match the production fingerprint in the reviewed update manifest.
+
 After the change reaches `main`, the next launcher publication starts the usual
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 They verify the channel URL and certificate digest against the enrollment for that build.
+The updater must declare Android 17 support and target API 37. Its application
+must allow code to run. The Settings activity, scheduled job and boot receiver must use the
+enabled resource and retain their required Android permissions and intent filters.
 A stock or test-key Pixel enters Alpha OS through a backed-up, wiped factory provision.
 Before flashing, verify the signed factory asset and its enrolled AVB key, and check the
 device's installed bootloader, firmware and rollback floors against the release record.
@@ -1372,7 +1391,34 @@ as SHA-256 digests. Under `previousInput`, record the selected light
 `keyboard.theme` (`3`) and active three-button `navigation` (`"0"`). On an older
 keyboard that omits the rendered theme from Android diagnostics, match its
 checked Settings choice to the theme IDs in that release’s signed keyboard.
-Save the passing `ask-input-report.json` from that target fingerprint under `input`.
+Save the target’s passing `ask-input-report.json` under `input` and its independently
+observed boot digest under `bootIdSha256`. Each source needs its own target boot.
+
+#### Pixel input check
+
+On the spare, use the stock portrait Pixel 10a display (1080 × 2424 at 420 dpi)
+and a test conversation with an empty draft. Run the following from the repository
+root on the USB host. It sends a test message.
+
+For the independent boot reading, hash the trimmed UUID from the corresponding
+boot snapshot. Record only the lowercase SHA-256 digest of the UUID without a
+trailing newline. For example, on the USB host run
+`printf %s "$(cat "$evidence/after/boot")" | shasum -a 256` for the target.
+Keep the raw UUID private. The public launcher check requires the standard Alpha
+Home screen. A native Launcher3 lab run cannot substitute for that check.
+
+```sh
+node apps/app/scripts/cuttlefish-e2e.ts --ask-input --serial "${ANDROID_SERIAL:?}" --out "${evidence:?}/input"
+```
+
+The compact dark keyboard occupied 898 px including suggestions and navigation
+in four observations on this configuration. The live check and the field verifier
+use that height as the upper limit, check the entire Send button fits above the
+keyboard and require the submitted message to appear. This measurement applies
+only to the qualification device. Use a separate evidence directory for
+each observation.
+
+#### Offer the updater through the launcher
 
 The reviewed `apps/app/aosp/pixel10a-field-update.json` names `schema: 1`, the
 immutable public OS release `tag`, its `publication` bundle and one `evidence`

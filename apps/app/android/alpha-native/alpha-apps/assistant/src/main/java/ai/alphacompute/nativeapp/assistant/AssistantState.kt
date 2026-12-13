@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
@@ -11,6 +13,9 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.forSession
+import ai.alphacompute.nativeapp.common.ipc.CalendarCompletion
+import ai.alphacompute.nativeapp.common.ipc.CalendarOrigin
+import ai.alphacompute.nativeapp.common.ipc.CalendarSubmission
 import ai.alphacompute.nativeapp.common.ipc.ConversationRoute
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
@@ -49,7 +54,20 @@ data class AssistantTurn(
     val receipts: List<ToolCallReceipt> = emptyList(),
     val attachments: List<AssistantScreenshotAttachment> = emptyList(),
     val quotedText: String? = null,
-)
+    val clientMessageId: String? = null,
+    val calendarOrigin: CalendarOrigin? = null,
+    val serverMessageId: String? = null,
+) {
+    internal val calendarText: Boolean get() = id.removePrefix("f-").startsWith("calendar-")
+
+    internal fun replyContent() = if (calendarText) ParsedAssistantReply(text, text, text, emptyList())
+        else AssistantRichTextParser.parse(text)
+
+    internal fun forked() = copy(
+        id = (if (calendarText) "f-calendar-" else "f-") + UUID.randomUUID(),
+        clientMessageId = null, calendarOrigin = null, serverMessageId = null,
+    )
+}
 
 data class AssistantThread(
     val id: String,
@@ -60,7 +78,11 @@ data class AssistantThread(
     val originalThreadId: String? = null,
 )
 
-data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
+data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "", internal val inputVisit: Any? = null)
+
+// spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+private fun inputVisit(previous: String, prior: Any?, text: String, visit: Any?) =
+    visit?.takeIf { text.isNotBlank() && (previous.isBlank() || prior === it) }
 
 /** A voice session this app hands to Ask Alpha: the words heard so far, and whether its reply is still to be spoken here first. */
 data class AssistantVoiceHandoff(
@@ -105,7 +127,22 @@ data class AssistantUiState(
     internal val editorVisit: Long = 0,
     internal val recoveredBlank: Boolean = false,
     internal val unclaimedVoiceDraft: Boolean = false,
+    internal val confirmedRequest: String? = null,
+    internal val composerVisit: Any? = null,
 ) {
+    internal fun directInput(visit: Any?, explicit: String?, voice: Boolean): Boolean {
+        if (visit == null || replyingToTurn != null || editingTurn != null || recalledTurnId != null ||
+            attachedScreenshots.isNotEmpty() || isAttachSheetOpen || isRuntimeSheetOpen || noticePage != null
+        ) return false
+        if (explicit == null) return !voice && !isVoiceSheetOpen && !unclaimedVoiceDraft && visit === composerVisit
+        if (!voice || !isVoiceSheetOpen || explicit != voiceTranscript || composerText.isNotEmpty()) return false
+        return (voiceMode == VoiceCaptureMode.IDLE && voicePhase == VoiceUiPhase.TRANSCRIBING && !isVoiceMicMuted) ||
+            (canFillVoicePrompt && voiceInput?.inputVisit === visit)
+    }
+
+    internal val canReceiveCalendar: Boolean
+        get() = !isSending && !isVoiceSheetOpen && readingAloudTurnId == null && noticePage == null && attachmentRead == null
+
     internal val failedTurn: AssistantTurn?
         get() = failedTurnId?.let { id -> activeThread?.turns?.lastOrNull()?.takeIf { it.id == id && it.author == TurnAuthor.USER } }
 
@@ -159,6 +196,13 @@ data class AssistantUiState(
         get() = activeThread?.originalThreadId?.takeIf { origin ->
             origin != activeThreadId && threads.any { it.id == origin }
         }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    internal fun canAnswer(turn: AssistantTurn): Boolean =
+        turn.author == TurnAuthor.ASSISTANT && !turn.id.startsWith("f-") && !turn.calendarText &&
+            noticePage?.later == null && visibleTurns.lastOrNull() === turn && canStartEmptyThread &&
+            !isAttachSheetOpen && selectedTurnId == null && readingAloudTurnId == null &&
+            recalledTurnId == null && !unclaimedVoiceDraft && voicePhase == VoiceUiPhase.IDLE
 
     internal val canStartEmptyThread: Boolean
         get() = canChangeThread && !isRuntimeSheetOpen && lastError == null &&
@@ -321,6 +365,7 @@ class AssistantStore(
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
     initialThreads: List<AssistantThread> = emptyList(),
     private val speechOutput: AssistantSpeechOutput = NoOpSpeechOutput(),
+    private val questions: ReplyQuestions = ReplyQuestions(),
     private val voiceAllowed: () -> Boolean = { true },
 ) {
     private val _uiState: MutableStateFlow<AssistantUiState>
@@ -345,12 +390,14 @@ class AssistantStore(
     private var incomingShare: IncomingShare? = null
     internal val waitingForShare get() = incomingShare != null
     private var released = false
+    internal val noticeRead = MutableStateFlow<Any?>(null)
     private var activeSession = transport.ownerSession.value
     private var waitingDraft: PlainDraft? = null
     private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
-    private var activeSend: Any? = null
+    private class Send(val talk: Boolean)
+    private var activeSend: Send? = null
     internal val pendingSend: Any? get() = activeSend?.takeIf { uiState.value.isSending }
     private var handedOffReply: (() -> Unit)? = null
     private var captureAttempt = 0L
@@ -362,6 +409,7 @@ class AssistantStore(
     }
 
     private var playback: Playback = Playback.Idle
+    internal val playbackVisit: Any get() = playback
 
     private fun selectedThreadId(loaded: List<AssistantThread>): String {
         val selected = persistence.selectedThreadId
@@ -429,7 +477,9 @@ class AssistantStore(
             activeSession == null && session != null && it.session == null && it.destination === previous
         }
         discardShare()
+        transport.retireChatTurn()
         activeSession = session
+        noticeRead.value = null
         activeSend = null
         handedOffReply = null
         voiceAutoSubmitCallback = null
@@ -464,9 +514,16 @@ class AssistantStore(
         }
     }
 
-    fun updateComposer(text: String) {
+    fun updateComposer(text: String) = editComposer(text, null)
+
+    internal fun editComposer(text: String, visit: Any?) {
         retireWaitingDraft()
-        _uiState.update { it.copy(composerText = text, unclaimedVoiceDraft = false, recalledTurnId = null, selectedTurnId = null) }
+        _uiState.update {
+            it.copy(
+                composerText = text, unclaimedVoiceDraft = false, recalledTurnId = null, selectedTurnId = null,
+                composerVisit = inputVisit(it.composerText, it.composerVisit, text, visit),
+            )
+        }
     }
 
     // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
@@ -511,7 +568,7 @@ class AssistantStore(
         val clean = draft.trim()
         if (clean.isEmpty()) return
         _uiState.update {
-            if (it.canChangeThread) it.copy(composerText = clean, selectedTurnId = null)
+            if (it.canChangeThread) it.copy(composerText = clean, composerVisit = null, selectedTurnId = null)
             else it.copy(attachmentNotice = "Finish the current message before starting another.")
         }
     }
@@ -581,6 +638,7 @@ class AssistantStore(
             state.copy(
                 attachedScreenshots = combined,
                 composerText = nextText,
+                composerVisit = state.composerVisit.takeIf { draftText.isNullOrBlank() },
                 attachmentNotice = notice,
                 selectedTurnId = null,
             )
@@ -643,6 +701,7 @@ class AssistantStore(
                 editingTurn = turn,
                 replyingToTurn = null,
                 composerText = turn.text,
+                composerVisit = null,
                 attachedScreenshots = turn.attachments,
                 selectedTurnId = null,
             )
@@ -664,7 +723,7 @@ class AssistantStore(
         epochClock += 1L
         val newThreadId = "thread-${UUID.randomUUID()}"
         val forkedTurns = currentState.visibleTurns.take(index + 1).map { source ->
-            source.copy(id = "f-${UUID.randomUUID()}")
+            source.forked()
         }
         val titleSource = forkedTurns.firstOrNull { it.author == TurnAuthor.USER }?.text
             ?: active.title
@@ -678,6 +737,7 @@ class AssistantStore(
         persistence.saveThreadHeader(forkedThread, epochClock)
         persistence.replaceThreadTurns(newThreadId, forkedTurns)
         persistence.selectedThreadId = newThreadId
+        transport.retireChatTurn()
         _uiState.update { state ->
             state.copy(
                 threads = listOf(forkedThread) + state.threads,
@@ -762,7 +822,7 @@ class AssistantStore(
         val turn = state.visibleTurns.firstOrNull {
             it.id == turnId && it.author == TurnAuthor.ASSISTANT && it.text.isNotBlank()
         } ?: return
-        val spoken = AssistantRichTextParser.toSpokenText(turn.text).ifBlank { turn.text.trim() }
+        val spoken = turn.replyContent().spokenText
         if (spoken.isEmpty() || !stopSpeech()) return
         _uiState.update { it.copy(readingAloudTurnId = turnId) }
         speak(spoken)
@@ -787,6 +847,7 @@ class AssistantStore(
             return false
         }
         if (!current()) return false
+        if (expected.activeThreadId != thread.id) transport.retireChatTurn()
         if (insertAt != null) epochClock = insertAt
         _uiState.value = expected.copy(
             threads = if (matches.isEmpty()) listOf(thread) + expected.threads else expected.threads,
@@ -801,6 +862,7 @@ class AssistantStore(
     fun selectThread(threadId: String) {
         if (_uiState.value.canChangeThread && _uiState.value.threads.any { it.id == threadId }) {
             persistence.selectedThreadId = threadId
+            if (_uiState.value.activeThreadId != threadId) transport.retireChatTurn()
             stopReadAloud()
             _uiState.update {
                 it.copy(
@@ -837,12 +899,14 @@ class AssistantStore(
         )
         persistence.saveThreadHeader(fresh, epochClock)
         persistence.selectedThreadId = newId
+        transport.retireChatTurn()
         _uiState.update { state ->
             state.copy(
                 threads = listOf(fresh) + state.threads,
                 noticePage = null,
                 activeThreadId = newId,
                 composerText = "",
+                composerVisit = null,
                 attachedScreenshots = emptyList(),
                 attachmentNotice = null,
                 selectedTurnId = null,
@@ -931,6 +995,26 @@ class AssistantStore(
         }
     }
 
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    internal fun interruptVoiceReply(expectedPlayback: Any) {
+        val state = currentScreenState() ?: return
+        if (!state.isVoiceSheetOpen || state.voicePhase != VoiceUiPhase.SPEAKING ||
+            playback !== expectedPlayback || playback !is Playback.Playing
+        ) return
+        if (!stopSpeech() || currentScreenState()?.voiceVisit != state.voiceVisit) return
+        if (voiceBridge.hasMicPermission()) resumeVoiceListeningIfActive() else retireVoice()
+    }
+
+    // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+    internal fun stopVoiceConversation(visit: Long, cancelJob: () -> Unit) {
+        val state = currentScreenState() ?: return
+        if (!state.isVoiceSheetOpen || state.voiceVisit != visit) return
+        val send = pendingSend
+        if (!closeVoiceSheet(visit) || send == null || send !== pendingSend) return
+        cancelSending()
+        cancelJob()
+    }
+
     fun closeVoiceSheet(visit: Long? = null, expectedEmptyVoice: AssistantUiState? = null): Boolean {
         fun AssistantUiState.current() = (visit == null || voiceVisit == visit) &&
             (expectedEmptyVoice == null || this === expectedEmptyVoice && canCloseEmptyVoiceInput)
@@ -954,15 +1038,26 @@ class AssistantStore(
         return true
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    internal fun leaveVoiceScreen(allowHandoff: Boolean, onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
+        if (!_uiState.value.isVoiceSheetOpen && activeSession === transport.ownerSession.value &&
+            voiceBridge.hasMicPermission()
+        ) return null
+        if (allowHandoff) handOffVoice(onReplySpoken)?.let { return it }
+        closeVoiceSheet()
+        return null
+    }
+
     /**
      * Ends this app's voice session so Ask Alpha can continue it. A reply still being thought about or spoken is
      * still spoken here, and [onReplySpoken] runs once it has been; otherwise the session is handed over at once.
      */
     fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
         val state = _uiState.value
-        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed()) return null
+        if (!state.isVoiceSheetOpen || state.isVoiceMicMuted || !voiceAllowed() || !voiceBridge.hasMicPermission()) return null
         val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
-        if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
+        val queued = state.voiceMode == VoiceCaptureMode.PREPARING && voiceBridge.hasPendingCapture
+        if (!replyPending && !queued && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
         val waiting = state.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
         if (currentScreenState() !== state || !_uiState.compareAndSet(state, waiting)) return null
         handedOffReply = if (replyPending) onReplySpoken else null
@@ -1004,7 +1099,12 @@ class AssistantStore(
         }
     }
 
-    internal fun retireVoice() {
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    internal fun retireVoice(cancelJob: () -> Unit = {}) {
+        if (activeSend?.talk == true && _uiState.value.isSending) {
+            retireSending(null)
+            cancelJob()
+        }
         handedOffReply = null
         closeVoiceSheet()
         _uiState.update { it.copy(voiceVisit = it.voiceVisit + 1, readingAloudTurnId = null) }
@@ -1026,11 +1126,19 @@ class AssistantStore(
         }
     }
 
-    fun updateVoiceTranscript(visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null): Boolean {
+    fun updateVoiceTranscript(
+        visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null, ownerVisit: Any? = null,
+    ): Boolean {
         fun AssistantUiState.acceptsTranscript() = voiceVisit == visit && voiceInput != null &&
             (expectedManualVoice == null || this === expectedManualVoice && canFillVoicePrompt)
         val before = _uiState.getAndUpdate { state ->
-            if (state.acceptsTranscript()) state.copy(voiceInput = state.voiceInput?.copy(transcript = transcript)) else state
+            val input = state.voiceInput
+            if (input == null || !state.acceptsTranscript()) state else state.copy(
+                voiceInput = input.copy(
+                    transcript = transcript,
+                    inputVisit = inputVisit(input.transcript, input.inputVisit, transcript, ownerVisit),
+                ),
+            )
         }
         return before.acceptsTranscript()
     }
@@ -1052,13 +1160,15 @@ class AssistantStore(
         voiceRmsLevel = 0f,
     )
 
-    fun cancelSending() {
+    fun cancelSending() = retireSending("Couldn’t confirm the reply stopped. Check this chat later.")
+
+    private fun retireSending(message: String?) {
         if (!_uiState.value.isSending) return
         activeSend = null
         handedOffReply = null
+        transport.retireChatTurn()
         _uiState.update { state ->
-            if (!state.isSending) state
-            else state.stopSending().copy(lastError = "Couldn’t confirm the reply stopped. Check this chat later.")
+            if (!state.isSending) state else state.stopSending().copy(lastError = message)
         }
     }
 
@@ -1070,6 +1180,7 @@ class AssistantStore(
             state,
             state.copy(
                 composerText = failed.text,
+                composerVisit = null,
                 attachedScreenshots = failed.attachments,
                 replyingToTurn = state.failedQuote,
                 recalledTurnId = failed.id,
@@ -1080,9 +1191,26 @@ class AssistantStore(
         )
     }
 
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    internal fun questionAvailable(name: String): Boolean =
+        activeSession?.let { questions.available(it, name) } == true
+
+    internal suspend fun answerQuestion(shown: AssistantUiState, turn: AssistantTurn, name: String, index: Int) {
+        val session = activeSession ?: return
+        if (currentScreenState() !== shown || !shown.canAnswer(turn) || noticeRead.value != null ||
+            waitingForShare || handedOffReply != null || playback !== Playback.Idle ||
+            transport.connectionState.value.mode != TransportMode.BINDER_LIVE
+        ) return
+        val question = turn.replyContent().choices.singleOrNull { it.name == name } ?: return
+        val option = question.options.getOrNull(index) ?: return
+        questions.take(session, name) ?: return
+        submitPrompt(explicitPrompt = option.value)
+    }
+
     suspend fun submitPrompt(
         explicitPrompt: String? = null,
         fromVoice: Boolean = false,
+        ownerVisit: () -> Any? = { null },
     ) {
         val currentState = currentScreenState() ?: return
         if (currentState.isSending || currentState.attachmentRead != null) return
@@ -1092,10 +1220,23 @@ class AssistantStore(
         val pendingScreenshots = if (explicitPrompt == null) currentState.attachedScreenshots else emptyList()
         val rawPrompt = (explicitPrompt ?: currentState.composerText).trim()
         if (rawPrompt.isEmpty() && pendingScreenshots.isEmpty()) return
-        val send = Any()
+        // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen && !currentState.isVoiceMicMuted
+        if (keepVoiceOpen && !voiceAllowed()) return retireVoice()
+        if (currentState.voicePhase == VoiceUiPhase.SPEAKING || handedOffReply != null) {
+            if (!stopSpeech() || !currentEditor(currentState)) return
+            handedOffReply = null
+        }
+        val send = Send(keepVoiceOpen)
         activeSend = send
         fun isCurrent() = activeSend === send && persistence === sendingPersistence &&
             transport.ownerSession.value === sendingSession
+        fun acceptsReply(): Boolean {
+            if (!isCurrent()) return false
+            if (!send.talk || voiceAllowed()) return true
+            retireVoice()
+            return false
+        }
         val prompt = rawPrompt.ifEmpty {
             AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots)
         }
@@ -1140,6 +1281,7 @@ class AssistantStore(
             )
             persistence.saveThreadHeader(created, epochClock)
             persistence.selectedThreadId = createdId
+            transport.retireChatTurn()
             _uiState.update { state ->
                 state.copy(
                     threads = listOf(created) + state.threads,
@@ -1157,8 +1299,10 @@ class AssistantStore(
                 it.attachments == pendingScreenshots
         }
         val baseTurns = when {
-            forkNotice -> currentState.visibleTurns.take(editIndex).map { it.copy(id = "f-${UUID.randomUUID()}") }
-            editIndex >= 0 -> currentThread.turns.take(editIndex)
+            forkNotice -> currentState.visibleTurns.take(editIndex).map { it.forked() }
+            editIndex >= 0 -> currentThread.turns.take(editIndex).map {
+                it.copy(clientMessageId = null, calendarOrigin = null, serverMessageId = null)
+            }
             recalled != null -> currentThread.turns.dropLast(1)
             else -> currentThread.turns
         }
@@ -1168,22 +1312,25 @@ class AssistantStore(
             currentState.conversationRoute
         }
         val residentId = (route as? ConversationRoute.Existing)?.id
-        // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
-        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen && !currentState.isVoiceMicMuted
         if (!keepVoiceOpen) voiceAutoSubmitCallback = null
         val userSeq = baseTurns.size
         val assistantSeq = userSeq + 1
         val updatedTitle = if (baseTurns.isEmpty()) prompt.take(32) else currentThread.title
-        val userTurn = recalled ?: AssistantTurn(
+        val durable = sendingPersistence as? SqliteAssistantPersistence
+        val request = if (durable != null && sendingSession != null) UUID.randomUUID().toString() else null
+        val userTurn = recalled?.copy(clientMessageId = request) ?: AssistantTurn(
             id = "u-${UUID.randomUUID()}",
             author = TurnAuthor.USER,
             text = prompt,
             timestampLabel = "Now",
             attachments = pendingScreenshots,
             quotedText = activeQuote,
+            clientMessageId = request,
         )
-        val nextTurns = if (recalled == null) baseTurns + userTurn else currentThread.turns
-        if (recalled == null) {
+        val nextTurns = baseTurns + userTurn
+        if (recalled != null) {
+            if (request != null) persistence.appendTurn(threadId, userTurn, userSeq)
+        } else {
             epochClock += 1L
             persistence.saveThreadHeader(
                 currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = residentId),
@@ -1212,6 +1359,7 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 composerText = if (explicitPrompt == null) "" else state.composerText,
+                composerVisit = if (explicitPrompt == null) null else state.composerVisit,
                 unclaimedVoiceDraft = explicitPrompt != null && state.unclaimedVoiceDraft,
                 attachedScreenshots = if (explicitPrompt == null) {
                     emptyList()
@@ -1241,6 +1389,13 @@ class AssistantStore(
                 prompt = quotedPrompt,
                 threadId = threadId,
                 images = pendingScreenshots.map { it.toWireImage() },
+                calendarRequest = { conversation ->
+                    if (isCurrent() && sendingSession != null) runCatching {
+                        durable?.storedRequest(sendingSession, threadId, conversation, userTurn)?.let {
+                            CalendarSubmission(it, currentState.directInput(ownerVisit(), explicitPrompt, fromVoice))
+                        }
+                    }.getOrNull() else null
+                },
                 admitDestination = admit@{ id ->
                     if (!isCurrent()) return@admit false
                     val state = _uiState.value
@@ -1256,11 +1411,10 @@ class AssistantStore(
                 },
             )
         } catch (e: CancellationException) {
-            if (!isCurrent()) throw e
-            cancelSending()
+            if (acceptsReply()) cancelSending()
             throw e
         } catch (t: Throwable) {
-            if (!isCurrent()) return
+            if (!acceptsReply()) return
             val failure = t as? AssistantSendFailure
             val problem = failure?.problem ?: AssistantSendProblem.UNKNOWN
             val interrupted = failure?.receipts?.takeIf { it.isNotEmpty() || problem == AssistantSendProblem.APPLIED }?.let {
@@ -1291,14 +1445,20 @@ class AssistantStore(
             return
         }
 
-        if (!isCurrent()) return
+        if (!acceptsReply()) return
         epochClock += 1L
+        val origin = reply.calendarOrigin?.takeIf {
+            sendingSession != null && it.matches(sendingSession) && it.requestId == request &&
+                it.conversationId == reply.conversationId && it.conversationId == _uiState.value.activeThread?.conversationId
+        }
         val assistantTurn = AssistantTurn(
             id = "a-${UUID.randomUUID()}",
             author = TurnAuthor.ASSISTANT,
             text = reply.text,
             timestampLabel = "Now",
             receipts = reply.receipts,
+            calendarOrigin = origin,
+            serverMessageId = reply.messageId.takeIf { origin != null },
         )
         persistence.saveThreadHeader(
             currentThread.copy(title = updatedTitle, updatedLabel = "Now", conversationId = reply.conversationId ?: residentId),
@@ -1307,7 +1467,10 @@ class AssistantStore(
         persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
         val voiceStillHere = _uiState.value.isVoiceSheetOpen || handedOffReply != null
-        val shouldSpeakVoiceReply = keepVoiceOpen && voiceStillHere && !_uiState.value.isSpeakerMuted && reply.text.isNotBlank()
+        val spokenReply = if (keepVoiceOpen && voiceStillHere && !_uiState.value.isSpeakerMuted) {
+            assistantTurn.replyContent().spokenText
+        } else ""
+        val shouldSpeakVoiceReply = spokenReply.isNotBlank()
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
                 if (thread.id == threadId) {
@@ -1322,6 +1485,7 @@ class AssistantStore(
             }
             state.copy(
                 threads = updatedThreads,
+                confirmedRequest = origin?.requestId,
                 isSending = false,
                 voicePhase = when {
                     !state.isVoiceSheetOpen -> VoiceUiPhase.IDLE
@@ -1337,7 +1501,6 @@ class AssistantStore(
         }
 
         if (shouldSpeakVoiceReply) {
-            val spokenReply = AssistantRichTextParser.toSpokenText(reply.text).ifBlank { reply.text.trim() }
             speak(spokenReply) {
                 val current = _uiState.value
                 if (isCurrent() && current.voiceVisit == currentState.voiceVisit &&
@@ -1347,6 +1510,52 @@ class AssistantStore(
             }
         } else if (keepVoiceOpen && voiceStillHere) {
             settleVoiceReply()
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    internal suspend fun receiveCalendar(
+        session: ResidentSession,
+        current: () -> Boolean,
+        pull: suspend (CalendarOrigin, () -> Boolean, suspend (CalendarCompletion) -> Boolean) -> Unit,
+    ) {
+        val saved = persistence as? SqliteAssistantPersistence ?: return
+        val initial = currentScreenState()?.activeThread ?: return
+        fun live(): Boolean {
+            val state = currentScreenState() ?: return false
+            return noticeRead.value == null && current() && activeSession === session && persistence === saved && state.canReceiveCalendar &&
+                state.activeThreadId == initial.id && state.activeThread?.conversationId == initial.conversationId && incomingShare == null
+        }
+        if (!live()) return
+        val origins = initial.turns.indices.reversed().asSequence().mapNotNull { i ->
+            val answer = initial.turns[i]
+            val user = initial.turns.getOrNull(i - 1)
+            answer.calendarOrigin?.takeIf {
+                it.matches(session) && it.conversationId == initial.conversationId &&
+                    answer.author == TurnAuthor.ASSISTANT && answer.serverMessageId != null &&
+                    user?.author == TurnAuthor.USER && user.clientMessageId == it.requestId
+            }
+        }.take(12)
+        for (origin in origins) {
+            if (!live()) return
+            pull(origin, ::live) save@{ result ->
+                if (!live() || result.origin != origin) return@save false
+                val state = uiState.value
+                val thread = state.activeThread ?: return@save false
+                val index = thread.turns.indexOfFirst { it.calendarOrigin == origin }
+                if (index < 1 || thread.turns[index].serverMessageId == result.messageId) return@save false
+                val turn = AssistantTurn(
+                    id = "calendar-${result.messageId}", author = TurnAuthor.ASSISTANT, text = result.text,
+                    timestampLabel = "Now", serverMessageId = result.messageId,
+                )
+                fun unchanged() = live() && uiState.value.activeThread === thread
+                if (!saved.commitCalendar(session, thread, index, turn, ::unchanged) || !unchanged()) return@save false
+                if (thread.turns.getOrNull(index + 1)?.id != turn.id) {
+                    val turns = thread.turns.toMutableList().apply { add(index + 1, turn) }
+                    _uiState.update { it.copy(threads = it.threads.map { old -> if (old === thread) old.copy(turns = turns) else old }) }
+                }
+                true
+            }
         }
     }
 
@@ -1400,6 +1609,10 @@ class AssistantStore(
             onPartial = { markListening(it) },
             onFinal = received@{ finalText ->
                 if (!admitted()) return@received
+                if (!voiceBridge.hasMicPermission()) {
+                    retireVoice()
+                    return@received
+                }
                 val accepted = changeRecognizingInput(
                     visit,
                     { it.copy(mode = VoiceCaptureMode.IDLE, transcript = finalText) },
@@ -1479,6 +1692,7 @@ class AssistantStore(
     }
 
     fun release() {
+        transport.retireChatTurn()
         released = true
         activeSend = null
         retireWaitingDraft()
@@ -1585,16 +1799,21 @@ object AssistantAgentOpenHandler {
         val expected = store.currentScreenState() ?: return false
         fun same() = broker.ownerSession.value === session && store.uiState.value === expected
         if (!same() || !current() || !expected.canOpenNotice(conversation)) return false
-        val loaded = try {
-            withContext(Dispatchers.Default) {
-                readPage(broker.forSession(session), conversation, message, expected, ::same)
-            }
+        val ticket = Any()
+        store.noticeRead.value = ticket
+        fun live() = store.noticeRead.value === ticket && same()
+        return try {
+            val loaded = withContext(Dispatchers.Default) {
+                readPage(broker.forSession(session), conversation, message, expected, ::live)
+            } ?: return false
+            live() && current() && store.showNotice(expected, loaded.thread, loaded.window)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
-        } ?: return false
-        return same() && current() && store.showNotice(expected, loaded.thread, loaded.window)
+            false
+        } finally {
+            store.noticeRead.compareAndSet(ticket, null)
+        }
     }
 
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"

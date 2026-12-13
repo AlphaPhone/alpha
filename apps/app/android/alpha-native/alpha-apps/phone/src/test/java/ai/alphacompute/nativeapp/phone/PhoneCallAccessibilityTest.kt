@@ -130,6 +130,64 @@ class PhoneCallAccessibilityTest {
         return controls
     }
 
+    // spec/app/phone/index.md, "Story: Type a number"
+    @Test
+    @Config(qualifiers = "w390dp-h980dp-mdpi")
+    fun portraitCentersTheTwelveKeysAndCallButtonBetweenTheTabsAndAskAlpha() {
+        state.value = PhoneUiState(selectedTab = PhoneTab.KEYPAD, dialInput = "25")
+        screen(390, 980) { _, frame ->
+            val nodes = frame()
+            val panel = nodes.filter { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
+                .maxBy { it.boundsInRoot.height }
+            val keys = nodes.filter { node ->
+                node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                    node.config.getOrNull(SemanticsProperties.Text)?.any {
+                        it.text.length == 1 && it.text[0] in "0123456789*#"
+                    } == true
+            }.map { it.touchBoundsInRoot }
+            assertEquals(12, keys.size)
+            val call = controls(nodes, "Place call").getValue("Place call").touchBoundsInRoot
+            keys.forEachIndexed { index, key ->
+                assertTrue(key.toString(), key.width >= 48 && key.height >= 48 && key.bottom <= call.top)
+                assertFalse(keys.take(index).any { it.overlaps(key) })
+            }
+            val above = keys.minOf { it.top } - panel.boundsInRoot.top
+            val below = dockTop - call.bottom
+            assertTrue("Keypad needs space above the dock $below", below > 0f)
+            assertEquals("Keypad margins above and below", above, below, 2f)
+            assertTrue(actions.isEmpty())
+        }
+    }
+
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-mdpi")
+    fun landscapeCanScrollTheCallButtonAndLastKeypadRowAboveAskAlpha() {
+        state.value = PhoneUiState(selectedTab = PhoneTab.KEYPAD, dialInput = "2")
+        screen(640, 320) { _, frame ->
+            val panel = frame().single {
+                it.boundsInRoot.width > 320f && it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+            }
+            val range = panel.config[SemanticsProperties.VerticalScrollAxisRange]
+            assertTrue(range.maxValue() > 0f)
+            assertTrue(panel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, range.maxValue()))
+            frame()
+            val shown = frame()
+            val call = controls(shown, "Place call").getValue("Place call")
+            val row = shown.filter { node ->
+                node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text in listOf("*", "0", "#") } == true
+            }
+            assertEquals(3, row.size)
+            for (key in row) {
+                val box = key.touchBoundsInRoot
+                assertTrue(box.toString(), box.width >= 48 && box.height >= 48 && box.bottom <= dockTop)
+                assertFalse(call.touchBoundsInRoot.overlaps(box))
+            }
+            assertTrue(actions.isEmpty())
+        }
+    }
+
     // spec/app/phone/index.md, "Story: Know when a call is live"
     @Test
     @Config(qualifiers = "w640dp-h320dp-land-mdpi")

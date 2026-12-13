@@ -9,11 +9,15 @@ import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
 import ai.alphacompute.os.settings.device.DevicePrivacyRoute
+import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -160,6 +164,52 @@ internal class SettingsDetailVisit(
         }
         return presented
     }
+}
+
+internal class UpdateRefreshVisit(
+    private val foreground: () -> Any?,
+    private val live: () -> SystemUpdatesUiState,
+    private val refresh: () -> Deferred<SystemUpdatesUiState?>?,
+) {
+    private var drawn by mutableStateOf<SystemUpdatesUiState?>(null)
+    private var visible by mutableStateOf<() -> Boolean>({ false })
+    private var button: ScreenControl.Button? = null
+
+    fun placed(visible: () -> Boolean) {
+        this.visible = visible
+    }
+
+    fun rendered(state: SystemUpdatesUiState) {
+        if (drawn === state) return
+        drawn = state
+        button = ScreenControl.Button(NativeSettingsScreen.REFRESH_UPDATE_STATUS) {
+            val visit = foreground() ?: return@Button false
+            if (drawn !== state || !canRefresh()) return@Button false
+            val request = refresh() ?: return@Button false
+            val result = try {
+                request.await()
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                return@Button null
+            } ?: return@Button null
+            fun confirmed(): Boolean? = if (foreground() !== visit || !visible() || covered() || live() !== result) {
+                null
+            } else drawn === result
+            if (snapshotFlow { confirmed() }.first { it != false } == true && confirmed() == true) true else null
+        }
+    }
+
+    fun retire() {
+        drawn = null
+        visible = { false }
+        button = null
+    }
+
+    fun covered() = live().rebootDialogVisible || drawn?.rebootDialogVisible == true
+
+    fun buttons(): List<ScreenControl.Button> = if (canRefresh()) listOfNotNull(button) else emptyList()
+
+    private fun canRefresh() = foreground() != null && visible() && drawn === live() && !covered() && !live().busy
 }
 
 internal class LocalAiRefreshVisit(

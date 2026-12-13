@@ -23,6 +23,7 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.InlineApprovalRequest
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
@@ -810,6 +811,103 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
     }
 
+    private val choiceTurn = AssistTurn(
+        id = 17, userPrompt = "Find a park", receipts = emptyList(),
+        answer = "Use GPS?\n[CHOICE:maps-share id=g1]\nYes share=Yes\nNo=Cancel\n[/CHOICE]",
+    )
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
+    fun choicesCannotConsumeDraftsAttachmentsReviewsOrVoiceEvenAfterTheButtonWasDrawn() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        val image = ScreenshotAttachment("id", "image.png", "image/png", "YQ==", "data:image/png;base64,YQ==", 1, 1, 1)
+        val busy = listOf(
+            state.copy(composerText = "Private draft"),
+            state.copy(composerText = " "),
+            state.copy(attachedScreenshots = listOf(image)),
+            state.copy(sharedAttachments = listOf("attachment")),
+            state.copy(replyQuoteText = "quote"),
+            state.copy(editingTurnId = choiceTurn.id),
+            state.copy(attachSheetOpen = true),
+            state.copy(pendingApproval = InlineApprovalRequest("a", "Ask", "Review")),
+            state.copy(isVoiceListening = true),
+            state.copy(readingAloudTurnId = choiceTurn.id),
+            state.copy(voicePartialTranscript = "partial"),
+            state.copy(selectedActionMessageKey = "a:17"),
+            state.copy(isSending = true),
+            state.copy(brokerConnected = false),
+            state.copy(turns = listOf(choiceTurn.copy(id = 13, isPending = true), choiceTurn)),
+        ) + OverlayVoiceUiPhase.entries.filter { it != OverlayVoiceUiPhase.IDLE }.map { state.copy(voicePhase = it) }
+        for (changed in busy) {
+            assertNull(questions.offer(session, "room", window, changed))
+            assertNull(offer.take(session, "room", window, changed, choiceTurn, "maps-share/g1", 1))
+        }
+        assertEquals("No", offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 1)?.value)
+    }
+
+    @Test
+    fun choicesBelongToTheLatestExactMessageInTheCurrentForegroundConversationOnly() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        assertNull(questions.offer(null, "room", window, state))
+        assertNull(questions.offer(session, null, window, state))
+        assertNull(questions.offer(session, "room", null, state))
+        for (other in listOf(draftSession(), draftSession(epoch = 2), draftSession(scope = "c"))) {
+            assertNull(offer.take(other, "room", window, state, choiceTurn, "maps-share/g1", 0))
+        }
+        assertNull(offer.take(session, "another", window, state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", Any(), state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", null, state, choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state.copy(conversationVisit = 1), choiceTurn, "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn.copy(), "maps-share/g1", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn, "other", 0))
+        assertNull(offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 2))
+        val newer = state.copy(turns = listOf(choiceTurn, choiceTurn.copy(id = 18)))
+        assertNull(offer.take(session, "room", window, newer, choiceTurn, "maps-share/g1", 0))
+        for (turn in listOf(choiceTurn.copy(isError = true), choiceTurn.copy(isLocal = true), choiceTurn.copy(isPending = true))) {
+            assertNull(questions.offer(session, "room", window, state.copy(turns = listOf(turn))))
+        }
+        for (text in listOf(choiceTurn.answer + choiceTurn.answer, choiceTurn.answer.replace("Cancel", "Yes"))) {
+            val ambiguous = choiceTurn.copy(answer = text)
+            val changed = state.copy(turns = listOf(ambiguous))
+            assertNull(questions.offer(session, "room", window, changed)?.take(session, "room", window, changed, ambiguous, "maps-share/g1", 0))
+        }
+        assertTrue(offer.available("maps-share/g1"))
+    }
+
+    @Test
+    fun onlyDefiniteRefusalReturnsAQuestionAndEvenAReopenedSheetCannotReplayIt() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        fun take(owner: ResidentSession, index: Int): SheetQuestions.Answer? {
+            val window = Any()
+            return questions.offer(owner, "room", window, state)?.take(owner, "room", window, state, choiceTurn, "maps-share/g1", index)
+        }
+        val refused = requireNotNull(take(session, 1))
+        assertNull(take(session, 0))
+        val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Disconnected")
+        assertTrue(refused.returnIfUnsent(unavailable))
+        val uncertain = requireNotNull(take(session, 0))
+        assertFalse(refused.returnIfUnsent(unavailable))
+        assertFalse(uncertain.returnIfUnsent(AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(0, "Unknown", canRetry = false)))
+        assertFalse(uncertain.returnIfUnsent(unavailable))
+        assertNull(take(draftSession(), 0))
+        val other = draftSession(scope = "c")
+        val accepted = requireNotNull(take(other, 0))
+        assertFalse(accepted.returnIfUnsent(AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(
+            AlphaOverlayBrokerProtocol.BrokerChatReply("OK", emptyList()),
+        )))
+        assertNull(take(other, 1))
+    }
+
     private fun draftSession(scope: String = "a", visit: String? = "b", epoch: Int = 1) =
         requireNotNull(ResidentSession.read(JSONObject().put("state", "running").put("epoch", epoch)
             .put("ownerScope", scope.repeat(64)).put("assistantDraftVisit", visit?.repeat(64)).toString()))
@@ -1554,6 +1652,30 @@ class OverlayStateTest {
         assertFalse(stoppedHud.canStop)
     }
 
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun editingFirstTurnKeepsFreshDestinationAndOriginalAcrossFailureAndReopen() {
+        val backing = InMemoryOverlayStore()
+        val store = OverlayReceiptStore(backing)
+        val turns = listOf(AssistTurn(1, "Question", emptyList(), "Answer"))
+        val original = OverlayReceiptStore.SavedConversation("original", turns)
+        store.saveTurns(turns, "fork", original)
+        val editing = AssistSheetReducer.startEditingTurn(AssistSheetState(turns = turns), 1)
+        val pending = AssistSheetReducer.beginSubmission(editing, "Private replacement")
+            as AssistSheetReducer.Submission.Broker
+        val fresh = OverlayReceiptStore.SavedConversation(null, emptyList(), original)
+        store.saveFresh(pending.state.turns, original)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        val failed = AssistSheetReducer.failSubmission(pending.state, pending.turnId, "Delivery unknown", canRetry = false)
+        store.saveTurns(failed.turns)
+        assertEquals(fresh, OverlayReceiptStore(backing).loadConversation())
+        assertFalse(requireNotNull(backing.getString(OverlayReceiptStore.KEY_RECENT_TURNS_JSON)).contains("Private replacement"))
+        store.saveTurns(original.turns, original.id)
+        assertEquals(original, OverlayReceiptStore(backing).loadConversation())
+        store.clear()
+        assertNull(OverlayReceiptStore(backing).loadConversation())
+    }
+
     @Test
     fun receiptStore_persistsAndHydratesRecentToolReceiptsWithAntiSlopSanitization() {
         val backing = InMemoryOverlayStore()
@@ -2078,12 +2200,48 @@ class OverlayStateTest {
         assertFalse(AlphaAssistSheetActivity.canResumeVoice(AssistSheetState(), owner, owner, true))
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
     @Test
-    fun assistSheetHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
-        assertTrue(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(false, false, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, true, false))
-        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, true))
+    fun minimizeAndVoiceActionsBelongToTheDisplayedRecordingAndResident() {
+        val owner = draftSession()
+        val initial = AssistSheetState(voicePhase = OverlayVoiceUiPhase.LISTENING, composerText = "keep private")
+        val capture = Any()
+        val action = SheetVoiceVisit(owner, initial, capture)
+        val ending = initial.copy(voicePhase = OverlayVoiceUiPhase.TRANSCRIBING, voicePartialTranscript = "new words")
+        assertTrue(action.current(owner, ending, capture))
+        assertEquals("alpha-overlay-draft", AlphaAssistSheetActivity.voiceHandoffSource(ending, false))
+        assertFalse(action.current(null, ending, capture))
+        assertFalse(action.current(draftSession(), ending, capture))
+        assertFalse(action.current(draftSession(epoch = 2), ending, capture))
+        assertFalse(action.current(owner, ending.copy(conversationVisit = 1), capture))
+        assertFalse(action.current(owner, ending, Any()))
+        assertFalse(action.current(owner, ending, null))
+        val idle = AssistSheetState()
+        assertFalse(SheetVoiceVisit(owner, idle, null).current(owner, initial, capture))
+        val playback = ReadAloudPlayback()
+        val reading = idle.copy(voicePhase = OverlayVoiceUiPhase.SPEAKING, readingAloudTurnId = 1)
+        val interrupt = SheetVoiceVisit(owner, reading, playback.begin(1, "reply"))
+        playback.retire()
+        assertFalse(interrupt.current(owner, reading, playback.begin(1, "reply")))
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun assistSheetHandsOffOnlyOnceAcrossAQuickReturnAndSecondDeparture() {
+        fun exit(
+            heard: String? = null, handedOff: Boolean = false, allowed: Boolean = true,
+            finishing: Boolean = false, rotating: Boolean = false,
+        ) = AlphaAssistSheetActivity.voiceExit(heard, handedOff, allowed, finishing, rotating)
+        assertEquals(SheetVoiceExit.STOP, exit())
+        assertEquals(SheetVoiceExit.HANDOFF, exit(""))
+        assertEquals(SheetVoiceExit.HANDOFF, exit("partial"))
+        assertEquals(SheetVoiceExit.STOP, exit("partial", rotating = true))
+        assertEquals(SheetVoiceExit.RELEASE, exit("partial", finishing = true))
+        assertEquals(SheetVoiceExit.STOP, exit("partial", allowed = false))
+        assertEquals(SheetVoiceExit.KEEP, exit(handedOff = true))
+        assertEquals(SheetVoiceExit.KEEP, exit(handedOff = true, rotating = true))
+        assertEquals(SheetVoiceExit.RELEASE, exit(handedOff = true, finishing = true))
+        assertEquals(SheetVoiceExit.STOP, exit(handedOff = true, allowed = false))
     }
 
     @Test

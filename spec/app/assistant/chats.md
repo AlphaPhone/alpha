@@ -236,6 +236,13 @@ another is asked for. Messages are numbered again after a restart, so
 which map cards opened Maps and which questions were answered are
 forgotten.
 
+In the floating chat, resending an edit starts a separate conversation.
+When editing the first turn leaves no earlier messages, the phone still
+remembers the choice of a new conversation and any way back to the
+original for that owner. If Core restarts or the send fails, the phone
+does not save the failed text or retry it. The owner's next manual send
+starts a new chat instead of going to the most recently active chat.
+
 ```quint
 pure def restart(c: Chats): Moved =
   val rest = { ...c, list: R::drop(c.list), page: R::drop(c.page), forkAt: 0,
@@ -615,12 +622,35 @@ pure def sometimesAMapCardOpenedMaps(c: Chats): bool = c.mapped.size() > 0
 
 ### A question of Alpha's is answered once, and again only when its answer could not be sent
 
-A question is named by the name Alpha gave it. The shell sends the
-answer as the owner's words once this is taken, and gives the question
-back when the composer could not send them.
+Only the last recorded message in the current conversation, with no
+later page, can offer a choice. It must be from Alpha. The question has
+one nonempty name, including its scope when given. Different questions
+about the same Inbox item can share an item number. Each question has
+at least two distinct answers. Every row has one nonempty value and one
+label. Repeated values, labels that differ only in case, malformed rows
+and repeated question names in the same message make a choice ambiguous.
+The phone offers only unambiguous choices.
+A tap sends only the value Alpha offered under that label. The phone
+checks the same owner, session, conversation, page, message and choice
+again at the tap. Leaving and returning retires the old controls.
+
+A choice waits while the owner has a draft, quote, edit, attachment,
+review, recording or another turn in hand. It cannot use or clear that
+work. The phone takes the question by name once for this visit, across
+chat closes and reopens. It gives it back only if it knows the answer
+could not be sent. Losing the reply after sending is not a refusal.
 
 ```quint
 pure val questionValues = Set("", "share", "lunch")
+
+pure def replyChoiceReady(newest: bool, sameVisit: bool, composerFree: bool, canAsk: bool, voiceFree: bool): bool =
+  newest and sameVisit and composerFree and canAsk and voiceFree
+
+pure def lawReplyChoiceNeedsCurrentAnswer(newest: bool, sameVisit: bool): bool =
+  replyChoiceReady(newest, sameVisit, true, true, true) == (newest and sameVisit)
+
+pure def lawReplyChoiceLeavesOtherWorkAlone(composerFree: bool, canAsk: bool, voiceFree: bool): bool =
+  replyChoiceReady(true, true, composerFree, canAsk, voiceFree) == (composerFree and canAsk and voiceFree)
 
 pure def canAnswerQuestion(c: Chats, question: str): bool = question != "" and not(c.answered.contains(question))
 

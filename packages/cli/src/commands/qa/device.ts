@@ -8,7 +8,7 @@ import { type DeviceCaseResult, leftoversOf, runDeviceCase } from "./device-run.
 import { type PhoneSettings, readSettings, restoreSettings, type SideEffect, sideEffectsOf } from "./device-settings.ts";
 import { agentStateDir, phoneClock } from "./device-store.ts";
 import { unjudged } from "./evaluate.ts";
-import { clockClause, conversations, loadMatrix, matrixDirectory, pickCases, type QaCase } from "./matrix.ts";
+import { clockClause, deviceConversations, loadMatrix, matrixDirectory, pickCases, type QaCase } from "./matrix.ts";
 
 /** A case's result in the report, with the Alpha version it ran on, since reruns into one directory add to it. */
 export type ReportedCase = DeviceCaseResult & { readonly alphaVersion: string };
@@ -155,7 +155,7 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
   for (const problem of matrix.problems) ctx.io.writeErr(`[qa] matrix: ${problem}\n`);
   let settings: DeviceQaReport["settings"];
   try {
-    for (const talk of conversations(matrix.cases, chosen)) {
+    for (const talk of deviceConversations(matrix.cases, chosen)) {
       let broken: string | undefined;
       for (const [at, qa] of talk.entries()) {
         const result: DeviceCaseResult = broken === undefined

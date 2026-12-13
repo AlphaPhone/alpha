@@ -922,11 +922,20 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
-    /** Marks inbound messages in {@code chatId} up to {@code upToTimestamp} (or all if <= 0) as read and clears unread badge. */
+    record ReadReceipt(int marked, int unread) {}
+
     public int markChatRead(String chatId, long upToTimestamp) {
-        if (chatId == null || chatId.isBlank()) return 0;
+        return markChatReadWithReceipt(chatId, upToTimestamp).marked();
+    }
+
+    ReadReceipt markChatReadWithReceipt(String chatId, long upToTimestamp) {
+        if (chatId == null || chatId.isBlank()) return new ReadReceipt(0, 0);
         synchronized (lock) {
             String key = chatId.trim();
+            if (upToTimestamp <= 0L) {
+                ChatRecord chat = chats.get(key);
+                return new ReadReceipt(0, chat == null ? 0 : chat.unreadCount());
+            }
             List<MessageRecord> list = messagesByChat.get(key);
             int marked = 0;
             int remainingUnread = 0;
@@ -934,7 +943,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 for (int i = 0; i < list.size(); i++) {
                     MessageRecord m = list.get(i);
                     if ("inbound".equals(m.direction()) && !m.read()) {
-                        if (upToTimestamp <= 0L || m.timestamp() <= upToTimestamp) {
+                        if (m.timestamp() <= upToTimestamp) {
                             list.set(i, new MessageRecord(
                                 m.id(), m.chatId(), m.senderId(), m.senderName(), m.direction(),
                                 m.text(), m.timestamp(), true, m.attachments(),
@@ -955,9 +964,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     prior, null, null, null, null, null, null, remainingUnread, null, null, null, null, null
                 ));
                 persistLocked();
-                appendEventLocked("read", key, null, upToTimestamp > 0L ? upToTimestamp : System.currentTimeMillis());
+                appendEventLocked("read", key, null, upToTimestamp, new JSONObject(Map.of("unread", remainingUnread)));
             }
-            return marked;
+            return new ReadReceipt(marked, remainingUnread);
         }
     }
 

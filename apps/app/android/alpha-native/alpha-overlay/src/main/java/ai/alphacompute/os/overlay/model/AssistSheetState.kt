@@ -41,7 +41,10 @@ data class AssistTurn(
     val showErrorRecovery: Boolean = false,
     val canRetry: Boolean = false,
     val pendingEmail: Boolean = false,
-)
+    val calendar: CalendarTurn? = null,
+) {
+    internal fun withoutCalendar(): AssistTurn = if (calendar == null) this else copy(calendar = null)
+}
 
 /** OG Alpha dock presentation mode for the overlay bar and expanded sheet. */
 enum class OverlayDockMode {
@@ -155,6 +158,10 @@ internal class OwnerComposerVisit {
     private var draft: Draft? = null
     private var unverifiedEdit = false
     private var editedText: String? = null
+    private var startedHere = false
+
+    fun ownsPlainInput(state: AssistSheetState): Boolean =
+        startedHere && state.plainDraft && state.composerText.isNotBlank() && editedText == state.composerText
 
     fun edit(
         state: AssistSheetState,
@@ -163,6 +170,7 @@ internal class OwnerComposerVisit {
         conversation: String? = null,
     ): AssistSheetState {
         if (text == state.composerText) return state
+        startedHere = session != null && state.plainDraft && (state.composerText.isEmpty() || startedHere && editedText == state.composerText)
         editedText = text
         unverifiedEdit = session == null && text.isNotEmpty()
         if (session == null) {
@@ -180,6 +188,7 @@ internal class OwnerComposerVisit {
     }
 
     fun retire() {
+        startedHere = false
         editedText = null
     }
 
@@ -439,7 +448,7 @@ object AssistSheetReducer {
             prefix + target.copy(receipts = emptyList(), answer = "", isPending = false, isError = false)
         }
         return state.copy(
-            turns = forkedTurns,
+            turns = forkedTurns.map(AssistTurn::withoutCalendar),
             conversationVisit = state.conversationVisit + 1,
             composerText = "",
             replyQuoteText = null,
@@ -616,7 +625,7 @@ object AssistSheetReducer {
             state.turns.indexOfFirst { it.id == targetId }
         } ?: -1
         val baseTurns = (if (editIndex >= 0) {
-            state.turns.subList(0, editIndex).toList()
+            state.turns.subList(0, editIndex).map(AssistTurn::withoutCalendar)
         } else {
             state.turns
         }).map { turn ->
@@ -674,6 +683,7 @@ object AssistSheetReducer {
                 turn.copy(
                     receipts = reply.receipts,
                     answer = cleanAnswer,
+                    calendar = reply.calendar,
                     isPending = false,
                     isError = false,
                     pendingEmail = false,

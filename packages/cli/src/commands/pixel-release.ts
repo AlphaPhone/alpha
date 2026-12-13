@@ -7,6 +7,7 @@ import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } fr
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import type * as ElizaOs from "@elizaos/os";
 import { defineCommand } from "../runner.ts";
 import { stageVerifiedPolicyRecord } from "./pixel-bundle.ts";
 import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
@@ -542,15 +543,33 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
   }
   const keyboard = entries.filter(name => /^(?:SYSTEM|SYSTEM_EXT|PRODUCT)\/app\/LatinIME\/LatinIME\.apk$/.test(name));
   if (keyboard.length !== 1) throw new Error("The Pixel target files require one packaged LatinIME");
-  const gesture = "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
-  const props = entries.includes("PRODUCT/etc/build.prop") ? "PRODUCT/etc/build.prop" : "PRODUCT/build.prop";
-  for (const member of [...keyboard, gesture, props]) {
-    if (!entries.includes(member)) throw new Error(`Missing compiled input default ${member}`);
-    const slash = member.indexOf("/");
-    const installed = path.join(out, member.slice(0, slash).toLowerCase(), member.slice(slash + 1));
-    const archived = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "input-defaults", archive, member], out).split(/\s+/)[0];
-    if (archived !== await digest(installed)) throw new Error(`Packaged input default differs from the inspected product: ${member}`);
+  const partitions = ["SYSTEM", "SYSTEM_EXT", "PRODUCT", "VENDOR", "ODM", "OEM"];
+  const installed = new Map<string, string>();
+  for (const partition of partitions) {
+    const root = path.join(out, partition.toLowerCase());
+    const overlays = path.join(root, "overlay");
+    const ime = path.join(root, "app/LatinIME/LatinIME.apk");
+    if (existsSync(ime)) installed.set(`${partition}/app/LatinIME/LatinIME.apk`, ime);
+    if (existsSync(overlays)) {
+      for (const name of await readdir(overlays, { recursive: true })) {
+        if (/\.(apk|xml)$/.test(name)) installed.set(`${partition}/overlay/${name}`, path.join(overlays, name));
+      }
+    }
   }
+  const prop = existsSync(path.join(out, "product/etc/build.prop")) ? "etc/build.prop" : "build.prop";
+  installed.set(`PRODUCT/${prop}`, path.join(out, "product", prop));
+  const inputs = entries.filter(name => name === "PRODUCT/etc/build.prop" || name === "PRODUCT/build.prop" ||
+    (partitions.includes(name.split("/", 1)[0] ?? "") && /^[A-Z_]+\/(overlay\/.*\.(apk|xml)|app\/LatinIME\/LatinIME\.apk)$/.test(name)));
+  const gesture = "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
+  if (!inputs.includes(gesture)) throw new Error(`Missing compiled input default ${gesture}`);
+  for (const member of inputs) {
+    const file = installed.get(member);
+    if (!file || !/^[\w.+/-]+$/.test(member)) throw new Error(`Unexpected or duplicate input default ${member}`);
+    installed.delete(member);
+    const archived = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "input-defaults", archive, member], out).split(/\s+/)[0];
+    if (archived !== await digest(file)) throw new Error(`Packaged input default differs from the inspected product: ${member}`);
+  }
+  if (installed.size) throw new Error(`Missing compiled input defaults: ${[...installed.keys()].join(", ")}`);
 }
 
 /** Reads the compiled updater resources in the exact target-files archive. */
@@ -597,7 +616,7 @@ export async function verifyImageUpdater({ archive, work, profile, expectedIncre
   const bytes = execFileSync("unzip", ["-p", "-UU", archive, entry], { maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "pipe"], env: environment() });
   await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
   try {
-    verifyCompiledUpdater(apk, work, { ...profile, versionCode: expectedVersionCode }, aapt);
+    verifyCompiledUpdater(os, apk, work, { ...profile, versionCode: expectedVersionCode }, aapt);
     if (output !== undefined) await link(apk, output);
     return entry;
   } finally {
@@ -618,8 +637,63 @@ export function verifiedUpdaterPackage(apk: string, work: string, platformCertif
   return { packageName: "ai.eliza.systemupdater", versionCode, signerSha256 };
 }
 
-/** Reads the updater's actual APK resources on the build and signing hosts. */
-export function verifyCompiledUpdater(apk: string, work: string, approval: ImageUpdaterProfile & { readonly versionCode: number }, aapt = "aapt") {
+type UpdaterManifestParser = Pick<typeof ElizaOs, "parseXmlTree" | "parseAaptAttributeValue">;
+type UpdaterManifestNode = ReturnType<UpdaterManifestParser["parseXmlTree"]>;
+
+function hasUpdaterFilter(component: UpdaterManifestNode, action: string, category?: string) {
+  return component.children.some(filter => filter.name === "intent-filter" &&
+    filter.children.every(child => child.name === "action" || child.name === "category") &&
+    filter.children.some(child => child.name === "action" && child.attrs.name === action) &&
+    (category === undefined || filter.children.some(child => child.name === "category" && child.attrs.name === category)));
+}
+
+function requireUpdaterComponents(parser: UpdaterManifestParser, tree: string, enabledResource: string) {
+  const androidTree = tree.split("\n").filter(line => !/^\s*A: /.test(line) || /^\s*A: android:\w+\(0x01[0-9a-f]{6}\)=/.test(line)).join("\n");
+  const roots = parser.parseXmlTree(androidTree, { decodeAttribute: parser.parseAaptAttributeValue }).children;
+  const [manifest] = roots;
+  const applications = manifest?.children.filter(child => child.name === "application") ?? [];
+  const [app] = applications;
+  if (roots.length !== 1 || manifest?.name !== "manifest" || applications.length !== 1 || !app ||
+      ![undefined, "true", enabledResource].includes(app.attrs.enabled) ||
+      (app.attrs.hasCode !== undefined && app.attrs.hasCode !== "true")) {
+    throw new Error("The compiled Pixel updater requires one enabled application");
+  }
+  const sdks = manifest.children.filter(child => child.name === "uses-sdk");
+  const sdk = sdks[0]?.attrs;
+  const minimum = Number(sdk?.minSdkVersion);
+  if (sdks.length !== 1 || !Number.isInteger(minimum) || minimum < 1 || minimum > 37 ||
+      sdk?.targetSdkVersion !== "37" || (sdk.maxSdkVersion !== undefined && !(Number(sdk.maxSdkVersion) >= 37))) {
+    throw new Error("The compiled Pixel updater must support Android 17 and target API 37");
+  }
+  for (const name of ["INTERNET", "ACCESS_NETWORK_STATE", "RECEIVE_BOOT_COMPLETED", "ACCESS_CACHE_FILESYSTEM", "REBOOT", "READ_PHONE_STATE"]) {
+    if (!manifest.children.some(child => child.name === "uses-permission" && child.attrs.name === "android.permission." + name &&
+        child.attrs.maxSdkVersion === undefined)) throw new Error("Missing compiled Pixel updater permission " + name);
+  }
+  const component = (kind: "activity" | "service" | "receiver", name: string, exported: boolean) => {
+    const matches = app.children.filter(child => [name, "." + name, "ai.eliza.systemupdater." + name].includes(child.attrs.name ?? ""));
+    const [node] = matches;
+    if (matches.length !== 1 || node?.name !== kind || node.attrs.enabled !== enabledResource || node.attrs.exported !== String(exported)) {
+      throw new Error("Invalid compiled Pixel updater component " + name);
+    }
+    return node;
+  };
+  const activity = component("activity", "UpdateActivity", true);
+  if (activity.attrs.permission !== undefined || app.attrs.permission !== undefined ||
+      !hasUpdaterFilter(activity, "android.settings.SYSTEM_UPDATE_SETTINGS", "android.intent.category.DEFAULT")) {
+    throw new Error("Invalid compiled Pixel updater Settings activity");
+  }
+  if (component("service", "SystemUpdateJob", true).attrs.permission !== "android.permission.BIND_JOB_SERVICE") {
+    throw new Error("Invalid compiled Pixel updater job permission");
+  }
+  const boot = component("receiver", "SystemUpdateJob$Boot", false);
+  if (boot.attrs.permission !== undefined || !hasUpdaterFilter(boot, "android.intent.action.BOOT_COMPLETED") ||
+      !hasUpdaterFilter(boot, "android.intent.action.MY_PACKAGE_REPLACED")) {
+    throw new Error("Invalid compiled Pixel updater scheduling receiver");
+  }
+}
+
+/** Reads the updater's actual APK manifest and resources on the build and signing hosts. */
+export function verifyCompiledUpdater(parser: UpdaterManifestParser, apk: string, work: string, approval: ImageUpdaterProfile & { readonly versionCode: number }, aapt = "aapt") {
   const tree = capture(aapt, ["dump", "xmltree", apk, "AndroidManifest.xml"], work);
   const root = /(?:^|\n)  E: manifest [^\n]*\n((?:    A: [^\n]*(?:\n|$))+)/.exec(tree)?.[1] ?? "";
   const code = /^    A: android:versionCode\(0x0101021b\)=\(type 0x1[01]\)(0x[0-9a-f]+)$/m.exec(root)?.[1];
@@ -627,10 +701,12 @@ export function verifyCompiledUpdater(apk: string, work: string, approval: Image
     throw new Error("The compiled Pixel updater package version differs from the OS build date");
   }
   const table = capture(aapt, ["dump", "--values", "resources", apk], work);
-  const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
-  if (values.length !== 1 || !values[0]?.[1]?.startsWith("t=0x12 d=0xffffffff ")) {
+  const values = [...table.matchAll(/^[ \t]*resource (0x[0-9a-f]+) ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
+  const [enabled] = values;
+  if (values.length !== 1 || !enabled?.[1] || !enabled[2]?.startsWith("t=0x12 d=0xffffffff ")) {
     throw new Error("The compiled OS updater must be enabled");
   }
+  requireUpdaterComponents(parser, tree, "@" + enabled[1]);
   const identity = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:string\/os_update_(manifest|ota_certificate|owner_certificate|product|device): ([^\r\n]*)\r?\n([^\r\n]*)$/gm)];
   const valueOf = (name: string) => {
     const resource = identity.find(([, resource, type]) => resource === name && type?.startsWith("t=0x03 "));
@@ -1077,6 +1153,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     "--scratch", "/dev/shm", ...(signer ? ["--signal-ready"] : [])], guest.app, 0);
 
   const signedFiles = path.join(output, "signed-target_files.zip");
+  runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/aosp.ts"), "sign-input-check", "--target-files", signedFiles], guest.app);
   const { launcherSha256 } = built;
   if (built.suiteChecksums) verifyPixelNativeApks(guest.root, signedFiles, built.suiteChecksums, launcherSha256, environment());
   else verifyPixelLauncher(signedFiles, launcherSha256, work);

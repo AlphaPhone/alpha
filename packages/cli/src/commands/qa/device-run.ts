@@ -3,7 +3,7 @@ import path from "node:path";
 import { sleepMs } from "../../lib/sleep.ts";
 import { type Adb, ALPHA_PACKAGE, focusedWindow, pressKey, type ScreenPoint, tap, wakeAndUnlock } from "./device-adb.ts";
 import { record, text } from "./device-data.ts";
-import { actOnPrompt, type CardControl, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
+import { actOnPrompt, type CardControl, insertPrompt, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
 import { agentLogSince, agentLogSize, phoneNow, readTurn, type StoreTurn } from "./device-store.ts";
 import { type CaseResult, type Check, checks, type Observed, type Receipt, stateMatched } from "./evaluate.ts";
 import type { QaCase } from "./matrix.ts";
@@ -194,7 +194,7 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
   const shown = state.turn?.replies ?? [];
   const applied = (turn?.operations ?? []).filter((operation) => operation.settled && /Applied/.test(operation.phase));
   const { detail } = startOf(qa.startView);
-  const unset = [...(qa.fixture === "" ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
+  const unset = [...(qa.fixture === "" || /^none$/iu.test(qa.fixture.trim()) ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
   return {
     views: viewsOf(state),
     operations: [...new Set([...proposedTypes(turn), ...(turn?.operations ?? []).map((operation) => operation.type)])],
@@ -207,7 +207,7 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
     ...(turn === undefined || turn.failureKind === "" ? {} : { failureKind: turn.failureKind }),
     unapproved: qa.outward ? applied.map((operation) => `${operation.type} was applied on the phone, and the lever approves nothing`) : [],
     state: {
-      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch,
+      viewAtAsk: turn?.viewAtAsk ?? "", screen: { view: state.view, citySearch: state.citySearch, alarm: state.alarm,
         matchedDraft: state.matchedDraft, draftFocused: state.draftFocused, unavailable: state.withheld ? "sensitive" : undefined,
         shown: state.shown, tabs: state.tabs.filter((tab) => tab.selected).map((tab) => tab.label), chips: state.chips },
       shownReplies: shown, cards: seen.cards, steps: turn?.steps ?? [], operations: turn?.operations ?? [],
@@ -328,7 +328,10 @@ async function askOnPage(session: Attempt, page: Page, qa: QaCase, fresh: boolea
   const known = state.messageIds;
   const logSize = await agentLogSize(adb);
   const since = (await phoneNow(adb)) - 5000;
-  if (!(await actOnPrompt(page, qa.prompt, known, "insert"))) {
+  const inserted = await insertPrompt(page, qa, known);
+  if (inserted === "narrow-calendar") return needsSetup(qa, "Calendar search requires a wide layout");
+  if (inserted === "no-signal-onboarding") return needsSetup(qa, "Signal must show its signed-out onboarding screen");
+  if (!inserted) {
     return unfinished(qa, "The prompt could not be typed into Ask Alpha's field. Nothing was sent.", started);
   }
   const look = () => page.look(qa.prompt, known, qa.draft);
@@ -352,7 +355,7 @@ async function askOnPage(session: Attempt, page: Page, qa: QaCase, fresh: boolea
   for (;;) {
     state = await look();
     const now = performance.now();
-    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.matchedDraft, state.draftFocused, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
+    const next = JSON.stringify([state.view, state.shown, state.citySearch, state.alarm, state.matchedDraft, state.draftFocused, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
     if (next !== signature) {
       signature = next;
       quietSince = now;

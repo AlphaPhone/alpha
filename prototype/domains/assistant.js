@@ -132,7 +132,15 @@ function defaultConversations() {
         {
           id: "m-202",
           role: "assistant",
-          text: "Top 3 items from **Design_Review_Notes.md**:\n- Token parity across all 6 theme packs\n- Inline voice controls with zero status labels\n- Single-source Home card order (`TimerCard` supersedes `AlarmCard`)",
+          text: "Top 3 items from **Design_Review_Notes.md**:\n- Token parity across all 6 theme packs\n- Inline voice controls with zero status labels\n- Single-source Home card order (`TimerCard` supersedes `AlarmCard`)\n\nWhich topic should we cover first?",
+          question: {
+            name: "review-topic",
+            options: [
+              { label: "Themes", reply: "Compare one screen across all six themes. Check contrast in both light and dark mode." },
+              { label: "Voice", reply: "Start a conversation, switch apps and check that mute and stop stay within reach." },
+              { label: "Home", reply: "Start a timer while an alarm is set. The timer card should come first." },
+            ],
+          },
           time: "Yesterday",
         },
       ],
@@ -163,6 +171,7 @@ function defaultAssistantState() {
   return {
     conversationId: "conv-1",
     conversations: defaultConversations(),
+    answered: new Set(),
     forkedFrom: null,
     selectedMessageId: null,
     readingMessageId: null,
@@ -183,6 +192,7 @@ function defaultAssistantState() {
     commsReturnView: null,
     emailDraftReview: {
       id: "ed-1",
+      conversationId: "conv-1",
       status: "pending", // "pending" | "opened" | "dismissed"
       to: "maya@studio.co",
       subject: "Prototype conformance sign-off",
@@ -343,8 +353,12 @@ function renderMessageBubble(S, msg) {
   </div>`;
 }
 
+function chatEmailDraft(A) {
+  return A.emailDraftReview?.conversationId === A.conversationId ? A.emailDraftReview : null;
+}
+
 function renderEmailDraftReview(A) {
-  const d = A.emailDraftReview;
+  const d = chatEmailDraft(A);
   if (!d) return "";
   const settled = d.status !== "pending";
   const statusText = d.status === "opened" ? "Opened in Inbox" : d.status === "dismissed" ? "Declined" : "";
@@ -1125,6 +1139,47 @@ function renderMailShareDialog(S) {
   });
 }
 
+function inlineReviews(ctx) {
+  return [
+    ctx.slot("assistant/calendar"),
+    ctx.slot("assistant/contacts"),
+    ctx.slot("assistant/availability"),
+    ctx.slot("assistant/messaging"),
+  ].filter(Boolean).join("");
+}
+
+function offeredQuestion(S, reviews) {
+  const A = S.assistant;
+  const chat = activeConv(S);
+  const last = chat?.messages.at(-1);
+  if (!last?.question?.name || last.role !== "assistant" || chat.id !== A.conversationId ||
+      A.answered.has(last.question.name) || chat.messages.at(-2)?.edited ||
+      !S.account.signedIn || S.account.profileStatus !== "ready" || S.account.records.agentState !== "Ready" ||
+      S.account.signIn.step !== "Closed" || S.account.sheetOpen || S.shadeOpen || S.drawerOpen || S.sharePanel ||
+      S.confirmDialog || S.approvals?.open || S.approvals?.emergencyOpen || S.passwords?.open ||
+      !P.askAlphaDrawn(S) || !["Sheet", "Full"].includes(S.assistantDetent) ||
+      A.composerMode !== "ready" || A.turnStatus !== "idle" || A.replyFailure || A.draftCard ||
+      A.attachments.length || A.attachmentSheet.open || A.attachedPhoto || A.mailShareDialog ||
+      A.searchSheet.open || A.chatActionsOpen || A.selectedMessageId || A.editingMessageId || A.quotedMessage ||
+      S.voice.active || S.dictation.active || A.readingMessageId || reviews ||
+      [chatEmailDraft(A), A.newContactReview, A.deviceReview, A.recordingSummaryReview].some(r => r?.status === "pending")) return;
+  return last;
+}
+
+function renderQuestion(S, reviews) {
+  const last = offeredQuestion(S, reviews);
+  if (!last) return "";
+  const buttons = last.question.options.map(({ label }, i) => ui.button({
+    label, variant: i ? "outline" : "primary", act: "asst-answer-question", id: `asst-choice-${i}`,
+    disabled: Boolean(S.assistant.draftText),
+    attrs: {
+      "data-story": `spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"`, "data-quint": "answerQuestion",
+      "data-conv-id": S.assistant.conversationId, "data-msg-id": last.id, "data-option": i,
+    },
+  }));
+  return `<div class="asst-actions-row" role="group" aria-label="Answer Alpha" data-screen-withheld data-proto-id="asst-choices">${buttons.join("")}</div>`;
+}
+
 function renderAssistantSlot(S, ctx) {
   const A = S.assistant;
   const V = S.voice;
@@ -1189,13 +1244,7 @@ function renderAssistantSlot(S, ctx) {
   const contextLabel = A.composerMode === "sensitive" ? "Private" : (S.view === "Home" ? "Home" : S.view);
   const contextIcon = A.composerMode === "sensitive" ? "lock" : (P.VIEWS[S.view] ? P.VIEWS[S.view].icon : "");
 
-  // Collect peer inline slots inside transcript
-  const peerSlots = [
-    ctx.slot("assistant/calendar"),
-    ctx.slot("assistant/contacts"),
-    ctx.slot("assistant/availability"),
-    ctx.slot("assistant/messaging"),
-  ].filter(Boolean).join("");
+  const peerSlots = inlineReviews(ctx);
 
   const voiceInterimHtml = V.active && (V.interimUser || V.interimAlpha || V.phase === "processing")
     ? `<div class="asst-voice-interim-group" data-proto-id="asst-voice-interim">
@@ -1262,6 +1311,7 @@ function renderAssistantSlot(S, ctx) {
               id: "asst-empty-transcript",
             })
           : conv.messages.map((m) => renderMessageBubble(S, m)).join("")}
+        ${renderQuestion(S, peerSlots)}
         ${renderEmailDraftReview(A)}
         ${renderNewContactReview(A)}
         ${renderDeviceReview(A)}
@@ -1297,6 +1347,7 @@ function builtInAssistantReply(S, text, ctx) {
   if (low.includes("email") || low.includes("draft")) {
     A.emailDraftReview = {
       id: `ed-${Date.now()}`,
+      conversationId: A.conversationId,
       status: "pending",
       to: "maya@studio.co",
       subject: "Follow-up from Ask Alpha",
@@ -1450,6 +1501,23 @@ P.registerDomain("assistant", {
       S.assistantDetent = "Bar";
       if (target) ctx.navTo(target);
     },
+    "asst-answer-question": (S, el, ctx) => {
+      const A = S.assistant;
+      if (document.hidden || !el.isConnected || el.disabled || A.draftText || A.conversationId !== el.dataset.convId) return false;
+      const last = offeredQuestion(S, inlineReviews(ctx));
+      if (!last || last.id !== el.dataset.msgId) return false;
+      const option = last.question.options[el.dataset.option];
+      if (!option || option.label !== el.textContent) return false;
+      A.answered.add(last.question.name);
+      activeConv(S).messages.push(
+        { id: `${last.id}-answer`, role: "user", text: option.label, time: "Now" },
+        { id: `${last.id}-reply`, role: "assistant", text: option.reply, time: "Now" },
+      );
+      ctx.render();
+      const transcript = document.querySelector(".assistant-transcript");
+      if (transcript) transcript.scrollTop = transcript.scrollHeight;
+      return false;
+    },
     "asst-send": (S, _el, ctx) => {
       const A = S.assistant;
       const text = (A.draftText || "").trim();
@@ -1574,6 +1642,7 @@ P.registerDomain("assistant", {
       if (m) {
         S.assistant.emailDraftReview = {
           id: `ed-${Date.now()}`,
+          conversationId: S.assistant.conversationId,
           status: "pending",
           to: "maya@studio.co",
           subject: "Shared from Ask Alpha",
@@ -1798,6 +1867,7 @@ P.registerDomain("assistant", {
     "asst-search-jump": (S, el, ctx) => {
       const cid = el.dataset.convId;
       if (cid) S.assistant.conversationId = cid;
+      S.assistant.selectedMessageId = null;
       S.assistant.searchSheet.open = false;
       S.assistant.forkedFrom = null;
       ctx.showToast("Jumped to conversation");
@@ -1955,6 +2025,11 @@ P.registerDomain("assistant", {
 
   inputs: {
     "asst-draft": (S, el) => {
+      if (Boolean(S.assistant.draftText) !== Boolean(el.value)) {
+        el.closest(".asst-sheet")?.querySelectorAll('[data-act="asst-answer-question"]').forEach(button => {
+          button.disabled = Boolean(el.value);
+        });
+      }
       const wasEmpty = !(S.assistant.draftText || "").trim();
       S.assistant.draftText = el.value;
       const isEmpty = !(S.assistant.draftText || "").trim();

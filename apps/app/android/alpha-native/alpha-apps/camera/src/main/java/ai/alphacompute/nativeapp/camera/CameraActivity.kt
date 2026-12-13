@@ -653,21 +653,10 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     private fun saveScannedPdf(): Boolean = isActivityResumed && scans.save(store)
 
     private fun openSavedPdfInFiles(uriString: String) {
-        if (store.uiState.value.launchMode.isSecure) return
-        val uri = uriString.toUri()
-        val nativeFiles = AlphaIntentUriGrants.buildViewUriIntent(
-            uri = uri,
-            mimeType = "application/pdf",
-            targetPackage = NATIVE_FILES_PACKAGE,
-        )
-        if (runCatching { startActivity(nativeFiles); true }.getOrDefault(false)) {
-            return
+        if (!store.uiState.value.canOpenSavedPdf(uriString)) return
+        if (!openMedia(NATIVE_FILES_PACKAGE, uriString, "application/pdf")) {
+            store.setStatusMessage("Unable to open PDF in Files")
         }
-        val fallback = AlphaIntentUriGrants.buildViewUriIntent(
-            uri = uri,
-            mimeType = "application/pdf",
-        )
-        runCatching { startActivity(fallback) }
     }
 
     private fun executeDetectedCodeAction(code: DetectedCode): Boolean {
@@ -928,30 +917,23 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
     }
 
     private fun openPhotosGallery(latest: LastCapturedMedia?): Boolean {
-        if (!isActivityResumed || !cameraFocused || !store.uiState.value.canOpenGallery(latest)) return false
-        if (latest != null) {
-            val nativePhotos = AlphaIntentUriGrants.buildViewUriIntent(
-                uri = latest.uriString.toUri(),
-                mimeType = if (latest.isVideo) "video/*" else "image/*",
-                targetPackage = NATIVE_PHOTOS_PACKAGE,
-            )
-            if (runCatching { startActivity(nativePhotos); true }.getOrDefault(false)) {
-                return true
-            }
-        }
-        val launchPhotos = packageManager.getLaunchIntentForPackage(NATIVE_PHOTOS_PACKAGE)
-        if (launchPhotos != null && runCatching { startActivity(launchPhotos); true }.getOrDefault(false)) {
-            return true
-        }
-        if (latest != null) {
-            val fallback = AlphaIntentUriGrants.buildViewUriIntent(
-                uri = latest.uriString.toUri(),
-                mimeType = if (latest.isVideo) "video/*" else "image/*",
-            )
-            return runCatching { startActivity(fallback); true }.getOrDefault(false)
-        }
-        store.setStatusMessage("No photos captured yet")
-        return false
+        if (!store.uiState.value.canOpenGallery(latest)) return false
+        val type = if (latest?.isVideo == true) "video/*" else "image/*"
+        val opened = openMedia(NATIVE_PHOTOS_PACKAGE, latest?.uriString, type)
+        if (!opened) store.setStatusMessage("Unable to open Photos")
+        return opened
+    }
+
+    private fun openMedia(target: String, uriString: String?, mimeType: String): Boolean {
+        if (!isActivityResumed || !cameraFocused || isFinishing || isDestroyed ||
+            !AlphaCrossAppIntents.isUnlocked(this) || pendingAgentCapture != null || inFlightAgentCapture != null
+        ) return false
+        return runCatching {
+            val signature = packageManager.checkSignatures(packageName, target)
+            val view = cameraMediaIntent(target, signature, uriString, mimeType) ?: return false
+            startActivity(view)
+            true
+        }.getOrDefault(false)
     }
 
     companion object {
@@ -964,4 +946,17 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         const val NATIVE_INBOX_PACKAGE: String = "ai.alphacompute.native.inbox"
         const val NATIVE_MAPS_PACKAGE: String = "ai.alphacompute.native.maps"
     }
+}
+
+// spec/app/camera/index.md, "The last capture opens in Photos"
+internal fun cameraMediaIntent(target: String, signature: Int, uriString: String?, mimeType: String): Intent? {
+    if (signature != PackageManager.SIGNATURE_MATCH) return null
+    if (target != CameraActivity.NATIVE_PHOTOS_PACKAGE && target != CameraActivity.NATIVE_FILES_PACKAGE) return null
+    if (uriString == null) {
+        if (target != CameraActivity.NATIVE_PHOTOS_PACKAGE) return null
+        return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(target)
+    }
+    val uri = uriString.toUri()
+    if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY) return null
+    return AlphaIntentUriGrants.buildViewUriIntent(uri, mimeType, target)
 }
