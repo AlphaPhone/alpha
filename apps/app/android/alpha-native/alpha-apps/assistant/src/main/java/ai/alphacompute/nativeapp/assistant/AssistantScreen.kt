@@ -1953,31 +1953,29 @@ internal fun AssistantInlineSearchBar(
                 modifier = Modifier.size(18.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(AlphaCobalt),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
-                    decorationBox = { field ->
-                        AssistantFieldTarget {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = "Search messages...",
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            field()
-                        }
-                    },
-                    modifier = fieldModifier.fillMaxWidth().ownerTextField(AssistantSearchControl.label),
-                )
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search messages...",
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(AlphaCobalt),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                        decorationBox = { field -> AssistantFieldTarget(field) },
+                        modifier = fieldModifier.fillMaxWidth().ownerTextField(AssistantSearchControl.label),
+                    )
+                }
                 if (query.isNotBlank()) {
                     Text(
                         text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
