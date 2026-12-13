@@ -57,6 +57,8 @@ public final class AlphaIpcContract {
     public static final String PREF_METHOD_REMOVE = "remove";
     public static final String PREF_METHOD_SNAPSHOT = "snapshot";
     public static final String PREF_ARG_VALUE = "value";
+    public static final String LOCAL_PII_READ = "readLocalPii";
+    public static final String LOCAL_PII_CHOOSE = "chooseLocalPii";
     public static final String PREF_RESULT_FOUND = "found";
     public static final String PREF_RESULT_OK = "ok";
     public static final String PREF_RESULT_SNAPSHOT = "snapshot";

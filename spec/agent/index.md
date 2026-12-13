@@ -1015,6 +1015,8 @@ activity, makes and switches the wallet, asks for a transfer, and opens and
 decides its review. Device control's overlay reads the control state, and
 takes and stops a control lease. Settings reads and updates Alpha's on-device local LLM
 status, pinned model catalog, AI routing mode, active model, and model removal.
+Settings also reads the local PII redaction status with GET and submits the
+owner's choice with POST on `/api/alpha/privacy/local-pii`.
 Slack (`apps/app/src/slack/desk.vibe`) reads the owner's workspaces and
 whether sign-in is offered, starts a sign-in and hands back what the
 phone's consent hop returned, signs a workspace out, lists a section's
@@ -1041,6 +1043,7 @@ before each of these writes reaches the agent:
 - control stop: 1024
 - maps navigation relay: 8192
 - each local-LLM mode, activate and delete request: 1024
+- each local PII redaction POST: 1024
 - each Telegram account write: the Telegram module's own limit
 - each Slack file upload: the Slack module's own limit
 - each Signal account write: the Signal plugin's own limit

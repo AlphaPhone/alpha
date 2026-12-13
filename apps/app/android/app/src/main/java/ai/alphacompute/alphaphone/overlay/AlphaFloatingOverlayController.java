@@ -114,6 +114,9 @@ public final class AlphaFloatingOverlayController implements
     AlphaOverlayChatClient.Listener {
 
     private static final String TAG = "AlphaFloatingOverlay";
+    private static final int INLINE_EDITOR = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+    private static final float COMPOSER_SP = 15f;
+    private static final float SEARCH_SP = 14f;
     private static final String LOCAL_COMPOSER_FILL = "Fill Message Alpha with";
     private static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final String LOCAL_SEARCH_FILL = "Fill Search messages" + SHEET_SUFFIX + " with";
@@ -706,6 +709,7 @@ public final class AlphaFloatingOverlayController implements
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
     private LinearLayout sheetFooterContainer;
+    private boolean compactKeyboard;
     private AlphaInferenceNotice inferenceNotice;
     private int sheetLayoutParamsUpdateCount;
     private boolean sheetRising;
@@ -935,6 +939,8 @@ public final class AlphaFloatingOverlayController implements
 
     private void onDisplayConfigurationChanged() {
         refreshThemePalette();
+        if (inputField != null) inputField.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP);
+        if (sheetSearchInput != null) sheetSearchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP);
         if (rootView == null || mode == Mode.SHEET) return;
         updatePillAppearance(false);
         updateWindowParamsForCurrentMode(false);
@@ -1415,6 +1421,13 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public boolean isSeeScreenEnabled() {
         return seeScreenEnabled;
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Override public BooleanSupplier ambientScreenConsent() {
+        Object consent = screenConsent;
+        if (!seeScreenEnabled) return () -> false;
+        return () -> seeScreenEnabled && consent == screenConsent;
     }
 
     void setSeeScreenEnabledForTest(boolean enabled) {
@@ -4345,6 +4358,7 @@ public final class AlphaFloatingOverlayController implements
         if (inferenceNotice != null) inferenceNotice.close();
         inferenceNotice = null;
         sheetFooterContainer = null;
+        compactKeyboard = false;
         sheetLayoutParamsUpdateCount = 0;
         sheetCardBg = null;
         lastSheetBgRadiusPx = -1;
@@ -5477,10 +5491,10 @@ public final class AlphaFloatingOverlayController implements
         input.setHint("Message Alpha");
         input.setHintTextColor(activePalette.secondary());
         input.setTextColor(activePalette.ink());
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEND);
         input.setMaxLines(4);
         input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.addTextChangedListener(new TextWatcher() {
@@ -5590,11 +5604,11 @@ public final class AlphaFloatingOverlayController implements
         searchInput.setHint("Search messages...");
         searchInput.setHintTextColor(activePalette.secondary());
         searchInput.setTextColor(activePalette.ink());
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP);
         searchInput.setSingleLine(true);
         searchInput.setBackgroundColor(Color.TRANSPARENT);
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEARCH);
         searchInput.setPadding(0, dp(6), dp(6), dp(6));
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -5674,6 +5688,7 @@ public final class AlphaFloatingOverlayController implements
         closeExpandedMessageActions();
         sheetSearchBar.animate().cancel();
         sheetSearchBar.setVisibility(View.VISIBLE);
+        syncComposerVisibility();
         long dur = AlphaOverlayMotion.resolveDuration(appContext, PANEL_TRANSITION_DURATION_MS);
         if (dur > 0L) {
             sheetSearchBar.setAlpha(0f);
@@ -5739,6 +5754,7 @@ public final class AlphaFloatingOverlayController implements
                         if (sheetSearchBar != null) {
                             sheetSearchBar.animate().setListener(null);
                             sheetSearchBar.setVisibility(View.GONE);
+                            syncComposerVisibility();
                             sheetSearchBar.setAlpha(1f);
                             sheetSearchBar.setTranslationY(0f);
                         }
@@ -5757,6 +5773,7 @@ public final class AlphaFloatingOverlayController implements
             sheetSearchBar.setAlpha(1f);
             sheetSearchBar.setTranslationY(0f);
             sheetSearchBar.setVisibility(View.GONE);
+            syncComposerVisibility();
         }
     }
 
@@ -6705,10 +6722,27 @@ public final class AlphaFloatingOverlayController implements
         }
         boolean windowFittedAboveIme = isSheetWindowFittedAboveIme();
         int effectiveBottomInset = windowFittedAboveIme ? 0 : Math.max(navBottomInsetPx, imeBottomInsetPx);
-        int targetBottom = effectiveBottomInset + dp(12);
+        int frame = bounds.fullPx() - effectiveBottomInset;
+        boolean compact = imeBottomInsetPx > 0 && frame - statusTopInsetPx < dp(156);
+        if (compact != compactKeyboard) {
+            compactKeyboard = compact;
+            sheetCard.setPadding(sheetCard.getPaddingLeft(), compact ? 0 : dp(8), sheetCard.getPaddingRight(), 0);
+            if (sheetHeaderRow != null) {
+                sheetHeaderRow.setMinimumHeight(compact ? 0 : dp(48));
+                sheetHeaderRow.setPadding(0, compact ? 0 : dp(2), 0, compact ? 0 : dp(8));
+            }
+            if (composerBar != null) {
+                int vertical = compact ? dp(2) : dp(6);
+                composerBar.setMinimumHeight(dp(compact ? 48 : 56));
+                composerBar.setPadding(dp(6), vertical, dp(6), vertical);
+                syncComposerVisibility();
+            }
+        }
+        int targetBottom = effectiveBottomInset + dp(compact ? 2 : 12);
         if (sheetFooterContainer != null) {
-            if (sheetFooterContainer.getPaddingBottom() != targetBottom) {
-                sheetFooterContainer.setPadding(0, dp(6), 0, targetBottom);
+            int top = dp(compact ? 2 : 6);
+            if (sheetFooterContainer.getPaddingBottom() != targetBottom || sheetFooterContainer.getPaddingTop() != top) {
+                sheetFooterContainer.setPadding(0, top, 0, targetBottom);
             }
         } else if (sheetCard.getPaddingBottom() != targetBottom) {
             sheetCard.setPadding(sheetCard.getPaddingLeft(), dp(8), sheetCard.getPaddingRight(), targetBottom);
@@ -7562,11 +7596,17 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private void syncComposerVisibility() {
+        if (composerBar == null || sheetVoiceBar == null) return;
+        boolean hidden = sheetVoiceBar.getVisibility() == View.VISIBLE || (compactKeyboard && isSheetSearchOpen());
+        composerBar.setVisibility(hidden ? View.GONE : View.VISIBLE);
+    }
+
     private void updateSheetComposerMode() {
         if (composerBar == null || sheetVoiceBar == null) return;
         boolean showVoice = mode == Mode.SHEET && isSheetTalkVoiceActive();
-        composerBar.setVisibility(showVoice ? View.GONE : View.VISIBLE);
         sheetVoiceBar.setVisibility(showVoice ? View.VISIBLE : View.GONE);
+        syncComposerVisibility();
         if (showVoice) {
             closeAttachMediaSheet();
         }
@@ -10210,6 +10250,7 @@ public final class AlphaFloatingOverlayController implements
         if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) hideScreenOptions();
         if (!seeScreenEnabled) {
             screenConsent = new Object();
+            AlphaControlRuntimeBridge.withdrawScreenContent();
             if (screenConsentHidden) AlphaScreenContextActivity.cancel();
             stopFollowingScreen();
             AlphaAccessibilityService.clearAssistWebUri();

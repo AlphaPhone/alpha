@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -24,13 +25,13 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1930,7 +1931,7 @@ private fun ReminderEditorFullPage(
             .fillMaxSize()
             .background(palette.background)
             .statusBarsPadding()
-            .imePadding(),
+            .windowInsetsPadding(rememberOwnerIme(draft.visit)),
     ) {
         EditorTopBar(
             title = headerTitle,

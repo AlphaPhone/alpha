@@ -3206,6 +3206,31 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     );
   });
 
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("applies the owner's offline choice before starting a saved detector and keeps it after restart", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-offline-pii-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const boot = async (pending?: string) => {
+      const { runtime, service, scrub } = piiRuntime();
+      const { plugin, localPii } = createAlphaAppsPlugin({
+        stateDirectory: dir, runtime: runtime as never,
+        environment: pending === undefined ? {} : { ALPHA_PENDING_LOCAL_PII: pending },
+      });
+      await plugin.init?.({}, runtime as never);
+      return { state: await localPii.status(), service, scrub };
+    };
+    expect((await boot("true")).state).toEqual({ enabled: true, loaded: true, available: true });
+    const disabled = await boot("false");
+    expect(disabled.state).toEqual({ enabled: false, loaded: false, available: true });
+    expect(disabled.service.setEnabled).not.toHaveBeenCalled();
+    expect(disabled.scrub).not.toHaveBeenCalled();
+    expect((await boot()).state).toEqual(disabled.state);
+    expect((await boot("unknown")).state).toEqual(disabled.state);
+    fs.rmSync(path.join(dir, "alpha-local-pii.json"));
+    fs.mkdirSync(path.join(dir, "alpha-local-pii.json"));
+    expect((await boot("false")).state.available).toBe(false);
+  });
+
   function piiRuntime() {
     let active = false;
     const detector = { modelType: "PII_SCRUB", provider: "eliza-local-inference", metadata: { local: true, displayModel: "nym-pii-multilingual-small" } };
@@ -3272,7 +3297,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const post = (enabled: boolean) => callRoute(plugin.routes ?? [], "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled } });
     scrub.mockRejectedValueOnce(new Error("detector missing"));
     expect((await post(true)).status).toBe(503);
+    expect(service.isEnabled()).toBe(false);
+    scrub.mockResolvedValueOnce({ modelId: "other-detector", rulesetVersion: "alpha-local-readiness", verdicts: [] });
+    expect((await post(true)).status).toBe(503);
+    expect(service.isEnabled()).toBe(false);
     expect((await post(true)).status).toBe(200);
+    expect(service.isEnabled()).toBe(true);
     service.setEnabled.mockRejectedValueOnce(new Error("unload failed"));
     expect((await post(false)).status).toBe(503);
     expect((await post(false)).status).toBe(200);
@@ -3346,6 +3376,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     release.resolve(before.service);
     expect((await first).available).toBe(false);
     expect(before.service.setEnabled).not.toHaveBeenCalled();
+    expect((await controller.status()).loaded).toBe(true);
+    const scanning = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<never>();
+    after.scrub.mockImplementationOnce(() => { scanning.resolve(); return probe.promise; });
+    const probing = controller.setEnabled(true);
+    await scanning.promise;
+    const replacement = { ...after.runtime };
+    await controller.attachRuntime(replacement);
+    probe.reject(new Error("earlier detector unavailable"));
+    expect((await probing).available).toBe(false);
+    expect(after.service.isEnabled()).toBe(true);
     expect((await controller.status()).loaded).toBe(true);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-pii-test-"));
     onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));

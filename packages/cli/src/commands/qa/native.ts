@@ -910,7 +910,8 @@ export async function liveWindow(adb: Pick<Adb, "shell" | "host">, pkg: string, 
     throw new LivePrerequisite("Window inspection can interrupt accessibility services. Use a disposable emulator with those services off and permission for Core to display over other apps.");
   }
   const xml = await adb.host(["exec-out", "uiautomator", "dump", "/dev/tty"]).catch(() => "");
-  const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes") || pkg === nativePackage("Contacts"))
+  const window = density && (pkg === nativePackage("Files") || pkg === nativePackage("Notes")
+    || pkg === nativePackage("Contacts") || pkg === nativePackage("Reminders"))
     ? restingDock(windowBlocks(await adb.shell("dumpsys window windows"))) : undefined;
   return parseLiveWindow(xml, pkg, expected, window && density ? { window, density } : undefined);
 }
@@ -1394,6 +1395,9 @@ const savedReminder = (number: string): Matches => ({ fields, has }) => has("Edi
   && fields.length === 2 && fields[0]?.description === "Title" && fields[0].text === "Orchid bench " + number
   && fields[1]?.description === "Notes" && fields[1].text === "Scratch note " + number;
 const secondReminder = savedReminder("02");
+const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.aboveDock("Priority") && ui.has("None");
+const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
+  && ["Priority", "Back", "None", "Low", "Medium", "High"].every(has);
 const scrolledReminders: Matches = ({ field, has }) => field?.text === "Orchid" && has("Clear")
   && !has("Orchid bench 01") && has("Orchid bench 14") && has("Scratch note 14") && !has("Save");
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
@@ -1766,14 +1770,18 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-reminders-search", app: "Reminders", initial: reminderOverview,
-    criterion: "Ask Alpha searches the 17 local Orchid bench reminders, opens the second match and lists its fields without disclosing values",
+    criterion: "Ask Alpha opens the second of 17 Orchid bench matches, reads the fields without their values, opens Priority and returns to the same unchanged draft",
     steps: [
       { prompt: "Fill Search reminders with Orchid", reply: /^Done\.$/, after: reminderMatches },
       { prompt: "What controls are visible", after: reminderMatches,
         reply: /^Search reminders\s+Visible controls include (?=.*Search reminders)(?=.*Open reminder in position 2\b)(?![\s\S]*(?:Orchid|Scratch note|position 17\b))/u },
-      { prompt: "Press Open reminder in position 2", reply: /^Done\.$/, after: secondReminder },
-      { prompt: "What controls are available", after: secondReminder,
-        reply: /^Edit reminder\s+Visible controls include (?=.*Title)(?=.*Notes)(?=.*Back)(?![\s\S]*(?:Orchid|Scratch note|Save|Delete))/u },
+      { prompt: "Press Open reminder in position 2", reply: /^Done\.$/, after: reminderWithPriority },
+      { prompt: "What controls are available", after: reminderWithPriority,
+        reply: /^Edit reminder\s+Visible controls include (?=.*Title)(?=.*Notes)(?=.*Back)(?=.*List)(?=.*Priority)(?![\s\S]*(?:Orchid|Scratch note|Save|Delete))/u },
+      { prompt: "Press Priority", reply: /^Done\.$/, after: reminderPriority },
+      { prompt: "What controls are visible right now", after: reminderPriority,
+        reply: /^Priority\s+Visible controls include (?=.*Back)(?=.*None)(?=.*Low)(?=.*Medium)(?=.*High)(?![\s\S]*(?:Title|Notes|Orchid|Scratch note|Save|Delete))/u },
+      { prompt: "Press Back", reply: /^Done\.$/, after: reminderWithPriority },
     ],
   },
   {
