@@ -121,6 +121,10 @@ pure def observe(c: Collection, grant: K::Grant, sameSigner: bool, by: O::Actor)
 
 ### The phone says when it locks, and a locked phone shows no rows
 
+The lock hides the history as well as the current rows, even when the
+owner chose to keep history. Unlocking asks for a new listing. It never
+restores an unfinished action from the previous one.
+
 ```quint
 pure def canLock(c: Collection, locked: bool, by: O::Actor): bool = by == O::Phone and c.locked != locked
 
@@ -268,7 +272,20 @@ pure def sometimesNeedsSettings(c: Collection): bool = K::needsSettings(c.access
 
 ### A row is opened only through its own app, never when it is secret, and only while the phone is unlocked
 
+Open, Dismiss and Ask Alpha require the same row in the current listing.
+A new listing retires the previous buttons even if an app reuses an
+identifier. A missing selection never acts on the first row. A secret
+row cannot offer Ask Alpha. With previews off a review omits the body.
+
 ```quint
+pure def currentShadeRow(c: Collection, ticket: int, present: bool): bool =
+  present and c.rows > 0 and not(c.locked) and c.listing.status == R::Loaded and ticket == c.listing.ticket
+
+pure def lawRetiredRowsHaveNoActions(c: Collection, ticket: int, present: bool): bool =
+  (not(present) or ticket != c.listing.ticket or c.locked or c.rows == 0) implies
+    not(currentShadeRow(c, ticket, present))
+
+
 pure def canOpen(c: Collection, owned: bool, secret: bool, by: O::Actor): bool =
   by == O::Owner and c.rows > 0 and not(c.locked) and owned and not(secret)
 
@@ -276,6 +293,9 @@ pure def open(c: Collection, owned: bool, secret: bool, by: O::Actor): Listed = 
 ```
 
 ### A row its app lets be cleared can be dismissed, and Clear all dismisses every row, each against the listing shown, never while locked
+
+Clear all acts on the listing the owner reviewed. A stale press does
+nothing, even if the new list has the same number of notifications.
 
 ```quint
 pure def canDismiss(c: Collection, clearable: bool, by: O::Actor): bool = by == O::Owner and c.rows > 0 and not(c.locked) and clearable
@@ -331,6 +351,11 @@ pure def sometimesAllCleared(c: Collection): bool = c.rows == 0 and c.kept > 0 a
 > or not I let Alpha read other apps, and to dismiss them the same way.
 
 ### The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent
+
+An answer belongs to the owner for whom the phone requested it.
+Each row needs a unique identifier in that answer. A duplicate cannot
+withdraw two entries for one dismissal. Even when an identifier is
+reused, an old button cannot spend its replacement.
 
 ```quint
 pure def canShowOwn(c: Collection, rows: int, by: O::Actor): bool = by == O::Phone and rows >= 0
