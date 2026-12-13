@@ -8,6 +8,7 @@
 //   ignoreIssues filesClient.ts exports     loadFilesClient() namespace members are read inside .vibe bodies that vibelang/knip strips
 //   cli adb                                 the system's own, run by packages/cli/src/commands/qa/device-adb.ts
 //   cli gcloud                              the system's own, run by packages/cli/src/commands/pixel-bundle.ts for stable publication storage tokens
+//   cli make                                the system's own, checks Android product copy order in packages/cli/test/pixel-native-suite.test.ts
 //   cli pactl, pw-record                    the system's own, run by packages/cli/src/commands/qa/voice-host-audio.ts for the host speaker and microphone
 //   eliza-harness openssl                   the system's own, run by packages/eliza-harness/src/services.ts for the local cloud's certificate
 //   eliza-harness entry src/qa.ts           spawned as a standalone service by packages/cli/src/commands/qa/services.ts
@@ -117,7 +118,7 @@ export default {
         "src/**/*.ts",
         "test/**/*.ts"
       ],
-      "ignoreBinaries": ["adb", "flock", "gcloud", "keytool", "pactl", "pw-record"],
+      "ignoreBinaries": ["adb", "flock", "gcloud", "keytool", "make", "pactl", "pw-record"],
       "ignoreDependencies": [
         "vibestack"
       ]

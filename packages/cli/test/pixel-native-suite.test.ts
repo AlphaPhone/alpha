@@ -22,6 +22,7 @@ import {
   renderNativeSecureCameraOverlay,
   stageDefaultWallpaper,
   stagePixelNativeSuite,
+  verifyPixelBootAnimation,
   verifyPixelNativeApks,
 } from "../src/commands/pixel-native-suite.ts";
 import { pixelReleaseCommand } from "../src/commands/pixel-release.ts";
@@ -88,6 +89,32 @@ describe("presigned split apps in Pixel target files", () => {
     makeZipApk(archive, home == null ? files : { ...files, [launcher]: home });
     verifyPixelNativeApks(repoRoot, archive, sums, core, { PATH: process.env.PATH });
   }
+
+  it("checks both product boot themes and rejects ambiguous files and competing sources", () => {
+    const light = "PRODUCT/media/bootanimation.zip";
+    const dark = "PRODUCT/media/bootanimation-dark.zip";
+    const images = { [light]: "staged", [dark]: "staged" };
+    function check(files: Record<string, string>, duplicate = false) {
+      const archive = path.join(makeTemp("alpha-boot-"), "target-files.zip");
+      makeZipApk(archive, files);
+      if (duplicate) execFileSync("python3", ["-I", "-B", "-c", [
+        "import sys, zipfile",
+        "with zipfile.ZipFile(sys.argv[1], 'a') as z: z.writestr(sys.argv[2], b'staged')",
+      ].join("\n"), archive, dark], { stdio: "pipe" });
+      verifyPixelBootAnimation(repoRoot, archive, sha("staged"), { PATH: process.env.PATH });
+    }
+    check({ ...images, "PRODUCT/etc/build.prop": "ro.product.bootanim.file=bootanimation-dark.zip\n" });
+    expect(() => check({ [light]: "staged" })).toThrow(/Missing boot animation/);
+    expect(() => check({ [dark]: "staged" })).toThrow(/Missing boot animation/);
+    for (const file of [light, dark]) {
+      expect(() => check({ ...images, [file]: "stock" })).toThrow(/Boot animation digest mismatch/);
+    }
+    expect(() => check(images, true)).toThrow(/Duplicate or invalid boot animation/);
+    expect(() => check({ ...images, "VENDOR/build.prop": "ro.product.bootanim.file=other.zip" })).toThrow(/Unexpected boot/);
+    for (const path of ["lib.apex", "lib.capex", "lib/etc/bootanimation.zip"]) {
+      expect(() => check({ ...images, ["SYSTEM/apex/" + path.replace("lib", "com.android.bootanimation")]: "" })).toThrow(/Unverified boot/);
+    }
+  });
 
   it("checks Headless Core and every presigned app at its installed path", () => {
     verify({ ...entries, "META/misc_info.txt": "unrelated" });
@@ -597,6 +624,40 @@ describe("pixel-native-suite", () => {
     expect(repoOverlayWallpaper.equals(sourceWallpaper)).toBe(true);
     expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
 
+    const branding = path.join(stagedDir, "alpha-next-suite/branding");
+    const boot = path.join(branding, "generated/bootanimation.zip");
+    const make = readFileSync(path.join(branding, "branding.mk"), "utf8");
+    const order = execFileSync("make", ["-s", "-f", "-"], {
+      cwd: path.dirname(branding), encoding: "utf8",
+      input: [
+        "TARGET_COPY_OUT_PRODUCT := product",
+        "PRODUCT_COPY_FILES := stock:product/media/bootanimation.zip unrelated:product/media/other",
+        "include branding/branding.mk",
+        "$(info $(PRODUCT_COPY_FILES))",
+        "all: ; @:",
+      ].join("\n") + "\n",
+    });
+    expect(order.trim().split(/\s+/).slice(0, 4)).toEqual([
+      "branding/generated/bootanimation.zip:product/media/bootanimation.zip",
+      "branding/generated/bootanimation.zip:product/media/bootanimation-dark.zip",
+      "stock:product/media/bootanimation.zip", "unrelated:product/media/other",
+    ]);
+    for (const name of ["bootanimation.zip", "bootanimation-dark.zip"]) {
+      expect(make).toContain(`generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/${name}`);
+    }
+    execFileSync("python3", ["-I", "-B", "-c", [
+      "import sys, struct, zipfile",
+      "with zipfile.ZipFile(sys.argv[1]) as archive:",
+      "    assert all(item.compress_type == zipfile.ZIP_STORED for item in archive.infolist())",
+      "    assert archive.read('desc.txt').decode().splitlines() == ['1080 2424 30', 'p 1 0 part0 #0000FF', 'p 0 29 part1 #0000FF']",
+      "    for part, count in [('part0', 24), ('part1', 1)]:",
+      "        frames = [f'{part}/{i:04d}.png' for i in range(count)]",
+      "        assert frames == [name for name in archive.namelist() if name.startswith(part + '/') and name.endswith('.png')]",
+      "        assert archive.read(part + '/trim.txt').decode().splitlines() == ['800x480+140+972'] * count",
+      "        assert all(struct.unpack('>II', archive.read(name)[16:24]) == (800, 480) for name in frames)",
+      "    assert archive.read('part0/0000.png') != archive.read('part0/0023.png') == archive.read('part1/0000.png')",
+    ].join("\n"), boot]);
+
     const stagedDefaultPerms = readFileSync(
       path.join(stagedDir, "alpha-next-suite/native-suite/default-permissions-alpha-native-suite.xml"),
       "utf8",
@@ -618,6 +679,7 @@ describe("pixel-native-suite", () => {
       readonly provisionPrivappPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
+      readonly bootAnimationSha256: string;
       readonly wallpaper: {
         readonly source: string;
         readonly overlayDrawable: string;
@@ -636,6 +698,8 @@ describe("pixel-native-suite", () => {
     expect(suiteManifest.provisionPrivappPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
+    expect(result.bootAnimationSha256).toBe(suiteManifest.bootAnimationSha256);
+    expect(suiteManifest.bootAnimationSha256).toBe(createHash("sha256").update(readFileSync(boot)).digest("hex"));
     expect(suiteManifest.wallpaper).toMatchObject({
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
