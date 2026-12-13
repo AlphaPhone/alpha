@@ -15,8 +15,8 @@ import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
-  AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
-  MEMORY_GRAPH_ACTION_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
+  AlphaAppsStore, AlphaControlCoordinator, AlphaLocalPiiController, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, MAX_LEASE_OPS,
+  MEMORY_GRAPH_ACTION_NAME, PII_ENTITY_RECOGNIZER_SERVICE_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
   createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
@@ -3204,5 +3204,55 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expect(controller.describeImage(`data:image/jpeg;base64,${sampleBase64}`)).rejects.toThrow("Local LLM mode is inactive");
       },
     );
+  });
+
+  it("local PII toggle route loads on enable, unloads on disable, persists across restarts, and fails closed when service is absent", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-pii-test-"));
+    try {
+      const settings = new Map<string, string | boolean | null>();
+      const calls: string[] = [];
+      let enabledFlag = false;
+      const runtime = {
+        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+        getService: (name: string) => name === PII_ENTITY_RECOGNIZER_SERVICE_NAME
+          ? {
+            isEnabled: () => enabledFlag,
+            setEnabled: (on: boolean) => {
+              enabledFlag = on;
+              calls.push(on ? "load" : "unload");
+              return Promise.resolve();
+            },
+          }
+          : null,
+      };
+      expect(PII_ENTITY_RECOGNIZER_SERVICE_NAME).toBe("pii_entity_recognizer");
+      const { plugin } = createAlphaAppsPlugin({ stateDirectory: dir, runtime: runtime as never });
+      await plugin.init?.({}, runtime as never);
+      const routes = plugin.routes ?? [];
+
+      const initialStatus = await callRoute(routes, "GET", LOCAL_PII_ROUTE_PATH);
+      expect(initialStatus.status).toBe(200);
+      expect(initialStatus.body).toEqual({ enabled: true, loaded: false, available: true });
+
+      const enabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: true } });
+      expect(enabledRes.status).toBe(200);
+      expect(enabledRes.body).toEqual({ enabled: true, loaded: true, available: true });
+      expect(settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("true");
+
+      const disabledRes = await callRoute(routes, "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled: false } });
+      expect(disabledRes.status).toBe(200);
+      expect(disabledRes.body).toEqual({ enabled: false, loaded: false, available: true });
+      expect(settings.get(LOCAL_PII_ENABLED_SETTING)).toBe("false");
+      expect(calls).toEqual(["load", "unload"]);
+
+      const restarted = new AlphaLocalPiiController({ stateDirectory: dir, runtime });
+      expect(await restarted.status()).toEqual({ enabled: false, loaded: false, available: true });
+      expect(calls).toEqual(["load", "unload"]);
+
+      const missing = new AlphaLocalPiiController({ runtime: { setSetting: () => undefined, getService: () => null } });
+      expect(await missing.setEnabled(true)).toEqual({ enabled: true, loaded: false, available: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

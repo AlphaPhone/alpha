@@ -24,12 +24,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
@@ -143,6 +146,14 @@ public final class AlphaLocalInferenceHost {
         default boolean isVisionAvailable() { return false; }
         /** Returns true when the native library supports pooled text embeddings. */
         default boolean isEmbedAvailable() { return false; }
+        /** Returns true when the native library supports ABI v22 on-device PII scanning. */
+        default boolean isPiiAvailable() { return false; }
+        /** Opens an isolated PII detector context (with optional router GGUF). */
+        default long openPii(String detectorPath, String routerPathOrNull) { return 0L; }
+        /** Destroys an isolated PII detector context. */
+        default void closePii(long contextHandle) {}
+        /** Runs on-device PII scan over UTF-8 text and returns native JSON output. */
+        default String scanPii(long contextHandle, byte[] utf8, float routeThreshold, float nerThreshold, boolean recallFirst) { return null; }
         /** Opens a native model context anchored at {@code bundleDir}. */
         long openContext(String bundleDir);
         /** Destroys a native model context. */
@@ -250,6 +261,9 @@ public final class AlphaLocalInferenceHost {
     private static final int MAX_EARLY_CANCELS = 128;
     private final LinkedHashSet<String> earlyCancels = new LinkedHashSet<>();
     private final ReentrantLock embeddingLock = new ReentrantLock();
+    private final ReentrantLock piiLock = new ReentrantLock();
+    private static final int PII_SCAN_CACHE_MAX_ENTRIES = 64;
+    private final ConcurrentHashMap<String, String> piiScanCache = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicInteger activeGenerations = new AtomicInteger(0);
     private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
@@ -280,6 +294,9 @@ public final class AlphaLocalInferenceHost {
     private volatile long embeddingContextHandle;
     private volatile String loadedEmbeddingBundleDir;
     private volatile String loadedEmbeddingModelId;
+    private volatile long piiContextHandle;
+    private volatile String loadedPiiDetectorPath;
+    private volatile String loadedPiiRouterPath;
 
     /** Returns the process-wide shared inference host bound to {@code files/ipc/local-llm.sock}. */
     public static AlphaLocalInferenceHost shared(Context context) {
@@ -486,11 +503,178 @@ public final class AlphaLocalInferenceHost {
             releaseTextTurn(unloadTurn);
         }
         embeddingLock.lock();
+        boolean embeddingResident;
         try {
-            return closeEmbeddingContextLocked() || textResident;
+            embeddingResident = closeEmbeddingContextLocked();
         } finally {
             embeddingLock.unlock();
         }
+        return unloadPii() || embeddingResident || textResident;
+    }
+
+    /** Reports whether on-device PII scanning is supported by the native library. */
+    public boolean isPiiAvailable() {
+        return engine.isPiiAvailable();
+    }
+
+    /** Reports whether an on-device PII detector context is currently loaded. */
+    public boolean isPiiLoaded() {
+        return piiContextHandle != 0L;
+    }
+
+    /**
+     * Loads (or reuses) the isolated on-device PII detector context (and optional router model)
+     * without disturbing resident chat, vision, or embedding contexts.
+     */
+    public JSONObject warmPii(String detectorPath, String routerPathOrNull) throws IOException, JSONException {
+        if (!engine.isPiiAvailable()) {
+            throw new IOException("Native PII scanning is unavailable");
+        }
+        String cleanDetector = validatePiiModelPath(detectorPath, "detectorPath");
+        String cleanRouter = (routerPathOrNull == null || routerPathOrNull.isBlank())
+            ? null
+            : validatePiiModelPath(routerPathOrNull, "routerPath");
+        piiLock.lock();
+        try {
+            if (piiContextHandle != 0L
+                && cleanDetector.equals(loadedPiiDetectorPath)
+                && Objects.equals(cleanRouter, loadedPiiRouterPath)) {
+                return new JSONObject()
+                    .put("ok", true)
+                    .put("loaded", true)
+                    .put("reused", true)
+                    .put("detectorPath", cleanDetector)
+                    .put("routerPath", cleanRouter == null ? JSONObject.NULL : cleanRouter);
+            }
+            closePiiLocked();
+            long opened = engine.openPii(cleanDetector, cleanRouter);
+            if (opened == 0L) {
+                throw new IOException("Native PII model load failed");
+            }
+            piiContextHandle = opened;
+            loadedPiiDetectorPath = cleanDetector;
+            loadedPiiRouterPath = cleanRouter;
+            piiScanCache.clear();
+            return new JSONObject()
+                .put("ok", true)
+                .put("loaded", true)
+                .put("reused", false)
+                .put("detectorPath", cleanDetector)
+                .put("routerPath", cleanRouter == null ? JSONObject.NULL : cleanRouter);
+        } finally {
+            piiLock.unlock();
+        }
+    }
+
+    /**
+     * Scans {@code text} using the isolated resident PII context with a bounded SHA-256 result cache.
+     */
+    public JSONObject scanPii(String text, float routeThreshold, float nerThreshold, boolean recallFirst)
+        throws IOException, JSONException {
+        if (text == null) {
+            throw new IOException("Text is required");
+        }
+        piiLock.lock();
+        try {
+            long handle = piiContextHandle;
+            if (handle == 0L) {
+                throw new IOException("PII model is not loaded");
+            }
+            String cacheKey = piiCacheKey(loadedPiiDetectorPath, loadedPiiRouterPath, routeThreshold, nerThreshold, recallFirst, text);
+            String cachedRaw = piiScanCache.get(cacheKey);
+            if (cachedRaw != null) {
+                return parsePiiScanResponse(cachedRaw, true);
+            }
+            String raw = engine.scanPii(handle, text.getBytes(StandardCharsets.UTF_8), routeThreshold, nerThreshold, recallFirst);
+            if (raw == null || raw.isBlank()) {
+                throw new IOException("Native PII scan returned no result");
+            }
+            if (piiScanCache.size() >= PII_SCAN_CACHE_MAX_ENTRIES) {
+                piiScanCache.clear();
+            }
+            piiScanCache.put(cacheKey, raw);
+            return parsePiiScanResponse(raw, false);
+        } finally {
+            piiLock.unlock();
+        }
+    }
+
+    /**
+     * Unloads the isolated PII detector context and clears its scan cache without affecting
+     * chat, vision, or embedding contexts.
+     */
+    public boolean unloadPii() {
+        piiLock.lock();
+        try {
+            return closePiiLocked();
+        } finally {
+            piiLock.unlock();
+        }
+    }
+
+    private boolean closePiiLocked() {
+        long handle = piiContextHandle;
+        piiContextHandle = 0L;
+        loadedPiiDetectorPath = null;
+        loadedPiiRouterPath = null;
+        piiScanCache.clear();
+        if (handle == 0L) return false;
+        engine.closePii(handle);
+        return true;
+    }
+
+    private static String validatePiiModelPath(String rawPath, String fieldName) throws IOException {
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new IOException(fieldName + " is required");
+        }
+        Path candidate = Path.of(rawPath.trim()).normalize();
+        if (!candidate.isAbsolute() || !candidate.getFileName().toString().endsWith(".gguf")) {
+            throw new IOException(fieldName + " must be an absolute .gguf file path");
+        }
+        if (!Files.isRegularFile(candidate) || !Files.isReadable(candidate)) {
+            throw new IOException(fieldName + " is not a readable file");
+        }
+        return candidate.toString();
+    }
+
+    private static String piiCacheKey(
+        String detectorPath,
+        String routerPath,
+        float routeThreshold,
+        float nerThreshold,
+        boolean recallFirst,
+        String text
+    ) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(String.valueOf(detectorPath).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(String.valueOf(routerPath).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(Float.toString(routeThreshold).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(Float.toString(nerThreshold).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update((byte) (recallFirst ? 1 : 0));
+            digest.update((byte) 0);
+            digest.update(text.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest();
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(Character.forDigit((b >>> 4) & 0xf, 16));
+                hex.append(Character.forDigit(b & 0xf, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+
+    private static JSONObject parsePiiScanResponse(String raw, boolean cached) throws JSONException {
+        JSONObject parsed = new JSONObject(raw);
+        parsed.put("ok", true);
+        parsed.put("cached", cached);
+        return parsed;
     }
 
     /** Reports whether on-device mmproj vision description is supported by the native library. */
@@ -1236,6 +1420,8 @@ public final class AlphaLocalInferenceHost {
                         .put("llmMode", modelManager.mode())
                         .put("visionAvailable", engine.isVisionAvailable())
                         .put("embedAvailable", engine.isEmbedAvailable())
+                        .put("piiAvailable", engine.isPiiAvailable())
+                        .put("piiLoaded", piiContextHandle != 0L)
                         .put("activeContextTokens", activeStreamContextTokens)
                         .put("mtpActive", activeStreamMtp)
                         .put("generating", isGenerating())
@@ -1266,6 +1452,12 @@ public final class AlphaLocalInferenceHost {
                 case "generate_stream" -> handleGenerate(id, req, true, writer);
                 case "describe_image" -> handleDescribeImage(id, req, writer);
                 case "embed" -> handleEmbed(id, req, writer);
+                case "warmPii" -> handleWarmPii(id, req, writer);
+                case "scanPii" -> handleScanPii(id, req, writer);
+                case "unloadPii" -> {
+                    boolean unloaded = unloadPii();
+                    writeLine(writer, new JSONObject().put("id", id).put("ok", true).put("unloaded", unloaded));
+                }
                 default -> writeLine(writer, errorJson("OP_REFUSED", "Unsupported operation: " + op).put("id", id));
             }
         } catch (JSONException malformed) {
@@ -1396,6 +1588,39 @@ public final class AlphaLocalInferenceHost {
             writeLine(writer, errorJson(
                 "EMBED_FAILED",
                 failed.getMessage() == null ? "Local embedding failed" : failed.getMessage()
+            ).put("id", id));
+        }
+    }
+
+    private void handleWarmPii(String id, JSONObject req, BufferedWriter writer)
+        throws IOException, JSONException {
+        String detectorPath = req.optString("detectorPath", "");
+        String routerPath = req.isNull("routerPath") ? null : req.optString("routerPath", null);
+        try {
+            writeLine(writer, warmPii(detectorPath, routerPath).put("id", id));
+        } catch (IOException failed) {
+            writeLine(writer, errorJson(
+                "PII_WARM_FAILED",
+                failed.getMessage() == null ? "Local PII warm failed" : failed.getMessage()
+            ).put("id", id));
+        }
+    }
+
+    private void handleScanPii(String id, JSONObject req, BufferedWriter writer)
+        throws IOException, JSONException {
+        if (!req.has("text") || !(req.opt("text") instanceof String text)) {
+            writeLine(writer, errorJson("INVALID_PII_TEXT", "Expected a string text field").put("id", id));
+            return;
+        }
+        float routeThreshold = (float) req.optDouble("routeThreshold", 0.5d);
+        float nerThreshold = (float) req.optDouble("nerThreshold", 0.5d);
+        boolean recallFirst = req.optBoolean("recallFirst", false);
+        try {
+            writeLine(writer, scanPii(text, routeThreshold, nerThreshold, recallFirst).put("id", id));
+        } catch (IOException failed) {
+            writeLine(writer, errorJson(
+                "PII_SCAN_FAILED",
+                failed.getMessage() == null ? "Local PII scan failed" : failed.getMessage()
             ).put("id", id));
         }
     }
@@ -1548,6 +1773,10 @@ public final class AlphaLocalInferenceHost {
         private Method llmStreamClose;
         private Method describeImage;
         private Method embedWithOptionsUtf8;
+        private Method piiSupported;
+        private Method piiLoad;
+        private Method piiUnload;
+        private Method piiScanUtf8;
 
         private synchronized boolean ensureResolved() {
             if (resolved) return llmStreamSupported != null;
@@ -1568,6 +1797,10 @@ public final class AlphaLocalInferenceHost {
                 embedWithOptionsUtf8 = optionalAccessible(cls, "nativeEmbedWithOptionsUtf8", long.class, byte[].class, int.class, boolean.class);
                 visionSupported = optionalAccessible(cls, "nativeVisionSupported");
                 describeImage = optionalAccessible(cls, "nativeDescribeImage", long.class, byte[].class, String.class, String.class);
+                piiSupported = optionalAccessible(cls, "nativePiiSupported");
+                piiLoad = optionalAccessible(cls, "nativePiiLoad", long.class, String.class, String.class, int.class);
+                piiUnload = optionalAccessible(cls, "nativePiiUnload", long.class);
+                piiScanUtf8 = optionalAccessible(cls, "nativePiiScanUtf8", long.class, byte[].class, float.class, float.class, boolean.class);
                 return true;
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 llmStreamSupported = null;
@@ -1742,6 +1975,56 @@ public final class AlphaLocalInferenceHost {
                 return result instanceof float[] vector ? vector : null;
             } catch (ReflectiveOperationException | LinkageError failed) {
                 throw new IllegalStateException("nativeEmbedWithOptionsUtf8 failed", failed);
+            }
+        }
+
+        @Override public boolean isPiiAvailable() {
+            if (!ensureResolved() || piiSupported == null || piiLoad == null || piiUnload == null || piiScanUtf8 == null) return false;
+            try {
+                Object result = piiSupported.invoke(null);
+                return result instanceof Integer code && code == 1;
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return false;
+            }
+        }
+
+        @Override public long openPii(String detectorPath, String routerPathOrNull) {
+            if (!isPiiAvailable() || contextCreateUtf8 == null || contextDestroy == null) return 0L;
+            File bundle = new File(manager.modelBundleDir("pii-context").getParentFile(), "pii-context.bundle");
+            try {
+                Files.createDirectories(bundle.toPath());
+                Object ctxObj = contextCreateUtf8.invoke(null, (Object) bundle.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+                long ctx = ctxObj instanceof Long handle ? handle : 0L;
+                if (ctx == 0L) return 0L;
+                Object rcObj = piiLoad.invoke(null, ctx, routerPathOrNull, detectorPath, 0);
+                int rc = rcObj instanceof Integer code ? code : -1;
+                if (rc != 0) {
+                    contextDestroy.invoke(null, ctx);
+                    return 0L;
+                }
+                return ctx;
+            } catch (IOException | ReflectiveOperationException | LinkageError failed) {
+                return 0L;
+            }
+        }
+
+        @Override public void closePii(long contextHandle) {
+            if (!ensureResolved() || contextHandle == 0L) return;
+            try {
+                if (piiUnload != null) piiUnload.invoke(null, contextHandle);
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+            } finally {
+                closeContext(contextHandle);
+            }
+        }
+
+        @Override public String scanPii(long contextHandle, byte[] utf8, float routeThreshold, float nerThreshold, boolean recallFirst) {
+            if (!ensureResolved() || piiScanUtf8 == null || contextHandle == 0L) return null;
+            try {
+                Object result = piiScanUtf8.invoke(null, contextHandle, utf8, routeThreshold, nerThreshold, recallFirst);
+                return result instanceof String json ? json : null;
+            } catch (ReflectiveOperationException | LinkageError failed) {
+                throw new IllegalStateException("nativePiiScanUtf8 failed", failed);
             }
         }
     }

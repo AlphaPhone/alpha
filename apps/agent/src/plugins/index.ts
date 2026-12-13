@@ -14,6 +14,7 @@ import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes
 import { driveReviewRoute } from "./drive-review.vibe";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
+import { AlphaLocalPiiController, localPiiRoutes } from "./local-pii.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
 import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
 import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
@@ -33,6 +34,7 @@ export function createAlphaAppsPlugin(options: {
   readonly store?: AlphaAppsStore;
   readonly control?: AlphaControlCoordinator;
   readonly localLlm?: AlphaLocalLlmController;
+  readonly localPii?: AlphaLocalPiiController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
   readonly contacts?: ContactsBackend;
   readonly weather?: WeatherBackend;
@@ -52,6 +54,7 @@ export function createAlphaAppsPlugin(options: {
   readonly store: AlphaAppsStore;
   readonly control: AlphaControlCoordinator;
   readonly localLlm: AlphaLocalLlmController;
+  readonly localPii: AlphaLocalPiiController;
   readonly memoryGraph: AlphaMemoryGraphCoordinator;
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
@@ -61,6 +64,10 @@ export function createAlphaAppsPlugin(options: {
     stateDirectory: options.stateDirectory,
     launchBackend: options.launchBackend,
     environment: options.environment,
+  });
+  const localPii = options.localPii ?? new AlphaLocalPiiController({
+    stateDirectory: options.stateDirectory,
+    runtime: options.runtime,
   });
   const contacts = selectContactsBackend({
     backend: options.contacts,
@@ -75,6 +82,7 @@ export function createAlphaAppsPlugin(options: {
     name: alphaAppsPluginName,
     description: "Alpha first-party Clock, Reminders, Contacts, Weather, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
+      localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaHybridConfig(runtime, {
         hostApi: options.configurePlannerProfile === undefined ? undefined : { configurePlannerProfile: options.configurePlannerProfile },
@@ -161,10 +169,11 @@ export function createAlphaAppsPlugin(options: {
       ...remindersRoutes(store, options.runtime, timeZone),
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
+      ...localPiiRoutes(localPii),
       ...memoryGraphRoutes(memoryGraph),
     ],
   };
-  return { plugin, store, control, localLlm, memoryGraph };
+  return { plugin, store, control, localLlm, localPii, memoryGraph };
 }
 
 /**
@@ -210,6 +219,7 @@ export {
   AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, isBlockedTarget, parseControlOp,
 } from "./control.ts";
 export { AlphaLocalLlmController } from "./local-llm.ts";
+export { AlphaLocalPiiController, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, PII_ENTITY_RECOGNIZER_SERVICE_NAME } from "./local-pii.ts";
 export {
   AlphaMemoryGraphCoordinator,
   MEMORY_GRAPH_ACTION_NAME,
