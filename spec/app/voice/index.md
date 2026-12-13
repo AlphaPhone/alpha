@@ -1686,6 +1686,15 @@ A delayed recognition callback cannot send another turn after Stop.
 Destroying the original activity after a successful handoff does not cancel
 the final words already requested by Core. If the next recording contains
 no speech, the final words are available to review as an unsent draft.
+
+If Core never claims the handoff, the Assistant app may put the final
+words, or the last interim words if recognition returned nothing, in
+the still empty editor. It checks the same unlocked owner, resident
+session, thread, microphone access and unchanged editor before doing
+so. This never sends a message. Stop, a new capture, an edit, a changed
+attachment or a changed session prevents that recovery. The unedited
+words do not follow the owner through recreation or reconnection.
+
 A local PCM16 recording spanning at most 16 sample steps is treated as
 silence before loading recognition. A short quiet ending above that range
 still goes to the recognizer.

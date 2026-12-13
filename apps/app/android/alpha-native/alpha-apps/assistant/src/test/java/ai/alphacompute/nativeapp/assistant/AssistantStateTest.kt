@@ -20,6 +20,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
@@ -70,6 +71,7 @@ class AssistantStateTest {
         var partialCallback: ((String) -> Unit)? = null
         var finalCallback: ((String) -> Unit)? = null
         var endedCallback: (() -> Unit)? = null
+        var unclaimed: ((String?) -> Unit)? = null
         var endCalls = 0
 
         override fun hasMicPermission(): Boolean = recognitionAvailable
@@ -86,6 +88,12 @@ class AssistantStateTest {
             finalCallback = onFinal
             endedCallback = onEnded
             return VoiceCaptureMode.LISTENING_SPEECH_API
+        }
+
+        override fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
+            unclaimed = onUnclaimed
+            endCapture()
+            return null
         }
 
         override fun endCapture() {
@@ -1719,6 +1727,95 @@ class AssistantStateTest {
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    fun onlyUnclaimedSpeechReturnsAsAnUnsentDraftInTheSameEmptyEditor() {
+        for (result in listOf(" final words ", "", null)) {
+            val broker = CalendarBroker()
+            val owner = requireNotNull(ResidentSession.read(
+                """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":1,"assistantDraftVisit":"${"b".repeat(64)}"}""",
+            ))
+            val probe = object : BinderBrokerProbe by broker {
+                override val ownerSession = MutableStateFlow<ResidentSession?>(owner)
+            }
+            val voice = FakeVoiceBridge()
+            val chat = AssistantThread("saved", "Private", "Now", emptyList(), "resident")
+            val storage = InMemoryAssistantPersistence().apply { if (result != null) saveThreadHeader(chat, 1) }
+            val store = createStore(persistence = storage, voiceBridge = voice, probe = probe)
+            store.openVoiceSheet { _, _ -> error("A handoff must not submit locally") }
+            voice.partialCallback?.invoke("early words")
+            assertEquals("early words", store.handOffVoice {}?.heard)
+            voice.finalCallback?.invoke("stale recognizer")
+            assertEquals("", store.uiState.value.composerText)
+            val decline = requireNotNull(voice.unclaimed)
+            decline(result)
+            val restored = store.uiState.value
+            assertEquals(if (result.isNullOrBlank()) "early words" else "final words", restored.composerText)
+            assertFalse(restored.isVoiceSheetOpen)
+            assertFalse(restored.voiceHoldsScreen)
+            assertFalse(restored.isSending)
+            if (result == null) {
+                assertTrue(restored.conversationRoute is ConversationRoute.New)
+                assertTrue(restored.threads.isEmpty())
+            } else {
+                assertEquals(ConversationRoute.Existing("resident"), restored.conversationRoute)
+                assertEquals(listOf(chat), restored.threads)
+            }
+            assertNull(store.rotationDraft())
+            decline("duplicate")
+            assertTrue(restored === store.uiState.value)
+            probe.ownerSession.value = null
+            store.replaceOwner(InMemoryAssistantPersistence())
+            probe.ownerSession.value = owner
+            store.replaceOwner(storage)
+            assertEquals("", store.uiState.value.composerText)
+            assertTrue(broker.frames.isEmpty())
+        }
+    }
+
+    @Test
+    fun anUnclaimedTranscriptCannotFollowAChangedVisitOrOverwriteAnEditor() {
+        for (reason in listOf(
+            "locked", "permission", "owner", "rebind", "disconnect", "released", "stop",
+            "restart", "thread", "edited", "existing", "attachment", "empty",
+        )) {
+            val probe = object : BinderBrokerProbe by CalendarBroker() {
+                override val ownerSession = MutableStateFlow<ResidentSession?>(session('a', 1))
+            }
+            var unlocked = true
+            val voice = FakeVoiceBridge()
+            val store = AssistantStore(
+                ResilientAlphaAgentTransport(probe = probe), voiceBridge = voice, voiceAllowed = { unlocked },
+            )
+            if (reason == "existing") store.updateComposer("Already here")
+            store.openVoiceSheet { _, _ -> error("A late callback must not send") }
+            if (reason != "empty") voice.partialCallback?.invoke("Orchid")
+            requireNotNull(store.handOffVoice {})
+            val decline = requireNotNull(voice.unclaimed)
+            when (reason) {
+                "locked" -> unlocked = false
+                "permission" -> voice.recognitionAvailable = false
+                "owner" -> probe.ownerSession.value = session('b', 2)
+                "rebind" -> probe.ownerSession.value = session('a', 1)
+                "disconnect" -> probe.ownerSession.value = null
+                "released" -> store.release()
+                "stop" -> store.closeVoiceSheet()
+                "restart" -> store.openVoiceSheet()
+                "thread" -> store.startNewThread()
+                "edited" -> {
+                    store.updateComposer("New text")
+                    store.updateComposer("")
+                }
+                "attachment" -> requireNotNull(store.beginAttachmentRead())
+            }
+            val before = store.uiState.value
+            decline(null)
+            unlocked = true
+            decline("late words")
+            assertTrue(reason, before === store.uiState.value)
+        }
     }
 
     @Test
