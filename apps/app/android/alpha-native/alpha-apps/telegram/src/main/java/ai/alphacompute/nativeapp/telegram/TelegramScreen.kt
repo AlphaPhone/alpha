@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
+import ai.alphacompute.nativeapp.chatkit.chatMessageActions
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
@@ -26,11 +27,9 @@ import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -122,10 +121,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -1737,6 +1734,7 @@ private fun TelegramConversationScreen(
                     receipt = receipt,
                     groupedWithPrev = groupedPrev,
                     groupedWithNext = groupedNext,
+                    canPost = chat.canPost,
                     onLongPress = { onActionTarget(msg) },
                     onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
                     onTapPhoto = { img, caption ->
@@ -1936,9 +1934,9 @@ private fun TelegramComposerContextBanner(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TelegramMessageBubble(
+internal fun TelegramMessageBubble(
     message: TelegramMessage,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     senderName: String?,
@@ -1951,11 +1949,11 @@ private fun TelegramMessageBubble(
     receipt: TelegramReceiptState,
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
+    canPost: Boolean,
     onLongPress: () -> Unit,
     onTapReaction: (String) -> Unit,
     onTapPhoto: (ImageBitmap, String) -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
     val hasInlineImage = message.media?.isInlineImage == true
     val (inlineBitmap, inlineLoading) = rememberTelegramInlineImage(
         mediaLoader = mediaLoader,
@@ -2012,13 +2010,7 @@ private fun TelegramMessageBubble(
             modifier = Modifier
                 .widthIn(max = 304.dp)
                 .clip(shape)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPress()
-                    },
-                ),
+                .chatMessageActions(onLongPress),
         ) {
             if (inlineCompact) {
                 Row(
@@ -2161,7 +2153,7 @@ private fun TelegramMessageBubble(
                                     color = if (reaction.chosen) contentColor.copy(alpha = 0.22f) else contentColor.copy(alpha = 0.1f),
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable { onTapReaction(reaction.emoji) },
+                                        .then(if (canPost) Modifier.clickable { onTapReaction(reaction.emoji) } else Modifier),
                                 ) {
                                     Text(
                                         text = "${reaction.emoji} ${reaction.count}",
