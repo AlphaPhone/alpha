@@ -2,8 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  type DevTrajectoryCall,
   type DevTrajectoryRecord,
   DevTrajectoryStore,
+  readTrajectoriesFromJsonl,
   sha256Hex,
 } from "./dev-trajectories.ts";
 import { scriptedModel, startProvider } from "./providers/provider-routes.ts";
@@ -123,7 +125,7 @@ export interface AuditProbeReport {
   readonly probeF: ProbeFResult;
 }
 
-const STATIC_SCREEN_NOTE_SENTINEL = "Note from the agent host: Current foreground screen context";
+const STATIC_SCREEN_NOTE_SENTINEL = "Note from the agent host:";
 const PROBE_A_VIEWS = ["Home", "Inbox", "Calendar", "Notes", "Maps", "Settings"] as const;
 const PROBE_B_PROMPTS = ["set a timer for 2 min", "what do you see?", "open calendar"] as const;
 const PROBE_C_PROMPTS = ["go back home", "directions to Central Park"] as const;
@@ -155,6 +157,52 @@ function hashTools(tools: readonly unknown[] | undefined): string {
   return sha256Hex(JSON.stringify(tools ?? [])).slice(0, 16);
 }
 
+function extractToolMessageBytes(rawPrompt: string): number {
+  try {
+    const parsed: unknown = JSON.parse(rawPrompt);
+    if (!Array.isArray(parsed)) return 0;
+    let maxBytes = 0;
+    for (const item of parsed as readonly unknown[]) {
+      if (typeof item !== "object" || item === null) continue;
+      const record = item as { readonly role?: unknown; readonly content?: unknown };
+      if (record.role === "tool" && record.content !== undefined) {
+        const content = typeof record.content === "string" ? record.content : JSON.stringify(record.content);
+        maxBytes = Math.max(maxBytes, Buffer.byteLength(content, "utf8"));
+      }
+    }
+    return maxBytes;
+  } catch {
+    return 0;
+  }
+}
+
+function extractEvaluatorName(systemPrompt: string): string {
+  const match = /\b(PERSONAL_ASSISTANT_[A-Z0-9_]+|OWNER_[A-Z0-9_]+)\b/u.exec(systemPrompt);
+  return match?.[1] ?? "POST_TURN_EVALUATOR";
+}
+
+function trajectoryCallsForProbe(
+  trajectories: readonly DevTrajectoryRecord[],
+  probeId: string,
+  fallbackMatcher: (call: DevTrajectoryCall) => boolean,
+): readonly DevTrajectoryCall[] {
+  const byId = trajectories.find((t) => t.id === `probe-${probeId}`);
+  if (byId !== undefined && byId.calls.length > 0) {
+    return byId.calls;
+  }
+  return trajectories.flatMap((t) => t.calls).filter(fallbackMatcher);
+}
+
+function logRowsForProbe(
+  logs: readonly DeviceLogRecord[],
+  probeId: string,
+  fallbackMatcher: (row: DeviceLogRecord) => boolean,
+): readonly DeviceLogRecord[] {
+  const explicit = logs.filter((row) => row.body.probeId === probeId);
+  if (explicit.length > 0) return explicit;
+  return logs.filter(fallbackMatcher);
+}
+
 export function analyzeDeviceLogRecords(
   rows: readonly DeviceLogRecord[],
   trajectories: readonly DevTrajectoryRecord[],
@@ -165,74 +213,140 @@ export function analyzeDeviceLogRecords(
   },
 ): AuditProbeReport {
   const logs = rows.filter((row) => row.collection === "logs");
+  const allTrajectoryCalls = trajectories.flatMap((t) => t.calls);
 
-  const probeARows = logs
-    .filter((row) => row.body.probeId === "A")
-    .sort((left, right) => (left.body.turnIndex ?? 0) - (right.body.turnIndex ?? 0));
-  const probeATurns: ProbeATurnSample[] = probeARows.map((row, idx) => {
-    const prompt = row.body.prompt ?? "";
-    return {
-      turn: row.body.turnIndex ?? idx + 1,
-      view: row.body.screenView ?? PROBE_A_VIEWS[idx] ?? "Unknown",
-      promptBytes: Buffer.byteLength(prompt, "utf8"),
-      boilerplateCount: countOccurrences(prompt, STATIC_SCREEN_NOTE_SENTINEL),
-      cacheReadInputTokens: cacheReadOf(row.body),
-    };
-  });
+  const probeARows = logRowsForProbe(logs, "A", (r) =>
+    typeof r.body.screenView === "string" && PROBE_A_VIEWS.includes(r.body.screenView as (typeof PROBE_A_VIEWS)[number]),
+  ).toSorted((left, right) => (left.body.turnIndex ?? left.createdAt) - (right.body.turnIndex ?? right.createdAt));
+  const probeACalls = trajectoryCallsForProbe(trajectories, "A", (c) =>
+    PROBE_A_VIEWS.some((v) => c.rawPrompt.includes(`on ${v}`)),
+  );
+  const probeATurns: ProbeATurnSample[] = probeARows.length > 0
+    ? probeARows.map((row, idx) => {
+        const prompt = row.body.prompt ?? "";
+        return {
+          turn: row.body.turnIndex ?? idx + 1,
+          view: row.body.screenView ?? PROBE_A_VIEWS[idx] ?? "Unknown",
+          promptBytes: Buffer.byteLength(prompt, "utf8"),
+          boilerplateCount: countOccurrences(prompt, STATIC_SCREEN_NOTE_SENTINEL),
+          cacheReadInputTokens: cacheReadOf(row.body),
+        };
+      })
+    : probeACalls.map((call, idx) => ({
+        turn: idx + 1,
+        view: PROBE_A_VIEWS[idx] ?? "Unknown",
+        promptBytes: call.promptBytes,
+        boilerplateCount: countOccurrences(call.rawPrompt, STATIC_SCREEN_NOTE_SENTINEL),
+        cacheReadInputTokens: call.usage.cacheReadInputTokens,
+      }));
   const firstTurnBytes = probeATurns[0]?.promptBytes ?? 0;
   const lastTurnBytes = probeATurns[probeATurns.length - 1]?.promptBytes ?? 0;
   const growthRatio = firstTurnBytes > 0 ? Number((lastTurnBytes / firstTurnBytes).toFixed(2)) : 0;
   const compactionFired = probeARows.some((row) => row.body.historyCompacted === true);
-  const blindspotDetected = !compactionFired && lastTurnBytes > firstTurnBytes * 2;
+  const blindspotDetected = !compactionFired && firstTurnBytes > 0 && lastTurnBytes > firstTurnBytes * 2;
 
-  const probeBRows = logs
-    .filter((row) => row.body.probeId === "B")
-    .sort((left, right) => (left.body.turnIndex ?? 0) - (right.body.turnIndex ?? 0));
-  const toolHashes = probeBRows.map((row) => hashTools(row.body.tools));
+  const probeBRows = logRowsForProbe(logs, "B", (r) =>
+    PROBE_B_PROMPTS.some((p) => (r.body.prompt ?? "").includes(p)),
+  ).toSorted((left, right) => (left.body.turnIndex ?? left.createdAt) - (right.body.turnIndex ?? right.createdAt));
+  const probeBCalls = trajectoryCallsForProbe(trajectories, "B", (c) =>
+    PROBE_B_PROMPTS.some((p) => c.rawPrompt.includes(p)),
+  );
+  const toolHashes = probeBRows.length > 0
+    ? probeBRows.map((row) => hashTools(row.body.tools))
+    : probeBCalls.map((call) => call.toolsSha256.slice(0, 16));
+  const cacheReadTokensPerTurn = probeBRows.length > 0
+    ? probeBRows.map((row) => cacheReadOf(row.body))
+    : probeBCalls.map((call) => call.usage.cacheReadInputTokens);
   let cacheBustTransitions = 0;
   for (let i = 1; i < toolHashes.length; i += 1) {
     if (toolHashes[i] !== toolHashes[i - 1]) cacheBustTransitions += 1;
   }
 
-  const probeCRows = logs.filter((row) => row.body.probeId === "C");
-  const probeCReplyRows = probeCRows.filter((row) => row.body.modelType === "useModel:TEXT_LARGE");
-  const probeCEvalRows = probeCRows.filter((row) => {
-    if (row.body.modelType !== "useModel:TEXT_SMALL") return false;
-    if (probeCReplyRows.length === 0) return true;
-    return probeCReplyRows.some((reply) => row.createdAt >= reply.createdAt && row.createdAt - reply.createdAt <= 2_000);
-  });
-  const spuriousEvaluators = [
-    ...new Set(
-      probeCEvalRows
-        .map((row) => row.body.evaluator)
-        .filter((name): name is string => typeof name === "string" && name.length > 0),
-    ),
-  ];
-
-  const probeDRows = logs
-    .filter((row) => row.body.probeId === "D")
-    .sort((left, right) => left.createdAt - right.createdAt);
-  const probeDLarge = probeDRows.filter((row) => row.body.modelType === "useModel:TEXT_LARGE");
-  const toolSequence = probeDLarge.flatMap((row) => row.body.called ?? []);
-  const persistedToolRecordBytes = probeDRows.reduce(
-    (max, row) => Math.max(max, row.body.toolRecordBytes ?? 0),
-    0,
+  const probeCRows = logRowsForProbe(logs, "C", (r) =>
+    PROBE_C_PROMPTS.some((p) => (r.body.prompt ?? "").includes(p)),
   );
-
-  const probeERows = logs.filter((row) => row.body.probeId === "E");
-  const probeEPreTurn = probeERows.filter((row) => row.body.modelType === "useModel:TEXT_SMALL");
-  const wastedPromptBytes = probeEPreTurn.reduce(
-    (sum, row) => sum + Buffer.byteLength(row.body.prompt ?? "", "utf8") + Buffer.byteLength(row.body.systemPrompt ?? "", "utf8"),
-    0,
+  const probeCCalls = trajectoryCallsForProbe(trajectories, "C", (c) =>
+    PROBE_C_PROMPTS.some((p) => c.rawPrompt.includes(p)),
   );
+  let spuriousTextSmallCalls: number;
+  let spuriousEvaluators: string[];
+  if (probeCRows.length > 0) {
+    const replyRows = probeCRows.filter((row) => row.body.modelType === "useModel:TEXT_LARGE");
+    const evalRows = probeCRows.filter((row) => {
+      if (row.body.modelType !== "useModel:TEXT_SMALL") return false;
+      if (replyRows.length === 0) return true;
+      return replyRows.some((reply) => row.createdAt >= reply.createdAt && row.createdAt - reply.createdAt <= 2_000);
+    });
+    spuriousTextSmallCalls = evalRows.length;
+    spuriousEvaluators = [
+      ...new Set(
+        evalRows
+          .map((row) => row.body.evaluator ?? extractEvaluatorName(row.body.systemPrompt ?? ""))
+          .filter((name) => name.length > 0),
+      ),
+    ];
+  } else {
+    const evalCalls = probeCCalls.filter((c) => c.phase === "EVALUATE");
+    spuriousTextSmallCalls = evalCalls.length;
+    spuriousEvaluators = [...new Set(evalCalls.map((c) => extractEvaluatorName(c.rawSystemPrompt)))];
+  }
 
-  const probeFRows = logs.filter((row) => row.body.probeId === "F");
-  const scopeRows = probeFRows.length > 0 ? probeFRows : logs;
-  const totalLogBytes = scopeRows.reduce((sum, row) => sum + Buffer.byteLength(JSON.stringify(row), "utf8"), 0);
-  const avgBytesPerTurn = scopeRows.length > 0 ? Math.round(totalLogBytes / scopeRows.length) : 0;
+  const probeDRows = logRowsForProbe(logs, "D", (r) => (r.body.prompt ?? "").includes(PROBE_D_PROMPT))
+    .toSorted((left, right) => left.createdAt - right.createdAt);
+  const probeDCalls = trajectoryCallsForProbe(trajectories, "D", (c) => c.rawPrompt.includes(PROBE_D_PROMPT));
+  let largeModelHops: number;
+  let toolSequence: string[];
+  let persistedToolRecordBytes: number;
+  if (probeDRows.length > 0) {
+    const large = probeDRows.filter((row) => row.body.modelType === "useModel:TEXT_LARGE");
+    largeModelHops = large.length;
+    toolSequence = large.flatMap((row) => row.body.called ?? []);
+    persistedToolRecordBytes = probeDRows.reduce(
+      (max, row) => Math.max(max, row.body.toolRecordBytes ?? extractToolMessageBytes(row.body.prompt ?? "")),
+      0,
+    );
+  } else {
+    const nonEval = probeDCalls.filter((c) => c.phase !== "EVALUATE" && c.phase !== "PRE_TURN");
+    largeModelHops = nonEval.length;
+    toolSequence = nonEval.flatMap((c) => c.called);
+    persistedToolRecordBytes = nonEval.reduce(
+      (max, c) => Math.max(max, extractToolMessageBytes(c.rawPrompt)),
+      0,
+    );
+  }
+
+  const probeERows = logRowsForProbe(logs, "E", (r) => (r.body.prompt ?? "").includes(PROBE_E_PROMPT));
+  const probeECalls = trajectoryCallsForProbe(trajectories, "E", (c) => c.rawPrompt.includes(PROBE_E_PROMPT));
+  let preTurnTextSmallCalls: number;
+  let wastedPromptBytes: number;
+  if (probeERows.length > 0) {
+    const preTurn = probeERows.filter((row) => row.body.modelType === "useModel:TEXT_SMALL");
+    preTurnTextSmallCalls = preTurn.length;
+    wastedPromptBytes = preTurn.reduce(
+      (sum, row) => sum + Buffer.byteLength(row.body.prompt ?? "", "utf8") + Buffer.byteLength(row.body.systemPrompt ?? "", "utf8"),
+      0,
+    );
+  } else {
+    const preTurn = probeECalls.filter((c) => c.phase === "PRE_TURN");
+    preTurnTextSmallCalls = preTurn.length;
+    wastedPromptBytes = preTurn.reduce((sum, c) => sum + c.promptBytes + c.systemPromptBytes, 0);
+  }
+
+  const probeFRows = logRowsForProbe(logs, "F", (r) => (r.body.prompt ?? "").includes("Retention probe turn"));
+  const probeFCalls = trajectoryCallsForProbe(trajectories, "F", (c) => c.rawPrompt.includes("Retention probe turn"));
+  let logRowCount: number;
+  let totalLogBytes: number;
+  if (probeFRows.length > 0 || logs.length > 0) {
+    const scopeRows = probeFRows.length > 0 ? probeFRows : logs;
+    logRowCount = scopeRows.length;
+    totalLogBytes = scopeRows.reduce((sum, row) => sum + Buffer.byteLength(JSON.stringify(row), "utf8"), 0);
+  } else {
+    const scopeCalls = probeFCalls.length > 0 ? probeFCalls : allTrajectoryCalls;
+    logRowCount = scopeCalls.length;
+    totalLogBytes = scopeCalls.reduce((sum, call) => sum + Buffer.byteLength(JSON.stringify(call), "utf8"), 0);
+  }
+  const avgBytesPerTurn = logRowCount > 0 ? Math.round(totalLogBytes / logRowCount) : 0;
   const projectedMbPer100Turns = Number(((avgBytesPerTurn * 100) / (1024 * 1024)).toFixed(3));
-
-  const totalCapturedCalls = trajectories.reduce((sum, t) => sum + t.calls.length, 0);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -240,7 +354,7 @@ export function analyzeDeviceLogRecords(
     model: meta.model,
     ...(meta.decisionProvider === undefined ? {} : { decisionProvider: meta.decisionProvider }),
     trajectoryCount: trajectories.length,
-    totalCapturedCalls,
+    totalCapturedCalls: allTrajectoryCalls.length,
     probeA: {
       turns: probeATurns,
       firstTurnBytes,
@@ -254,28 +368,28 @@ export function analyzeDeviceLogRecords(
       toolHashes,
       uniqueToolHashes: new Set(toolHashes).size,
       cacheBustTransitions,
-      cacheReadTokensPerTurn: probeBRows.map((row) => cacheReadOf(row.body)),
+      cacheReadTokensPerTurn,
     },
     probeC: {
       prompts: [...PROBE_C_PROMPTS],
-      spuriousTextSmallCalls: probeCEvalRows.length,
+      spuriousTextSmallCalls,
       spuriousEvaluators,
       windowMs: 2_000,
     },
     probeD: {
       prompt: PROBE_D_PROMPT,
-      largeModelHops: probeDLarge.length,
+      largeModelHops,
       toolSequence,
       persistedToolRecordBytes,
     },
     probeE: {
       prompt: PROBE_E_PROMPT,
       startView: "Calendar",
-      preTurnTextSmallCalls: probeEPreTurn.length,
+      preTurnTextSmallCalls,
       wastedPromptBytes,
     },
     probeF: {
-      logRowCount: scopeRows.length,
+      logRowCount,
       totalLogBytes,
       avgBytesPerTurn,
       projectedMbPer100Turns,
@@ -348,6 +462,67 @@ async function fetchJson<T>(url: string, headers: Record<string, string> = {}): 
   return (await res.json()) as T;
 }
 
+async function startNamedTrajectory(origin: string, id: string): Promise<void> {
+  const res = await fetch(`${origin.replace(/\/+$/, "")}/api/trajectories/start`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST ${origin}/api/trajectories/start failed with HTTP ${res.status}`);
+  }
+}
+
+async function sendLiveAgentTurn(
+  agentOrigin: string,
+  conversationId: string,
+  text: string,
+  view: string,
+  token?: string,
+): Promise<void> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+  };
+  const res = await fetch(`${agentOrigin.replace(/\/+$/, "")}/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      text,
+      metadata: {
+        observation: {
+          view,
+          sensitive: false,
+        },
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/conversations/${conversationId}/messages failed with HTTP ${res.status}`);
+  }
+}
+
+async function createLiveConversation(agentOrigin: string, title: string, token?: string): Promise<string> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+  };
+  const res = await fetch(`${agentOrigin.replace(/\/+$/, "")}/api/conversations`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/conversations failed with HTTP ${res.status}`);
+  }
+  const body = (await res.json()) as { readonly id?: string; readonly conversation?: { readonly id?: string } };
+  const id = body.id ?? body.conversation?.id;
+  if (typeof id !== "string" || id.length === 0) {
+    throw new Error("POST /api/conversations did not return a conversation id.");
+  }
+  return id;
+}
+
 const BASE_TOOLS = [
   { type: "function" as const, function: { name: "CLOCK_TIMER", description: "Start or stop a countdown timer." } },
   { type: "function" as const, function: { name: "VIEWS", description: "Switch foreground Alpha OS view." } },
@@ -381,11 +556,11 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
   try {
     const systemPrompt = "You are Alpha, the resident phone assistant. Follow deterministic safety and privacy rules.";
 
-    await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+    await startNamedTrajectory(provider.origin, "probe-A");
     const historyA: { role: string; content: string }[] = [{ role: "system", content: systemPrompt }];
     for (let i = 0; i < PROBE_A_VIEWS.length; i += 1) {
       const view = PROBE_A_VIEWS[i];
-      const screenDump = `${STATIC_SCREEN_NOTE_SENTINEL} [${view}] visible=${"x".repeat(420)} location=SanFrancisco chatHeight=720`;
+      const screenDump = `${STATIC_SCREEN_NOTE_SENTINEL} Current foreground screen context [${view}] visible=${"x".repeat(420)} location=SanFrancisco chatHeight=720`;
       historyA.push({ role: "user", content: `Turn ${i + 1} on ${view}\n${screenDump}` });
       const res = await postChatCompletion(provider.origin, key, { model, messages: historyA, tools: BASE_TOOLS });
       historyA.push({ role: "assistant", content: res.replyText });
@@ -403,7 +578,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+    await startNamedTrajectory(provider.origin, "probe-B");
     const probeBToolSets = [BASE_TOOLS, SCREEN_MUTATED_TOOLS, BASE_TOOLS] as const;
     for (let i = 0; i < PROBE_B_PROMPTS.length; i += 1) {
       const promptText = PROBE_B_PROMPTS[i];
@@ -426,7 +601,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+    await startNamedTrajectory(provider.origin, "probe-C");
     for (let i = 0; i < PROBE_C_PROMPTS.length; i += 1) {
       const promptText = PROBE_C_PROMPTS[i];
       const now = Date.now();
@@ -464,7 +639,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       }, now + 250);
     }
 
-    await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+    await startNamedTrajectory(provider.origin, "probe-D");
     const hopSteps: readonly { readonly called: readonly string[]; readonly toolResult?: string }[] = [
       { called: ["tool_search"] },
       { called: ["run_action"], toolResult: JSON.stringify({ tools: ["SLACK_READ_MESSAGES"], schema: "s".repeat(900) }) },
@@ -494,7 +669,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+    await startNamedTrajectory(provider.origin, "probe-E");
     const agendaSystem = "Calendar agenda pre-turn classifier: determine if turn needs calendar_read_day.";
     const agendaMsgs = [
       { role: "system", content: agendaSystem },
@@ -529,7 +704,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       executionTime: 15,
     });
 
-    await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+    await startNamedTrajectory(provider.origin, "probe-F");
     for (let i = 1; i <= 10; i += 1) {
       const msgsF = [
         { role: "system", content: systemPrompt },
@@ -564,15 +739,80 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
 
 async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeReport> {
   const model = options.model ?? process.env.ALPHA_DEV_MODEL ?? "live";
-  const logFile = options.stateDir === undefined ? undefined : path.join(options.stateDir, "device-logs.jsonl");
-  const rows = logFile === undefined ? [] : readDeviceLogRecordsFromJsonl(logFile);
+
+  if (options.agentOrigin !== undefined) {
+    const startProbe = async (probeId: string) => {
+      if (options.providerOrigin !== undefined) {
+        await startNamedTrajectory(options.providerOrigin, `probe-${probeId}`);
+      }
+    };
+
+    await startProbe("A");
+    const convA = await createLiveConversation(options.agentOrigin, "audit-probe-A", options.agentToken);
+    for (let i = 0; i < PROBE_A_VIEWS.length; i += 1) {
+      const view = PROBE_A_VIEWS[i];
+      await sendLiveAgentTurn(options.agentOrigin, convA, `Turn ${i + 1} on ${view}`, view, options.agentToken);
+    }
+
+    await startProbe("B");
+    const convB = await createLiveConversation(options.agentOrigin, "audit-probe-B", options.agentToken);
+    for (const prompt of PROBE_B_PROMPTS) {
+      await sendLiveAgentTurn(options.agentOrigin, convB, prompt, "Home", options.agentToken);
+    }
+
+    await startProbe("C");
+    const convC = await createLiveConversation(options.agentOrigin, "audit-probe-C", options.agentToken);
+    for (const prompt of PROBE_C_PROMPTS) {
+      await sendLiveAgentTurn(options.agentOrigin, convC, prompt, "Home", options.agentToken);
+    }
+
+    await startProbe("D");
+    const convD = await createLiveConversation(options.agentOrigin, "audit-probe-D", options.agentToken);
+    await sendLiveAgentTurn(options.agentOrigin, convD, PROBE_D_PROMPT, "Home", options.agentToken);
+
+    await startProbe("E");
+    const convE = await createLiveConversation(options.agentOrigin, "audit-probe-E", options.agentToken);
+    await sendLiveAgentTurn(options.agentOrigin, convE, PROBE_E_PROMPT, "Calendar", options.agentToken);
+
+    await startProbe("F");
+    const convF = await createLiveConversation(options.agentOrigin, "audit-probe-F", options.agentToken);
+    for (let i = 1; i <= 10; i += 1) {
+      await sendLiveAgentTurn(options.agentOrigin, convF, `Retention probe turn ${i}`, "Home", options.agentToken);
+    }
+  }
+
+  let rows: readonly DeviceLogRecord[] = [];
   let trajectories: readonly DevTrajectoryRecord[] = [];
+
+  if (options.stateDir !== undefined) {
+    const logCandidates = [
+      path.join(options.stateDir, "device-logs.jsonl"),
+      path.join(options.stateDir, "logs.jsonl"),
+    ];
+    for (const candidate of logCandidates) {
+      if (fs.existsSync(candidate)) {
+        rows = readDeviceLogRecordsFromJsonl(candidate);
+        break;
+      }
+    }
+    const trajCandidates = [
+      path.join(options.stateDir, "trajectories.jsonl"),
+      path.join(options.stateDir, "harness", "trajectories.jsonl"),
+    ];
+    for (const candidate of trajCandidates) {
+      if (fs.existsSync(candidate)) {
+        trajectories = readTrajectoriesFromJsonl(candidate);
+        break;
+      }
+    }
+  }
+
   if (options.providerOrigin !== undefined) {
     const fetched = await fetchJson<{ readonly trajectories: readonly DevTrajectoryRecord[] }>(
       `${options.providerOrigin.replace(/\/+$/, "")}/api/trajectories`,
     );
     trajectories = fetched.trajectories;
-  } else if (options.agentOrigin !== undefined) {
+  } else if (trajectories.length === 0 && options.agentOrigin !== undefined) {
     const headers: Record<string, string> =
       options.agentToken === undefined ? {} : { authorization: `Bearer ${options.agentToken}` };
     const fetched = await fetchJson<{ readonly trajectories: readonly DevTrajectoryRecord[] }>(
@@ -581,6 +821,7 @@ async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeRepo
     );
     trajectories = fetched.trajectories;
   }
+
   return analyzeDeviceLogRecords(rows, trajectories, {
     mode: "live",
     model,

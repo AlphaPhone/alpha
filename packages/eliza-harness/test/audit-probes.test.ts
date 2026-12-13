@@ -1,19 +1,19 @@
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  type DeviceLogRecord,
-  analyzeDeviceLogRecords,
   formatAuditProbeMarkdown,
   parseAuditProbeArgs,
-  readDeviceLogRecordsFromJsonl,
   runAuditProbes,
 } from "../src/audit-probes.ts";
 import {
   DEV_TRAJECTORY_PLUGIN_ID,
   DevTrajectoryStore,
   isDevTrajectoriesEnabled,
+  readTrajectoriesFromJsonl,
   withDevTrajectoryPolicy,
 } from "../src/dev-trajectories.ts";
 import { startProvider } from "../src/providers/provider-routes.ts";
@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("dev-only trajectory policy and provider HTTP endpoints", () => {
-  it("keeps policy unchanged when dev trajectories are disabled and appends plugin idempotently when enabled", () => {
+  it("keeps policy unchanged unless explicitly opted in and appends plugin idempotently when requested", () => {
     expect(isDevTrajectoriesEnabled({})).toBe(false);
     expect(isDevTrajectoriesEnabled({ ALPHA_DEV_TRAJECTORIES: "0" })).toBe(false);
     expect(isDevTrajectoriesEnabled({ ALPHA_DEV_TRAJECTORIES: "1" })).toBe(true);
@@ -57,16 +57,20 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
     expect(idempotent.plugins.load).toEqual(["@elizaos/plugin-calendar", DEV_TRAJECTORY_PLUGIN_ID]);
   });
 
-  it("captures raw model calls and serves GET /api/trajectories, /current, and /:id on startProvider", async () => {
+  it("captures raw model calls, supports explicit trajectory ids, and handles malformed URLs safely", async () => {
     const dir = makeTempDir();
     const persistPath = path.join(dir, "trajectories.jsonl");
     const store = new DevTrajectoryStore({ persistPath });
     const provider = await startProvider("test-key", undefined, undefined, undefined, undefined, store);
     try {
-      const startRes = await fetch(`${provider.origin}/api/trajectories/start`, { method: "POST" });
+      const startRes = await fetch(`${provider.origin}/api/trajectories/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "probe-custom" }),
+      });
       expect(startRes.status).toBe(200);
       const started = (await startRes.json()) as { id: string };
-      expect(started.id).toContain("traj-");
+      expect(started.id).toBe("probe-custom");
 
       const chatRes = await fetch(`${provider.origin}/v1/chat/completions`, {
         method: "POST",
@@ -95,22 +99,28 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
         trajectories: readonly { id: string; calls: readonly { toolNames: readonly string[]; toolsSha256: string }[] }[];
       };
       expect(listJson.total).toBe(1);
-      expect(listJson.trajectories[0]?.id).toBe(started.id);
+      expect(listJson.trajectories[0]?.id).toBe("probe-custom");
       expect(listJson.trajectories[0]?.calls[0]?.toolNames).toEqual(["CLOCK_TIMER"]);
       expect(listJson.trajectories[0]?.calls[0]?.toolsSha256).toHaveLength(64);
 
       const currentRes = await fetch(`${provider.origin}/api/trajectories/current`);
       expect(currentRes.status).toBe(200);
       const currentJson = (await currentRes.json()) as { trajectory: { id: string } | null };
-      expect(currentJson.trajectory?.id).toBe(started.id);
+      expect(currentJson.trajectory?.id).toBe("probe-custom");
 
-      const byIdRes = await fetch(`${provider.origin}/api/trajectories/${encodeURIComponent(started.id)}`);
+      const byIdRes = await fetch(`${provider.origin}/api/trajectories/${encodeURIComponent("probe-custom")}`);
       expect(byIdRes.status).toBe(200);
       const missingRes = await fetch(`${provider.origin}/api/trajectories/does-not-exist`);
       expect(missingRes.status).toBe(404);
 
-      const persistedLines = fs.readFileSync(persistPath, "utf8").trim().split("\n");
-      expect(persistedLines).toHaveLength(1);
+      const malformedRes = await fetch(`${provider.origin}/api/trajectories/%E0%A4%A`);
+      expect(malformedRes.status).toBe(400);
+      const malformedJson = (await malformedRes.json()) as { error: string };
+      expect(malformedJson.error).toBe("invalid_trajectory_id");
+
+      const rehydrated = readTrajectoriesFromJsonl(persistPath);
+      expect(rehydrated).toHaveLength(1);
+      expect(rehydrated[0]?.id).toBe("probe-custom");
     } finally {
       await provider.stop();
     }
@@ -128,7 +138,7 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
 });
 
 describe("Probes A-F raw-input audit harness", () => {
-  it("executes all 6 probes over loopback HTTP and exposes wireText growth, cache thrash, spurious evaluators, 3-hop tax, pre-turn waste, and log growth", async () => {
+  it("executes all 6 probes over loopback HTTP and exposes all target metrics", async () => {
     const report = await runAuditProbes({ mode: "loopback", decisionProvider: "clef-2" });
     expect(report.mode).toBe("loopback");
     expect(report.decisionProvider).toBe("clef-2");
@@ -171,65 +181,184 @@ describe("Probes A-F raw-input audit harness", () => {
     expect(md).not.toContain("NaN");
   });
 
-  it("reads PGlite device_records JSONL exports and supports live mode inspection plus CLI arg parsing", async () => {
+  it("drives live mode HTTP conversations against agent and provider endpoints and derives non-zero metrics purely from real trajectories", async () => {
     const dir = makeTempDir();
-    const logPath = path.join(dir, "device-logs.jsonl");
-    const sampleRows: readonly DeviceLogRecord[] = [
-      {
-        id: "r1",
-        collection: "logs",
-        createdAt: 1000,
-        body: {
-          probeId: "B",
-          turnIndex: 1,
-          modelType: "useModel:TEXT_LARGE",
-          tools: [{ name: "CLOCK_TIMER" }],
-          usage: { promptTokens: 500, completionTokens: 40, cacheReadInputTokens: 400 },
-        },
-      },
-      {
-        id: "r2",
-        collection: "logs",
-        createdAt: 2000,
-        body: {
-          probeId: "B",
-          turnIndex: 2,
-          modelType: "useModel:TEXT_LARGE",
-          tools: [{ name: "CLOCK_TIMER" }],
-          usage: { promptTokens: 520, completionTokens: 35, cacheReadInputTokens: 450 },
-        },
-      },
+    const persistPath = path.join(dir, "trajectories.jsonl");
+    const store = new DevTrajectoryStore({ persistPath });
+    const providerKey = "live-test-key";
+    const provider = await startProvider(providerKey, undefined, undefined, undefined, undefined, store);
+
+    const baseTools = [
+      { type: "function", function: { name: "CLOCK_TIMER", description: "Start a timer." } },
+      { type: "function", function: { name: "tool_search", description: "Search deferred tools." } },
     ];
-    fs.writeFileSync(logPath, `${sampleRows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    const screenTools = [
+      ...baseTools,
+      { type: "function", function: { name: "PROPOSE_DEVICE_ACTION", description: "Screen action." } },
+    ];
 
-    const loaded = readDeviceLogRecordsFromJsonl(logPath);
-    expect(loaded).toHaveLength(2);
+    const conversations = new Map<string, { title: string; history: { role: string; content: string }[] }>();
+    let convSeq = 0;
 
-    const analyzed = analyzeDeviceLogRecords(loaded, [], { mode: "live", model: "cerebras" });
-    expect(analyzed.probeB.uniqueToolHashes).toBe(1);
-    expect(analyzed.probeB.cacheBustTransitions).toBe(0);
+    const callModel = async (messages: readonly { role: string; content: string }[], tools?: readonly unknown[]) => {
+      const res = await fetch(`${provider.origin}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${providerKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "alpha-chat",
+          stream: false,
+          messages,
+          ...(tools === undefined ? {} : { tools }),
+        }),
+      });
+      expect(res.status).toBe(200);
+    };
 
-    const liveReport = await runAuditProbes({ mode: "live", stateDir: dir, model: "cerebras" });
-    expect(liveReport.probeB.cacheBustTransitions).toBe(0);
-    expect(liveReport.probeF.logRowCount).toBe(2);
+    const agentServer = http.createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        }
+        const bodyText = Buffer.concat(chunks).toString("utf8");
+        const parsed = bodyText.length > 0 ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    const parsed = parseAuditProbeArgs([
-      "--mode",
-      "live",
-      "--decision-provider",
-      "clef-flash",
-      "--model",
-      "cerebras",
-      "--state",
-      dir,
-      "--json",
-    ]);
-    expect(parsed).toEqual({
-      mode: "live",
-      decisionProvider: "clef-flash",
-      model: "cerebras",
-      stateDir: dir,
-      json: true,
+        if (req.method === "POST" && url.pathname === "/api/conversations") {
+          convSeq += 1;
+          const id = `conv-${convSeq}`;
+          conversations.set(id, {
+            title: typeof parsed.title === "string" ? parsed.title : "",
+            history: [{ role: "system", content: "You are Alpha." }],
+          });
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id }));
+          return;
+        }
+
+        const msgMatch = /^\/api\/conversations\/([^/]+)\/messages$/.exec(url.pathname);
+        if (req.method === "POST" && msgMatch !== null) {
+          const conv = conversations.get(msgMatch[1] ?? "");
+          if (conv === undefined) {
+            res.writeHead(404).end();
+            return;
+          }
+          const text = typeof parsed.text === "string" ? parsed.text : "";
+          const meta = parsed.metadata as { observation?: { view?: string } } | undefined;
+          const view = meta?.observation?.view ?? "Home";
+
+          if (conv.title === "audit-probe-A") {
+            conv.history.push({
+              role: "user",
+              content: `${text}\nNote from the agent host: screen [${view}] ${"v".repeat(300)}`,
+            });
+            await callModel(conv.history, baseTools);
+            conv.history.push({ role: "assistant", content: "Ack." });
+          } else if (conv.title === "audit-probe-B") {
+            const tools = text.includes("what do you see") ? screenTools : baseTools;
+            await callModel([{ role: "system", content: "You are Alpha." }, { role: "user", content: text }], tools);
+          } else if (conv.title === "audit-probe-C") {
+            await callModel([{ role: "system", content: "You are Alpha." }, { role: "user", content: text }], baseTools);
+            await callModel([
+              { role: "system", content: "Post-turn evaluator PERSONAL_ASSISTANT_OWNER_TRAVEL" },
+              { role: "user", content: text },
+            ]);
+          } else if (conv.title === "audit-probe-D") {
+            await callModel([{ role: "system", content: "You are Alpha." }, { role: "user", content: text }], baseTools);
+            await callModel([
+              { role: "system", content: "You are Alpha." },
+              { role: "user", content: text },
+              { role: "tool", content: JSON.stringify({ discovered: "SLACK_READ_MESSAGES", payload: "p".repeat(600) }) },
+            ], baseTools);
+            await callModel([
+              { role: "system", content: "You are Alpha." },
+              { role: "user", content: text },
+              { role: "tool", content: JSON.stringify({ messages: ["hello"] }) },
+            ], baseTools);
+          } else if (conv.title === "audit-probe-E") {
+            await callModel([
+              { role: "system", content: "Calendar agenda pre-turn classifier" },
+              { role: "user", content: `view=${view}: ${text}` },
+            ]);
+            await callModel([{ role: "system", content: "You are Alpha." }, { role: "user", content: text }], baseTools);
+          } else {
+            await callModel([{ role: "system", content: "You are Alpha." }, { role: "user", content: text }], baseTools);
+          }
+
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+          return;
+        }
+
+        res.writeHead(404).end();
+      })();
     });
+
+    await new Promise<void>((done) => agentServer.listen(0, "127.0.0.1", done));
+    const agentPort = (agentServer.address() as AddressInfo).port;
+    const agentOrigin = `http://127.0.0.1:${agentPort}`;
+
+    try {
+      const liveReport = await runAuditProbes({
+        mode: "live",
+        agentOrigin,
+        agentToken: "agent-secret",
+        providerOrigin: provider.origin,
+        model: "cerebras",
+        decisionProvider: "clef-flash",
+      });
+
+      expect(liveReport.mode).toBe("live");
+      expect(liveReport.trajectoryCount).toBe(6);
+      expect(liveReport.probeA.turns).toHaveLength(6);
+      expect(liveReport.probeA.growthRatio).toBeGreaterThan(2);
+      expect(liveReport.probeA.blindspotDetected).toBe(true);
+      expect(liveReport.probeB.uniqueToolHashes).toBe(2);
+      expect(liveReport.probeB.cacheBustTransitions).toBe(2);
+      expect(liveReport.probeC.spuriousTextSmallCalls).toBe(2);
+      expect(liveReport.probeC.spuriousEvaluators).toContain("PERSONAL_ASSISTANT_OWNER_TRAVEL");
+      expect(liveReport.probeD.largeModelHops).toBe(3);
+      expect(liveReport.probeD.persistedToolRecordBytes).toBeGreaterThan(600);
+      expect(liveReport.probeE.preTurnTextSmallCalls).toBe(1);
+      expect(liveReport.probeE.wastedPromptBytes).toBeGreaterThan(60);
+      expect(liveReport.probeF.logRowCount).toBe(10);
+      expect(liveReport.probeF.totalLogBytes).toBeGreaterThan(1000);
+
+      const fromDiskReport = await runAuditProbes({
+        mode: "live",
+        stateDir: dir,
+        model: "cerebras",
+      });
+      expect(fromDiskReport.trajectoryCount).toBe(6);
+      expect(fromDiskReport.probeA.turns).toHaveLength(6);
+      expect(fromDiskReport.probeB.cacheBustTransitions).toBe(2);
+      expect(fromDiskReport.probeC.spuriousTextSmallCalls).toBe(2);
+      expect(fromDiskReport.probeD.largeModelHops).toBe(3);
+      expect(fromDiskReport.probeE.preTurnTextSmallCalls).toBe(1);
+      expect(fromDiskReport.probeF.logRowCount).toBe(10);
+
+      const parsed = parseAuditProbeArgs([
+        "--mode",
+        "live",
+        "--decision-provider",
+        "clef-flash",
+        "--model",
+        "cerebras",
+        "--state",
+        dir,
+        "--json",
+      ]);
+      expect(parsed).toEqual({
+        mode: "live",
+        decisionProvider: "clef-flash",
+        model: "cerebras",
+        stateDir: dir,
+        json: true,
+      });
+    } finally {
+      await new Promise<void>((done) => agentServer.close(() => done()));
+      await provider.stop();
+    }
   });
 });

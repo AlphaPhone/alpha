@@ -115,6 +115,7 @@ export {
   handleTrajectoryRoute,
   inferTrajectoryPhase,
   isDevTrajectoriesEnabled,
+  readTrajectoriesFromJsonl,
   sha256Hex,
   withDevTrajectoryPolicy,
 } from "./dev-trajectories.ts";

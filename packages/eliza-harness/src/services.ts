@@ -639,7 +639,8 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
  */
 export interface DevAgentOptions {
-  readonly trajectories?: boolean;
+  /** Only opt in when the active agent pack explicitly bundles `@elizaos/plugin-trajectory-logger`. Defaults to false so `ALPHA_DEV_TRAJECTORIES=1` never breaks agent boot. */
+  readonly includeTrajectoryPlugin?: boolean;
   readonly decisionProvider?: string;
 }
 
@@ -650,8 +651,10 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
     home: owned(path.join(state, "agent")), launch: path.join(state, "launch.json"), storageKey: base64url(randomBytes(32)),
   };
-  const enableTrajectories = devOptions?.trajectories ?? isDevTrajectoriesEnabled(process.env);
-  const effectivePolicy = withDevTrajectoryPolicy(pack.policy as Record<string, unknown>, enableTrajectories);
+  const effectivePolicy = withDevTrajectoryPolicy(
+    pack.policy as Record<string, unknown>,
+    devOptions?.includeTrajectoryPlugin === true,
+  );
   const envAdditions: Record<string, string> = {
     ...(browserNotesSpeech === undefined ? {} : { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech }),
     ...(devOptions?.decisionProvider === undefined ? {} : { ALPHA_DECISION_PROVIDER: devOptions.decisionProvider }),

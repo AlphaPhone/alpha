@@ -488,8 +488,9 @@ export async function startProvider(
       if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
       return void outgoing.writeHead(answer.status, { "content-type": answer.type, ...(answer.location === undefined ? {} : { location: answer.location }) }).end(answer.body);
     }
-    if (trajectories !== undefined) {
-      const trajAnswer = handleTrajectoryRoute(method, url.pathname, trajectories);
+    if (trajectories !== undefined && (url.pathname === "/api/trajectories" || url.pathname.startsWith("/api/trajectories/"))) {
+      const body = method === "POST" ? await readJson(incoming) : undefined;
+      const trajAnswer = handleTrajectoryRoute(method, url.pathname, trajectories, body);
       if (trajAnswer !== undefined) return json(outgoing, trajAnswer.status, trajAnswer.body);
     }
     if (url.pathname === "/operator/model") {

@@ -239,12 +239,14 @@ export function handleTrajectoryRoute(
   method: string,
   pathname: string,
   store: DevTrajectoryStore,
+  body?: Readonly<Record<string, unknown>>,
 ): TrajectoryHttpAnswer | undefined {
   if (pathname !== "/api/trajectories" && !pathname.startsWith("/api/trajectories/")) {
     return undefined;
   }
   if (method === "POST" && pathname === "/api/trajectories/start") {
-    const id = store.startTrajectory();
+    const requestedId = typeof body?.id === "string" && body.id.trim().length > 0 ? body.id.trim() : undefined;
+    const id = store.startTrajectory(requestedId);
     return { status: 200, body: { id } };
   }
   if (method !== "GET") {
@@ -257,7 +259,12 @@ export function handleTrajectoryRoute(
   if (pathname === "/api/trajectories/current") {
     return { status: 200, body: { trajectory: store.current() } };
   }
-  const id = decodeURIComponent(pathname.slice("/api/trajectories/".length));
+  let id: string;
+  try {
+    id = decodeURIComponent(pathname.slice("/api/trajectories/".length));
+  } catch {
+    return { status: 400, body: { error: "invalid_trajectory_id" } };
+  }
   if (id.length === 0 || id.includes("/")) {
     return { status: 404, body: { error: "not_found" } };
   }
@@ -266,4 +273,43 @@ export function handleTrajectoryRoute(
     return { status: 404, body: { error: "trajectory_not_found" } };
   }
   return { status: 200, body: { trajectory } };
+}
+
+export function readTrajectoriesFromJsonl(filePath: string): readonly DevTrajectoryRecord[] {
+  if (!fs.existsSync(filePath)) return [];
+  const grouped = new Map<string, DevTrajectoryCall[]>();
+  const order: string[] = [];
+  for (const line of fs.readFileSync(filePath, "utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    try {
+      const call = JSON.parse(trimmed) as DevTrajectoryCall;
+      if (typeof call.trajectoryId !== "string" || typeof call.id !== "string") continue;
+      if (!grouped.has(call.trajectoryId)) {
+        grouped.set(call.trajectoryId, []);
+        order.push(call.trajectoryId);
+      }
+      grouped.get(call.trajectoryId)?.push(call);
+    } catch {
+      continue;
+    }
+  }
+  return order.flatMap((id) => {
+    const calls = grouped.get(id);
+    if (calls === undefined) return [];
+    const phases = [...new Set(calls.map((c) => c.phase))];
+    const uniqueToolsHashes = [...new Set(calls.map((c) => c.toolsSha256))];
+    return [{
+      id,
+      startedAt: calls[0]?.startedAt ?? 0,
+      updatedAt: calls[calls.length - 1]?.startedAt ?? 0,
+      phases,
+      calls,
+      totalPromptBytes: calls.reduce((sum, c) => sum + c.promptBytes, 0),
+      totalPromptTokens: calls.reduce((sum, c) => sum + c.usage.promptTokens, 0),
+      totalCompletionTokens: calls.reduce((sum, c) => sum + c.usage.completionTokens, 0),
+      totalCacheReadTokens: calls.reduce((sum, c) => sum + c.usage.cacheReadInputTokens, 0),
+      uniqueToolsHashes,
+    }];
+  });
 }
