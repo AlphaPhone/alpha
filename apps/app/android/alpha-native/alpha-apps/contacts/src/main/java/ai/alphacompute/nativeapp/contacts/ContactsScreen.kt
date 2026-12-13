@@ -1156,6 +1156,7 @@ private fun ContactDetailScreen(
                 DetailQuickActionTile(
                     icon = Icons.AutoMirrored.Outlined.Message,
                     label = "Message",
+                    iconDescription = contact.singlePhone?.let { "Send SMS to $it" },
                     enabled = contact.primaryPhone != null,
                     primary = false,
                     onClick = { contact.primaryPhone?.let(onMessageNumber) },
@@ -1197,13 +1198,15 @@ private fun ContactDetailScreen(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Call,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
+                            if (contact.singlePhone == null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Call,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = phone.number,
@@ -1216,13 +1219,15 @@ private fun ContactDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { onMessageNumber(phone.number) }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Message,
-                                    contentDescription = "Send SMS to ${phone.number}",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            if (contact.singlePhone == null) {
+                                IconButton(onClick = { onMessageNumber(phone.number) }) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Message,
+                                        contentDescription = "Send SMS to ${phone.number}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1246,13 +1251,15 @@ private fun ContactDetailScreen(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Email,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
+                            if (contact.singleEmail == null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Email,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = email.address,
@@ -1327,6 +1334,7 @@ private fun DetailQuickActionTile(
     primary: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconDescription: String? = null,
 ) {
     val bg = when {
         !enabled -> MaterialTheme.colorScheme.surfaceContainerLow
@@ -1352,7 +1360,7 @@ private fun DetailQuickActionTile(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = iconDescription,
                 tint = contentColor,
                 modifier = Modifier.size(20.dp),
             )

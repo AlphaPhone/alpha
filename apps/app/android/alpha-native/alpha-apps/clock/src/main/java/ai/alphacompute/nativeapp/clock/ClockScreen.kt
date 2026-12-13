@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -324,6 +325,9 @@ private val OgTabOrder: List<ClockTab> = listOf(
 )
 
 
+internal fun clockAccountHeaderLabel(accountActive: Boolean): String? =
+    if (accountActive) "Alpha Clock" else null
+
 @Composable
 internal fun ClockScreen(
     uiState: ClockUiState,
@@ -370,7 +374,9 @@ internal fun ClockScreen(
     onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
-    sourceSelector: @Composable () -> Unit = {},
+    onOpenAccount: (() -> Unit)? = null,
+    onBackToClock: (() -> Unit)? = null,
+    accountActive: Boolean = false,
     privateRing: Boolean = false,
 ) {
     val palette = rememberOgClockPalette()
@@ -443,7 +449,9 @@ internal fun ClockScreen(
                 notificationControl = notificationControl,
                 onNotificationControl = onNotificationControl,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                sourceSelector = sourceSelector,
+                onOpenAccount = onOpenAccount,
+                onBackToClock = onBackToClock,
+                accountActive = accountActive,
             )
 
             if (alarmDraft != null) {
@@ -563,7 +571,9 @@ private fun ClockMainShell(
     notificationControl: ClockNotificationControl?,
     onNotificationControl: (ClockNotificationControl) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
-    sourceSelector: @Composable () -> Unit,
+    onOpenAccount: (() -> Unit)?,
+    onBackToClock: (() -> Unit)?,
+    accountActive: Boolean,
 ) {
     Scaffold(
         containerColor = palette.background,
@@ -583,6 +593,33 @@ private fun ClockMainShell(
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
+            clockAccountHeaderLabel(accountActive)?.let { sourceLabel ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 16.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = { onBackToClock?.invoke() },
+                        enabled = onBackToClock != null,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "Back to Clock",
+                            tint = palette.foreground,
+                        )
+                    }
+                    Text(
+                        text = sourceLabel,
+                        color = palette.mutedForeground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -598,14 +635,13 @@ private fun ClockMainShell(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                sourceSelector()
             }
-
             Spacer(modifier = Modifier.height(12.dp))
 
             when (uiState.selectedTab) {
                 ClockTab.WORLD -> WorldClockTabContent(
                     uiState = uiState,
+                    onOpenAccount = onOpenAccount,
                     palette = palette,
                     onOpenAddCity = onOpenAddCity,
                     onRemoveCity = onRemoveCity,
@@ -613,6 +649,7 @@ private fun ClockMainShell(
                 )
                 ClockTab.ALARMS -> AlarmsTabContent(
                     uiState = uiState,
+                    onOpenAccount = onOpenAccount,
                     palette = palette,
                     onEditAlarm = onEditAlarm,
                     onToggleAlarm = onToggleAlarm,
@@ -623,6 +660,7 @@ private fun ClockMainShell(
                 )
                 ClockTab.TIMER -> TimerTabContent(
                     uiState = uiState,
+                    onOpenAccount = onOpenAccount,
                     palette = palette,
                     onOpenNewTimerPage = onOpenNewTimerPage,
                     onStartPreset = onStartPresetTimer,
@@ -634,6 +672,7 @@ private fun ClockMainShell(
                     modifier = Modifier.weight(1f),
                 )
                 ClockTab.STOPWATCH -> StopwatchTabContent(
+                    onOpenAccount = onOpenAccount,
                     stopwatch = uiState.stopwatch,
                     palette = palette,
                     onToggle = onToggleStopwatch,
@@ -771,9 +810,17 @@ private fun OgEmptyState(
     }
 }
 
+private fun LazyListScope.accountItems(label: String, open: (() -> Unit)?) {
+    if (open == null) return
+    item(key = "account-items") {
+        TextButton(onClick = open, modifier = Modifier.fillMaxWidth()) { Text(label) }
+    }
+}
+
 @Composable
 private fun WorldClockTabContent(
     uiState: ClockUiState,
+    onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
@@ -850,7 +897,7 @@ private fun WorldClockTabContent(
             }
         }
 
-        if (uiState.worldCities.isEmpty()) {
+        if (uiState.worldCities.isEmpty() && onOpenAccount == null) {
             item(key = "world-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Public,
@@ -903,6 +950,7 @@ private fun WorldClockTabContent(
                 )
             }
         }
+        accountItems("Cities from Alpha", onOpenAccount)
     }
 }
 
@@ -1024,6 +1072,7 @@ private fun WorldCityCard(
 @Composable
 private fun AlarmsTabContent(
     uiState: ClockUiState,
+    onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (AlarmRecord) -> Unit,
@@ -1046,7 +1095,7 @@ private fun AlarmsTabContent(
             .fillMaxWidth()
             .navigationBarsPadding(),
     ) {
-        if (uiState.alarms.isEmpty()) {
+        if (uiState.alarms.isEmpty() && onOpenAccount == null) {
             item(key = "alarms-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Alarm,
@@ -1134,6 +1183,7 @@ private fun AlarmsTabContent(
                 )
             }
         }
+        accountItems("Alarms from Alpha", onOpenAccount)
     }
 }
 
@@ -1278,6 +1328,7 @@ private fun OgAlarmCard(
 @Composable
 private fun TimerTabContent(
     uiState: ClockUiState,
+    onOpenAccount: (() -> Unit)?,
     palette: OgClockPalette,
     onOpenNewTimerPage: () -> Unit,
     onStartPreset: (Long, String) -> Unit,
@@ -1329,7 +1380,7 @@ private fun TimerTabContent(
                         }
                     }
                 }
-                if (uiState.timers.isNotEmpty()) {
+                if (uiState.timers.isNotEmpty() || onOpenAccount != null) {
                     Surface(
                         onClick = onOpenNewTimerPage,
                         shape = CircleShape,
@@ -1352,7 +1403,7 @@ private fun TimerTabContent(
             }
         }
 
-        if (uiState.timers.isEmpty()) {
+        if (uiState.timers.isEmpty() && onOpenAccount == null) {
             item(key = "timers-empty") {
                 OgEmptyState(
                     icon = Icons.Outlined.Timer,
@@ -1376,6 +1427,7 @@ private fun TimerTabContent(
                 )
             }
         }
+        accountItems("Timers from Alpha", onOpenAccount)
     }
 }
 
@@ -1804,6 +1856,7 @@ private fun TimerStepperColumn(
 
 @Composable
 private fun StopwatchTabContent(
+    onOpenAccount: (() -> Unit)?,
     stopwatch: StopwatchState,
     palette: OgClockPalette,
     onToggle: () -> Unit,
@@ -2048,6 +2101,7 @@ private fun StopwatchTabContent(
                 }
             }
         }
+        accountItems("Alpha stopwatch", onOpenAccount)
     }
 }
 

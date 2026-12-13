@@ -245,6 +245,9 @@ data class ClockUiState(
     val showAddCitySheet: Boolean get() = cityPickerVisit != null
     internal val hasOpenEditor: Boolean get() = alarmDraft != null || timerCreatorVisit != null || showAddCitySheet
 
+    internal fun canBrowseClock(tab: ClockTab) = selectedTab == tab && ringingAlert == null &&
+        alarmDraft == null && timerCreatorVisit == null && !showAddCitySheet
+
     internal fun isSelectedRing(id: String, kind: String?, occurrenceMs: Long): Boolean {
         val target = RingingAlert.Occurrence(id, occurrenceMs)
         return when (kind) {
@@ -1936,12 +1939,35 @@ class ClockStore(
         return record
     }
 
+    internal fun canFollowStopwatch(shown: ClockUiState, keepDevice: Boolean): Boolean {
+        val current = uiState.value
+        if (keepDevice || agentClient != null || !shown.canBrowseClock(ClockTab.STOPWATCH) ||
+            !current.canBrowseClock(ClockTab.STOPWATCH) || current.screenRevision != shown.screenRevision ||
+            shown.stopwatch != StopwatchState() || current.stopwatch != StopwatchState()
+        ) return false
+        return runCatching {
+            val saved = persistence.loadMeta(META_STOPWATCH_STATE)
+            saved == null || ClockJsonCodec.parseStopwatch(saved)?.status == "reset"
+        }.getOrDefault(false)
+    }
+
     private fun queueEdit(event: ClockSyncEvent? = null) {
         pendingEdit.updateAndGet { prior -> PendingEdit(if (prior == null) event else null) }
         if (event != null) onSyncEvent?.invoke(event)
     }
 
-    suspend fun syncWithAgent(): Boolean = syncWithAgent(null)
+    suspend fun syncWithAgent(): Boolean = syncWithAgent(queued = null)
+
+    internal suspend fun syncWithAgent(initial: ClockRemoteSnapshot?): Boolean {
+        if (initial == null) return syncWithAgent()
+        val client = agentClient ?: return false
+        // Opening a running account stopwatch reuses the verified read. The next regular sync
+        // must still reconcile every queued edit and deletion, even after a restart.
+        return syncMutex.withLock {
+            if (!client.isLive || initial.isFreshClock || initial.version < remoteVersion) return@withLock false
+            applyRemoteSnapshotLocked(initial, clearLocalDirty = false) && !worldSyncBlocked
+        }
+    }
 
     private suspend fun syncWithAgent(queued: PendingEdit?): Boolean {
         val client = agentClient ?: return false
@@ -2828,6 +2854,86 @@ class ClockStore(
         private const val META_SELECTED_TAB = "clock_selected_tab"
         private const val META_NOTIFICATION_EDIT = "clock_notification_edit"
         @Volatile private var latestNotificationEdit: String? = null
+
+        internal fun hasAccountItems(
+            tab: ClockTab,
+            stored: ClockAccountStorageSnapshot?,
+            snapshot: ClockRemoteSnapshot?,
+        ): Boolean {
+            fun pending(key: String) = ClockJsonCodec.decodeStringSet(stored?.meta?.get(key))
+            // Mirror the sync rules without opening the owner's writable database.
+            val version = stored?.meta?.get(META_REMOTE_VERSION)?.toIntOrNull() ?: 0
+            val keepMissing = snapshot == null || snapshot.version <= version
+            fun deletions(history: String, outstanding: String) =
+                ClockDeletions(stored?.meta?.get(history), stored?.meta?.get(outstanding)).history
+            fun absent(synced: String, dirty: String) =
+                if (keepMissing) emptySet() else pending(synced) - pending(dirty)
+            return when (tab) {
+                ClockTab.ALARMS -> {
+                    val removed = deletions(META_ALARM_HISTORY, META_DEL_ALARMS) + snapshot?.deletedAlarmIds.orEmpty()
+                    val synced = absent(META_SYNCED_ALARMS, META_DIRTY_ALARMS)
+                    snapshot?.alarms?.any { it.id !in removed } == true ||
+                        stored?.alarmIds?.any { it !in removed && it !in synced } == true
+                }
+                ClockTab.TIMER -> {
+                    val removed = deletions(META_TIMER_HISTORY, META_DEL_TIMERS) + snapshot?.deletedTimerIds.orEmpty()
+                    val synced = absent(META_SYNCED_TIMERS, META_DIRTY_TIMERS)
+                    snapshot?.timers?.any { it.id !in removed } == true ||
+                        stored?.timerIds?.any { it !in removed && it !in synced } == true
+                }
+                ClockTab.WORLD -> stored?.worldCityIds?.isNotEmpty() == true || snapshot?.let { remote ->
+                    val removed = pending(META_DEL_WORLD)
+                    remote.world.any { it.id !in removed }
+                } == true
+                ClockTab.STOPWATCH -> listOfNotNull(
+                    ClockJsonCodec.parseStopwatch(stored?.meta?.get(META_STOPWATCH_STATE)),
+                    snapshot?.stopwatch,
+                ).any { it.status == "running" || it.accumulatedMs > 0L || it.laps.isNotEmpty() }
+            }
+        }
+
+        internal suspend fun discoverAccountItems(
+            tab: ClockTab,
+            hasResident: Boolean,
+            fetchRemoteSnapshot: suspend () -> ClockRemoteSnapshot?,
+            readStoredAccount: suspend () -> ClockAccountStorageSnapshot?,
+            onRunningStopwatch: (ClockRemoteSnapshot) -> Unit = {},
+        ): Boolean {
+            val snapshot = if (hasResident) {
+                try {
+                    fetchRemoteSnapshot() ?: return true
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return true
+                }
+            } else {
+                null
+            }
+            val stored = try {
+                readStoredAccount()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return true
+            }
+            if (tab == ClockTab.STOPWATCH && snapshot != null && confirmedRunning(stored, snapshot)) {
+                onRunningStopwatch(snapshot)
+            }
+            return hasAccountItems(tab, stored, snapshot)
+        }
+
+        private fun confirmedRunning(stored: ClockAccountStorageSnapshot?, snapshot: ClockRemoteSnapshot): Boolean {
+            val watch = snapshot.stopwatch ?: return false
+            val started = watch.startedAtMs ?: return false
+            if (watch.status != "running" || started !in 1L..System.currentTimeMillis()) return false
+            val meta = stored?.meta ?: return true
+            if (meta[META_DIRTY_STOPWATCH] == "1" || snapshot.version < (meta[META_REMOTE_VERSION]?.toIntOrNull() ?: 0)) return false
+            val raw = meta[META_STOPWATCH_STATE] ?: return true
+            val local = ClockJsonCodec.parseStopwatch(raw) ?: return false
+            return watch == local || watch.revision > local.revision ||
+                (watch.revision == local.revision && watch.updatedAtMs > local.updatedAtMs)
+        }
     }
 }
 

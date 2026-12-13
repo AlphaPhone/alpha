@@ -1591,6 +1591,47 @@ class RemindersLogicTest {
     }
 
     @Test
+    fun accountListsUseReadOnlyDiscoveryAndPreserveAccessWhenTheResidentCannotConfirmEmptiness() = runTest {
+        val probe = FakeRemindersProbe { req ->
+            val json = if (req.path == RemindersApiRoutes.BASE) {
+                """{"version":1,"updatedAtMs":1,"lists":[],"items":[]}"""
+            } else """{"tasks":[]}"""
+            BrokerResponseFrame(req.callId, 200, json)
+        }
+        val result = RemindersAgentClient(probe).fetchSnapshotAndTasks()
+        assertEquals(listOf("GET", "GET"), probe.requests.map { it.method })
+        assertFalse(result.offersAccountLists())
+        assertTrue(result.copy(snapshot = null).offersAccountLists())
+        assertTrue(result.copy(tasksAvailable = false).offersAccountLists())
+        val account = requireNotNull(result.snapshot)
+        assertTrue(result.copy(snapshot = account.copy(lists = listOf(ReminderList("work", "Work")))).offersAccountLists())
+        assertTrue(result.copy(snapshot = account.copy(items = listOf(ReminderItem("item", title = "Trip")))).offersAccountLists())
+        val task = ScheduledReminderTask("t", "reminder", true, "Trip", "", "scheduled", null, null, null, ReminderPriority.NONE)
+        assertTrue(result.copy(scheduledTasks = listOf(task)).offersAccountLists())
+        assertFalse(result.copy(scheduledTasks = listOf(task.copy(ownerVisible = false))).offersAccountLists())
+    }
+
+    @Test
+    fun openingOtherListsRequiresTheCurrentIdleOverview() {
+        var current = true
+        val store = newStore(current = { current })
+        val overview = store.uiState.value
+        assertTrue(store.canOpenOtherLists(overview))
+        store.openNewEditor()
+        assertFalse(store.canOpenOtherLists(overview))
+        assertFalse(store.canOpenOtherLists(store.uiState.value))
+        store.closeEditor()
+        store.openListEditor(null)
+        assertFalse(store.canOpenOtherLists(store.uiState.value))
+        store.closeListEditor(requireNotNull(store.uiState.value.listDraft))
+        assertFalse(overview.copy(recentlyDeleted = ReminderItem("r", title = "Trip")).canLeaveReminderOverview())
+        assertFalse(overview.copy(quickTitle = "Draft").canLeaveReminderOverview())
+        assertFalse(overview.copy(searchQuery = "Trip").canLeaveReminderOverview())
+        current = false
+        assertFalse(store.canOpenOtherLists(store.uiState.value))
+    }
+
+    @Test
     fun sameSourceRetainsEditorNavigationAndQuickDraftAcrossRefreshAndRebind() = runTest {
         val owner = "a".repeat(64)
         val disk = InMemoryRemindersPersistence()

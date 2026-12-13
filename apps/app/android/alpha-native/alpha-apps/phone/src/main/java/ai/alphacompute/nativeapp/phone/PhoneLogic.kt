@@ -124,7 +124,24 @@ data class CallLogEntry(
     val timeLabel: String,
     val durationLabel: String? = null,
     val agentInsight: CallAgentInsight? = null,
-)
+) {
+    internal val recentTitle: String
+        get() = displayName ?: agentInsight?.label ?: phoneNumber
+
+    internal fun recentSubtitle(phoneLabel: String?): String = buildString {
+        when {
+            direction == CallDirection.VOICEMAIL -> append("Voicemail")
+            displayName != null -> append(phoneLabel ?: "Mobile")
+            recentTitle != phoneNumber -> append(phoneNumber)
+        }
+        if (isNotEmpty()) append(" · ")
+        append(timeLabel)
+        if (durationLabel != null && direction != CallDirection.VOICEMAIL) {
+            append(" · ")
+            append(durationLabel)
+        }
+    }
+}
 
 internal data class RecentContactTarget(val recentId: String, val contactId: String)
 

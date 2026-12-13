@@ -3,9 +3,12 @@ package ai.alphacompute.nativeapp.clock
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import java.io.File
+import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -84,6 +87,326 @@ class ClockAgentSyncTest {
         assertTrue(open().syncWithAgent())
         assertTrue(disk.loadAlarms().single().missed)
         assertFalse(disk.loadAlarms().single().enabled)
+    }
+
+    @Test
+    fun accountItemsRemainReachableWithoutMixingOrModifyingMatchingDeviceIds() {
+        val device = InMemoryClockPersistence()
+        val account = InMemoryClockPersistence()
+        fun stored() = ClockAccountStorageSnapshot(
+            alarmIds = account.loadAlarms().mapTo(mutableSetOf()) { it.id },
+            timerIds = account.loadTimers().mapTo(mutableSetOf()) { it.id },
+        )
+        val local = AlarmRecord("same", 6, 30)
+        device.upsertAlarm(local)
+        val remote = ClockRemoteSnapshot(
+            version = 1, updatedAtMs = 1L,
+            alarms = emptyList(), world = emptyList(), deletedTimerIds = emptyList(), deletedAlarmIds = emptyList(),
+            timers = listOf(ClockRemoteTimer("same", "", 60_000L, 30_000L, "paused", null, null, null, 1, 1L)),
+        )
+        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, stored(), remote))
+        assertTrue(ClockStore.hasAccountItems(ClockTab.TIMER, stored(), remote))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, stored(), remote.copy(deletedTimerIds = listOf("same"))))
+        assertTrue(account.loadTimers().isEmpty())
+        val saved = local.copy(hour = 9)
+        account.upsertAlarm(saved)
+        assertTrue(ClockStore.hasAccountItems(ClockTab.ALARMS, stored(), null))
+        assertEquals(listOf(local), device.loadAlarms())
+        assertEquals(listOf(saved), account.loadAlarms())
+    }
+
+    @Test
+    fun discoveryKeepsRecoverableAccountRowsAndIgnoresDeletedOnes() {
+        val empty = ClockRemoteSnapshot(0, 0L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val meta = mapOf(
+            "clock_synced_alarms" to """["wake"]""",
+            "clock_synced_timers" to """["tea"]""",
+            "clock_remote_version" to "6",
+        )
+        val stored = ClockAccountStorageSnapshot(alarmIds = setOf("wake"), timerIds = setOf("tea"), meta = meta)
+        val dirty = stored.copy(meta = meta + mapOf(
+            "clock_dirty_alarms" to """["wake"]""",
+            "clock_dirty_timers" to """["tea"]""",
+        ))
+        val newer = empty.copy(version = 7)
+        val deleted = newer.copy(deletedAlarmIds = listOf("wake"), deletedTimerIds = listOf("tea"))
+        for (tab in listOf(ClockTab.ALARMS, ClockTab.TIMER)) {
+            for (version in listOf(0, 5, 6)) {
+                assertTrue(ClockStore.hasAccountItems(tab, stored, empty.copy(version = version)))
+            }
+            assertFalse(ClockStore.hasAccountItems(tab, stored, newer))
+            assertTrue(ClockStore.hasAccountItems(tab, dirty, newer))
+            assertFalse(ClockStore.hasAccountItems(tab, dirty, deleted))
+        }
+        val retired = stored.copy(meta = meta + mapOf(
+            "clock_alarm_history" to """["wake"]""",
+            "clock_timer_history" to """["tea"]""",
+        ))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, retired, null))
+        val stale = newer.copy(timers = listOf(
+            ClockRemoteTimer("tea", "", 60_000L, 30_000L, "paused", null, null, null, 1, 1L),
+        ))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, retired, stale))
+    }
+
+    @Test
+    fun aDifferentClockTabOrOpenEditorRetiresTheListDestination() {
+        val clock = ClockUiState(selectedTab = ClockTab.TIMER)
+        assertTrue(clock.canBrowseClock(ClockTab.TIMER))
+        assertFalse(clock.canBrowseClock(ClockTab.ALARMS))
+        assertFalse(clock.copy(timerCreatorVisit = 4L).canBrowseClock(ClockTab.TIMER))
+        assertFalse(clock.copy(cityPickerVisit = 4L).canBrowseClock(ClockTab.TIMER))
+    }
+
+    @Test
+    fun accountDiscoveryFailsOpenOnTransientResidentErrorsAndPropagatesCancellation() = runTest {
+        val emptyRemote = ClockRemoteSnapshot(
+            version = 1,
+            updatedAtMs = 1L,
+            alarms = emptyList(),
+            timers = emptyList(),
+            world = emptyList(),
+            deletedAlarmIds = emptyList(),
+            deletedTimerIds = emptyList(),
+        )
+        var storageReads = 0
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { null },
+                readStoredAccount = {
+                    storageReads += 1
+                    null
+                },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.TIMER,
+                hasResident = true,
+                fetchRemoteSnapshot = { throw IllegalStateException("resident timeout") },
+                readStoredAccount = {
+                    storageReads += 1
+                    null
+                },
+            ),
+        )
+        assertEquals(0, storageReads)
+
+        var residentCancelled = false
+        try {
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { throw CancellationException("scope cancelled") },
+                readStoredAccount = { null },
+            )
+        } catch (_: CancellationException) {
+            residentCancelled = true
+        }
+        assertTrue(residentCancelled)
+
+        var storageCancelled = false
+        try {
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { throw CancellationException("io cancelled") },
+            )
+        } catch (_: CancellationException) {
+            storageCancelled = true
+        }
+        assertTrue(storageCancelled)
+
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { throw IllegalStateException("corrupt db") },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { null },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { ClockAccountStorageSnapshot(alarmIds = setOf("local-1")) },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = {
+                    ClockAccountStorageSnapshot(
+                        alarmIds = setOf("synced-1"),
+                        meta = mapOf("clock_synced_alarms" to """["synced-1"]"""),
+                    )
+                },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.WORLD,
+                hasResident = false,
+                fetchRemoteSnapshot = { throw AssertionError("unexpected resident fetch") },
+                readStoredAccount = { null },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.WORLD,
+                hasResident = false,
+                fetchRemoteSnapshot = { throw AssertionError("unexpected resident fetch") },
+                readStoredAccount = { ClockAccountStorageSnapshot(worldCityIds = setOf("tokyo")) },
+            ),
+        )
+    }
+
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
+    @Test
+    fun returningFromAskAlphaRefreshesAlarmAndTimerLinksWithoutFollowingTheAccount() = runTest {
+        val empty = ClockRemoteSnapshot(1, 1L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val created = empty.copy(
+            version = 2,
+            alarms = listOf(ClockRemoteAlarm("wake", 15, 0, 0, "", "radar", true, true, 5, "idle", 90_000L, null, false, 1, 2L)),
+            timers = listOf(ClockRemoteTimer("tea", "", 60_000L, 60_000L, "running", 2L, 60_002L, null, 1, 2L)),
+        )
+        for (tab in listOf(ClockTab.ALARMS, ClockTab.TIMER)) {
+            var snapshot = empty
+            suspend fun discover(foreground: Boolean, focused: Boolean): Boolean? {
+                if (!tab.canDiscoverAccount(foreground, focused)) return null
+                return ClockStore.discoverAccountItems(tab, true, { snapshot }, { null }) {
+                    throw AssertionError("An alert must not switch storage")
+                }
+            }
+            assertEquals(false, discover(true, true))
+            snapshot = created
+            assertNull(discover(true, false))
+            assertNull(discover(false, true))
+            assertEquals(true, discover(true, true))
+            snapshot = empty.copy(version = 3)
+            assertEquals(false, discover(true, true))
+        }
+    }
+
+    @Test
+    fun onlyAnUntouchedEmptyDeviceStopwatchCanFollowTheAccount() {
+        val device = InMemoryClockPersistence()
+        var mono = 50_000L
+        val store = ClockStore(persistence = device, wallClockMs = { 100_000L }, monotonicClockMs = { mono })
+        store.selectTab(ClockTab.STOPWATCH)
+        val opened = store.uiState.value
+        assertTrue(store.canFollowStopwatch(opened, keepDevice = false))
+        assertFalse(store.canFollowStopwatch(opened, keepDevice = true))
+        assertFalse(store.canFollowStopwatch(opened.copy(selectedTab = ClockTab.TIMER), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(alarmDraft = AlarmDraft(visit = 1L)), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(timerCreatorVisit = 1L), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(cityPickerVisit = 1L), false))
+        store.startStopwatch()
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        mono += 200L
+        store.pauseStopwatch()
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        store.resetStopwatch()
+        assertFalse(store.canFollowStopwatch(opened, false))
+        assertTrue(store.canFollowStopwatch(store.uiState.value, false))
+        device.putMeta("clock_stopwatch_state", ClockJsonCodec.encodeStopwatch(
+            ClockRemoteStopwatch("paused", null, 0L, emptyList(), 4, 100_000L),
+        ))
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        device.putMeta("clock_stopwatch_state", "unreadable")
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+    }
+
+    @Test
+    fun onlyAFreshRunningSnapshotCanOpenAndPopulateTheSeparateAccountStore() = runTest {
+        val watch = ClockRemoteStopwatch("running", 82_000L, 100_000L, emptyList(), 3, 82_000L)
+        val remote = ClockRemoteSnapshot(8, 83_000L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), watch)
+        val paused = watch.copy(status = "paused", startedAtMs = null)
+        fun stored(value: ClockRemoteStopwatch) = ClockAccountStorageSnapshot(
+            meta = mapOf("clock_stopwatch_state" to ClockJsonCodec.encodeStopwatch(value)),
+        )
+        var opened: ClockRemoteSnapshot? = null
+        suspend fun discover(
+            snapshot: ClockRemoteSnapshot? = remote,
+            cached: ClockAccountStorageSnapshot? = null,
+            live: Boolean = true,
+            tab: ClockTab = ClockTab.STOPWATCH,
+            failed: Boolean = false,
+        ) = ClockStore.discoverAccountItems(
+            tab = tab,
+            hasResident = live,
+            fetchRemoteSnapshot = { snapshot },
+            readStoredAccount = { if (failed) error("Storage unavailable") else cached },
+            onRunningStopwatch = { opened = it },
+        )
+        assertTrue(discover(null))
+        assertTrue(discover(live = false, cached = stored(watch)))
+        assertTrue(discover(failed = true))
+        discover(tab = ClockTab.ALARMS)
+        discover(remote.copy(stopwatch = null))
+        discover(remote.copy(stopwatch = paused))
+        discover(remote.copy(stopwatch = watch.copy(startedAtMs = Long.MAX_VALUE)))
+        discover(cached = stored(paused.copy(revision = 4)))
+        discover(cached = stored(paused))
+        discover(cached = ClockAccountStorageSnapshot(meta = mapOf("clock_dirty_stopwatch" to "1")))
+        discover(cached = ClockAccountStorageSnapshot(meta = mapOf("clock_remote_version" to "9")))
+        assertNull(opened)
+        assertTrue(discover())
+        assertEquals(remote, opened)
+
+        var mono = 50_000L
+        val probe = FakeClockBrokerProbe()
+        val account = ClockStore(
+            persistence = InMemoryClockPersistence(), agentClient = ClockAgentClient(probe),
+            wallClockMs = { 100_000L }, monotonicClockMs = { mono },
+        )
+        assertTrue(account.syncWithAgent(requireNotNull(opened)))
+        assertTrue(probe.requests.isEmpty())
+        assertEquals(118_000L, account.uiState.value.stopwatch.currentElapsedMs)
+        mono += 5_000L
+        account.tick()
+        assertEquals(123_000L, account.uiState.value.stopwatch.currentElapsedMs)
+        val device = ClockStore(persistence = InMemoryClockPersistence())
+        assertFalse(device.syncWithAgent(opened))
+        assertEquals(StopwatchState(), device.uiState.value.stopwatch)
+    }
+
+    @Test
+    fun readOnlyAccountStorageProbeSkipsMissingFileWithoutCreatingIt() {
+        val dir = Files.createTempDirectory("alpha-clock-probe").toFile()
+        try {
+            val missing = File(dir, "alpha_clock_owner.db")
+            var openerCalls = 0
+            val result = readClockAccountStorageReadOnly(missing) {
+                openerCalls += 1
+                throw AssertionError("should not open missing database")
+            }
+            assertNull(result)
+            assertEquals(0, openerCalls)
+            assertFalse(missing.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun accountHeaderLabelIsShownOnlyInSecondaryAccountMode() {
+        assertNull(clockAccountHeaderLabel(accountActive = false))
+        assertEquals("Alpha Clock", clockAccountHeaderLabel(accountActive = true))
     }
 
     @Test

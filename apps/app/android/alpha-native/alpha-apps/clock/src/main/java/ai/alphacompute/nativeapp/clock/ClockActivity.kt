@@ -6,7 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
-import ai.alphacompute.nativeapp.common.ipc.AlertSourceMenu
+import ai.alphacompute.nativeapp.common.ipc.canNavigateAlerts
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.openScopedAlert
@@ -41,12 +41,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import android.content.pm.PackageManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
@@ -122,8 +124,8 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
             if (source?.resident != null && isCurrent) scope.launch { store.pushSyncEvent(event) }
         }
 
-        fun sync() {
-            if (source?.resident != null && isCurrent) scope.launch { store.syncWithAgent() }
+        fun sync(initial: ClockRemoteSnapshot? = null) {
+            if (source?.resident != null && isCurrent) scope.launch { store.syncWithAgent(initial) }
         }
 
         fun close() {
@@ -146,9 +148,9 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun select(source: AlertSession?) = select(source) { true }
+    fun select(source: AlertSession?, initial: ClockRemoteSnapshot? = null) = select(source, initial) { true }
 
-    private fun select(source: AlertSession?, accept: (ClockStore) -> Boolean) {
+    private fun select(source: AlertSession?, initial: ClockRemoteSnapshot?, accept: (ClockStore) -> Boolean) {
         if (source != null && source !== probe.alertSession.value) return
         val old = current.value
         if (old.source === source) {
@@ -163,7 +165,7 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
         } finally {
             if (next !== current.value) next.close()
         }
-        next.sync()
+        next.sync(initial)
     }
 
     // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
@@ -173,7 +175,7 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
         if (!currentTarget()) return
         val target = ClockAlertTarget(address, intent)
         if (origin.source !== source && !target.canSwitch(getApplication(), ::currentTarget)) return
-        select(source, target::open)
+        select(source, null, target::open)
     }
 
     fun beginRingtone(origin: ClockStore, visit: Long): Boolean {
@@ -200,6 +202,9 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
     }
 }
 
+internal fun ClockTab.canDiscoverAccount(foreground: Boolean, windowFocused: Boolean): Boolean =
+    this == ClockTab.WORLD || (foreground && windowFocused)
+
 class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private val task by viewModels<ClockTask>()
     private val brokerProbe get() = task.probe
@@ -215,7 +220,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         screenMounts.visibleControls(page, rowViewportBottom())
     }
     private var renderedClock: ClockUiState? = null
-    private var screenForeground = false
+    private var screenForeground by mutableStateOf(false)
+    private var keepDeviceStopwatch = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -265,6 +271,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
         }
 
         if (savedInstanceState != null) {
+            keepDeviceStopwatch = savedInstanceState.getBoolean(STATE_KEEP_DEVICE_STOPWATCH)
             notificationAccess = ClockNotificationAccess(requested = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED))
             if (lastNonConfigurationInstance == null && savedInstanceState.getBoolean(STATE_POSTED_ALERT) &&
                 intent.action == null
@@ -339,6 +346,57 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 }
             }
 
+            val tab = uiState.selectedTab
+            val browsing = uiState.canBrowseClock(tab)
+            val window = LocalWindowInfo.current
+            val focused = tab.canDiscoverAccount(screenForeground, window.isWindowFocused)
+            var accountItems by remember(available, tab, isActivityResumed, focused) { mutableStateOf(false) }
+            LaunchedEffect(available, tab, isActivityResumed, browsing, focused) {
+                if (tab != ClockTab.STOPWATCH) keepDeviceStopwatch = false
+                if (source != null || available == null || !isActivityResumed || !browsing || !focused) return@LaunchedEffect
+                val client = available.resident?.let { ClockAgentClient(brokerProbe.forSession(it)) }
+                fun current() = this@ClockActivity.store === store && isActivityResumed &&
+                    tab.canDiscoverAccount(screenForeground, window.isWindowFocused) &&
+                    available === brokerProbe.alertSession.value && store.uiState.value.canBrowseClock(tab)
+                if (!current()) return@LaunchedEffect
+                val present = ClockStore.discoverAccountItems(
+                    tab = tab,
+                    hasResident = client != null,
+                    fetchRemoteSnapshot = { client?.fetchSnapshot() },
+                    readStoredAccount = {
+                        if (!current()) null
+                        else withContext(Dispatchers.IO) {
+                            readClockAccountStorageReadOnly(applicationContext, available.ownerScope)
+                        }
+                    },
+                    onRunningStopwatch = { snapshot ->
+                        if (current() && client?.isLive == true && hasWindowFocus() && screenForeground &&
+                            !screenMounts.covered && !isFinishing && openJob?.isActive != true &&
+                            canNavigateAlerts(activeSource, available, brokerProbe.alertSession.value) &&
+                            store.canFollowStopwatch(uiState, keepDeviceStopwatch)
+                        ) {
+                            task.select(available, snapshot)
+                            if (activeSource === available && task.storage.value.isCurrent) {
+                                this@ClockActivity.store.selectTab(ClockTab.STOPWATCH)
+                            }
+                        }
+                    },
+                )
+                if (!current()) return@LaunchedEffect
+                accountItems = present
+            }
+
+            fun navigate(next: AlertSession?) {
+                if (store !== this@ClockActivity.store || !task.storage.value.isCurrent || !isActivityResumed || !hasWindowFocus() ||
+                    !canNavigateAlerts(source, next, brokerProbe.alertSession.value) || !store.uiState.value.canBrowseClock(tab)
+                ) return
+                if (next != null && !accountItems) return
+                if (next == null && tab == ClockTab.STOPWATCH) keepDeviceStopwatch = true
+                task.select(next)
+                if (next === activeSource && task.storage.value.isCurrent) this@ClockActivity.store.selectTab(tab)
+            }
+
+            BackHandler(enabled = source != null && browsing) { navigate(null) }
             BackHandler(
                 enabled = uiState.ringingAlert == null && (uiState.alarmDraft != null || uiState.showAddCitySheet),
             ) {
@@ -365,13 +423,11 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             CompositionLocalProvider(LocalClockScreenMounts provides screenMounts) {
                 ClockScreen(
                     uiState = uiState,
-                    sourceSelector = {
-                        AlertSourceMenu(source, available, cover = { ClockMenuCover(true) }) { next ->
-                            if (store === this@ClockActivity.store && available === brokerProbe.alertSession.value) {
-                                task.select(next)
-                            }
-                        }
-                    },
+                    onOpenAccount = if (source == null && available != null && accountItems && browsing) {
+                        { navigate(available) }
+                    } else null,
+                    onBackToClock = if (source != null && browsing) ({ navigate(null) }) else null,
+                    accountActive = source != null,
                     privateRing = source != null,
                     onSelectTab = store::selectTab,
                     onNewAlarm = { store.openNewAlarmDraft() },
@@ -432,6 +488,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_KEEP_DEVICE_STOPWATCH, keepDeviceStopwatch)
         outState.putBoolean(STATE_PERMISSION_REQUESTED, notificationAccess.requested)
         val address = AlertAddress.parse(intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)) ?: return
         if (address.ownerScope == activeSource?.ownerScope && intent.action == null) {
@@ -663,6 +720,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     }
 
     companion object {
+        private const val STATE_KEEP_DEVICE_STOPWATCH = "keep_device_stopwatch"
         private const val STATE_POSTED_ALERT = "clock_posted_alert"
         private const val STATE_PERMISSION_REQUESTED = "clock_notification_permission_requested"
     }

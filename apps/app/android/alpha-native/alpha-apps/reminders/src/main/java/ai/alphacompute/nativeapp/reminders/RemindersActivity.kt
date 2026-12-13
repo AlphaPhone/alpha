@@ -2,7 +2,7 @@ package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
 import ai.alphacompute.nativeapp.common.ipc.AlertSession
-import ai.alphacompute.nativeapp.common.ipc.AlertSourceMenu
+import ai.alphacompute.nativeapp.common.ipc.canNavigateAlerts
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -45,6 +45,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -234,8 +235,32 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 }
             }
 
+            var accountLists by remember(store, available) { mutableStateOf(false) }
+            val overview = source == null && uiState.canLeaveReminderOverview()
+            LaunchedEffect(available, isActivityResumed, overview) {
+                val account = available ?: return@LaunchedEffect
+                if (!overview || !isActivityResumed || account != brokerProbe.alertSession.value) return@LaunchedEffect
+                val present = try {
+                    withContext(Dispatchers.IO) { hasStoredReminders(applicationContext, account.ownerScope) } ||
+                        account.resident?.let { session ->
+                            RemindersAgentClient(brokerProbe.forSession(session)).fetchSnapshotAndTasks().offersAccountLists()
+                        } == true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    true
+                }
+                if (account == brokerProbe.alertSession.value && store === this@RemindersActivity.store) accountLists = present
+            }
+            fun openLists(next: AlertSession?) {
+                if (isActivityResumed && !savingDraft && covers.isEmpty() && store === this@RemindersActivity.store &&
+                    canNavigateAlerts(source, next, brokerProbe.alertSession.value) && store.canOpenOtherLists(uiState)
+                ) task.select(next)
+            }
+
             BackHandler(
-                enabled = uiState.editorDraft != null ||
+                enabled = (source != null && uiState.canLeaveReminderOverview()) ||
+                    uiState.editorDraft != null ||
                     uiState.sortMenuOpen ||
                     uiState.searchQuery.isNotBlank() ||
                     uiState.navView != ReminderNavView.Overview,
@@ -247,6 +272,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                     uiState.sortMenuOpen -> store.setSortMenuOpen(false)
                     uiState.searchQuery.isNotBlank() -> store.updateSearch("")
                     uiState.navView != ReminderNavView.Overview -> store.navigateToOverview()
+                    source != null -> openLists(null)
                 }
             }
 
@@ -256,13 +282,9 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onSetSortMenuOpen = store::setSortMenuOpen,
                 onSetEditorPage = store::setEditorPage,
                 uiState = uiState,
-                sourceSelector = { cover ->
-                    AlertSourceMenu(source, available, cover) { selected ->
-                        if (store === this@RemindersActivity.store && available == brokerProbe.alertSession.value &&
-                            !store.hasActiveDraft()
-                        ) task.select(selected)
-                    }
-                },
+                accountActive = source != null,
+                openAccountLists = if (overview && accountLists && available != null) ({ openLists(available) }) else null,
+                onBackToLists = { openLists(null) },
                 onUpdateListDraft = store::updateListDraft,
                 onQuickPresetChange = store::updateQuickPreset,
                 onOpenSmartView = store::openSmartView,
