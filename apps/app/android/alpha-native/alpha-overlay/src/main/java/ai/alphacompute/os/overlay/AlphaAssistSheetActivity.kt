@@ -34,6 +34,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -290,12 +291,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     WindowCompat.getInsetsController(window, window.decorView)
                         .isAppearanceLightNavigationBars = usesLightSurface
                 }
+                val canReconnect by agentClient.canReconnect.collectAsState()
                 val editorOwner = owner
                 val lastTurn = sheetState.turns.lastOrNull()
                 val pendingTurn = lastTurn?.takeIf { it.isPending }
                 AssistSheetScreen(
                     state = sheetState,
                     editorVisit = editorOwner,
+                    onReconnect = if (canReconnect) ::reconnect else null,
                     onComposerChanged = { text ->
                         if (owner === editorOwner && editorOwner === agentClient.ownerSession.value) {
                             sheetState = ownerComposer.edit(sheetState, text, editorOwner, agentClient.conversationId)
@@ -941,6 +944,19 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (!isCurrentOwner() || requestingMic) return
         requestingMic = true
         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    private fun reconnect() {
+        if (!resumed || !topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
+            owner != null || agentClient.ownerSession.value != null || !agentClient.canReconnect.value ||
+            !AlphaCrossAppIntents.isUnlocked(this)
+        ) return
+        voiceEntry.retire()
+        requestingMic = false
+        keepLaunchDraft()
+        retireEmail()
+        agentClient.reconnect()
     }
 
     private fun requireOwner(): Boolean {

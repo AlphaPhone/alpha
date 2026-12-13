@@ -56,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -165,6 +166,7 @@ fun AssistSheetScreen(
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
     modifier: Modifier = Modifier,
     editorVisit: Any? = null,
+    onReconnect: (() -> Unit)? = null,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -241,6 +243,7 @@ fun AssistSheetScreen(
         val connectNotice = if (!state.brokerConnected && state.turns.isEmpty() && !showVoiceInterim) {
             "Open Alpha Phone to connect."
         } else null
+        val reconnect = onReconnect.takeIf { connectNotice != null }
         val topRadiusDp = ChatSheetDragPhysics.sheetTopRadiusDp(
             heightDp = currentHeightDp,
             fullDp = bounds.fullDp,
@@ -426,7 +429,8 @@ fun AssistSheetScreen(
                     OgChatHeader(
                         isExpanded = position.expanded,
                         compact = compact,
-                        notice = if (compact) connectNotice else null,
+                        notice = if (compact || reconnect != null) connectNotice else null,
+                        onReconnect = reconnect,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
                         onReturnToOriginal = onReturnToOriginal.takeIf { state.hasOriginal && state.canSwitchChat },
                         onToggleExpand = { settle(position.copy(expanded = !position.expanded)) },
@@ -465,7 +469,7 @@ fun AssistSheetScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (!compact && connectNotice != null) {
+                                    if (!compact && connectNotice != null && reconnect == null) {
                                         Text(
                                             text = connectNotice,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -679,6 +683,7 @@ private fun OgChatHeader(
     isExpanded: Boolean,
     compact: Boolean,
     notice: String?,
+    onReconnect: (() -> Unit)?,
     isSensitiveScreen: Boolean,
     onReturnToOriginal: (() -> Unit)?,
     onToggleExpand: () -> Unit,
@@ -703,7 +708,15 @@ private fun OgChatHeader(
                 }
             }
             AlphaStarburstBadge(size = 34.dp)
-            if (notice != null) {
+            if (onReconnect != null) {
+                TextButton(
+                    onClick = onReconnect,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text("Reconnect", color = tokens.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (notice != null) {
                 Text(
                     text = notice,
                     style = MaterialTheme.typography.bodyMedium,
@@ -2000,14 +2013,14 @@ private fun OgComposerRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
                 onClick = onOpenAttach,
                 enabled = canAttachMore && !isSending,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .alpha(if (canAttachMore && !isSending) 1f else 0.35f),
             ) {
                 Icon(
@@ -2042,6 +2055,9 @@ private fun OgComposerRow(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message Alpha" },
+                    decorationBox = { field ->
+                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { field() }
+                    },
                 )
             }
 
@@ -2053,7 +2069,7 @@ private fun OgComposerRow(
                         onClick = onStopSending,
                         shape = CircleShape,
                         color = tokens.alphaBlue,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2070,7 +2086,7 @@ private fun OgComposerRow(
                         onClick = onSubmit,
                         shape = CircleShape,
                         color = tokens.alphaBlue,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2088,7 +2104,7 @@ private fun OgComposerRow(
                         shape = CircleShape,
                         color = tokens.dockSurface,
                         border = BorderStroke(1.dp, tokens.border),
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(

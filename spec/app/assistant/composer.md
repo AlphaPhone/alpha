@@ -378,6 +378,10 @@ sheet stops, it cancels the remaining attempts. A working connection can
 stay open during a picker or voice handoff. Reconnecting alone never
 sends a message or repeats a reviewed action.
 
+If those attempts fail, **Reconnect** lets the owner try once more while
+the sheet is in front and the phone is unlocked. It only reconnects.
+Earlier voice requests, launch prompts and reviews cannot resume on it.
+
 ```quint
 pure def canSwitchOwner(c: Composer, owner: int): bool = owner != c.binding.owner
 
