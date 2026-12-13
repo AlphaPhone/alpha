@@ -629,7 +629,9 @@ about the same Inbox item can share an item number. Each question has
 at least two distinct answers. Every row has one nonempty value and one
 label. Repeated values, labels that differ only in case, malformed rows
 and repeated question names in the same message make a choice ambiguous.
-The phone offers only unambiguous choices.
+The phone offers only unambiguous choices. A native chat cannot offer a
+choice whose value would start a local screen read or a phone action.
+The owner can still ask for those actions directly.
 A tap sends only the value Alpha offered under that label. The phone
 checks the same owner, session, conversation, page, message and choice
 again at the tap. Leaving and returning retires the old controls.

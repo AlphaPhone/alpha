@@ -358,8 +358,9 @@ emulator and start with a fresh Ask Alpha chat. Use empty test accounts
 and the English UI. The draft checks open the editor, ask Core to name its
 visible controls, then compare the Android text fields before and after
 a completed fill. Each turn needs two consecutive observations of the
-same matching reply while Core is idle. The draft stays open. The checks
-never press Save, Continue or Allow.
+same matching reply while Core is idle. A draft stays open unless the
+journey explicitly checks its cancellation. The driver leaves review
+decisions to the tester and never presses Save, Continue or Allow.
 
 Messages can restore a draft when Start chat opens, even with Messages
 access off. If any field already contains text, the check stops before
@@ -375,7 +376,10 @@ unanswered review, a refusal or a changed foreground cannot pass.
 
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
+| `live-hud-navigation` | Phone Use HUD expanded and idle with no active lease | Reads the available controls, switches to Digest, collapses and expands the sheet, then returns to Phone Use |
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-assistant-search` | Empty standalone Assistant chat | Opens Search chat, fills the private search field with Orchid and closes it without sending |
+| `live-assistant-matches` | A local test chat containing only two synthetic turns, Orchid first and Orchid second. Open Search chat with no query or draft. | Searches for Orchid, moves from the first match to the second and back, then closes search without sending |
 | `live-assistant-voice-close` | Empty manual Voice prompt with microphone access denied, opened from an empty standalone Assistant chat | Identifies the panel and closes it, returning to the empty chat |
 | `live-assistant-voice-draft` | Reopen the empty manual Voice prompt with microphone access denied | Fills Voice prompt with Orchid, leaves it unsent and checks that Ask Alpha offers only Voice prompt while the draft is present |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
@@ -383,6 +387,9 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
 | `live-clock-timer` | Alarms with no alarms or timers, a blank timer label and the default five minutes | Opens Timers and New timer, reads the field and all six steppers, changes Minutes to 06 and back to 05 and returns to the empty list without starting a timer |
+| `live-clock-countdowns` | Timers showing two paused test timers, Maple above Birch, with plenty of time remaining and both cards fully visible | Resumes row two, checks the changed controls and pauses Birch while Maple stays paused |
+| `live-clock-stopwatch` | A reset stopwatch | Starts, records one lap, pauses, resumes and pauses again with the lap retained |
+| `live-clock-edit` | Two disabled one-time test alarms, Orchard at 8:30 AM and Meadow at 9:45 AM | Opens the second row. Review the label change to Brook and cancellation. Both original alarms must remain off and unchanged. |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
@@ -403,12 +410,16 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
 | `live-contacts-types` | No contacts yet, read and write access granted | Compares the reported fields with every field fully visible above Ask Alpha before and after choosing Phone Work and Email Work separately. Checks both selections and keeps the draft empty. |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
+| `live-messages-inbox` | An isolated inbox with read access and 202 synthetic, already-read SMS. Use AlphaPage0 for the oldest message and AlphaPage1 through AlphaPage201 in a second conversation, oldest first. | Loads the earlier conversation and verifies both previews and an empty search |
+| `live-messages-history` | Restart Messages with the same test data. Open the longer conversation and scroll to Load earlier messages above AlphaPage2. | Reveals AlphaPage1 while keeping AlphaPage2 visible and the reply empty |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
 | `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
 | `live-notes-trash` | Empty Notes list and empty Recently deleted | Checks that the close button and empty message clear the resting bar, reports only the close button and returns to the list |
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
+| `live-files-breadcrumbs` | At the top of the same folder list | Opens the first folder and returns through the second breadcrumb and Internal storage |
+| `live-files-rename` | Open Rename on Row 01 at the top of the same list | Review the Name fill with Orchard and cancellation. Checks that Row 01 is still present. |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Opens Files tools and Filter files, identifies Search files, fills it with Orchid, clears the filter and closes it without opening a file |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
@@ -419,6 +430,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
 | `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
+| `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on
 setup screens and require no accounts. The Phone Use overlay and the two

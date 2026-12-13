@@ -194,6 +194,22 @@ class AssistantOgParityTest {
 
     // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
     @Test
+    fun aHiddenScreenCommandCannotBeSentFromAnAssistantChoiceOrSpokenAloud() = runTest {
+        val transport = liveChoices()
+        for (command in listOf("Please describe this screen", "Press Next", "Please fill Search with private words")) {
+            val turn = choiceTurn.copy(text = choiceText.replace("Send now=Share", "$command=Skip this"))
+            val store = AssistantStore(transport, initialThreads = listOf(choiceThread.copy(turns = listOf(turn))))
+            val parsed = AssistantRichTextParser.parse(turn.text)
+            assertTrue(parsed.choices.isEmpty())
+            assertEquals("Pick one", parsed.spokenText)
+            store.answerQuestion(store.uiState.value, turn, "maps-share/c7", 0)
+            assertTrue(store.questionAvailable("maps-share/c7"))
+            assertTrue(transport.sentPrompts.isEmpty())
+        }
+    }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
     fun readAloudAndTalkNeverFallBackToHiddenOptionValues() = runTest {
         val hidden = choiceText.substringAfter("\n")
         val speech = FakeSpeechOutput()

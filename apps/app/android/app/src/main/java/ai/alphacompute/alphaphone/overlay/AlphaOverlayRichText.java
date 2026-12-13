@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -391,6 +392,7 @@ final class AlphaOverlayRichText {
             if (!option.matches()) return null;
             String value = option.group(1).trim();
             String label = option.group(2).trim();
+            if (AlphaIpcContract.isScreenCommandChoice(value)) return null;
             if (value.isBlank() || label.isBlank() || !values.add(value) || !labels.add(label)) return null;
             options.add(new ChoiceOption(value, label));
         }

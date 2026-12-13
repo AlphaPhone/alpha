@@ -2,7 +2,7 @@
 import { AssistantCard } from "@repo/ui";
 import { memo } from "react";
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.effect.vibe";
-import { fixShown, managesPlan, showsWait, waitSeconds } from "../../gen/app__assistant__reply.ts";
+import { offeredFix, showsWait, waitSeconds } from "../../gen/app__assistant__reply.ts";
 import {
   type LocalModelReadinessRuntime,
   localModelReadinessCopy,
@@ -29,9 +29,9 @@ function about(waitMs: number): string {
   return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
 }
 
-function actionOf(kind: Failure, fix: Fix): "signIn" | "funding" | "retry" | undefined {
+function actionOf(fix: Fix): "signIn" | "funding" | "retry" | undefined {
   if (fix === "SignInFix") return "signIn";
-  if (fix === "FundingFix" || (fix === "NoFix" && managesPlan(kind))) return "funding";
+  if (fix === "FundingFix") return "funding";
   if (fix === "RetryFix") return "retry";
   return undefined;
 }
@@ -51,12 +51,12 @@ interface ReplyFailureProps {
 export const ReplyFailure = memo(function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, cutOff = "NotCutOff", runtime, onRetry, onSettings }: ReplyFailureProps) {
   const readiness = useLocalModelReadiness(runtime, live && kind === "ProviderIssue");
   const localCopy = localModelReadinessCopy(readiness);
-  const action = actionOf(kind, fix);
+  const action = actionOf(offeredFix(kind, fix));
   const wait = showsWait(kind, waitMs) ? `Try again in about ${about(waitMs)}` : !live && kind === "LimitReached" ? "Wait a moment, then try again" : undefined;
   const detail = [cutOffs[cutOff], localCopy?.detail ?? wait].filter((part): part is string => part !== undefined).join(". ") || undefined;
   const title = localCopy?.title ?? failures[kind];
   return <AssistantCard
-    card={action === undefined || !fixShown(fix, kind)
+    card={action === undefined
       ? { kind: "plain", text: detail === undefined ? title : `${title}. ${detail}` }
       : { kind: "action", action, title, ...(detail === undefined ? {} : { detail }), ...(action === "funding" ? { label: "Manage plan" } : action === "retry" ? { label: "Try again" } : {}) }}
     onAct={action === "retry" ? onRetry : action !== undefined && onSettings ? () => onSettings(action) : undefined}

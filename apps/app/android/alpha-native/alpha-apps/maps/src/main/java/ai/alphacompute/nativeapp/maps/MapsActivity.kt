@@ -287,9 +287,11 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: MapsUiState? = null
     private var displayedVisit: MapsVisits.Visit? = null
-    private val screenFrames = MapsScreenFrames()
+    private val screenFrames = MapsScreenFrames {
+        contextPublisher.clear()
+        currentScreen()
+    }
     private var disclosure by mutableStateOf<LocationDisclosure?>(null)
-    private var nameEditor by mutableStateOf<MapsNameEdit?>(null)
     private val access by lazy { getSharedPreferences("maps_permission", MODE_PRIVATE) }
     private var displayedStyle: MapTileStyle? = null
     private var foregroundVisit by mutableStateOf<Any?>(null)
@@ -332,14 +334,14 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     return@AlphaAppTheme
                 }
                 fun resumed() = isActivityResumed && task.visits.accepts(visit)
-                fun active() = resumed() && nameEditor == null
+                fun active() = resumed() && screenFrames.editor == null
                 val uiState by key(visit) { store.uiState.collectAsState() }
                 val contextSnapshot = remember(uiState) { MapsContextBuilder.fromState(uiState) }
 
                 LaunchedEffect(visit, disclosure) {
                     if (disclosure?.visit !== visit) disclosure = null
                 }
-                val editor = nameEditor
+                val editor = screenFrames.editor
                 PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeIf { disclosure == null && editor == null }, visit) {
                     active() && disclosure == null
                 }
@@ -396,16 +398,17 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 val pane = foregroundVisit
                 fun foreground() = resumed() && pane != null && pane === foregroundVisit &&
                     disclosure == null && !task.permissionPending && task.pendingIntent == null
-                fun placeActions() = foreground() && nameEditor == null && hasWindowFocus()
+                fun placeActions() = foreground() && screenFrames.editor == null && hasWindowFocus()
                 fun samePlace() = placeActions() && store.uiState.value.showsPlace(activePlace)
                 fun mayExport() = placeActions() && store.uiState.value.mayExport(activePlace)
                 if (editor != null) {
-                    fun dismiss() { if (nameEditor === editor) nameEditor = null }
+                    fun dismiss() { screenFrames.dismissName(editor) }
+                    fun currentEdit() = screenFrames.editor === editor && foreground() && editor.matches(visit, store.uiState.value)
                     if (editor.matches(visit, shown)) {
-                        PlaceNameDialog(editor, ::dismiss) { name ->
-                            if (nameEditor === editor && foreground() && editor.matches(visit, store.uiState.value) &&
-                                store.nameSelectedPlace(editor.place, name)
-                            ) dismiss()
+                        PlaceNameDialog(editor, placements, ::dismiss, { value ->
+                            if (currentEdit()) screenFrames.updateName(editor, value)
+                        }) {
+                            if (currentEdit() && store.nameSelectedPlace(editor.place, editor.text)) dismiss()
                         }
                     } else LaunchedEffect(editor) { dismiss() }
                 }
@@ -443,14 +446,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         if (mayExport() && shown.savedPlaces === store.uiState.value.savedPlaces) store.saveSelectedPlace(it)
                     },
                     onNameSelectedPlace = {
-                        val current = store.uiState.value
-                        if (activePlace != null && placeActions() && shown.savedPlaces === current.savedPlaces &&
-                            current.mayName(activePlace)
-                        ) {
-                            nameEditor = MapsNameEdit(visit, activePlace, current.savedEntry(activePlace))
-                            currentScreen()
-                            contextPublisher.clear()
-                        }
+                        if (placeActions()) screenFrames.openName(visit, shown, store.uiState.value)
                     },
                     onDeleteSavedPlace = {
                         val current = store.uiState.value
@@ -542,13 +538,13 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         }
         val search = searchPills.capture(state?.takeIf { placements.searchVisible() })
         val targets = placements.visibleTargets(rowViewportBottom())
-        val frame = screenFrames.capture(state, displayedStyle, search, targets, displayedVisit, nameEditor)
+        val frame = screenFrames.capture(state, displayedStyle, search, targets, displayedVisit, placements.drawnName)
         screenRendered(frame)
         mounted.value = frame
         return frame
     }
 
-    override fun describeScreen(state: MapsScreenFrame) = store.mapsScreenSurface(state, ::confirmMountedScreen)
+    override fun describeScreen(state: MapsScreenFrame) = store.mapsScreenSurface(state, screenFrames, ::confirmMountedScreen)
 
     private suspend fun confirmMountedScreen(
         expected: MapsUiState,
