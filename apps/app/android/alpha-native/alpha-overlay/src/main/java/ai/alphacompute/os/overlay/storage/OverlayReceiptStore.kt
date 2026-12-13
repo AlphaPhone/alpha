@@ -81,7 +81,15 @@ class OverlayReceiptStore(
     fun loadTurns(): List<AssistTurn>? = loadConversation()?.turns
 
     fun saveTurns(turns: List<AssistTurn>, conversationId: String? = null, original: SavedConversation? = null) {
-        val snapshot = encodeConversation(turns, conversationId) ?: return
+        save(encodeConversation(turns, conversationId) ?: return, original)
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    internal fun saveFresh(turns: List<AssistTurn>, original: SavedConversation?) {
+        save(encodeConversation(turns, null) ?: JSONObject().put("turns", JSONArray()), original)
+    }
+
+    private fun save(snapshot: JSONObject, original: SavedConversation?) {
         if (original != null) snapshot.put("original", encodeConversation(original.turns, original.id))
         backing.putString(KEY_RECENT_TURNS_JSON, snapshot.toString())
     }

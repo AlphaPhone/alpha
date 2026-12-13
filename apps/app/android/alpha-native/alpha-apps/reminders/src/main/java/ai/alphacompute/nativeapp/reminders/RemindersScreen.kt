@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,6 +49,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -56,8 +60,6 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -109,6 +111,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -854,7 +857,7 @@ private fun RemindersTopHeader(
                 modifier = Modifier.onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced).size(44.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ChevronLeft,
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                     contentDescription = REMINDERS_BACK_LABEL,
                     tint = palette.foreground,
                     modifier = Modifier.size(28.dp),
@@ -1380,7 +1383,7 @@ private fun OgQuickAddCard(
                         disabledContentColor = palette.onAlphaBlue.copy(alpha = 0.85f),
                     ),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
                         text = "Add",
@@ -1898,12 +1901,7 @@ private fun ReminderEditorFullPage(
                     .selectableGroup(),
             ) {
                 OgListGroup(palette = palette) {
-                    val choices = if (subPage == ReminderEditorPage.LIST) {
-                        lists.map { list -> ReminderEditorChoice(list.name) { it.copy(listId = list.id) } }
-                    } else {
-                        subPage.fixedChoices()
-                    }
-                    choices.forEachIndexed { index, choice ->
+                    subPage.choices(lists).forEachIndexed { index, choice ->
                         if (index > 0) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 18.dp),
@@ -1915,8 +1913,7 @@ private fun ReminderEditorFullPage(
                             label = choice.label,
                             selected = choice.applyTo(draft) == draft,
                             palette = palette,
-                            modifier = if (subPage == ReminderEditorPage.LIST) Modifier
-                                else Modifier.onRemindersControlPlaced(choice.label, onControlPlaced),
+                            modifier = Modifier.onRemindersControlPlaced(choice.controlLabel, onControlPlaced),
                             onClick = {
                                 onUpdateDraft(choice.applyTo)
                                 onSetEditorPage(ReminderEditorPage.FORM)
@@ -2198,7 +2195,7 @@ private fun ReminderEditorFullPage(
                         contentColor = palette.onDestructive,
                     ),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
@@ -2239,7 +2236,7 @@ private fun EditorTopBar(
             modifier = Modifier.onRemindersControlPlaced(REMINDERS_BACK_LABEL, onControlPlaced).size(44.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.ChevronLeft,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                 contentDescription = REMINDERS_BACK_LABEL,
                 tint = palette.foreground,
                 modifier = Modifier.size(28.dp),
@@ -2254,7 +2251,7 @@ private fun EditorTopBar(
             fontSize = 19.sp,
             lineHeight = 24.sp,
             letterSpacing = (-0.2).sp,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
@@ -2270,7 +2267,7 @@ private fun EditorTopBar(
                     disabledContentColor = palette.onAlphaBlue.copy(alpha = 0.9f),
                 ),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(
                     text = "Save",
@@ -2427,10 +2424,10 @@ private fun OgNavigationRow(
             color = palette.foreground,
             fontSize = 16.sp,
             fontWeight = FontWeight.Normal,
-            modifier = Modifier.weight(1f),
         )
         Text(
             text = value,
+            modifier = Modifier.weight(1f).padding(start = 8.dp).wrapContentWidth(Alignment.End),
             color = palette.mutedForeground,
             fontSize = 14.sp,
             maxLines = 1,
@@ -2438,7 +2435,7 @@ private fun OgNavigationRow(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Icon(
-            imageVector = Icons.Rounded.ChevronRight,
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
             tint = palette.mutedForeground,
             modifier = Modifier.size(18.dp),
@@ -2678,11 +2675,12 @@ private fun OgListEditorDialog(
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = onDismiss,
@@ -2691,9 +2689,7 @@ private fun OgListEditorDialog(
                             containerColor = palette.secondary,
                             contentColor = palette.foreground,
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("Cancel", fontWeight = FontWeight.SemiBold)
                     }
@@ -2707,9 +2703,7 @@ private fun OgListEditorDialog(
                             disabledContainerColor = palette.alphaBlue.copy(alpha = 0.45f),
                             disabledContentColor = palette.onAlphaBlue.copy(alpha = 0.85f),
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(
                             text = if (creating) "Create list" else "Save list",
@@ -2745,6 +2739,7 @@ private fun OgDeleteListDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2770,16 +2765,16 @@ private fun OgDeleteListDialog(
                     if (itemCount > 0) {
                         Button(
                             onClick = { onConfirmDelete(ListDeleteMode.REASSIGN_TO_DEFAULT) },
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(24.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.secondary,
                                 contentColor = palette.foreground,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp),
+                                .heightIn(min = 48.dp),
                         ) {
-                            Text("Move reminders to Reminders", fontWeight = FontWeight.SemiBold)
+                            Text("Move reminders to Reminders", textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Button(
@@ -2788,17 +2783,18 @@ private fun OgDeleteListDialog(
                                 if (itemCount > 0) ListDeleteMode.CASCADE_ITEMS else ListDeleteMode.REASSIGN_TO_DEFAULT,
                             )
                         },
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.destructiveRed,
                             contentColor = palette.onDestructive,
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(
                             text = if (itemCount > 0) "Delete list and reminders" else "Delete list",
+                            textAlign = TextAlign.Center,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -2806,7 +2802,7 @@ private fun OgDeleteListDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Text("Cancel", color = palette.foreground, fontWeight = FontWeight.SemiBold)
                     }
@@ -2816,6 +2812,7 @@ private fun OgDeleteListDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OgConfirmDialog(
     title: String,
@@ -2841,6 +2838,7 @@ private fun OgConfirmDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2857,11 +2855,12 @@ private fun OgConfirmDialog(
                     color = palette.mutedForeground,
                     fontSize = 15.sp,
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = onDismiss,
@@ -2870,9 +2869,7 @@ private fun OgConfirmDialog(
                             containerColor = palette.secondary,
                             contentColor = palette.foreground,
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("Cancel", fontWeight = FontWeight.SemiBold)
                     }
@@ -2883,9 +2880,7 @@ private fun OgConfirmDialog(
                             containerColor = if (destructive) palette.destructiveRed else palette.alphaBlue,
                             contentColor = if (destructive) palette.onDestructive else palette.onAlphaBlue,
                         ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(confirmLabel, fontWeight = FontWeight.SemiBold)
                     }

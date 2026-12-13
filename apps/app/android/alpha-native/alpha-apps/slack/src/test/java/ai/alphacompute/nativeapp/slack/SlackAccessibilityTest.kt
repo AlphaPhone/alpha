@@ -3,12 +3,17 @@ package ai.alphacompute.nativeapp.slack
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +26,53 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class SlackAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+
+    // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+    @Test
+    fun longSenderLeavesRoomForThreadActionsWithLargeRightToLeftText() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val message = SlackMessage(
+                "100.001", "u", "A very long display name for a workspace member",
+                text = "Plans", edited = true, replyCount = 103, latestReply = "123.456",
+            )
+            val actions = mutableListOf<String>()
+            view.setContent {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(1f, fontScale = 2f),
+                    LocalLayoutDirection provides LayoutDirection.Rtl,
+                ) {
+                    SlackMessageRow(
+                        message = message, directory = emptyMap(), unknown = emptySet(),
+                        onMemberProfile = {}, avatarLoader = null, groupedWithPrev = false, isThread = false,
+                        onOpenThread = { actions.add("thread") }, onLongPress = { actions.add("menu") },
+                        onToggleReaction = { _, _, _ -> error("Unexpected reaction") },
+                    )
+                }
+            }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 320, 640)
+            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+            fun button(label: String) = nodes.single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(label)
+            }
+            val reply = button("Reply in thread")
+            val thread = button(SLACK_OPEN_THREAD_LABEL)
+            assertTrue(reply.boundsInRoot.right <= 80)
+            assertTrue(reply.boundsInRoot.bottom <= thread.boundsInRoot.top)
+            for (target in listOf(reply, thread)) {
+                assertTrue(target.boundsInRoot.width > 0 && target.boundsInRoot.height > 0)
+                val bounds = target.touchBoundsInRoot
+                assertTrue("Thread action $bounds", bounds.width >= 48 && bounds.height >= 48)
+                assertTrue(target.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertEquals(listOf("thread", "thread"), actions)
+        }
+    }
 
     // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
     @Test

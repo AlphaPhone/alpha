@@ -108,6 +108,7 @@ public final class AlphaHeadlessWidgetSync {
     private final LongSupplier clockMs;
     private final AtomicBoolean started = new AtomicBoolean(false);
     private static final SyncReport NO_UPDATES = new SyncReport(false, false, false, false, false);
+    private final AtomicBoolean clockQueued = new AtomicBoolean(false);
     private final AtomicBoolean syncQueued = new AtomicBoolean(false);
     private final Object publication = new Object();
     private volatile long revision;
@@ -122,6 +123,7 @@ public final class AlphaHeadlessWidgetSync {
     private AutoCloseable readySub;
     private AutoCloseable mailChangeSub;
     private ScheduledFuture<?> periodicTask;
+    private ScheduledFuture<?> timerDeadline;
 
     public static AlphaHeadlessWidgetSync shared(Context context) {
         AlphaHeadlessWidgetSync existing = instance;
@@ -179,7 +181,7 @@ public final class AlphaHeadlessWidgetSync {
             mailChangeSub = null;
         }
         periodicTask = scheduler.scheduleWithFixedDelay(
-            this::syncOnceSafe,
+            () -> syncOnceSafe(false),
             15_000L,
             SYNC_INTERVAL_MS,
             TimeUnit.MILLISECONDS
@@ -188,6 +190,7 @@ public final class AlphaHeadlessWidgetSync {
 
     public void custodyChanged() {
         synchronized (publication) {
+            clearTimerDeadline();
             revision++;
             mailRevision++;
             displayedMailGrant = null;
@@ -219,6 +222,7 @@ public final class AlphaHeadlessWidgetSync {
     public void stop() {
         if (!started.compareAndSet(true, false)) return;
         synchronized (publication) {
+            clearTimerDeadline();
             revision++;
         }
         if (readySub != null) {
@@ -245,20 +249,31 @@ public final class AlphaHeadlessWidgetSync {
         if (BuildConfig.ALPHA_CORE_HEADLESS) shared(context).triggerSyncAsync();
     }
 
+    public static void onTimerChange() {
+        var sync = instance;
+        if (sync != null) sync.queueSync(true);
+    }
+
     public void triggerSyncAsync() {
-        if (!started.get() || !syncQueued.compareAndSet(false, true)) return;
+        queueSync(false);
+    }
+
+    private void queueSync(boolean clockOnly) {
+        var queued = clockOnly ? clockQueued : syncQueued;
+        if (!started.get() || !queued.compareAndSet(false, true)) return;
         scheduler.execute(() -> {
-            syncQueued.set(false);
-            syncOnceSafe();
+            queued.set(false);
+            syncOnceSafe(clockOnly);
         });
     }
 
-    private void syncOnceSafe() {
+    private void syncOnceSafe(boolean clockOnly) {
         if (!started.get()) return;
         try {
             var manager = AppWidgetManager.getInstance(appContext);
             if (manager == null) return;
             syncOnce(provider -> {
+                if (clockOnly && provider != AlphaClockWidgetProvider.class) return false;
                 int[] ids = manager.getAppWidgetIds(new ComponentName(appContext, provider));
                 return ids != null && ids.length > 0;
             });
@@ -400,26 +415,38 @@ public final class AlphaHeadlessWidgetSync {
         return true;
     }
 
+    private void clearTimerDeadline() {
+        if (timerDeadline != null) timerDeadline.cancel(false);
+        timerDeadline = null;
+    }
+
     private boolean updateClockWidget(JSONObject clockJson) {
         if (clockJson == null) return false;
+        clearTimerDeadline();
         JSONArray timers = extractArray(clockJson, "timers", "activeTimers");
         if (timers != null) {
             long now = clockMs.getAsLong();
             for (int i = 0; i < timers.length(); i++) {
                 JSONObject timer = timers.optJSONObject(i);
                 if (timer == null) continue;
-                String state = timer.optString("state", timer.optString("status", "")).toLowerCase(Locale.ROOT);
-                boolean running = "running".equals(state) || timer.optBoolean("running", false);
-                if (!running) continue;
+                String state = firstNonBlank(timer, "status", "state").toLowerCase(Locale.ROOT);
+                boolean ringing = "ringing".equals(state);
+                boolean running = state.isEmpty() ? timer.optBoolean("running", false) : "running".equals(state);
+                if (!running && !ringing) continue;
                 String label = firstNonBlank(timer, "label", "title", "name");
                 long remainingMs = timer.optLong("remainingMs", 0L);
-                if (remainingMs <= 0L) {
-                    long endsAt = timer.optLong("endAtMs", timer.optLong("endsAtMs", timer.optLong("targetEpochMs", 0L)));
-                    if (endsAt > now) remainingMs = endsAt - now;
+                long endsAt = timer.optLong("endAtMs", timer.optLong("endsAtMs", timer.optLong("targetEpochMs", 0L)));
+                if (endsAt > 0L) {
+                    long untilEnd = endsAt - now;
+                    remainingMs = remainingMs > 0L ? Math.min(remainingMs, untilEnd) : untilEnd;
+                    ringing |= untilEnd <= 0L;
                 }
-                String durationText = formatDuration(remainingMs);
+                String durationText = ringing ? "Time's up" : formatDuration(remainingMs);
                 String summary = label.isEmpty() ? "Timer active" : label;
                 AlphaClockWidgetProvider.updateSummary(appContext, summary, durationText);
+                if (started.get() && !ringing && remainingMs > 0L && remainingMs <= SYNC_INTERVAL_MS) {
+                    timerDeadline = scheduler.schedule(() -> queueSync(true), remainingMs, TimeUnit.MILLISECONDS);
+                }
                 return true;
             }
         }
@@ -894,7 +921,7 @@ public final class AlphaHeadlessWidgetSync {
 
     private static String formatDuration(long remainingMs) {
         if (remainingMs <= 0L) return "Running";
-        long totalSeconds = Math.max(1L, (remainingMs + 999L) / 1000L);
+        long totalSeconds = 1L + (remainingMs - 1L) / 1000L;
         long hours = totalSeconds / 3600L;
         long minutes = (totalSeconds % 3600L) / 60L;
         long seconds = totalSeconds % 60L;

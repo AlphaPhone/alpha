@@ -117,6 +117,7 @@ public final class AlphaFloatingOverlayController implements
     private static final String TAG = "AlphaFloatingOverlay";
     private static final int INLINE_EDITOR = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
     private static final float COMPOSER_SP = 15f;
+    private static final int COMPOSER_LINES = 4;
     private static final float SEARCH_SP = 14f;
     private static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final String VOICE_DICTATION = "Voice dictation";
@@ -663,6 +664,7 @@ public final class AlphaFloatingOverlayController implements
     private static final class MessageEntry {
         final String id;
         final boolean user;
+        final long turn;
         String text;
         final ViewGroup container;
         final AlphaShimmerLabelView bubble;
@@ -675,7 +677,8 @@ public final class AlphaFloatingOverlayController implements
         TextView readAloudAction;
         ImageView readAloudIcon;
 
-        MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble) {
+        MessageEntry(String id, boolean user, String text, ViewGroup container, AlphaShimmerLabelView bubble, long turn) {
+            this.turn = turn;
             this.id = id;
             this.user = user;
             this.text = text;
@@ -2936,7 +2939,6 @@ public final class AlphaFloatingOverlayController implements
         long epoch = uiTurnEpoch.get();
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
-            uiTurnEpoch.incrementAndGet();
             finishCoreScreenReview();
             turnInFlight = false;
             clearAssistantProgress(activeAssistantEntry);
@@ -2963,6 +2965,7 @@ public final class AlphaFloatingOverlayController implements
                     messagesList.removeView(row);
                 }
             }
+            uiTurnEpoch.incrementAndGet();
             activeAssistantBubble = null;
             activeAssistantEntry = null;
             activeTurnDraft = null;
@@ -3204,6 +3207,10 @@ public final class AlphaFloatingOverlayController implements
         showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
     }
 
+    @Override public long reviewOfferTurn() {
+        return uiTurnEpoch.get();
+    }
+
     @Override public void onTrackedProposalReview(
         String reviewId,
         String kind,
@@ -3248,7 +3255,8 @@ public final class AlphaFloatingOverlayController implements
         long generation = interactionGeneration.get();
         Object presentation = sheetPresentation;
         mainHandler.post(() -> {
-            if (generation != interactionGeneration.get() || presentation != sheetPresentation) {
+            if (generation != interactionGeneration.get() || presentation != sheetPresentation
+                || !AlphaBrokerTurnBridge.reviewCurrent(choose)) {
                 if (choose != null) choose.accept(requireCoreVisit ? Boolean.FALSE : null);
                 return;
             }
@@ -3373,6 +3381,19 @@ public final class AlphaFloatingOverlayController implements
         return button;
     }
 
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    private int reviewPosition(ReviewRequest request) {
+        long offer = AlphaBrokerTurnBridge.reviewOfferTurn(request.choose());
+        if (offer == 0L) return -1;
+        for (int i = messageEntries.size() - 1; i >= 0; i--) {
+            var entry = messageEntries.get(i);
+            if (entry.turn != offer) continue;
+            int index = messagesList.indexOfChild(entry.container);
+            if (index >= 0) return index + 1;
+        }
+        return -1;
+    }
+
     private void presentReviewCard(ReviewRequest request) {
         String title = request.title();
         String detail = request.detail();
@@ -3478,11 +3499,12 @@ public final class AlphaFloatingOverlayController implements
 
         card.addView(choices, choicesLp);
         screenReviewRow = card;
-        messagesList.addView(card, cardLp);
+        int position = reviewPosition(request);
+        messagesList.addView(card, position, cardLp);
         if (imeBottomInsetPx > 0) {
             syncSettledSheetGeometry(computeSheetBounds());
         }
-        scrollToLatestMessage();
+        if (position < 0) scrollToLatestMessage();
     }
 
     private void updateReviewQueueBadge() {
@@ -5541,7 +5563,8 @@ public final class AlphaFloatingOverlayController implements
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEND);
-        input.setMaxLines(4);
+        input.setHorizontallyScrolling(false);
+        input.setMaxLines(COMPOSER_LINES);
         input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.addTextChangedListener(new TextWatcher() {
             private boolean startedEmpty;
@@ -6773,6 +6796,10 @@ public final class AlphaFloatingOverlayController implements
         boolean compact = imeBottomInsetPx > 0 && frame - statusTopInsetPx < dp(156);
         if (compact != compactKeyboard) {
             compactKeyboard = compact;
+            if (inputField != null) {
+                inputField.setHorizontallyScrolling(compact);
+                inputField.setMaxLines(compact ? 1 : COMPOSER_LINES);
+            }
             sheetCard.setPadding(sheetCard.getPaddingLeft(), compact ? 0 : dp(8), sheetCard.getPaddingRight(), 0);
             if (sheetHeaderRow != null) {
                 sheetHeaderRow.setMinimumHeight(compact ? 0 : dp(48));
@@ -8710,7 +8737,7 @@ public final class AlphaFloatingOverlayController implements
             wrapper.addView(row, rowLp);
         }
 
-        MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble);
+        MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble, uiTurnEpoch.get());
         if (!user) {
             entry.hasReplyText = !thinking && !safeText.isEmpty();
             LinearLayout progressContainer = new LinearLayout(ctx);

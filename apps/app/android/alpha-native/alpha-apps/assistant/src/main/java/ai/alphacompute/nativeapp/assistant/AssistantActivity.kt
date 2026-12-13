@@ -89,6 +89,10 @@ internal class AssistantScreenVisit(
 
     fun current(expected: Any?) = expected != null && expected === token
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    fun currentVoice(expected: Any?, shown: AssistantUiState, now: AssistantUiState) =
+        current(expected) && shown.voiceVisit == now.voiceVisit && shown.isVoiceSheetOpen == now.isVoiceSheetOpen
+
     private fun update() {
         val active = resumed && top
         reportDock(active)
@@ -314,7 +318,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 }
 
                 val pendingSend = store.pendingSend
+                val playback = store.playbackVisit
                 fun currentEditor() = session === owner && store.currentEditor(uiState)
+                fun currentVoice() = !isFinishing && !isDestroyed && currentEditor() &&
+                    screenVisit.currentVoice(visit, uiState, store.uiState.value)
 
                 AssistantScreen(
                     uiState = uiState,
@@ -331,13 +338,22 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                             uiState.attachmentRead == store.uiState.value.attachmentRead
                         ) stopActiveSend()
                     },
-                    onOpenVoice = { if (currentEditor()) handleVoiceMicTap() },
-                    onCloseVoice = { id, state -> currentEditor() && store.closeVoiceSheet(id, state) },
-                    onToggleVoiceMicMuted = { if (currentEditor()) store.toggleVoiceMicMuted() },
-                    onToggleSpeakerMuted = { if (currentEditor()) store.toggleSpeakerMuted() },
-                    onVoiceTranscriptChange = { visit, text -> store.updateVoiceTranscript(visit, text) },
-                    onSubmitVoiceTranscript = { visit, text ->
-                        submitActiveVoiceTranscript(visit, text)
+                    onOpenVoice = {
+                        if (currentVoice() && store.uiState.value.composerRightAction == ComposerRightAction.MIC) handleVoiceMicTap()
+                    },
+                    onCloseVoice = { id, state -> currentVoice() && store.closeVoiceSheet(id, state) },
+                    onToggleVoiceMicMuted = {
+                        if (currentVoice() && uiState.isVoiceMicMuted == store.uiState.value.isVoiceMicMuted) store.toggleVoiceMicMuted()
+                    },
+                    onToggleSpeakerMuted = {
+                        if (currentVoice() && uiState.isSpeakerMuted == store.uiState.value.isSpeakerMuted) store.toggleSpeakerMuted()
+                    },
+                    onVoiceTranscriptChange = { id, text ->
+                        if (currentVoice() && store.uiState.value.canFillVoicePrompt) store.updateVoiceTranscript(id, text)
+                    },
+                    onSubmitVoiceTranscript = { id, text ->
+                        val now = store.uiState.value
+                        if (currentVoice() && now.canFillVoicePrompt && now.voiceTranscript == text) submitActiveVoiceTranscript(id, text)
                     },
                     onAttachSheetOpenChange = { if (currentEditor()) store.setAttachSheetOpen(it) },
                     onPickPhotoLibrary = { if (currentEditor()) launchPhotoLibraryPicker() },
@@ -352,7 +368,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onEditTurn = { if (currentEditor()) store.startEditingTurn(it) },
                     onCancelEditing = { if (currentEditor()) store.cancelEditing() },
                     onForkFromTurn = { if (currentEditor()) store.forkConversationFromTurn(it) },
-                    onToggleReadAloud = { if (currentEditor()) store.toggleReadAloud(it) },
+                    onToggleReadAloud = { if (currentVoice() && playback === store.playbackVisit) store.toggleReadAloud(it) },
                     onSelectChoice = { value ->
                         if (currentEditor()) submitActivePrompt(explicitPrompt = value, fromVoice = false)
                     },
@@ -432,6 +448,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun leaveScreen() {
+        transport.retireChatTurn()
         store.retireWaitingDraft()
         opening?.cancel()
         window.decorView.keepScreenOn = false
@@ -464,14 +481,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
-        val handoff = if (shouldHandoffVoice) {
-            store.handOffVoice { handOffVoice("") }
-        } else {
-            null
-        }
-        if (handoff == null) {
-            store.closeVoiceSheet()
-        } else if (!handoff.replyPending) {
+        val handoff = store.leaveVoiceScreen(shouldHandoffVoice) { handOffVoice("") }
+        if (handoff != null && !handoff.replyPending) {
             handOffVoice(handoff.heard, handoff.finalWords)
         }
         contextPublisher.disconnect()

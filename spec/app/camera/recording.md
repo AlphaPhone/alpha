@@ -68,6 +68,11 @@ pure val weight_chunk = 3
 
 ### A recording starts, with sound or without, only when none is under way
 
+Standalone Camera takes the phone's orientation when it starts recording,
+after any countdown. Turning the phone during the recording leaves the
+clip's orientation unchanged. Each recording uses the latest available
+orientation at its own start.
+
 ```quint
 pure def canStart(f: Film): bool = not(pending(f))
 
@@ -127,15 +132,16 @@ pure def stop(f: Film, now: int): Film =
 
 ### A recording interrupted by a call or another app taking the camera is stopped, and keeps what was recorded
 
-If a stop is already under way, remember the interruption without
-restarting the ten seconds allowed to finish.
+An interruption while opening still stops the recorder as soon as
+it opens. If a stop is already under way, remember the interruption
+without restarting the ten seconds allowed to finish.
 
 ```quint
-pure def canInterrupted(f: Film): bool = f.stage == Running or (f.stage == Stopping and not(f.preempted))
+pure def canInterrupted(f: Film): bool = canStop(f) or (recording(f) and not(f.preempted))
 
 pure def interrupted(f: Film, now: int): Film =
   val cut = { ...f, preempted: true }
-  if (f.stage == Running) stopping(now, cut) else cut
+  if (canStop(f)) stop(cut, now) else cut
 ```
 
 ### A recording whose recorder fails while it runs or stops is broken
@@ -231,7 +237,9 @@ pure def stepSettledOnce(before: Film, via: str, after: Film): bool =
 ```quint
 pure def stepTheLimitKeepsWhatWasRecorded(before: Film, via: str, after: Film): bool =
   (via == "chunk" implies (after.bytes >= before.bytes and after.stage != Empty and after.stage != Broken))
-    and (via == "interrupted" implies (after.stage == Stopping and after.bytes == before.bytes))
+    and (via == "interrupted" implies (after.preempted and after.bytes == before.bytes
+      and after.stage == (if (opening(before)) StopWhenOpened else Stopping)
+      and (before.stage == Stopping implies after.deadline == before.deadline)))
     and ((via == "ended" and before.bytes > 0) implies after.stage != Empty)
 ```
 
@@ -244,7 +252,7 @@ pure def sometimesTruncatedSaved(f: Film): bool = f.stage == Saved and f.truncat
 ### A recording can be checked after the limit cut it
 
 ```quint
-pure def sometimesChecking(f: Film): bool = f.stage == Checking
+pure def sometimesChecking(f: Film): bool = f.stage == Checking and f.truncated
 ```
 
 ### A recording can hold nothing

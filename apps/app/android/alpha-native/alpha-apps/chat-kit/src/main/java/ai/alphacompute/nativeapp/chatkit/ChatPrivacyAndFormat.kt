@@ -60,6 +60,10 @@ object ChatTimeFormatter {
 
 object OtpRedactionGuard {
     private val otpCodeRegex = Regex("""(?<!\p{Nd})(?:\p{Nd}{3}[-\p{Zs}]\p{Nd}{3}|\p{Nd}{4,8})(?!\p{Nd})""")
+    private val ordinaryCode = Regex(
+        """\b(?:promo|coupon|discount|tracking)\s+code\b(?:\s+is\b)?[\s:=#-]+${otpCodeRegex.pattern}\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val otpKeywords = listOf(
         "code",
         "verification",
@@ -80,13 +84,14 @@ object OtpRedactionGuard {
     }
 
     private fun hasNumericCodeHint(body: String): Boolean {
-        if (!otpCodeRegex.containsMatchIn(body)) return false
-        val lower = body.lowercase(Locale.ROOT)
+        val remaining = ordinaryCode.replace(body, " ")
+        if (!otpCodeRegex.containsMatchIn(remaining)) return false
+        val lower = remaining.lowercase(Locale.ROOT)
         return otpKeywords.any { lower.contains(it) }
     }
 
     fun containsCredential(text: String?): Boolean =
-        !text.isNullOrBlank() && (hasNumericCodeHint(text) || protectedContent(text))
+        !text.isNullOrBlank() && (protectedContent(text) || hasNumericCodeHint(text))
 
     fun looksLikeSensitiveThread(
         chatId: String,

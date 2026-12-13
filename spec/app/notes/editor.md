@@ -848,6 +848,9 @@ pure def sometimesADraftCameBack(e: Editor): bool = waiting(e) and e.owner == 2 
 > As the owner, I want Back and leaving Notes to close the note and keep
 > what I typed.
 
+The standalone editor's Back arrow points toward the start of the row,
+on the right in a right-to-left layout.
+
 ### Back closes the note; leaving Notes closes it too, lets go of a note on its way to Recently deleted, and an unsaved draft waits
 
 ```quint

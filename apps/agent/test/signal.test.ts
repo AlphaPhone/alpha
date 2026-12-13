@@ -692,6 +692,31 @@ describe("upstream Android AlphaSignalBridge loopback adapter", () => {
     expect(() => createAndroidLoopbackSignalApi("http://127.0.0.1:9999", "too-short")).toThrow();
   });
 
+  // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+  it("passes the exact Signal timestamp from history to the authenticated Android read route", async () => {
+    const { bridge, mounted } = await startAndMountBridge({
+      state: "connected", connected: true, aci: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", number: "+14155550177", deviceId: 3,
+    });
+    const peer = "550e8400-e29b-41d4-a716-446655440000";
+    const chat = `aci:${peer}`;
+    await mounted.call("GET", "/api/signal/account/status");
+    const history = await mounted.call("GET", "/api/signal/account/history", { query: { chat, limit: "50" } });
+    const messages = history.body.messages as Array<Record<string, unknown>>;
+    const upTo = messages.find((m) => m.text === "Dinner?")?.id;
+    expect(upTo).toBe(1_760_000_008_000);
+    const read = await mounted.call("POST", "/api/signal/account/read", { body: { chat, upTo } });
+    expect(read.status).toBe(200);
+    expect(read.body).toMatchObject({ chat, readUpTo: upTo });
+    expect(bridge.calls.filter((call) => call.path === "/read")).toMatchObject([{
+      method: "POST", authorization: `Bearer ${bridge.token}`, body: { chatId: peer, upTo },
+    }]);
+    const headers = { Authorization: `Bearer ${bridge.token}` };
+    const chats = await fetch(`${bridge.url}/chats`, { headers });
+    expect(await chats.json()).toMatchObject({ chats: [{ id: peer, unreadCount: 1 }, { unreadCount: 1 }] });
+    const events = await fetch(`${bridge.url}/events`, { headers });
+    expect(await events.json()).toMatchObject({ events: [{ type: "read", chatId: peer, timestamp: upTo, unread: 1 }] });
+  });
+
   it("completes QR link, bridges newest-first history, live /events polling, search, send, media, download, unsupported 501, and sign-out with Bearer auth", async () => {
     const { bridge, mounted } = await startAndMountBridge();
 
@@ -745,7 +770,7 @@ describe("upstream Android AlphaSignalBridge loopback adapter", () => {
     });
     expect(historyRes.status).toBe(200);
     const historyMsgs = historyRes.body.messages as Array<Record<string, unknown>>;
-    expect(historyMsgs).toHaveLength(2);
+    expect(historyMsgs).toHaveLength(3);
     expect(historyMsgs[0]?.out).toBe(true);
     expect(historyMsgs[0]?.text).toBe("On my way");
     expect(historyMsgs[1]?.out).toBe(false);

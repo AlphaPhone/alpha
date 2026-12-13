@@ -252,6 +252,21 @@ describe("Camera on a phone", () => {
     await drawn(recorderOpened);
     await expectSavedVideo(cameraSession);
 
+    // spec/app/camera/index.md, "Story: Leave and come back"
+    const late = Promise.withResolvers<void>();
+    world.camera.recordingGate = late.promise;
+    await press("Start recording");
+    await until(alpha, runtime, Machine, (state) => state.film.stage === "Opening");
+    await seen(false);
+    await until(alpha, runtime, Machine, (state) => !state.showing);
+    await seen(true);
+    await until(alpha, runtime, Machine, (state) => state.showing);
+    await drawn(late.resolve);
+    await until(alpha, runtime, Machine, (state) => state.film.stage === "Saved" || state.film.stage === "Running");
+    const result = await runtime.runPromise(Effect.flatMap(Machine, (machine) => machine.get()));
+    expect(result.film).toMatchObject({ stage: "Saved", preempted: true, checked: true });
+    expect(world.camera.savedVideos).toHaveLength(2);
+
     await hardware("back");
     await until(alpha, runtime, Machine, (state) => !state.showing);
   });

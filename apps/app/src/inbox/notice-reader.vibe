@@ -14,7 +14,8 @@ import { questionAbout } from "./message.vibe"
 import { InboxNotices, grantOf, owner, signals } from "./notices.vibe"
 import { From } from "../runtime/index.vibe"
 
-function sameTap(left: MailNoticeTap, right: MailNoticeTap | null | undefined): boolean {
+/** Whether a pending tap still names the same action, message, grant and owner. */
+export function sameTap(left: MailNoticeTap, right: MailNoticeTap | null | undefined): boolean {
   return right != null && left.token === right.token && left.generation === right.generation && left.grantId === right.grantId
     && left.credentialId === right.credentialId && left.userId === right.userId && left.question === right.question
     && left.messageId === right.messageId && left.threadId === right.threadId

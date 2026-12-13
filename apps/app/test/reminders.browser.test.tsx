@@ -543,4 +543,23 @@ it('Opens a scheduled reminder across groups and opens a completed reminder (spe
   await expect.element(search).toHaveValue("");
   expect(offer()?.layer).toBe("reminders-lists");
   expect([writes, world.reminders.items]).toEqual([[], [future, completed, first]]);
+
+  // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
+  await closeAll();
+  const full = { ...scene(), phone: true, image: true, now: world.now };
+  full.reminders.lists.push(list);
+  full.reminders.items.push(future, ...Array.from({ length: 199 }, (_, index) => ({
+    ...first, id: `other-${index}`, title: `Other ${index}`, dueDate: null, dueMinute: null,
+  })));
+  const atCapacity = await openRemindersOnHome(full, "watch-app");
+  await press("Search reminders", "Private future");
+  await expect.element(page.getByRole("button", { name: "New reminder", exact: true })).toBeDisabled();
+  await expect.poll(() => offer()?.controls.map(({ label, id }) => [label, Boolean(id)]))
+    .toEqual([["Search reminders", true], ["Clear", true], [firstPosition, true]]);
+  await press(firstPosition);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
+  await press("Back");
+  await press("Clear");
+  await expect.element(search).toHaveValue("");
+  expect(atCapacity.writes).toEqual([]);
 }, 30_000);

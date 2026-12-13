@@ -44,3 +44,14 @@ export function watchHandoff(wake: () => void): () => void {
   listeners.add(wake);
   return () => { listeners.delete(wake); };
 }
+
+// spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+/** The main line for Phone and whether the place also lists an extension. */
+export function placeNumber(raw: string | undefined): { digits: string; mainOnly: boolean } | undefined {
+  if (raw === undefined || raw.length > 96 || /\p{Cc}/u.test(raw)) return undefined;
+  const value = raw.trim();
+  const base = value.replace(/(?:ext\.?|x|;ext=)\s*[0-9]{1,10}$/i, "");
+  const digits = base.replace(/[().\s-]/g, "");
+  if (!/^\+?[0-9]{3,15}$/.test(digits) || (base.includes("+") && !base.startsWith("+"))) return undefined;
+  return { digits, mainOnly: value !== base };
+}
