@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
 private val messageKey = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-private val requestKey = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+internal val calendarRequestKey = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 private val ownerKey = Regex("[0-9a-f]{64}")
 
 data class CalendarOrigin(
@@ -22,7 +22,7 @@ data class CalendarOrigin(
     val inReplyTo: String,
 ) {
     internal fun valid() = ownerKey.matches(ownerScope) && epoch > 0 && AlphaIpcContract.isConversationId(conversationId) &&
-        requestKey.matches(requestId) && messageKey.matches(inReplyTo) && inReplyTo != requestId
+        calendarRequestKey.matches(requestId) && messageKey.matches(inReplyTo) && inReplyTo != requestId
 
     fun matches(session: ResidentSession) = ownerScope == session.ownerScope && epoch == session.epoch && valid()
 
