@@ -944,15 +944,14 @@ private fun OgRoutineDetailView(
                             }
                         }
 
-                        Row(
+                        if (routine.canRunNow) Row(
                             modifier = Modifier.padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Surface(
                                 onClick = onRunNow,
-                                enabled = !isBusy && (routine.kind != AutomationKind.SCHEDULED_TASK ||
-                                    routine.status == "scheduled"),
+                                enabled = !isBusy,
                                 shape = CircleShape,
                                 color = palette.foreground,
                                 modifier = Modifier.size(44.dp),
@@ -992,17 +991,12 @@ private fun OgRoutineDetailView(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = when {
-                                                    routine.kind == AutomationKind.SCHEDULED_TASK ->
-                                                        if (routine.status == "scheduled") "Skip" else "Reopen"
-                                                    routine.enabled -> "Pause"
-                                                    else -> "Enable"
-                                                },
+                                                text = routine.taskState?.change?.label ?: if (routine.enabled) "Pause" else "Enable",
                                                 color = palette.foreground,
                                             )
                                         },
                                         onClick = {
-                                            onMenu(false)
+                                            if (routine.taskState == null) onMenu(false)
                                             onToggleEnabled()
                                         },
                                     )
@@ -1877,16 +1871,7 @@ private fun ogStatusLabel(routine: RoutineItem, waitingApproval: Boolean): Strin
     if (waitingApproval) return "Waiting for you"
     if (routine.removed) return "Removed"
     return when (routine.kind) {
-        AutomationKind.SCHEDULED_TASK -> when (routine.status.lowercase()) {
-            "scheduled" -> "Scheduled"
-            "fired" -> "Sent"
-            "completed" -> "Completed"
-            "failed" -> "Failed"
-            "skipped" -> "Skipped"
-            "dismissed" -> "Dismissed"
-            "paused" -> "Paused"
-            else -> if (routine.enabled) "Scheduled" else "Paused"
-        }
+        AutomationKind.SCHEDULED_TASK -> requireNotNull(routine.taskState).label
         AutomationKind.TRIGGER, AutomationKind.WORKFLOW -> if (routine.enabled) "Active" else "Paused"
     }
 }

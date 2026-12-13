@@ -92,6 +92,92 @@ class WorkflowsLogicTest {
         assertTrue(store.uiState.value.runLogs.isEmpty())
     }
 
+    // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"
+    @Test
+    fun scheduledTasksKeepHistoryAndOnlyOfferChangesTheSchedulerAccepts() = runTest {
+        val open = listOf("scheduled", "fired", "acknowledged")
+        val settled = listOf("completed", "skipped", "failed")
+        val statuses = open + settled + listOf("dismissed", "unknown", "missing", "manual")
+        val current = statuses.associateWith { if (it == "manual") "scheduled" else it }.toMutableMap()
+        var denyReopen = false
+        fun rows() = statuses.joinToString(",") { id ->
+            val state = when (val status = current.getValue(id)) {
+                "missing" -> "{}"
+                else -> """{"status":"$status","lastDecisionLog":"retained"}"""
+            }
+            val trigger = if (id == "manual") """{"kind":"manual"}""" else """{"kind":"cron","expression":"0 8 * * *","tz":"UTC"}"""
+            """{"taskId":"$id","ownerVisible":true,"state":$state,"trigger":$trigger}"""
+        }
+        val probe = FakeWorkflowsProbe { frame ->
+            val body = when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[]}"""
+                WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
+                WorkflowsApiRoutes.SCHEDULED_TASKS -> """{"tasks":[${rows()}]}"""
+                WorkflowsApiRoutes.APPROVALS_PENDING -> """{"proposals":[]}"""
+                else -> {
+                    val id = frame.path.substringBeforeLast('/').substringAfterLast('/')
+                    when (frame.path.substringAfterLast('/')) {
+                        "fire" -> """{"fire":{"kind":"fired","task":{"taskId":"$id"}}}"""
+                        "skip", "reopen" -> {
+                            if (denyReopen) return@FakeWorkflowsProbe BrokerResponseFrame(
+                                frame.callId, 409, """{"error":"not_applicable"}""",
+                            )
+                            val updated = if (frame.path.endsWith("/skip")) "skipped" else "scheduled"
+                            current[id] = updated
+                            """{"task":{"taskId":"$id","state":{"status":"$updated"}}}"""
+                        }
+                        else -> error("Unexpected request ${frame.path}")
+                    }
+                }
+            }
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val all = store.uiState.value
+        assertEquals(statuses, all.filteredRoutines.map { it.id })
+        val active = all.copy(filters = all.filters.copy(status = OgStatusFilter.ACTIVE))
+        assertEquals(open, active.filteredRoutines.map { it.id })
+        fun writes() = probe.requests.filter { it.method == "POST" }.map { it.path }
+        for (id in statuses) {
+            assertTrue(store.openRoutineDetail(id))
+            val before = writes()
+            val canRun = id in open || id in settled || id == "manual"
+            assertEquals(id, canRun, store.reviewRoutine(store.uiState.value, RoutineAction.RUN))
+            assertEquals(before, writes())
+            if (canRun) {
+                val review = requireNotNull(store.uiState.value.routineReview)
+                assertTrue(store.confirmRoutine(review))
+                assertFalse(store.confirmRoutine(review))
+                assertEquals(before + WorkflowsApiRoutes.taskFire(id), writes())
+                assertEquals(current.getValue(id), store.uiState.value.selectedRoutine?.status)
+            }
+            store.showPanel(WorkflowsPanel.ROUTINE_MENU)
+            val menu = store.uiState.value
+            val log = menu.selectedRoutineLogs
+            val prior = writes()
+            assertEquals(id, canRun, store.changeTask(menu))
+            if (canRun) {
+                val verb = if (id in settled) "reopen" else "skip"
+                assertEquals(WorkflowsPanel.LIST, store.uiState.value.panel)
+                assertFalse(store.changeTask(menu))
+                assertEquals(prior + WorkflowsApiRoutes.taskVerb(id, verb), writes())
+                assertEquals(current.getValue(id), store.uiState.value.selectedRoutine?.status)
+            } else assertEquals(prior, writes())
+            assertEquals(log, store.uiState.value.selectedRoutineLogs)
+        }
+        denyReopen = true
+        assertTrue(store.openRoutineDetail("fired"))
+        store.showPanel(WorkflowsPanel.ROUTINE_MENU)
+        val expired = store.uiState.value
+        val prior = writes()
+        assertFalse(store.changeTask(expired))
+        assertFalse(store.changeTask(expired))
+        assertEquals(prior + WorkflowsApiRoutes.taskVerb("fired", "reopen"), writes())
+        assertEquals("skipped", store.uiState.value.selectedRoutine?.status)
+        assertNotNull(store.uiState.value.statusNotice)
+    }
+
     @Test
     fun scheduleCodecBuildsParsesAndDescribesCronExpressions() {
         assertEquals("30 8 * * 1-5", WorkflowScheduleCodec.buildCron(SchedulePreset.WEEKDAYS, 8, 30))
@@ -1211,7 +1297,8 @@ class WorkflowsLogicTest {
         assertFalse(codec.confirmsAgentDecision("""{"requestId":"other","decision":"approve","kind":"succeeded"}""", "id", true))
         assertFalse(codec.confirmsAgentDecision("""{"requestId":"id","decision":"approve","kind":"blocked"}""", "id", true))
         assertFalse(codec.confirmsTriggerRun("""{"ok":true,"result":{"status":"skipped"}}"""))
-        assertFalse(codec.taskFired("""{"fire":{"kind":"raced"}}"""))
+        assertFalse(codec.taskFired("""{"fire":{"kind":"raced"}}""", "id"))
+        assertFalse(codec.taskFired("""{"fire":{"kind":"fired","task":{"taskId":"other"}}}""", "id"))
         assertNull(codec.parseAgentApprovals(agentApprovals().replaceFirst("Lunch", "Dinner")))
         assertNull(codec.parseAgentApprovals(agentApprovals().replaceFirst("\"pending\"", "\"done\"")))
         fun read(value: String) = codec.parseExecutionApprovals(value, "run-1", "monthly-statement", "monthly-statement-v3")
