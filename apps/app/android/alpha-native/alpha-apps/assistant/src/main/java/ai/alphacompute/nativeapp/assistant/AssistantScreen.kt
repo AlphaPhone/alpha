@@ -690,7 +690,7 @@ internal fun AssistantScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     val retryPrompt = uiState.retryablePrompt
-                                    if (!retryPrompt.isNullOrBlank()) {
+                                    if (!retryPrompt.isNullOrBlank() && uiState.canChangeThread) {
                                         TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
@@ -698,7 +698,7 @@ internal fun AssistantScreen(
                                                 modifier = Modifier.size(16.dp),
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Retry")
+                                            Text("Try again")
                                         }
                                     }
                                 }
@@ -1361,6 +1361,7 @@ private fun AssistantBottomDock(
 
                 AssistantBottomComposer(
                     navigation = navigation,
+                    editorVisit = uiState.editorVisit,
                     value = uiState.composerText,
                     hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
                     attachEnabled = !uiState.isSending && uiState.attachmentRead == null && uiState.remainingAttachmentSlots > 0,
@@ -1449,8 +1450,9 @@ internal fun AssistantBottomComposer(
     onSend: () -> Unit,
     onStopSending: () -> Unit,
     onStartVoice: () -> Unit,
+    editorVisit: Long = 0L,
 ) {
-    val input = rememberComposerInput(value, onValueChange)
+    val input = rememberComposerInput(value, onValueChange, editorVisit)
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,

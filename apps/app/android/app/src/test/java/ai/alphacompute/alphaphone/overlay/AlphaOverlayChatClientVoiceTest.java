@@ -1358,6 +1358,26 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    public void handedOffSpeakerMuteDoesNotMuteTheMicrophoneOrOverrideAStrongerLocalMute() {
+        for (boolean localMute : List.of(false, true)) {
+            var listener = new RecordingListener();
+            try (var client = continuingClient(listener)) {
+                if (localMute) assertTrue(client.toggleSpeakerMuted());
+                client.continueHandedOffVoice("first", "", listener.transcripts::add, null, !localMute, () -> true, false);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(client.isSpeakerMuted());
+                assertTrue(client.recorderStarted());
+                assertTrue(client.finishAmbientRecording());
+                ShadowLooper.shadowMainLooper().idle();
+                assertEquals(List.of("my calendar"), listener.transcripts);
+                assertFalse(client.speakText("Private reply"));
+                assertFalse(client.toggleSpeakerMuted());
+            }
+        }
+    }
+
     @Test
     @Config(shadows = FrameworkResultReceiver.class)
     public void finalHandoffWordsReplaceThePartialOnceInEitherCompletionOrder() {
@@ -3255,13 +3275,88 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    public void mutingOrRecordingRetiresAQueuedReadingBeforeSynthesis() throws Exception {
+        for (String action : List.of("mute", "mute-again", "record")) {
+            var calls = new CopyOnWriteArrayList<String>();
+            try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
+                    case "cancelRecording" -> resolve.accept(new JSONObject());
+                    default -> calls.add(method);
+                }
+                return true;
+            })) {
+                if (!"mute".equals(action)) assertTrue(client.toggleSpeakerMuted());
+                var queued = new FutureTask<>(() -> client.readMessageAloud("Read once"));
+                new Thread(queued).start();
+                assertTrue(queued.get(5, TimeUnit.SECONDS));
+                assertFalse(client.isSpeakerMuted());
+                if ("record".equals(action)) {
+                    client.toggleVoiceInput(words -> {});
+                    assertTrue(client.recorderStarted());
+                    assertTrue(client.isSpeakerMuted());
+                } else assertTrue(client.toggleSpeakerMuted());
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(calls.isEmpty());
+                if ("record".equals(action)) client.stopActiveVoiceSession();
+                assertTrue(client.isSpeakerMuted());
+                assertFalse(client.isVoiceActivityActive());
+                assertFalse(client.speakText("Stay quiet"));
+            }
+        }
+    }
+
+    @Test
+    public void stoppingOrMutingAnExplicitReadingNeverUnmutesTalk() throws Exception {
+        for (String action : List.of("stop", "mute", "mute-before-play")) {
+            var ticket = new AtomicReference<String>();
+            var ready = new AtomicReference<Consumer<JSONObject>>();
+            var calls = new ArrayList<String>();
+            try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), (plugin, method, id, options, resolve, reject) -> {
+                calls.add(method);
+                if ("synthesizeLocal".equals(method)) {
+                    ticket.set(id);
+                    ready.set(resolve);
+                } else {
+                    if (!"play".equals(method)) assertEquals(ticket.get(), options.optString("requestId"));
+                    resolve.accept(new JSONObject());
+                }
+                return true;
+            })) {
+                assertTrue(client.toggleSpeakerMuted());
+                assertTrue(client.readMessageAloud("A private reply"));
+                assertFalse(client.isSpeakerMuted());
+                assertFalse(client.speakText("Stay quiet"));
+                var audio = new JSONObject().put("playbackId", "reading");
+                boolean pending = "mute-before-play".equals(action);
+                if (!pending) ready.get().accept(audio);
+                if ("stop".equals(action)) client.stopSpeakingOnly();
+                else assertTrue(client.toggleSpeakerMuted());
+                if (pending) ready.get().accept(audio);
+                assertEquals(action, pending ? List.of("synthesizeLocal", "cancel", "stopPlayback")
+                    : List.of("synthesizeLocal", "play", "cancel", "stopPlayback"), calls);
+                assertTrue(client.isSpeakerMuted());
+                assertFalse(client.isVoiceActivityActive());
+                assertFalse(client.speakText("Stay quiet"));
+            }
+        }
+    }
+
     @Test
     public void finishedOrRejectedReadAloudNeverBlocksTheNextRecording() throws Exception {
+        for (boolean muted : List.of(false, true)) readThenRecord(muted);
+    }
+
+    private void readThenRecord(boolean muted) throws Exception {
         for (String outcome : List.of("ended", "synthesis-error", "no-id", "play-refused", "rejected")) {
+            var attempts = new AtomicInteger();
             var listener = new RecordingListener();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
                 switch (method) {
                     case "synthesizeLocal" -> {
+                        attempts.incrementAndGet();
                         if (outcome.equals("rejected")) return false;
                         if (outcome.equals("synthesis-error")) reject.accept("UNAVAILABLE", "No audio");
                         else if (outcome.equals("no-id")) resolve.accept(new JSONObject());
@@ -3277,13 +3372,22 @@ public final class AlphaOverlayChatClientVoiceTest {
                 }
                 return true;
             })) {
-                client.readMessageAloud("An earlier reply");
+                if (muted) assertTrue(client.toggleSpeakerMuted());
+                assertFalse(client.readMessageAloud(" "));
+                assertEquals(muted, client.isSpeakerMuted());
+                assertEquals(!outcome.equals("rejected"), client.readMessageAloud("An earlier reply"));
                 if (outcome.equals("ended")) {
+                    assertFalse(client.isSpeakerMuted());
                     client.handleSpeechEvent("playbackEnded", new JSONObject().put("playbackId", "read-1"), 0L);
                 }
                 assertFalse(client.isVoiceActivityActive());
+                assertEquals(outcome, muted, client.isSpeakerMuted());
+                if (muted) assertFalse(client.speakText("Stay quiet"));
                 client.toggleVoiceInput(listener.transcripts::add);
                 assertTrue(outcome, client.recorderStarted());
+                assertFalse(client.readMessageAloud("Do not read into the microphone"));
+                assertEquals(muted, client.isSpeakerMuted());
+                assertEquals(1, attempts.get());
                 client.stopActiveVoiceSession();
                 assertTrue(listener.transcripts.isEmpty());
             }

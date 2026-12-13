@@ -27,6 +27,7 @@ import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
+import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
 import ai.alphacompute.os.overlay.model.TakeoverTrigger
 import ai.alphacompute.os.overlay.storage.InMemoryOverlayStore
@@ -61,13 +62,53 @@ class OverlayStateTest {
         val started = requireNotNull(AssistSheetReducer.beginSubmission(
             initial, "Summarize this email", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
         )) as AssistSheetReducer.Submission.Broker
-        val canceled = AssistSheetReducer.failSubmission(started.state, started.turnId, "Canceled")
+        val canceled = AssistSheetReducer.stopSubmission(started.state, started.state.turns.single())
+        assertEquals(canceled, AssistSheetReducer.failSubmission(started.state, started.turnId, "Canceled"))
+        assertEquals("Email delivery unconfirmed. Check this chat before trying again from Inbox.", canceled.composerNotice)
         assertTrue(canceled.turns.isEmpty())
         assertFalse(canceled.isSending)
         assertTrue(canceled.composerText.isEmpty())
         assertNull(AssistSheetReducer.beginSubmission(
             initial.copy(composerText = "Private question"), "Summarize", AssistSheetReducer.SubmissionOrigin.ReviewedEmail,
         ))
+    }
+
+    // spec/app/assistant/index.md, "A stopped message that may have arrived is always checked, or the owner is told to look later"
+    @Test
+    fun stopLeavesOneNoticeWithoutAReplyOrAnAttachmentReplayAndIgnoresLateResults() {
+        val image = ScreenshotAttachment("id", "image.png", "image/png", "YQ==", "data:image/png;base64,YQ==", 1, 1, 1)
+        val initial = AssistSheetState(composerText = "Share the image", attachedScreenshots = listOf(image))
+        val started = AssistSheetReducer.beginSubmission(initial) as AssistSheetReducer.Submission.Broker
+        val pending = started.state.turns.single()
+        val stopped = AssistSheetReducer.stopSubmission(started.state, pending)
+        assertEquals("Couldn’t confirm the reply stopped. Check this chat later.", stopped.composerNotice)
+        assertFalse(stopped.isSending)
+        assertEquals(OverlayVoiceUiPhase.IDLE, stopped.voicePhase)
+        assertTrue(stopped.attachedScreenshots.isEmpty())
+        assertTrue(stopped.composerText.isEmpty())
+        assertEquals(pending.copy(isPending = false, isError = true), stopped.turns.single())
+        assertNull(AssistSheetReducer.prepareRetryTurn(stopped, started.turnId))
+        val late = AlphaOverlayBrokerProtocol.BrokerChatReply("Already finished", emptyList())
+        assertEquals(stopped, AssistSheetReducer.completeSubmission(stopped, started.turnId, late))
+        assertEquals(stopped, AssistSheetReducer.failSubmission(stopped, started.turnId, "Unavailable"))
+        val next = AssistSheetReducer.beginSubmission(stopped, "Next") as AssistSheetReducer.Submission.Broker
+        assertNull(next.state.composerNotice)
+        assertEquals(next.state, AssistSheetReducer.stopSubmission(next.state, pending))
+        assertEquals(next.state, AssistSheetReducer.stopSubmission(next.state, next.state.turns.last().copy()))
+        assertEquals(next.state, AssistSheetReducer.completeSubmission(next.state, started.turnId, late))
+        val unclear = AssistSheetReducer.failSubmission(
+            next.state, next.turnId, "Check this chat later.", canRetry = false,
+        )
+        assertNull(AssistSheetReducer.prepareRetryTurn(unclear, next.turnId))
+        assertFalse(unclear.turns.last().showErrorRecovery)
+        val login = AssistSheetReducer.failSubmission(
+            next.state, next.turnId, "Sign in", AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT, false,
+        )
+        assertTrue(login.turns.last().showErrorRecovery)
+        assertNull(AssistSheetReducer.prepareRetryTurn(login, next.turnId))
+        val failed = AssistSheetReducer.failSubmission(next.state, next.turnId, "Connection lost")
+        assertNull(failed.composerNotice)
+        assertNotNull(AssistSheetReducer.prepareRetryTurn(failed, next.turnId))
     }
 
     private val pauseId = "0123456789abcdef0123456789abcdef"
@@ -1911,8 +1952,12 @@ class OverlayStateTest {
 
         val prepared = AssistSheetReducer.prepareRetryTurn(failedAuth, failedTurn.id)
         assertNotNull(prepared)
-        val (restoredState, retryPrompt) = prepared!!
-        assertEquals("Set alarm for 7am", retryPrompt)
+        val restoredState = requireNotNull(prepared)
+        assertFalse(restoredState.isSending)
+        assertEquals("Set alarm for 7am", restoredState.composerText)
+        assertNull(AssistSheetReducer.prepareRetryTurn(failedAuth.copy(composerText = "Newer draft"), failedTurn.id))
+        assertNull(AssistSheetReducer.prepareRetryTurn(failedAuth.copy(replyQuoteText = "Other quote"), failedTurn.id))
+        assertNull(AssistSheetReducer.prepareRetryTurn(failedAuth.copy(sharedAttachments = listOf("other")), failedTurn.id))
         assertEquals("Earlier note", restoredState.replyQuoteText)
         assertTrue(restoredState.turns.isEmpty())
 
@@ -1927,7 +1972,7 @@ class OverlayStateTest {
                 AlphaOverlayBrokerProtocol.BrokerChatReply("Alarm set for 7:00 AM.", emptyList()),
             )
         }
-        val retried = AssistSheetReducer.executeChatTurn(restoredState, successTransport, retryPrompt)
+        val retried = AssistSheetReducer.executeChatTurn(restoredState, successTransport)
         assertEquals(1, retried.turns.size)
         assertFalse(retried.turns.single().isError)
         assertEquals("Alarm set for 7:00 AM.", retried.turns.single().answer)
