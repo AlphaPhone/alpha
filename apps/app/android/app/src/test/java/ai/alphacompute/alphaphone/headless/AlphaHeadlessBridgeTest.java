@@ -400,6 +400,28 @@ public final class AlphaHeadlessBridgeTest {
     }
 
     @Test
+    public void crossingMidnightDuringADayReadRetiresThePreviousFeedWithoutAClockBroadcast() {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate tomorrow = LocalDate.of(2026, 12, 9);
+        long midnight = tomorrow.atStartOfDay(zone).toInstant().toEpochMilli();
+        var now = new java.util.concurrent.atomic.AtomicLong(midnight - 1);
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
+            LocalDate expected = now.get() < midnight ? tomorrow.minusDays(1) : tomorrow;
+            assertEquals(AlphaHeadlessWidgetSync.calendarFeed(expected, zone), path);
+            now.set(midnight);
+            return ok("{\"state\":\"complete\",\"events\":[]}");
+        }, () -> true, () -> 0, now::get);
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        AlphaDayWidgetProvider.updateSummary(app, "Yesterday", "Old calendar");
+        assertFalse(sync.syncOnce(p -> p == AlphaDayWidgetProvider.class).dayUpdated());
+        assertFalse(prefs.contains("day_summary_title"));
+        assertFalse(prefs.contains("day_summary_subtitle"));
+        assertTrue(sync.syncOnce(p -> p == AlphaDayWidgetProvider.class).dayUpdated());
+        assertEquals("Clear schedule today", prefs.getString("day_summary_title", null));
+    }
+
+    @Test
     public void dayAndBriefRequireCompleteReadsBeforeDeclaringNothingIsDue() {
         var zone = ZoneId.systemDefault();
         long now = LocalDate.of(2026, 12, 8).atTime(12, 0).atZone(zone).toInstant().toEpochMilli();
