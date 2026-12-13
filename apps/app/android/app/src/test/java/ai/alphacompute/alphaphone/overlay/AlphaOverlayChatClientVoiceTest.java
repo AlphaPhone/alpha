@@ -470,12 +470,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         resolved.activityInfo = expected.activities[0];
         packages.setResolveInfosForIntent(home, List.of(resolved));
         assertTrue(screen.isSelectedAospHome(launcher));
+        assertTrue(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(app, packageName, activityName));
+        assertFalse(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(app, packageName, picker.getClassName()));
+        assertFalse(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(app, "other.launcher", activityName));
         assertTrue(screen.isSignedOwnedActivity(launcher));
         assertFalse(screen.isSelectedAospHome(picker));
         assertFalse(screen.isSignedOwnedActivity(picker));
 
         packages.setResolveInfosForIntent(home, List.of());
         assertFalse(screen.isSelectedAospHome(launcher));
+        assertFalse(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(app, packageName, activityName));
         assertFalse(screen.isSignedOwnedActivity(launcher));
         packages.setResolveInfosForIntent(home, List.of(resolved));
 

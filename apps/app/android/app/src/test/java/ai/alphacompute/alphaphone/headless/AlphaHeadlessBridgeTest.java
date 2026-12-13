@@ -96,8 +96,8 @@ public final class AlphaHeadlessBridgeTest {
         );
         var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
-        assertEquals("Tea", prefs.getString("clock_active_summary", null));
-        assertEquals("Time's up", prefs.getString("clock_active_detail", null));
+        assertEquals("Time's up", prefs.getString("clock_active_summary", null));
+        assertEquals("Tea", prefs.getString("clock_active_detail", null));
 
         body.set("""
             {"timers":[
@@ -106,8 +106,8 @@ public final class AlphaHeadlessBridgeTest {
             ]}
             """);
         assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
-        assertEquals("Soup", prefs.getString("clock_active_summary", null));
-        assertEquals("2s left", prefs.getString("clock_active_detail", null));
+        assertEquals("2s left", prefs.getString("clock_active_summary", null));
+        assertEquals("Soup", prefs.getString("clock_active_detail", null));
 
         body.set("""
             {"timers":[{"status":"paused","running":true,"label":"Soup"}]}
@@ -115,6 +115,27 @@ public final class AlphaHeadlessBridgeTest {
         assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
         assertNull(prefs.getString("clock_active_summary", null));
         assertNull(prefs.getString("clock_active_detail", null));
+    }
+
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    public void singleLineClockWidgetLeadsWithTimeEvenWhenTheTimerNameWillBeEllipsized() {
+        String label = "A".repeat(200);
+        String timers = """
+            {"timers":[{"label":"%s","status":"running","endAtMs":21000,"remainingMs":20000}]}
+            """.formatted(label);
+        var now = new java.util.concurrent.atomic.AtomicLong(1000L);
+        var sync = new AlphaHeadlessWidgetSync(
+            app, (method, path, data, headers) -> ok(timers), () -> true, () -> 0, now::get
+        );
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("20s left", prefs.getString("clock_active_summary", null));
+        assertEquals("A".repeat(AlphaWidgetTheme.MAX_DETAIL_CHARS), prefs.getString("clock_active_detail", null));
+        now.set(21000L);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Time's up", prefs.getString("clock_active_summary", null));
+        assertEquals("A".repeat(AlphaWidgetTheme.MAX_DETAIL_CHARS), prefs.getString("clock_active_detail", null));
     }
 
     @Test
@@ -189,8 +210,8 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals(5, prefs.getInt("comms_unread_count", 0));
         assertEquals("Invoice ready", prefs.getString("mail_summary_subject", ""));
         assertEquals(1, prefs.getInt("mail_unread_count", 0));
-        assertEquals("Tea", prefs.getString("clock_active_summary", ""));
-        assertEquals("3m 00s left", prefs.getString("clock_active_detail", ""));
+        assertEquals("3m 00s left", prefs.getString("clock_active_summary", ""));
+        assertEquals("Tea", prefs.getString("clock_active_detail", ""));
 
         AlphaHeadlessWidgetSync idleClockSync = new AlphaHeadlessWidgetSync(
             app,
@@ -296,14 +317,14 @@ public final class AlphaHeadlessBridgeTest {
             () -> true, () -> 0, () -> 1000L);
         var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
-        assertEquals("Current", prefs.getString("clock_active_summary", ""));
-        assertEquals("1m 00s left", prefs.getString("clock_active_detail", ""));
+        assertEquals("1m 00s left", prefs.getString("clock_active_summary", ""));
+        assertEquals("Current", prefs.getString("clock_active_detail", ""));
         response.set("""
             {"timers":[{"status":"running","label":"Tea","endAtMs":1000,"remainingMs":2000}]}
             """);
         assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
-        assertEquals("Tea", prefs.getString("clock_active_summary", ""));
-        assertEquals("Time's up", prefs.getString("clock_active_detail", ""));
+        assertEquals("Time's up", prefs.getString("clock_active_summary", ""));
+        assertEquals("Tea", prefs.getString("clock_active_detail", ""));
         response.set("{\"error\":\"unavailable\"}");
         assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
         assertFalse(prefs.contains("clock_active_summary"));
@@ -381,6 +402,8 @@ public final class AlphaHeadlessBridgeTest {
         Runnable refresh = () -> sync.syncOnce(p -> p == AlphaCommsWidgetProvider.class);
         refresh.run();
         assertEquals(2, prefs.getInt("comms_unread_count", -1));
+        assertEquals("Messages", prefs.getString("comms_summary_headline", ""));
+        assertFalse(prefs.contains("comms_unread_source"));
         sms.set(0);
         refresh.run();
         assertEquals(0, prefs.getInt("comms_unread_count", -1));
@@ -398,6 +421,26 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals(4, prefs.getInt("comms_unread_count", -1));
         assertEquals("Signal: Team", prefs.getString("comms_summary_headline", ""));
         assertEquals("Partial", prefs.getString("comms_summary_status", ""));
+        assertEquals("SIGNAL", prefs.getString("comms_unread_source", null));
+        sms.set(1);
+        refresh.run();
+        assertFalse(prefs.contains("comms_unread_source"));
+        sms.set(0);
+        signal.set("{\"chats\":[{\"unread\":1}]}");
+        refresh.run();
+        assertEquals(1, prefs.getInt("comms_unread_count", -1));
+        assertEquals("Messages", prefs.getString("comms_summary_headline", ""));
+        assertFalse(prefs.contains("comms_unread_source"));
+        signal.set("{\"chats\":[{\"title\":\"Telegram: Team\",\"unread\":2}]}");
+        refresh.run();
+        assertEquals("SIGNAL", prefs.getString("comms_unread_source", null));
+        otherChannels.set("{\"chats\":[{\"title\":\"Team\",\"unread\":1}],\"conversations\":[]}");
+        refresh.run();
+        assertEquals(3, prefs.getInt("comms_unread_count", -1));
+        assertFalse(prefs.contains("comms_unread_source"));
+        signal.set("{\"chats\":[]}");
+        refresh.run();
+        assertEquals("TELEGRAM", prefs.getString("comms_unread_source", null));
         signal.set(null);
         otherChannels.set(null);
         sms.set(null);
@@ -406,6 +449,7 @@ public final class AlphaHeadlessBridgeTest {
         assertFalse(prefs.contains("comms_summary_headline"));
         assertFalse(prefs.contains("comms_summary_detail"));
         assertEquals("Unavailable", prefs.getString("comms_summary_status", ""));
+        assertFalse(prefs.contains("comms_unread_source"));
     }
 
     @Test
