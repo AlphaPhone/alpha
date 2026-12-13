@@ -197,7 +197,8 @@ object InboxJsonCodec {
             }
             else -> emptyList()
         }
-        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }.orEmpty()
+        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }
+            ?.filter { it.connected }.orEmpty()
     }
 
     fun parseConnectAuthUrl(json: String?): String? {
@@ -416,7 +417,9 @@ object InboxJsonCodec {
         return GoogleMailAccount(
             connectionId = connectionId,
             email = email,
-            connected = true,
+            connected = ("configured" !in obj.map || obj.bool("configured") == true) &&
+                ("provider" !in obj.map || obj.str("provider") == "google") &&
+                ("side" !in obj.map || obj.str("side") == "owner"),
             capabilities = obj.strList("grantedCapabilities"),
             linkedAt = obj.str("linkedAt"),
         )

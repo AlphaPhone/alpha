@@ -796,6 +796,9 @@ public final class AlphaHeadlessWidgetSync {
 
     private static String extractConnectedMailGrantId(JSONObject account) {
         if (account == null || !Boolean.TRUE.equals(account.opt("connected"))) return null;
+        if (account.has("configured") && !Boolean.TRUE.equals(account.opt("configured"))) return null;
+        if (account.has("provider") && !"google".equals(account.opt("provider"))) return null;
+        if (account.has("side") && !"owner".equals(account.opt("side"))) return null;
         if (!(account.opt("connectionId") instanceof String grantId) || !grantId.matches("[A-Za-z0-9._:@+-]{1,256}")) return null;
         JSONArray caps = account.optJSONArray("grantedCapabilities");
         if (caps == null) return null;

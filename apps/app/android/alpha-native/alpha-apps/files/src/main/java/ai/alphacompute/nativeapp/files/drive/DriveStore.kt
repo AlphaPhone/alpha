@@ -31,7 +31,7 @@ internal data class DriveState(
     val message: String? = null,
     val requestId: Long = 0L,
     val retryAccounts: Boolean = false,
-    val linkedEmails: List<String> = emptyList(),
+    val linkedEmails: List<String?> = emptyList(),
 ) {
     val canSelect get() = account?.writable == true && !location.drives && !location.searching &&
         location.section != DriveSection.STORAGE && selected == null

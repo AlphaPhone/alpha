@@ -748,10 +748,11 @@ public final class AlphaHeadlessBridgeTest {
     // spec/app/inbox/access.md, "Story: Do only what the grant allows"
     // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
-    public void mailWidgetRequiresReadAccessAndDistinguishesPartialMailFromAnEmptyInbox() {
+    public void mailWidgetRequiresReadAccessAndDistinguishesPartialMailFromAnEmptyInbox() throws Exception {
         var accounts = new AtomicReference<>("""
             [{"connectionId":"mail","connected":true,"grantedCapabilities":["google.gmail.triage"]}]
             """);
+        var searches = new ArrayList<String>();
         var search = new AtomicReference<>(new AlphaHeadlessWidgetSync.HttpReply(200, """
             {"messages":[{"id":"m1","subject":"Private mail","from":"Sue","isUnread":true}],"nextPageToken":"later"}
             """));
@@ -760,9 +761,13 @@ public final class AlphaHeadlessBridgeTest {
             (method, path, body, headers) -> {
                 throw new AssertionError("Mail must not read unrelated agent data");
             },
-            path -> path.equals("/api/v1/eliza/google/accounts?side=owner")
-                ? new AlphaHeadlessWidgetSync.HttpReply(200, accounts.get())
-                : search.get(),
+            path -> {
+                if (path.equals("/api/v1/eliza/google/accounts?side=owner")) {
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, accounts.get());
+                }
+                searches.add(path);
+                return search.get();
+            },
             () -> true, () -> 0, System::currentTimeMillis
         );
         SharedPreferences prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
@@ -819,6 +824,25 @@ public final class AlphaHeadlessBridgeTest {
             """));
         assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
         assertEquals("Mailbox restored", prefs.getString("mail_summary_subject", ""));
+        String owner = """
+            {"connected":true,"configured":true,"provider":"google","side":"owner","connectionId":"mail",
+             "grantedCapabilities":["google.gmail.triage"]}
+            """;
+        for (var denied : List.of(new JSONObject(owner).put("configured", false),
+                new JSONObject(owner).put("provider", "other"), new JSONObject(owner).put("side", "agent"))) {
+            searches.clear();
+            accounts.set("[" + denied + "]");
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertTrue(searches.isEmpty());
+            assertFalse(prefs.contains("mail_summary_subject"));
+            assertFalse(prefs.contains("mail_summary_sender"));
+            assertEquals(0, prefs.getInt("mail_unread_count", -1));
+            accounts.set("[" + denied.put("connectionId", "other") + "," + owner + "]");
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertEquals(1, searches.size());
+            assertTrue(searches.get(0).contains("grantId=mail&"));
+            assertEquals("Mailbox restored", prefs.getString("mail_summary_subject", ""));
+        }
         accounts.set("""
             [{"connectionId":"mail","connected":true,"grantedCapabilities":["google.gmail.send"]}]
             """);
