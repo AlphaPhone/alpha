@@ -22,6 +22,12 @@ refuses a save of a version that is no longer the newest.
 > the agent offers, each later step working on what an earlier one gave,
 > choosing notes and calendars from what my phone holds.
 
+In the launcher, once the owner has loaded calendars on a phone that
+supports dates relative to a run, Ask Alpha can fill **Date range** with
+**Fixed dates** or **From the run day**. The same editor shows **From**
+and **Until** or **Days**. Choosing a range mode reads no events and
+neither adds the step nor saves or runs the workflow.
+
 In standalone Workflows, Ask Alpha can open Add to Workflows, expand More
 options, and open Steps. It can fill the draft Name and Text for the
 Supplied text step and add it through the visible form. With an earlier step

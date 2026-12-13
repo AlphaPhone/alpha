@@ -417,6 +417,7 @@ interface Creations {
   executeAgent(input: { operation: unknown; operationId: string }): Promise<{ status: string; result?: unknown }>;
   cancelAgent(input: { operationId: string }): Promise<{ status: string }>;
   requestWorkflowReadAccess(): Promise<{ status: string }>;
+  workflowCalendars(): Promise<{ status: string; calendars?: unknown }>;
   readWorkflowRange(input: { calendarIds: readonly string[]; start: string; end: string; timeZone: string; maximumEvents: number }): Promise<{ status: string; events?: unknown }>;
   availabilitySources(input: { timeZone: string }): Promise<{ status: string; timeZone?: string; calendars?: unknown }>;
   readAvailability(input: { calendars: ReadonlyArray<{ id: string; revision: string }>; start: string; end: string; timeZone: string }): Promise<{ status: string; freshness?: string; events?: unknown }>;
@@ -426,7 +427,7 @@ interface Creations {
 /** The phone's calls: what eliza's definition lists, which eliza checks against the compiled plugin, then the calls it does not name yet. */
 type PhoneCalendar = Omit<AndroidCalendarPlugin, "save"> & Creations;
 const CREATION_CALLS = Object.keys({
-  saveOptions: true, pendingCreations: true, acknowledgeCreation: true, executeAgent: true, cancelAgent: true, requestWorkflowReadAccess: true, readWorkflowRange: true, availabilitySources: true, readAvailability: true, prepareAgentSource: true,
+  saveOptions: true, pendingCreations: true, acknowledgeCreation: true, executeAgent: true, cancelAgent: true, requestWorkflowReadAccess: true, workflowCalendars: true, readWorkflowRange: true, availabilitySources: true, readAvailability: true, prepareAgentSource: true,
 } satisfies Record<Exclude<keyof Creations, "save">, true>) as ReadonlyArray<Exclude<keyof Creations, "save">>;
 
 /** Matches `CalendarCreationStore.identity` in `ai.eliza.plugins.calendar`: lowercase UUIDv4 only. */
@@ -573,6 +574,13 @@ export function elizaCalendar(scene: CalendarScene): Faked {
     requestWorkflowReadAccess() {
       scene.asked += 1;
       return Promise.resolve({ status: reads() ? "granted" : "denied" });
+    },
+    workflowCalendars() {
+      if (!reads()) return Promise.resolve({ status: "permission-required" });
+      if (!inFront()) return Promise.resolve({ status: "unavailable" });
+      return Promise.resolve({ status: "ready", calendars: scene.calendars.map((row) => ({
+        id: idOf(row.id), name: row.name ?? "", sourceRevision: sourceRevisionOf(row),
+      })) });
     },
     readWorkflowRange({ calendarIds, start, end, maximumEvents }) {
       scene.eventReads.push(`readWorkflowRange ${calendarIds.join(",")}`);

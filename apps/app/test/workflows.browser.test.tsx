@@ -64,6 +64,52 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Choose the date range in a launcher Calendar step (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  world.calendar.granted = true;
+  const label = "Date range";
+  const value = "From the run day";
+  const review = textReview(world.notes.owner, "fill-workflow-date-range", { type: "screen_fill", label, value });
+  review.acceptsWorkflowRegistration = true;
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Workflows" })));
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  await page.getByRole("button", { name: "More options", exact: true }).click();
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await page.getByRole("combobox", { name: "Step", exact: true }).click();
+  await page.getByRole("option", { name: "Calendar", exact: true }).click();
+  await page.getByRole("button", { name: "Allow calendar access", exact: true }).click();
+  await page.getByRole("button", { name: "Show calendars", exact: true }).click();
+  const range = page.getByRole("combobox", { name: label, exact: true });
+  await expect.element(range).toHaveTextContent("Fixed dates");
+  const trigger = range.element();
+  trigger.scrollIntoView({ block: "center" });
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+  await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Fill ${label} with ${value}`);
+  world.ask.nextReplyChunks = ["Setting the date range."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await dock.getByRole("button", { name: "Send", exact: true }).click();
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: review.proposal.id })]);
+  await expect.element(range).toHaveTextContent(value);
+  await expect.element(page.getByRole("spinbutton", { name: "Days", exact: true })).toHaveValue(1);
+  if ((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).assistant !== "Bar") await alpha.back();
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await range.click();
+  await page.getByRole("option", { name: "Fixed dates", exact: true }).click();
+  await expect.element(page.getByLabelText("From", { exact: true })).toHaveValue("");
+  await expect.element(page.getByLabelText("Until", { exact: true })).toHaveValue("");
+  expect(range.element()).toBe(trigger);
+  expect([world.workflows.created, world.workflows.changes, world.workflows.run, world.calendar.eventReads]).toEqual([[], [], false, []]);
+}, 30_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);

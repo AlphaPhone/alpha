@@ -1,5 +1,5 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
-import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
+import { Alert, Button, Checkbox, ChoiceSelect, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
 import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
@@ -35,6 +35,7 @@ const presets: readonly { key: Preset; label: string }[] = [
   { key: "Manual", label: "Manual" }, { key: "Daily", label: "Every day" }, { key: "Weekdays", label: "Weekdays" },
   { key: "Weekends", label: "Weekends" }, { key: "Custom", label: "Custom" },
 ];
+const dateRanges = [{ value: "fixed", label: "Fixed dates" }, { value: "relative", label: "From the run day" }] as const;
 const builderLayer = "workflows-step-draft";
 const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
@@ -272,10 +273,8 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
           {calendar && rows && (
             <div className="grid grid-cols-2 gap-2">
               {runDay && <label className="col-span-2 grid gap-1 text-sm">Date range
-                <Select value={useRunDay ? "relative" : "fixed"} onValueChange={(value) => setRelative(value === "relative")}>
-                  <SelectTrigger aria-label="Date range" />
-                  <SelectContent><SelectItem value="fixed">Fixed dates</SelectItem><SelectItem value="relative">From the run day</SelectItem></SelectContent>
-                </Select>
+                <ChoiceSelect label="Date range" choices={dateRanges} value={useRunDay ? "relative" : "fixed"}
+                  onValueChange={(value) => setRelative(value === "relative")} />
               </label>}
               {useRunDay ? <label className="col-span-2 grid gap-1 text-sm">Days
                 <Input type="number" min={1} max={7} step={1} value={days} onChange={(event) => setDays(event.currentTarget.value)} />
