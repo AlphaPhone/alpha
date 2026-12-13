@@ -52,6 +52,11 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("run_action");
     expect(character.system).toContain("Slack/Slackbot history: `SLACK_READ_MESSAGES`, never phone texts.");
     expect(character.system).toContain("get_live_context");
+    expect(character.system).toContain("`PROPOSE_DEVICE_ACTION` `browser_tab_switch`");
+    expect(character.system).toContain("`browser_tab_new` (`private: true` for private)");
+    expect(character.system).toContain("Read or search mail with `INBOX_READ`");
+    expect(character.system).toContain("`missedOnly: true` for missed calls");
+    expect(character.system).toContain("only connected calls of positive duration");
     expect(character.system).toContain("CLOCK_ALARM");
     expect(character.system).toContain("CLOCK_TIMER");
     expect(character.system).toContain("CLOCK_STOPWATCH");
@@ -96,13 +101,14 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
-  it("freezes the ASCII-sorted Layer-0 core tool set, 21 direct device ops, exact 27 provider names, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(18);
+  it("freezes the ASCII-sorted Layer-0 core tool set, 26 direct device ops, exact 27 provider names, and macOS core parity", () => {
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(19);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_COMPOSE_EMAIL");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_READ");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_SELECT");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_WHERE_AM_I");
@@ -113,7 +119,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("run_action");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("get_live_context");
-    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(21);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(26);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("browser_tab_switch");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("browser_tab_new");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toEqual(expect.arrayContaining(["browser_tabs_show", "browser_history", "browser_find"]));
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("screen_press");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("system_volume");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("phone_call");

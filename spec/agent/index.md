@@ -323,8 +323,8 @@ Alpha cannot block a number yet, naming no other app or Android setting to block
 it with. To keep the session's top-level tool prefix immutable across turns,
 Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
-`INBOX_COMPOSE_EMAIL`, `MAPS_PLACE`, `MAPS_SELECT`, `MAPS_WHERE_AM_I`,
-`NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its 21 direct device operations,
+`INBOX_COMPOSE_EMAIL`, `INBOX_READ`, `MAPS_PLACE`, `MAPS_SELECT`, `MAPS_WHERE_AM_I`,
+`NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its 26 direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
@@ -333,7 +333,17 @@ volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. The planner can recognize explicit requests for a
+outward review cards. A switch to a named Browser tab uses `browser_tab_switch`
+with the name or site the person gave. The phone matches it locally without
+returning a list of tabs. An empty private tab uses `browser_tab_new` with
+`private` set. Tab lists stay on the phone. In-page search and page history
+use Browser actions, while navigation between apps uses the view action.
+Mail questions use the connected account's read
+action. A request to open Inbox can show the view by itself. A question
+about whom the owner spoke with includes only connected calls with
+positive duration. A question about missed calls reads recent calls with
+`missedOnly` set, without inferring a date the person didn’t specify.
+The planner can recognize explicit requests for a
 view, a screen control, Home editing instructions, an Inbox draft or a
 text for review. On Home, an exact request to text one named contact
 with a quoted body can select only the offered `sms_compose` proposal

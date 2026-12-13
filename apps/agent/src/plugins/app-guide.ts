@@ -37,6 +37,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "DECIDE_PENDING_REVIEW",
   "DEVICE_CONTROL",
   "INBOX_COMPOSE_EMAIL",
+  "INBOX_READ",
   "MAPS_PLACE",
   "MAPS_SELECT",
   "MAPS_WHERE_AM_I",
@@ -89,7 +90,12 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "notes_folder_create",
   "browser_navigate",
   "browser_search",
-  "browser_tab_close"
+  "browser_tab_new",
+  "browser_tab_switch",
+  "browser_tab_close",
+  "browser_tabs_show",
+  "browser_history",
+  "browser_find"
 ] as const;
 
 export const ALPHA_DEFERRED_PROVIDER_NAMES = [
