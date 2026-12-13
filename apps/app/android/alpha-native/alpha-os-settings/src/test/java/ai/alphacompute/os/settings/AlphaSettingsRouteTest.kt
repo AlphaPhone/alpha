@@ -35,6 +35,7 @@ class AlphaSettingsRouteTest {
         assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsHubActivity.shortcutRoute(null, "ink-dark"))
         assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsHubActivity.shortcutRoute(" ", " Crisp-Light "))
         assertEquals(AlphaSettingsRoute.ACCOUNT, AlphaSettingsHubActivity.shortcutRoute("account", "ink-dark"))
+        assertEquals(AlphaSettingsRoute.ACCOUNT, AlphaSettingsHubActivity.shortcutRoute("google", null))
         assertNull(AlphaSettingsHubActivity.shortcutRoute(null, "unknown"))
         assertNull(AlphaSettingsHubActivity.shortcutRoute(null, null))
     }

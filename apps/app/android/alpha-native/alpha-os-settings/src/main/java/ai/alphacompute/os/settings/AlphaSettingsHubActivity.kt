@@ -90,6 +90,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
         internal fun shortcutRoute(page: String?, theme: String?): String? = when {
             DevicePrivacyRoute.matches(page) -> DevicePrivacyRoute.ROUTE
+            page == "google" -> AlphaSettingsRoute.ACCOUNT
             !page.isNullOrBlank() -> AlphaSettingsRoute.normalize(page)
             AlphaThemeMode.fromId(theme) != null -> AlphaSettingsRoute.THEMES
             else -> null
@@ -190,17 +191,15 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
-        shortcutRoute(
-            launchIntent?.getStringExtra(EXTRA_ROUTE),
-            launchIntent?.getStringExtra(EXTRA_THEME),
-        )?.let { route ->
+        val page = launchIntent?.getStringExtra(EXTRA_ROUTE)
+        shortcutRoute(page, launchIntent?.getStringExtra(EXTRA_THEME))?.let { route ->
             requestedRoute = route
             routeRequestNonce += 1
         }
         // Navigation only. The owner still chooses the level of access and confirms in Google.
         driveFocusRequest = routeRequestNonce.takeIf {
-            rawRoute == AlphaSettingsRoute.ACCOUNT &&
-                launchIntent?.getBooleanExtra("ai.alphacompute.os.settings.FOCUS_GOOGLE_DRIVE", false) == true
+            page == "google" || (page == AlphaSettingsRoute.ACCOUNT &&
+                launchIntent?.getBooleanExtra("ai.alphacompute.os.settings.FOCUS_GOOGLE_DRIVE", false) == true)
         }
     }
 }

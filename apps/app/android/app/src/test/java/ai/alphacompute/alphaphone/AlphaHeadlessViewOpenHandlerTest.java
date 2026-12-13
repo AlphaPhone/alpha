@@ -215,6 +215,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("alpha://reminders/new", AlphaHeadlessViewOpenHandler.resolveViewRoute("new-reminder").buildAlphaUri());
         assertEquals("local-ai", AlphaHeadlessViewOpenHandler.resolveViewRoute("ai").settingsRoute());
         assertEquals("updates", AlphaHeadlessViewOpenHandler.resolveViewRoute("updates").settingsRoute());
+        assertEquals("google", AlphaHeadlessViewOpenHandler.resolveViewRoute("google settings").settingsRoute());
+        assertEquals("account", AlphaHeadlessViewOpenHandler.resolveViewRoute("account").settingsRoute());
         assertEquals("passwords", AlphaHeadlessViewOpenHandler.resolveViewRoute("passwords").settingsRoute());
         assertEquals("passwords", AlphaHeadlessViewOpenHandler.resolveViewRoute("password vault").settingsRoute());
         assertEquals("provider-keys", AlphaHeadlessViewOpenHandler.resolveViewRoute("provider-keys").settingsRoute());
