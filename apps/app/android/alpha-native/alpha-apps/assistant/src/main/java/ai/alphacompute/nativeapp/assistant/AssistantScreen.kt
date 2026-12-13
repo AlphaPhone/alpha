@@ -217,8 +217,8 @@ internal fun AssistantScreen(
     val activeTurns = uiState.visibleTurns
     val page = uiState.noticePage
     val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
-    var search by remember(uiState.activeThreadId, page) { mutableStateOf<AssistantSearch?>(null) }
-    var searchMatchIndex by remember(uiState.activeThreadId, page) { mutableIntStateOf(0) }
+    var search by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableStateOf<AssistantSearch?>(null) }
+    var searchMatchIndex by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableIntStateOf(0) }
     val drawnSearch = search
     val searchOpen = drawnSearch != null
     val searchQuery = drawnSearch?.query.orEmpty()
@@ -314,6 +314,7 @@ internal fun AssistantScreen(
     }
 
     LaunchedEffect(
+        searchOpen,
         page,
         activeTurns.size,
         uiState.isSending,

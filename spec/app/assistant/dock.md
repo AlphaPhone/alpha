@@ -562,6 +562,15 @@ height or the share left before expanding. A short window reserves room
 for the editor or voice controls before laying out the conversation.
 Attachments, replies and pending requests can scroll in the space above.
 
+Opening Search messages stops the automatic scroll to a new reply.
+The selected match stays in view. Search keeps its name after typing,
+announces its match count and gives Previous match, Next match and
+Close search separate touch targets. The query belongs only to this
+editor and conversation, even when two new chats have no saved ID.
+Signing in, changing owner, forking, returning or resending an edit
+clears the old search. Voice capture in the floating chat closes search
+so the owner can reach Stop.
+
 ```quint
 pure def frameBottom(covered: bool, visible: int, height: int): int = if (covered and visible > 0) visible else height
 

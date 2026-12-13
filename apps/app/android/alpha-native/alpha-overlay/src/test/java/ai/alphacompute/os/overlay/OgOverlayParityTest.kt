@@ -342,6 +342,7 @@ class OgOverlayParityTest {
         assertEquals("", cancelledEdit.composerText)
 
         val editedSubmit = AssistSheetReducer.executeChatTurn(editing, transport, "Updated first question")
+        assertEquals(turnTwo.conversationVisit + 1, editedSubmit.conversationVisit)
         assertEquals(1, editedSubmit.turns.size)
         assertEquals(1, editedSubmit.turns.single().id)
         assertEquals("Updated first question", editedSubmit.turns.single().userPrompt)
@@ -356,6 +357,9 @@ class OgOverlayParityTest {
         assertNull(AssistSheetReducer.setReadingAloudTurn(reading, null).readingAloudTurnId)
 
         val forkedAssistant = AssistSheetReducer.forkConversationFromTurn(turnTwo, turnId = 1, includeAssistantReply = true)
+        assertEquals(turnTwo.conversationVisit + 1, forkedAssistant.conversationVisit)
+        val returned = AssistSheetReducer.withLoadedTurns(forkedAssistant, turnTwo.turns)
+        assertEquals(forkedAssistant.conversationVisit + 1, returned.conversationVisit)
         assertEquals(1, forkedAssistant.turns.size)
         assertEquals("Reply to your question.", forkedAssistant.turns.single().answer)
 

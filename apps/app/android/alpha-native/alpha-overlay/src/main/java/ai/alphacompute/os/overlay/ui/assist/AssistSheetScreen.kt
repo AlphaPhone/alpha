@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ui.assist
 
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -79,6 +80,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
@@ -201,9 +203,15 @@ fun AssistSheetScreen(
         }
     }
 
+    val voiceActive = showVoiceStrip || state.isVoiceListening
+    var search by remember(editorVisit, state.conversationVisit, voiceActive) { mutableStateOf<String?>(null) }
+    val searchOpen = search != null && !voiceActive
+    val searchQuery = search.orEmpty()
+    var searchMatchIndex by remember(search) { mutableIntStateOf(0) }
     val lastTurnAnswer = state.turns.lastOrNull()?.answer
     val lastTurnPending = state.turns.lastOrNull()?.isPending == true
-    LaunchedEffect(state.turns.size, lastTurnAnswer, lastTurnPending, showVoiceInterim) {
+    LaunchedEffect(searchOpen, state.turns.size, lastTurnAnswer, lastTurnPending, showVoiceInterim) {
+        if (searchOpen) return@LaunchedEffect
         val totalItems = state.turns.size + if (showVoiceInterim) 1 else 0
         if (totalItems > 0) {
             listState.animateScrollToItem(index = totalItems - 1, scrollOffset = 10_000)
@@ -223,7 +231,6 @@ fun AssistSheetScreen(
         val viewportDp = maxHeight.value
         val bounds = remember(viewportDp) { ChatSheetDragPhysics.sheetBounds(viewportDp) }
         var position by remember { mutableStateOf(ChatSheetPosition()) }
-        val voiceActive = state.isVoiceSessionActive
         val sheetHeightAnim = remember(constraints, bounds, keyboard, voiceActive) {
             Animatable(position.height(bounds, keyboard))
         }
@@ -273,9 +280,6 @@ fun AssistSheetScreen(
         val currentOnDismissMessageActions by rememberUpdatedState(onDismissMessageActions)
         val currentOnAttachSheetOpenChange by rememberUpdatedState(onAttachSheetOpenChange)
 
-        var searchOpen by remember(editorVisit) { mutableStateOf(false) }
-        var searchQuery by remember(editorVisit) { mutableStateOf("") }
-        var searchMatchIndex by remember(editorVisit) { mutableIntStateOf(0) }
         val searchMatchTurnIndices = remember(state.turns, searchQuery) {
             val needle = searchQuery.trim()
             if (needle.isEmpty()) {
@@ -301,11 +305,7 @@ fun AssistSheetScreen(
                 listState.animateScrollToItem(activeSearchTurnIndex)
             }
         }
-        BackHandler(enabled = searchOpen) {
-            searchOpen = false
-            searchQuery = ""
-            searchMatchIndex = 0
-        }
+        BackHandler(enabled = searchOpen) { search = null }
 
         fun dismissSmoothly() {
             if (dismissed) return
@@ -439,10 +439,7 @@ fun AssistSheetScreen(
                             query = searchQuery,
                             matchCount = searchMatchTurnIndices.size,
                             activeIndex = searchMatchIndex,
-                            onQueryChange = {
-                                searchQuery = it
-                                searchMatchIndex = 0
-                            },
+                            onQueryChange = { search = it },
                             onPrevious = {
                                 if (searchMatchTurnIndices.isNotEmpty()) {
                                     searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
@@ -453,11 +450,7 @@ fun AssistSheetScreen(
                                     searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
                                 }
                             },
-                            onClose = {
-                                searchOpen = false
-                                searchQuery = ""
-                                searchMatchIndex = 0
-                            },
+                            onClose = { search = null },
                         )
                     }
 
@@ -489,7 +482,7 @@ fun AssistSheetScreen(
                                 ) {
                                     items(state.turns.size, key = { idx -> state.turns[idx].id }) { idx ->
                                         val turn = state.turns[idx]
-                                        val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
+                                        val isSearchMatch = searchOpen && searchMatchTurnIndices.binarySearch(idx) >= 0
                                         val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
                                         val matchMod = when {
                                             isActiveSearchMatch -> Modifier
@@ -595,7 +588,7 @@ fun AssistSheetScreen(
                         }
                     }
 
-                    if (!searchOpen || showVoiceStrip || currentHeightDp >= 300f) Box(
+                    if (!searchOpen || currentHeightDp >= 300f) Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = if (compact) 2.dp else 12.dp)
@@ -673,7 +666,7 @@ fun AssistSheetScreen(
                     },
                     onSearchChat = {
                         onAttachSheetOpenChange(false)
-                        searchOpen = true
+                        if (!voiceActive) search = ""
                     },
                 )
             }
@@ -1551,7 +1544,7 @@ private fun ActionPillItem(
 }
 
 @Composable
-private fun AssistSheetInlineSearchBar(
+internal fun AssistSheetInlineSearchBar(
     query: String,
     matchCount: Int,
     activeIndex: Int,
@@ -1582,18 +1575,7 @@ private fun AssistSheetInlineSearchBar(
                 tint = tokens.muted,
                 modifier = Modifier.size(16.dp),
             )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search messages...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.muted,
-                    )
-                }
+            Column(Modifier.weight(1f)) {
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
@@ -1601,21 +1583,37 @@ private fun AssistSheetInlineSearchBar(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.ink),
                     cursorBrush = SolidColor(tokens.alphaBlue),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
+                    decorationBox = { field ->
+                        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Search messages...",
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tokens.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            field()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().ownerTextField("Search messages"),
                 )
-            }
-            if (query.isNotBlank()) {
-                Text(
-                    text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.muted,
-                )
+                if (query.isNotBlank()) {
+                    Text(
+                        text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.muted,
+                    )
+                }
             }
             IconButton(
                 onClick = onPrevious,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.ChevronUp,
@@ -1627,7 +1625,7 @@ private fun AssistSheetInlineSearchBar(
             IconButton(
                 onClick = onNext,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.ChevronDown,
@@ -1638,7 +1636,7 @@ private fun AssistSheetInlineSearchBar(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AlphaLucideIcons.Close,
