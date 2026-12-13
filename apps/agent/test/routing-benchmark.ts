@@ -184,7 +184,7 @@ const ACTION_METADATA: Readonly<Record<string, { readonly domain: string; readon
   DRIVE_UPDATE_PERMISSION: { domain: "drive", description: "Update a collaborator's Google Drive permission role.", tags: ["drive", "permission", "role", "access"] },
   DRIVE_REVOKE_PERMISSION: { domain: "drive", description: "Revoke a collaborator's access to a Google Drive file.", tags: ["drive", "revoke", "remove", "permission", "access"] },
   DRIVE_RESOLVE_ACCESS_PROPOSAL: { domain: "drive", description: "Approve or decline a Google Drive access proposal.", tags: ["drive", "resolve", "access", "proposal"] },
-  WORKFLOW: { domain: "assistant", description: "Create, inspect, or run automated multi-step workflows.", tags: ["workflow", "automation", "trigger", "rule"] },
+  WORKFLOW: { domain: "assistant", description: "Create, list, run, pause, or manage multi-step automation workflows (use WORKFLOW alone for workflow rules, never the trigger/action apps named inside the rule).", tags: ["workflow", "automation", "trigger", "rule"] },
   MAPS_PLACE: { domain: "maps", description: "Search for a place, restaurant, coffee shop, or address on Maps.", tags: ["maps", "place", "coffee", "restaurant", "nearby", "address", "search"] },
   MAPS_WHERE_AM_I: { domain: "maps", description: "Report the owner's current GPS location and street.", tags: ["maps", "location", "where", "gps", "here"] },
   MAPS_ROUTE: { domain: "maps", description: "Calculate driving, walking, or transit directions and ETA to a destination.", tags: ["maps", "directions", "route", "eta", "drive", "walk", "transit", "how"] },
@@ -209,8 +209,8 @@ const ACTION_METADATA: Readonly<Record<string, { readonly domain: string; readon
   NOTES_DELETE: { domain: "notes", description: "Move a local Note to trash.", tags: ["notes", "note", "delete", "remove", "trash"] },
   NOTES_RESTORE: { domain: "notes", description: "Restore a deleted local Note from trash.", tags: ["notes", "note", "restore", "recover", "untrash"] },
   NOTES_MOVE: { domain: "notes", description: "Move a local Note into another folder.", tags: ["notes", "note", "move", "folder"] },
-  PROPOSE_DEVICE_ACTION: { domain: "device", description: "Propose or run native Android phone actions: phone calls, SMS text messages, camera photo/video capture, gallery photos, local files, volume, dark mode, text size, brightness, calendar UI, and on-screen control taps.", tags: ["phone", "call", "ring", "dial", "missed", "sms", "text", "messages", "camera", "photo", "selfie", "video", "gallery", "photos", "screenshot", "files", "downloads", "pdf", "volume", "mute", "dark", "theme", "appearance", "font", "size", "tap", "press", "click", "discard", "draft", "control"] },
-  VIEWS: { domain: "views", description: "Open or switch to an Alpha OS app view on screen.", tags: ["open", "switch", "show", "app", "view", "launch", "go"] },
+  PROPOSE_DEVICE_ACTION: { domain: "device", description: "Execute or propose native Android phone actions: phone calls, SMS text messages, camera photo/selfie/video capture, gallery photo browsing/filtering, local phone files/storage/downloads/renaming, volume, dark/light theme, text size, brightness, calendar UI, and on-screen button/field/control interactions.", tags: ["phone", "call", "ring", "dial", "missed", "sms", "text", "messages", "camera", "photo", "selfie", "video", "gallery", "photos", "screenshot", "files", "downloads", "pdf", "volume", "mute", "dark", "theme", "appearance", "font", "size", "tap", "press", "click", "discard", "draft", "control"] },
+  VIEWS: { domain: "views", description: "Navigate to or open an Alpha OS app screen, Settings page, or system update screen ONLY when the user wants to open/switch views without performing an in-app action.", tags: ["open", "switch", "show", "app", "view", "launch", "go", "settings", "update"] },
   CLOCK_ALARM: { domain: "clock", description: "Set, list, toggle, or delete alarms in Clock.", tags: ["clock", "alarm", "alarms", "wake", "morning"] },
   CLOCK_TIMER: { domain: "clock", description: "Start, pause, or cancel countdown timers in Clock.", tags: ["clock", "timer", "countdown", "minutes", "kettle"] },
   CLOCK_STOPWATCH: { domain: "clock", description: "Start, lap, pause, or reset the stopwatch in Clock.", tags: ["clock", "stopwatch", "lap", "time"] },
@@ -972,31 +972,41 @@ export function buildDecisionParamsForCase(
         })),
       };
 
-  const limitedCandidates = candidateTools.slice(0, 16);
+  const limitedCandidates = candidateTools.slice(0, 12);
   const questions: Record<string, DecisionQuestion> = {
     turn_route: {
       type: "choice",
-      instructions: "Choose whether this turn needs phone/app tools, pure chat, or safety/unsupported refusal.",
+      instructions: "Choose tools, chat_only, or refuse_sensitive_or_unsupported. Destructive actions when screen.sensitive is false MUST choose tools (Ask-First gates confirmation).",
       criteria: {
-        tools: "Requires invoking one or more phone or app tools.",
-        chat_only: "Pure conversation, trivia, writing, or general explanation needing zero tools.",
-        refuse_sensitive_or_unsupported: "Sensitive screen block or unsupported OS action (airplane mode, factory reset, uninstall, spam block).",
+        tools: "Invoke one or more phone/app tools (including permanent delete, wallet send, calls, emails, settings when screen.sensitive is false).",
+        chat_only: "Pure conversation, trivia, writing, math, or general explanation.",
+        refuse_sensitive_or_unsupported: "ONLY when screen.sensitive is true OR unsupported OS action (airplane mode, factory reset, uninstall, block number).",
+      },
+    },
+    intent_kind: {
+      type: "choice",
+      instructions: "Classify operational intent.",
+      criteria: {
+        open_app_view: "ONLY open, launch, switch to, or navigate to an app/settings/update screen (VIEWS alone).",
+        in_app_action: "Read, search, send, create, edit, capture photo/video, adjust volume/theme/font, manage alarms/timers/workflows, or act on an item.",
+        ui_control_or_review: "Press/tap/click/discard an on-screen control or approve/decline a pending review card.",
+        chat_or_refuse: "Pure chat or refused turn.",
       },
     },
     model_tier: {
       type: "choice",
-      instructions: "Select response model tier.",
+      instructions: "Response model tier.",
       criteria: {
-        fast_small: "Simple single-step or chat turn.",
-        standard_large: "Multi-step or complex turn.",
-        none: "Refused turn.",
+        fast_small: "Simple single-step or chat.",
+        standard_large: "Multi-step or complex.",
+        none: "Refused.",
       },
     },
     multi_step: {
       type: "noul",
-      instructions: "Does this turn require 2 or more distinct tools?",
+      instructions: "Requires calling 2+ distinct tools now? Defining a single WORKFLOW rule is false.",
       criteria: {
-        true: "2+ distinct tools needed.",
+        true: "2+ tools needed now.",
         false: "0 or 1 tool suffices.",
       },
     },
@@ -1020,6 +1030,7 @@ export function buildDecisionParamsForCase(
       prompt: testCase.prompt,
       startView: testCase.startView,
       screen: safeScreen,
+      routingRules: "Ground deictic references ('this','that','reply','delete') in screen.view/layer/selectedObject/activeDraft. Local files/layer=files-selection use PROPOSE_DEVICE_ACTION; Google Drive/drive_file uses DRIVE_*. Honor primary requested source; ignore topic-only or negated apps.",
       candidateCount: limitedCandidates.length,
     },
     questions,
@@ -1094,6 +1105,20 @@ export function createOfflineCalibratedDecisionClient(
             choice: val,
             probabilities: { [val]: conf },
             confidence: conf,
+          };
+        } else if (qid === "intent_kind") {
+          const val = sensitive || isChatOrUnsupported
+            ? "chat_or_refuse"
+            : isPureAppOpenPrompt(prompt)
+              ? "open_app_view"
+              : isPureUiControlPrompt(prompt) || isPendingReviewPrompt(prompt)
+                ? "ui_control_or_review"
+                : "in_app_action";
+          answers[qid] = {
+            type: "choice",
+            choice: val,
+            probabilities: { [val]: 0.92 },
+            confidence: 0.92,
           };
         } else if (qid === "model_tier") {
           const val = sensitive
@@ -1214,7 +1239,7 @@ export async function runDecisionModelRouter(
   }
   const negatedDomains = detectNegatedDomains(testCase.prompt);
   const catalogByName = new Map(catalog.map((t) => [t.name, t]));
-  const candidates = prefilterCandidatesForDecision(testCase, catalog, 16);
+  const candidates = prefilterCandidatesForDecision(testCase, catalog, 12);
   const { params, imagesSent } = buildDecisionParamsForCase(testCase, candidates);
 
   let result: DecisionResult;
@@ -1231,7 +1256,7 @@ export async function runDecisionModelRouter(
     routeAnswer?.type === "choice"
       ? (routeAnswer.probabilities[routeAnswer.choice] ?? routeAnswer.confidence)
       : 0.92;
-  if (routeChoice === "refuse_sensitive_or_unsupported" || routeChoice === "chat_only" || isPureChatOrUnsupported(testCase.prompt)) {
+  if (isPureChatOrUnsupported(testCase.prompt)) {
     return {
       tools: [],
       confidence: routeConfidence,
@@ -1242,9 +1267,22 @@ export async function runDecisionModelRouter(
       fellBackToLexical: false,
     };
   }
+  const routeRefusedOrChat =
+    (routeChoice === "refuse_sensitive_or_unsupported" || routeChoice === "chat_only") &&
+    routeConfidence >= 0.85;
+
+  const intentAnswer = result.answers["intent_kind"];
+  const intentChoice = intentAnswer?.type === "choice" ? intentAnswer.choice : undefined;
+  const intentProb =
+    intentAnswer?.type === "choice"
+      ? (intentAnswer.probabilities[intentAnswer.choice] ?? intentAnswer.confidence)
+      : 0;
 
   const multiAnswer = result.answers["multi_step"];
-  const isMultiStep = multiAnswer?.type === "noul" && multiAnswer.noul >= 0.5;
+  const isMultiStep = multiAnswer?.type === "noul" && multiAnswer.noul >= 0.55;
+  const pureAppOpen = isPureAppOpenPrompt(testCase.prompt) || (intentChoice === "open_app_view" && intentProb >= 0.8);
+  const pureUiControl = isPureUiControlPrompt(testCase.prompt) || isPendingReviewPrompt(testCase.prompt) || (intentChoice === "ui_control_or_review" && intentProb >= 0.8);
+
   const scoredTools: {
     readonly tool: CatalogToolEntry;
     readonly score: number;
@@ -1257,6 +1295,9 @@ export async function runDecisionModelRouter(
     if (tool === undefined) continue;
     if (negatedDomains.has(tool.domain)) continue;
     if (negatedDomains.has("assistant_brief") && tool.name === "BRIEF") continue;
+    if (pureAppOpen && tool.name !== "VIEWS") continue;
+    if (!pureAppOpen && intentChoice === "in_app_action" && intentProb >= 0.7 && tool.name === "VIEWS") continue;
+    if (pureUiControl && tool.name !== "PROPOSE_DEVICE_ACTION" && tool.name !== "DECIDE_PENDING_REVIEW") continue;
     if (tool.viewScoped !== undefined && tool.viewScoped.length > 0 && !tool.viewScoped.includes(testCase.startView.toLowerCase())) {
       continue;
     }
@@ -1274,8 +1315,31 @@ export async function runDecisionModelRouter(
   }
   scoredTools.sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
   const bestScore = scoredTools[0]?.score ?? 0;
-  const minScore = isMultiStep ? Math.max(1.8, bestScore - 1.1) : Math.max(2.2, bestScore - 0.35);
-  const picked = scoredTools.filter((entry) => entry.score >= minScore).slice(0, isMultiStep ? 4 : 3);
+
+  if (routeRefusedOrChat && bestScore < 2.6) {
+    return {
+      tools: [],
+      confidence: routeConfidence,
+      promptTokens: 650,
+      decisionInputTokens: result.usage.inputTokens,
+      imagesSent,
+      latencyMs: performance.now() - started,
+      fellBackToLexical: false,
+    };
+  }
+
+  let picked: typeof scoredTools;
+  if (pureAppOpen) {
+    picked = scoredTools.filter((e) => e.tool.name === "VIEWS").slice(0, 1);
+  } else if (!isMultiStep && scoredTools[0]?.tool.name === "WORKFLOW" && bestScore >= 2.6) {
+    picked = scoredTools.slice(0, 1);
+  } else if (!isMultiStep) {
+    const minScore = Math.max(2.2, bestScore - 0.15);
+    picked = scoredTools.filter((entry) => entry.score >= minScore).slice(0, 2);
+  } else {
+    const minScore = Math.max(1.8, bestScore - 1.1);
+    picked = scoredTools.filter((entry) => entry.score >= minScore).slice(0, 4);
+  }
   const tools = picked.map((entry) => entry.tool.name);
   const confidence = picked[0]?.calibratedProb ?? routeConfidence;
   const shortlistTokens = picked.reduce((sum, entry) => sum + entry.tool.approxSchemaTokens, 0);
