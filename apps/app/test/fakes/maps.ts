@@ -66,6 +66,8 @@ export interface MapsScene {
   readonly watches: Set<string>;
   /** Alpha's screen-off guidance service: the session running with its notification, the arrival notices shown, and whether the owner opened Alpha from the notification. */
   readonly guidance: { session: string | undefined; title: string; text: string; arrivals: string[]; opened: boolean; stop?: (reason: string) => void };
+  /** Receipt for an arrival notification while the guidance service is still running. */
+  arrivalAnswer?: Promise<void>;
   /** Tiles answer 429 with this wait in seconds, once each, while it is set. */
   tilesLimited: number | undefined;
   /** Tiles answer 402 insufficient_credits while true. */
@@ -363,7 +365,7 @@ export function alphaMapsTransport(scene: MapsScene): Faked {
       },
       navigationArrived: ({ text }: { text: string }) => {
         guidance.arrivals.push(text);
-        return Promise.resolve({ shown: true });
+        return Promise.resolve(scene.arrivalAnswer).then(() => ({ shown: true }));
       },
       stopNavigation: ({ sessionId }: { sessionId: string }) => {
         const stopped = guidance.session === sessionId;

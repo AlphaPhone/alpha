@@ -520,6 +520,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           // spec/app/maps/index.md, "Story: Look at a place": a place's field holds the query or stays empty under "Search", never the place's name, which the card's title carries, as v119 live (prototype/maps-adapter.ts:456 `q`)
           value={now === "Place" || now === "Search" ? typed : ""}
           readOnly={now === "Place"}
+          ref={now === "Browse" ? (input) => { if (input && input === input.ownerDocument.activeElement) input.blur(); } : undefined}
           onFocus={openSearch}
           onChange={(event) => typing(event.target.value)}
           onSubmit={submit}
