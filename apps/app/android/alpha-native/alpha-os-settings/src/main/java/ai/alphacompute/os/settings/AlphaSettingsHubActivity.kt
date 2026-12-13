@@ -25,6 +25,8 @@ import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
+import ai.alphacompute.os.settings.vault.PasswordVaultUiState
+import ai.alphacompute.os.settings.vault.VaultClipboard
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -49,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -144,6 +147,11 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         applyLaunchIntent(intent)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) VaultClipboard.expire(applicationContext)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.onSettingsResumed()
@@ -200,7 +208,7 @@ private fun AlphaSettingsNavApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
-    val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
+    val vaultState by viewModel.vaultState.collectAsState()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
     val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
@@ -337,12 +345,22 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PASSWORDS) { entry ->
-            LaunchedEffect(Unit) {
-                viewModel.refreshPasswordVaultStatus()
+            val session by viewModel.residentSession.collectAsStateWithLifecycle()
+            val owner = session
+            val signIn = accountState.signIn
+            val current = remember(entry, owner, signIn.signedIn, signIn.credentialId) {
+                {
+                    val live = viewModel.accountState.value.signIn
+                    navController.currentBackStackEntry === entry && owner === viewModel.residentSession.value &&
+                        signIn.signedIn == live.signedIn && signIn.credentialId == live.credentialId
+                }
             }
             SettingsDetail(SettingsHubSection.PASSWORDS, entry, navController, onRouteRendered) { back ->
                 PasswordVaultScreen(
-                    state = vaultState,
+                    state = if (vaultState.unlocked && !viewModel.vaultVisible(vaultState.unlockVisit)) {
+                        PasswordVaultUiState()
+                    } else vaultState,
+                    current = current,
                     onBack = back,
                     onRefresh = viewModel::refreshPasswordVaultStatus,
                     onUnlockAuthenticated = viewModel::onVaultUnlockAuthenticated,
