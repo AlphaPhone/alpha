@@ -237,7 +237,7 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
-    fun brokerProtocolHeadersOnlyCarryChannelPermittedClientId() {
+    fun brokerProtocolRequestsCutOffEvidenceOnlyOnMessages() {
         val listFrame = AlphaOverlayBrokerProtocol.buildConversationListRequest("call-list")
         val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest("call-stop")
         val msgFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
@@ -245,7 +245,14 @@ class AlphaOverlayAgentClientTest {
             conversationId = "conv-1",
             prompt = "Hello",
         )
-        for (frame in listOf(listFrame, stopFrame, msgFrame)) {
+        val chatFrame = AlphaOverlayBrokerProtocol.buildChatRequest("call-chat", "Hello")
+        for (frame in listOf(listFrame, stopFrame, msgFrame, chatFrame)) {
+            val headers = org.json.JSONObject(frame.headersJson)
+            if (frame === msgFrame || frame === chatFrame) {
+                assertEquals("applied", headers.getString("x-eliza-device-cut-off-effect"))
+            } else {
+                assertFalse(headers.has("x-eliza-device-cut-off-effect"))
+            }
             assertTrue(frame.headersJson.contains("\"x-elizaos-client-id\":\"alpha-overlay\""))
             assertFalse(frame.headersJson.contains("content-type", ignoreCase = true))
             assertFalse(frame.headersJson.contains("x-alpha-client", ignoreCase = true))
@@ -612,9 +619,31 @@ class AlphaOverlayAgentClientTest {
             notReady.copy(bodyUtf8 = """{"actionResults":[{"ok":true}]}"""),
             AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""),
             AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"timeout"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"failureKind":"timeout","message":"private diagnostic"}"""),
+            AlphaOverlayAgentClient.BinderHttpResponse(200, """{"type":"error","fullText":"private diagnostic"}"""),
             AlphaOverlayAgentClient.BinderHttpResponse(500, """{"code":"ECONNRESET","message":"socket hang up"}"""),
             AlphaOverlayAgentClient.BinderHttpResponse(500, """{"code":"CloudNetwork","message":"fetch failed"}"""),
         ).map { NonRetryCase(it, AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) } + listOf(
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(
+                    200, """{"error":{"code":"insufficient_credits","message":"private diagnostic"},"text":"private diagnostic"}""",
+                ),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(
+                    200, """{"reply":{"text":"private diagnostic","failureKind":"credential_invalid"}}""",
+                ),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(500, """{"failureKind":"unauthorized","message":"private diagnostic"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"error":"private diagnostic","reply":{"cloudCode":"allowance_exhausted"}}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
             NonRetryCase(
                 AlphaOverlayAgentClient.BinderHttpResponse(401, """{"error":"unauthorized"}"""),
                 AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
@@ -718,6 +747,7 @@ class AlphaOverlayAgentClientTest {
             val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
             assertFalse("case $index", failed.canRetry)
             assertEquals("case $index", item.expectedAction, failed.action)
+            assertFalse("case $index", failed.toString().contains("private diagnostic"))
             if (item.expectedAction == AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
                 assertUnconfirmed(failed, item.response.status)
             }

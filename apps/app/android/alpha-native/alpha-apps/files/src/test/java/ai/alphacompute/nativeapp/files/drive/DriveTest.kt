@@ -193,6 +193,19 @@ class DriveTest {
         store.close()
     }
 
+    @Test fun incompleteMailIdentityCannotHideAValidDriveOrLabelItselfAsAuthorized() = runTest {
+        val cloud = Cloud()
+        val gmail = grant().put("grantedCapabilities", JSONArray().put("google.gmail.triage"))
+        gmail.getJSONObject("identity").put("email", "")
+        cloud.roster = JSONArray().put(gmail).put(grant(other))
+        assertEquals(DriveInventory(listOf(other), emptyList()), cloud.api.accounts())
+        cloud.roster = JSONArray().put(gmail)
+        assertEquals(DriveInventory(emptyList(), emptyList()), cloud.api.accounts())
+        gmail.put("grantedCapabilities", JSONArray().put("google.drive.read"))
+        assertTrue(runCatching { cloud.api.accounts() }.isFailure)
+        assertTrue(cloud.sent.all { it.path == "$google/accounts" })
+    }
+
     @Test fun gmailOnlyShowsTheLinkedAccountWithoutReadingFilesUntilDriveReturns() = runTest {
         val cloud = Cloud()
         val gmail = grant(other).put("grantedCapabilities", JSONArray().put("google.gmail.triage"))

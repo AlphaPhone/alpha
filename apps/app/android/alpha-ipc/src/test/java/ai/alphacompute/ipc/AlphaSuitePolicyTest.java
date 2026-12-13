@@ -4911,6 +4911,22 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void googleSettingsCanManageConnectionsWithoutAccessToDriveFiles() {
+        var policy = AlphaSuitePolicy.defaults();
+        String google = "/api/v1/eliza/google/";
+        for (String pkg : new String[]{"ai.alphacompute.settings", "ai.alphacompute.os.settings"}) {
+            for (String path : new String[]{"accounts", "status", "connect/initiate", "disconnect"}) {
+                assertTrue(path, policy.isCloudRouteAllowed(pkg, google + path));
+            }
+            for (String path : new String[]{"drive/files", "drive/files/one", "drive/files/id/content",
+                "drive/files?side=owner", "drive/about", "drive/drives", "drive/files/id/export"}) {
+                assertFalse(path, policy.isCloudRouteAllowed(pkg, google + path));
+                assertTrue(path, policy.isCloudRouteAllowed("ai.alphacompute.native.files", google + path));
+            }
+        }
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.native.files", google + "disconnect"));
+    }
+
     @Test public void parsesCompiledSuitePolicyMatchingDefaults() throws Exception {
         Path registry = Path.of("src/main/assets/alpha-suite-policy.json");
         AlphaSuitePolicy parsed = AlphaSuitePolicy.fromJson(new String(Files.readAllBytes(registry), StandardCharsets.UTF_8));
