@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
@@ -14,7 +17,6 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -107,6 +109,107 @@ class AssistantOgParityTest {
         override fun release() = Unit
     }
 
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    private val choiceText = "Pick one\n[CHOICE:maps-share id=c7]\nSend now=Share\nSkip=No\n[/CHOICE]"
+    private val choiceTurn = AssistantTurn("reply", TurnAuthor.ASSISTANT, choiceText, "Now")
+    private val choiceThread = AssistantThread("chat", "Today", "Now", listOf(choiceTurn), "room")
+
+    private fun liveChoices() = RecordingTransport().apply {
+        ownerSession.value = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":3}"""))
+        connectionState.value = connectionState.value.copy(mode = TransportMode.BINDER_LIVE)
+    }
+
+    @Test
+    fun aChoiceIsTheExactLatestQuestionAndDoesNotSendOrErasePrivateDrafts() = runTest {
+        val transport = liveChoices()
+        val store = AssistantStore(transport, initialThreads = listOf(choiceThread))
+        val shown = store.uiState.value
+        val name = "maps-share/c7"
+        assertTrue(shown.canAnswer(choiceTurn))
+        val shot = AssistantScreenshotAttachment("file", "private.jpg", "image/jpeg", "AA==", "data:", 1, 1, 1)
+        val page = AssistantNoticePage(listOf(choiceTurn), 0, 1, null, "later")
+        for (busy in listOf(
+            shown.copy(composerText = " "), shown.copy(attachedScreenshots = listOf(shot)),
+            shown.copy(replyingToTurn = choiceTurn), shown.copy(editingTurn = choiceTurn),
+            shown.copy(noticePage = page), shown.copy(isSending = true), shown.copy(attachmentRead = 1L),
+            shown.copy(voiceInput = AssistantVoiceInput(VoiceCaptureMode.MANUAL_INPUT_ONLY)),
+            shown.copy(readingAloudTurnId = choiceTurn.id), shown.copy(isRuntimeSheetOpen = true),
+        )) assertFalse(busy.canAnswer(choiceTurn))
+        store.answerQuestion(shown, choiceTurn.copy(), name, 0)
+        store.answerQuestion(shown, choiceTurn, "wrong/c7", 0)
+        store.answerQuestion(shown, choiceTurn, name, 2)
+        store.updateComposer("My private note")
+        store.attachScreenshots(listOf(shot))
+        store.answerQuestion(store.uiState.value, choiceTurn, name, 1)
+        store.answerQuestion(shown, choiceTurn, name, 1)
+        assertEquals("My private note", store.uiState.value.composerText)
+        assertEquals(listOf(shot), store.uiState.value.attachedScreenshots)
+        store.removeScreenshot(shot.id)
+        store.updateComposer("")
+        store.answerQuestion(shown, choiceTurn, name, 1)
+        assertTrue(transport.sentPrompts.isEmpty())
+        assertTrue(store.questionAvailable(name))
+        store.answerQuestion(store.uiState.value, choiceTurn, name, 1)
+        assertEquals(listOf("Skip"), transport.sentPrompts)
+        assertTrue(transport.sentImages.single().isEmpty())
+        assertFalse(store.questionAvailable(name))
+    }
+
+    @Test
+    fun anOldPageOwnerOrReopenedQuestionCannotSelectAnotherAnswer() = runTest {
+        val transport = liveChoices()
+        val questions = ReplyQuestions()
+        val name = "maps-share/c7"
+        fun opened() = AssistantStore(transport, initialThreads = listOf(choiceThread), questions = questions)
+        val store = opened()
+        val screen = store.uiState.value
+        val newer = AssistantTurn("later", TurnAuthor.USER, "Later", "Now")
+        val changed = screen.copy(threads = listOf(choiceThread.copy(turns = listOf(choiceTurn, newer))))
+        assertFalse(changed.canAnswer(choiceTurn))
+        assertFalse(changed.canAnswer(newer))
+        val session = transport.ownerSession.value
+        transport.ownerSession.value = null
+        store.answerQuestion(screen, choiceTurn, name, 0)
+        assertTrue(transport.sentPrompts.isEmpty())
+        transport.ownerSession.value = session
+        store.answerQuestion(screen, choiceTurn, name, 1)
+        val reopened = opened()
+        reopened.answerQuestion(reopened.uiState.value, choiceTurn, name, 0)
+        assertEquals(listOf("Skip"), transport.sentPrompts)
+    }
+
+    @Test
+    fun scopedQuestionsKeepThreeInboxOptionsAndRejectAmbiguousOrIncompleteOffers() {
+        val inbox = "[CHOICE:inbox-thread-a.b:9 id=a.b:9 allow_custom]\nreply=Reply\nlater=Later\narchive=Archive\n[/CHOICE]"
+        val draft = inbox.replace("inbox-thread", "inbox-draft")
+        val parsed = AssistantRichTextParser.parse("$inbox\n$draft")
+        assertEquals(listOf("inbox-thread-a.b:9/a.b:9", "inbox-draft-a.b:9/a.b:9"), parsed.choices.map { it.name })
+        assertEquals(3, parsed.choices.first().options.size)
+        for (invalid in listOf(
+            "$inbox\n$inbox", inbox.replace("later=Later", "later=reply"), inbox.replace("later=Later", "reply=Later"),
+            inbox.replace("later=Later", "bad"), inbox.replace("later=Later", "later= "), inbox.replace(" id=a.b:9", ""),
+        )) assertTrue(AssistantRichTextParser.parse(invalid).choices.isEmpty())
+        assertTrue(AssistantRichTextParser.parse(inbox, streaming = true).choices.isEmpty())
+    }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
+    fun readAloudAndTalkNeverFallBackToHiddenOptionValues() = runTest {
+        val hidden = choiceText.substringAfter("\n")
+        val speech = FakeSpeechOutput()
+        val voice = LevelFakeVoiceBridge()
+        val transport = RecordingTransport { _, _ -> AssistantAgentReply(hidden) }
+        val thread = choiceThread.copy(turns = listOf(choiceTurn.copy(text = hidden)))
+        val store = AssistantStore(transport, initialThreads = listOf(thread), voiceBridge = voice, speechOutput = speech)
+        store.toggleReadAloud(choiceTurn.id)
+        assertNull(store.uiState.value.readingAloudTurnId)
+        store.openVoiceSheet()
+        store.submitPrompt("Options", fromVoice = true)
+        assertTrue(speech.spoken.isEmpty())
+        assertTrue(store.uiState.value.isVoiceSheetOpen)
+        assertFalse(store.uiState.value.isSending)
+    }
+
     private class RecordingTransport(
         private val replyProvider: suspend (String, List<ChatImageAttachment>) -> AssistantAgentReply = { prompt, _ ->
             AssistantAgentReply(text = "Reply to: $prompt")
@@ -115,7 +218,8 @@ class AssistantOgParityTest {
         val sentPrompts = mutableListOf<String>()
         val sentImages = mutableListOf<List<ChatImageAttachment>>()
 
-        override val connectionState: StateFlow<AgentConnectionState> =
+        override val ownerSession = MutableStateFlow<ResidentSession?>(null)
+        override val connectionState =
             MutableStateFlow(AgentConnectionState(modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL))
 
         override fun connect() = Unit
