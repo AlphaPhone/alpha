@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
+import android.content.Intent
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +15,37 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class ClockNotificationCommitTest {
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun replacingClockRestoresAnInterruptedSnoozeAndTimerWithoutReplayingExpiredAlarms() {
+        val now = 1_800_000_000_000L
+        val ringing = AlarmRecord("ring", 7, 15, nextTriggerEpochMs = now - 30_000L, isRinging = true)
+        val waiting = ringing.copy(id = "later", nextTriggerEpochMs = now + 30_000L, isRinging = false)
+        val expired = ringing.copy(id = "old", nextTriggerEpochMs = now - ClockStore.MAX_RINGING_AGE_MS)
+        val timer = TimerRecord("tea", durationMs = 60_000, remainingMs = 0, endEpochMs = now, status = TimerStatus.RINGING)
+        for (action in listOf(Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIME_CHANGED)) {
+            val disk = InMemoryClockPersistence()
+            for (alarm in listOf(ringing, waiting, expired)) {
+                disk.upsertAlarm(alarm)
+                disk.putMeta(snoozeKey(alarm.id), alarm.nextTriggerEpochMs.toString())
+            }
+            disk.upsertTimer(timer)
+            val alarms = mutableListOf<AlarmRecord>()
+            val timers = mutableListOf<TimerRecord>()
+            val scheduler = object : ClockAlertScheduler by NoOpClockAlertScheduler {
+                override fun scheduleAlarm(alarm: AlarmRecord) { alarms.add(alarm) }
+                override fun scheduleTimer(timer: TimerRecord) { timers.add(timer) }
+            }
+            ClockAlarmReceiver().rescheduleAll(disk, scheduler, action, now, ZoneOffset.UTC)
+            val restart = action != Intent.ACTION_TIME_CHANGED
+            assertEquals(listOf(ringing.copy(isRinging = !restart), waiting), alarms)
+            assertEquals(alarms, disk.loadAlarms().filter { it.enabled })
+            assertEquals(restart, ClockAlarmReceiver.shouldFireAlarm(alarms.first(), now))
+            assertTrue(disk.loadAlarms().single { it.id == expired.id }.missed)
+            assertEquals(if (restart) listOf(timer) else emptyList(), timers)
+        }
+    }
+
     // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
     @Test
     fun duplicateZoneNoticeDoesNotMoveTheCutoffForAnUnavailableOwner() {

@@ -91,6 +91,7 @@ export async function serveQa(): Promise<void> {
   const real = realModel();
   const modelLog = path.join(state, "model.jsonl");
   if (real !== undefined) process.env.ALPHA_MODEL_TIMING_LOG = modelLog;
+  const mailbox = qaGmail(Date.now(), gmailOwner.email);
   const cloud: Cloud = await startCloud(
     path.join(state, "harness"),
     [owner.email, gmailOwner.email, freeOwner],
@@ -98,7 +99,14 @@ export async function serveQa(): Promise<void> {
     real,
     { emulated: true },
     qaMaps,
-    qaGmail(Date.now(), gmailOwner.email),
+    {
+      ...mailbox,
+      messages: [...mailbox.messages, {
+        id: "qa-msg-sent-minutes", threadId: "qa-thread-sent-minutes", from: mailbox.email,
+        to: ["minutes@garden.example"], subject: "Garden club minutes", bodyText: "Thanks for taking notes.",
+        labels: ["SENT"], receivedAt: Date.now() - 8 * 86_400_000,
+      }],
+    },
     [gmailOwner.email],
     [freeOwner],
   );

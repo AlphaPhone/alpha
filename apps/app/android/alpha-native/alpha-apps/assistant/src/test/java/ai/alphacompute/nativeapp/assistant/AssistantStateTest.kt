@@ -104,6 +104,11 @@ class AssistantStateTest {
     }
 
     private class CalendarBroker : BinderBrokerProbe {
+        val retired = mutableListOf<Pair<String, Boolean>>()
+        override fun retireChatTurn(callId: String, leavePage: Boolean) {
+            retired += callId to leavePage
+        }
+
         val capturedPaths = mutableListOf<String>()
         var creates = 0
         val frames = mutableListOf<BrokerRequestFrame>()
@@ -1547,6 +1552,32 @@ class AssistantStateTest {
     }
 
     @Test
+    fun localThreadChangesAndOwnerReplacementRetireExactlyTheOriginatingCall() = runTest {
+        val probe = CalendarBroker()
+        val store = createStore(probe = probe)
+        store.submitPrompt("First")
+        val first = store.uiState.value.activeThreadId
+        val call = probe.frames.last().callId
+        store.selectThread(first)
+        store.selectThread("missing")
+        assertTrue(probe.retired.isEmpty())
+        store.startNewThread()
+        val second = store.uiState.value.activeThreadId
+        assertTrue(second != first)
+        assertEquals(listOf(call to true), probe.retired)
+        store.submitPrompt("Second")
+        val next = probe.frames.last().callId
+        store.selectThread(first)
+        store.selectThread(second)
+        assertEquals(listOf(call to true, next to true), probe.retired)
+        store.submitPrompt("Third")
+        val last = probe.frames.last().callId
+        store.replaceOwner(InMemoryAssistantPersistence())
+        assertEquals(listOf(call to true, next to true, last to true), probe.retired)
+        assertTrue(store.uiState.value.threads.isEmpty())
+    }
+
+    @Test
     fun replacingOwnerRetiresPendingVoiceAndLateRepliesWithoutMovingPrivateHistory() = runTest {
         val gate = CompletableDeferred<Unit>()
         val transport = object : AlphaAgentTransport by ResilientAlphaAgentTransport(probe = CalendarBroker()) {
@@ -1721,6 +1752,47 @@ class AssistantStateTest {
         store.closeVoiceSheet()
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    fun voiceControlsExpireOnPaneLossAndReopeningVoiceInTheSameEditor() {
+        val screen = AssistantScreenVisit {}
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        screen.resume()
+        screen.foreground(true)
+        val visit = requireNotNull(screen.token)
+        val idle = store.uiState.value
+        store.openVoiceSheet()
+        val first = store.uiState.value
+        voice.partialCallback?.invoke("live")
+        assertTrue(screen.currentVoice(visit, first, store.uiState.value))
+        assertFalse(screen.currentVoice(visit, idle, store.uiState.value))
+        store.closeVoiceSheet()
+        assertFalse(screen.currentVoice(visit, first, store.uiState.value))
+        assertFalse(screen.currentVoice(visit, idle, store.uiState.value))
+        store.openVoiceSheet()
+        val second = store.uiState.value
+        assertTrue(store.currentEditor(first))
+        assertFalse(screen.currentVoice(visit, first, second))
+        screen.foreground(false)
+        assertFalse(screen.currentVoice(visit, second, second))
+        screen.foreground(true)
+        assertFalse(screen.currentVoice(visit, second, second))
+        assertTrue(screen.currentVoice(screen.token, second, second))
+        store.closeVoiceSheet()
+    }
+
+    @Test
+    fun revokedMicrophonePermissionRejectsALateFinalBeforeItCanSubmit() {
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        store.openVoiceSheet { _, _ -> error("Revoked microphone sent words") }
+        voice.recognitionAvailable = false
+        requireNotNull(voice.finalCallback)("unavailable")
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertEquals("", store.uiState.value.composerText)
+    }
+
     @Test
     fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
         assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
@@ -1746,7 +1818,11 @@ class AssistantStateTest {
             val store = createStore(persistence = storage, voiceBridge = voice, probe = probe)
             store.openVoiceSheet { _, _ -> error("A handoff must not submit locally") }
             voice.partialCallback?.invoke("early words")
-            assertEquals("early words", store.handOffVoice {}?.heard)
+            assertEquals("early words", store.leaveVoiceScreen(true) {}?.heard)
+            val stops = voice.endCalls
+            store.keepHandedOffReply()
+            assertNull(store.leaveVoiceScreen(false) { error("Duplicate handoff") })
+            assertEquals(stops, voice.endCalls)
             voice.finalCallback?.invoke("stale recognizer")
             assertEquals("", store.uiState.value.composerText)
             val decline = requireNotNull(voice.unclaimed)

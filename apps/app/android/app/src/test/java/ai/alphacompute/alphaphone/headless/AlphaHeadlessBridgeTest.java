@@ -81,6 +81,42 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals("coarse", coarseLoc.optString("precision"));
     }
 
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    public void clockWidgetShowsFirstRunningOrRingingTimerAndSkipsPausedTimers() {
+        var body = new AtomicReference<>("""
+            {"timers":[
+                {"status":"paused","running":true,"label":"Paused"},
+                {"status":"ringing","label":"Tea","remainingMs":0,"endAtMs":null},
+                {"status":"running","label":"Soup","remainingMs":60000}
+            ]}
+            """);
+        var sync = new AlphaHeadlessWidgetSync(
+            app, (method, path, data, headers) -> ok(body.get()), () -> true, () -> 0, () -> 1000L
+        );
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Tea", prefs.getString("clock_active_summary", null));
+        assertEquals("Time's up", prefs.getString("clock_active_detail", null));
+
+        body.set("""
+            {"timers":[
+                {"running":true,"label":"Soup","remainingMs":4501,"endAtMs":2500},
+                {"status":"ringing","label":"Tea"}
+            ]}
+            """);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Soup", prefs.getString("clock_active_summary", null));
+        assertEquals("2s left", prefs.getString("clock_active_detail", null));
+
+        body.set("""
+            {"timers":[{"status":"paused","running":true,"label":"Soup"}]}
+            """);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaClockWidgetProvider.class).clockUpdated());
+        assertNull(prefs.getString("clock_active_summary", null));
+        assertNull(prefs.getString("clock_active_detail", null));
+    }
+
     @Test
     public void widgetsOnlyReadSourcesForPlacedProviders() {
         var requested = new ArrayList<String>();

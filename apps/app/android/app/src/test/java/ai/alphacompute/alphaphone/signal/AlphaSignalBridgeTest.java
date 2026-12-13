@@ -302,6 +302,53 @@ public final class AlphaSignalBridgeTest {
         assertThrows(SignalClientEngine.BridgeException.class, engine::beginLinkAttempt);
     }
 
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void readReceiptReportsOnlyMessagesThroughTheDisplayedTimestamp() throws Exception {
+        fakeBackend.completeFakeLink("owner-aci", "+14155550199");
+        long shown = 1_733_600_001_000L;
+        for (int i = 0; i < 2; i++) {
+            store.recordMessage("alice", "direct", "Alice", null, "alice", "m-" + i, "alice",
+                "Alice", "inbound", "hello", shown + i, false);
+        }
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        var session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+        for (Object invalid : new Object[] { null, 0, -1, 1.25, "bogus", "bob:last:" + shown }) {
+            String body = new JSONObject().put("chatId", "alice").put("upTo", invalid).toString();
+            RawReply reply = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, body));
+            assertEquals(400, reply.status);
+            assertEquals(2, store.totalUnreadCount());
+        }
+        long start = store.pollEvents(0, 1).getLong("latestSeq");
+        for (int expected : new int[] { 1, 0 }) {
+            Object target = expected == 1 ? "alice:last:" + shown : shown;
+            String body = new JSONObject().put("chatId", "alice").put("upTo", target).toString();
+            RawReply reply = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, body));
+            assertEquals(200, reply.status);
+            JSONObject result = new JSONObject(reply.body);
+            assertTrue(result.getBoolean("ok"));
+            assertEquals("alice", result.getString("chatId"));
+            assertEquals(expected, result.getInt("marked"));
+            assertEquals(shown, result.getLong("readUpTo"));
+            assertEquals(1, result.getInt("unread"));
+            assertEquals(1, store.findChat("alice").unreadCount());
+        }
+        assertEquals(0, engine.markRead("alice", shown + 1).getInt("unread"));
+        assertEquals(0, store.totalUnreadCount());
+        var events = store.pollEvents(start, 10).getJSONArray("events");
+        assertEquals(2, events.length());
+        for (int i = 0; i < events.length(); i++) {
+            JSONObject event = events.getJSONObject(i);
+            assertEquals("read", event.getString("type"));
+            assertEquals("alice", event.getString("chatId"));
+            assertEquals(shown + i, event.getLong("timestamp"));
+            assertEquals(1 - i, event.getInt("unread"));
+        }
+    }
+
     @Test
     public void refusesRelinkAndUnverifiedSafetyNumbersThroughTheProductionBridge() throws Exception {
         fakeBackend.completeFakeLink("owner-aci", "+14155550199");
@@ -911,6 +958,9 @@ public final class AlphaSignalBridgeTest {
         s.upsertGroup("group:abc", "Engineering", List.of("alice-aci", "bob-aci"), List.of("alice-aci"), 0, false, "Core");
         s.recordMessage("group:abc", "group", null, null, null, "gm-1", "bob-aci", "+14155550199", "inbound", "Hello team", 1000L, false);
         assertEquals("Engineering", s.findChat("group:abc").title());
+        assertEquals(1, s.findChat("group:abc").unreadCount());
+        assertEquals(0, s.markChatRead("group:abc", 0L));
+        assertEquals(0, s.markChatRead("group:abc", -1L));
         assertEquals(1, s.findChat("group:abc").unreadCount());
         assertEquals(1, s.markChatRead("group:abc", 1000L));
         assertEquals(0, s.findChat("group:abc").unreadCount());

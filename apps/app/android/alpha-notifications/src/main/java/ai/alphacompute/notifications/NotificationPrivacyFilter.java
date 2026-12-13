@@ -121,11 +121,12 @@ public final class NotificationPrivacyFilter {
 
     private static final Pattern OTP_DIRECT_PHRASE_PATTERN = Pattern.compile(
             "(?i)(?:(?-i:\\bG-\\d{6}\\b)|"
-                    + "\\b(?:" + OTP_LABEL + "|your\\s+code)\\b(?:\\s+is\\b)?[\\s:=#-]+" + MIXED_OTP + "\\b|"
+                    + "\\b(?:" + OTP_LABEL + "|your\\s+code)\\b(?:\\s+is\\b)?[\\s:=#-]+"
+                    + "(?:(?:please\\s+)?(?:enter|use)\\s+(?:(?:the\\s+)?code[\\s:=#-]+)?)?" + MIXED_OTP + "\\b|"
                     + "\\b" + MIXED_OTP + "\\s+is\\s+your\\s+(?:" + OTP_LABEL + "|code)\\b|"
                     + "<#>\\s+.*?(?:(?:[A-Za-z]-)?\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})|"
-                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
-                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
+                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|tracking|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
+                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|tracking|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
                     + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:" + MIXED_OTP
                     + "|(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4}))\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
                     + "\\b(?:one[-\\s]?time\\s+pin|(?:your\\s+)?pin\\s*(?:is\\s*:?|[:])\\s*\\d{4,8})\\b)");

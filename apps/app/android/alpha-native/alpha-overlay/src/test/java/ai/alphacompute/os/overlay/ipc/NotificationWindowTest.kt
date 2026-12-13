@@ -36,13 +36,15 @@ class NotificationWindowTest {
         assertTrue(entries.first().isPrivacyRedacted)
         assertFalse(entries.toString().contains("602489"))
 
-        val split = NotificationWindow()
-        assertTrue(split.append(pageWith(1, 1) {
-            put("title", "Verification code").put("body", "A1B2C3")
-        }))
-        val card = requireNotNull(split.digest(false, true) { policy(true) }).single()
-        assertTrue(card.isPrivacyRedacted)
-        assertFalse(card.toString().contains("A1B2C3"))
+        for (message in listOf("A1B2C3", "Enter A1B2C3 to continue.", "Please use the code A1B2C3")) {
+            val split = NotificationWindow()
+            assertTrue(split.append(pageWith(1, 1) {
+                put("title", "Verification code").put("body", message)
+            }))
+            val card = requireNotNull(split.digest(false, true) { policy(true) }).single()
+            assertTrue(card.isPrivacyRedacted)
+            assertFalse(card.toString().contains("A1B2C3"))
+        }
     }
 
     @Test
@@ -102,6 +104,30 @@ class NotificationWindowTest {
             Decision(allowed, smartBundles = true)
         }
         assertTrue(requireNotNull(result).isEmpty())
+    }
+
+    @Test
+    fun snoozeReceiptsRespectRemindersExclusionsAfterCoreStripsTheReminderId() {
+        val scan = NotificationWindow()
+        assertTrue(scan.append(pageWith(1, 3) {
+            put("category", "reminder").put("groupKey", "alpha-reminder:orchid").put("title", "Snoozed: Orchid")
+        }))
+        assertTrue(scan.append(pageWith(2, 3) {
+            put("category", "reminder").put("groupKey", "alpha-reminder:private").put("body", "Verification code 602489")
+        }))
+        assertTrue(scan.append(pageWith(3, 3) {
+            put("category", "reminder").put("groupKey", "alpha-reminder-other:orchid")
+        }))
+        val allowed = requireNotNull(scan.digest(false, true) { candidates ->
+            Decision(BooleanArray(candidates.size) { true }, smartBundles = true)
+        })
+        assertEquals(3, allowed.size)
+        assertFalse(allowed.toString().contains("602489"))
+        val filtered = requireNotNull(scan.digest(false, true) { candidates ->
+            Decision(BooleanArray(candidates.size) { candidates[it] != "ai.alphacompute.native.reminders" }, smartBundles = true)
+        })
+        assertEquals(listOf("notice-3"), filtered.map { it.id })
+        assertTrue(requireNotNull(scan.digest(false, true) { policy(false, true) }).isEmpty())
     }
 
     @Test

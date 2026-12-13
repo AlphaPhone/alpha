@@ -3,6 +3,9 @@ package ai.alphacompute.nativeapp.common.ipc
 import ai.alphacompute.nativeapp.common.ui.computeMonogramInitials
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -160,6 +163,56 @@ class AlphaAgentTransportTest {
         assertEquals(1, live.unbindCalls)
         assertTrue(live.capturedRequests.isEmpty())
         assertTrue(pending.capturedRequests.isEmpty())
+    }
+
+    @Test
+    fun leavingTheChatRetiresPendingActionsButStillDeliversTheReply() = runTest {
+        val reply = CompletableDeferred<Unit>()
+        val retired = mutableListOf<Pair<String, Boolean>>()
+        var pendingId = ""
+        val probe = object : BinderBrokerProbe {
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("{}")
+                return true
+            }
+            override fun unbind() = Unit
+            override fun retireChatTurn(callId: String, leavePage: Boolean) {
+                retired += callId to leavePage
+            }
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                pendingId = frame.callId
+                reply.await()
+                return BrokerResponseFrame(frame.callId, 200, """{"reply":"Still here"}""")
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+        val turn = async(start = CoroutineStart.UNDISPATCHED) {
+            transport.sendAssistantPromptFor(null, "Hello", null, emptyList(), route = ConversationRoute.Existing("today"))
+        }
+        assertTrue(pendingId.isNotBlank())
+        transport.retireChatTurn()
+        transport.retireChatTurn()
+        assertEquals(listOf(pendingId to true), retired)
+        assertTrue(turn.isActive)
+        reply.complete(Unit)
+        assertEquals("Still here", turn.await().text)
+    }
+
+    @Test
+    fun lateDispatchAndRetryCannotRearmAVisitThatEnded() {
+        val retired = mutableListOf<Pair<String, Boolean>>()
+        val turns = ChatTurnTickets { id, leave -> retired += id to leave }
+        val first = turns.start()
+        val id = first()
+        val second = turns.start()
+        assertEquals(listOf(id to false), retired)
+        val late = first()
+        val latest = second()
+        turns.leave()
+        val retry = second()
+        assertEquals(listOf(id to false, late to false, latest to true, retry to false), retired)
+        assertEquals(4, retired.map { it.first }.distinct().size)
     }
 
     @Test

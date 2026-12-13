@@ -812,7 +812,7 @@ function RemindersHeader({
   readonly onNewReminder: () => void;
 }) {
   const newReminder = (
-    <Button type="button" variant="ghost" size="icon" aria-label="New reminder" data-alpha-thin-control={reminderDraftLayer} disabled={!canCreateItem} onClick={onNewReminder}>
+    <Button type="button" variant="ghost" size="icon" aria-label="New reminder" data-alpha-thin-control={canCreateItem ? reminderDraftLayer : undefined} disabled={!canCreateItem} onClick={onNewReminder}>
       <Plus />
     </Button>
   );

@@ -41,7 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.content.edit
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -367,7 +369,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             if (store.uiState.value.permissionState.readable) refreshLibrary()
             return false
         }
-        if (hasExternalRead(Uri.parse(item.uriString))) return true
+        if (hasExternalRead(item.uriString.toUri())) return true
         store.closeViewer()
         thumbnailCache.evictAll()
         pendingConfirmLegacyDelete = null
@@ -382,7 +384,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             finish()
             return
         }
-        val uri = Uri.parse(request.uriString)
+        val uri = request.uriString.toUri()
         externalLoadJob?.cancel()
         externalLoadJob = lifecycleScope.launch {
             val item = if (hasExternalRead(uri)) {
@@ -403,7 +405,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         ) return
         if (store.uiState.value.isPickMode) {
             val result = AlphaIntentUriGrants.buildResultUriIntent(
-                uri = Uri.parse(item.uriString),
+                uri = item.uriString.toUri(),
                 label = item.displayName,
             )
             setResult(Activity.RESULT_OK, result)
@@ -432,7 +434,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
     private fun shareItem(item: PhotoItem): Boolean {
         if (!canActOnLibraryItem(item)) return false
-        val uri = Uri.parse(item.uriString)
+        val uri = item.uriString.toUri()
         val mime = item.mimeType.ifBlank {
             if (item.kind == MediaKind.VIDEO) "video/*" else "image/*"
         }
@@ -458,7 +460,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
 
     private fun requestDelete(item: PhotoItem): Boolean {
         if (!canActOnLibraryItem(item)) return false
-        val uri = Uri.parse(item.uriString)
+        val uri = item.uriString.toUri()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return runCatching {
                 val pendingIntent = MediaStore.createDeleteRequest(contentResolver, listOf(uri))
@@ -482,7 +484,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         if (!canActOnLibraryItem(item)) return
         lifecycleScope.launch {
             val deletedRows = withContext(Dispatchers.IO) {
-                runCatching { contentResolver.delete(Uri.parse(item.uriString), null, null) }.getOrDefault(0)
+                runCatching { contentResolver.delete(item.uriString.toUri(), null, null) }.getOrDefault(0)
             }
             if (deletedRows > 0) {
                 store.removeDeletedItem(item.uriString)
@@ -596,7 +598,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             if (!state.readable || readFailed) refusePendingOpen()
         }
         val external = store.uiState.value.externalViewItem
-        val granted = external != null && hasExternalRead(Uri.parse(external.uriString))
+        val granted = external != null && hasExternalRead(external.uriString.toUri())
         if (external != null && !granted) {
             thumbnailCache.evictAll()
             finish()
@@ -630,7 +632,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
             )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        requests.edit().putBoolean("library", true).apply()
+        requests.edit { putBoolean("library", true) }
         requestingMedia = true
         permissionLauncher.launch(permissions)
     }

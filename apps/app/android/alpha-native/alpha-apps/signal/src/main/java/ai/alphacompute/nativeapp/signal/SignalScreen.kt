@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrCodeCanvas
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
+import ai.alphacompute.nativeapp.chatkit.chatMessageActions
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
@@ -27,11 +28,9 @@ import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -130,11 +129,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -157,6 +154,7 @@ internal fun SignalScreen(
     contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
     onSyncFromPhone: () -> Unit,
+    onMarkListedRead: () -> Unit,
     onSelectOnboardingChoice: (SignalOnboardingChoice) -> Unit = {},
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
@@ -340,6 +338,7 @@ internal fun SignalScreen(
                 onCreateChat = onCreateChat,
                 onCreateGroup = onCreateGroup,
                 onSyncFromPhone = onSyncFromPhone,
+                onMarkListedRead = onMarkListedRead,
                 onOpenSettings = { onOpenSettings(true) },
                 onEditProposal = onEditProposal,
                 onRequestUnlink = { onUnlinkConfirmChange(true) },
@@ -1166,6 +1165,16 @@ private fun SignalMigrateCard(
 }
 
 @Composable
+internal fun SignalMarkListedReadItem(enabled: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(SIGNAL_MARK_LISTED_LABEL) },
+        modifier = Modifier.heightIn(min = 48.dp),
+        enabled = enabled,
+        onClick = onClick,
+    )
+}
+
+@Composable
 private fun SignalChatsListScreen(
     mounts: SignalScreenMounts,
     uiState: SignalUiState,
@@ -1178,6 +1187,7 @@ private fun SignalChatsListScreen(
     onCreateChat: (String, String?) -> Unit,
     onCreateGroup: (String, List<String>) -> Unit,
     onSyncFromPhone: () -> Unit,
+    onMarkListedRead: () -> Unit,
     onOpenSettings: () -> Unit,
     onEditProposal: () -> Unit,
     onRequestUnlink: () -> Unit,
@@ -1188,6 +1198,13 @@ private fun SignalChatsListScreen(
     val status = uiState.status
     val chatsById = remember(uiState.chats) { uiState.chats.associateBy { it.id } }
     val unreadChats = remember(uiState.chats) { uiState.chats.count { it.unreadCount > 0 } }
+    val visible = remember(uiState.chats, uiState.searchQuery) { uiState.listedChats }
+    val listState = rememberLazyListState()
+    LaunchedEffect(uiState.statusMessage, uiState.errorBanner) {
+        if (uiState.statusMessage == SIGNAL_LISTED_DONE || uiState.errorBanner == SIGNAL_LISTED_FAILED) {
+            listState.scrollToItem(0)
+        }
+    }
     val railFilters = remember(uiState.requestCount) { SignalChatFilter.railFilters(uiState.requestCount) }
 
     LaunchedEffect(uiState.searchEdit) {
@@ -1244,6 +1261,7 @@ private fun SignalChatsListScreen(
                                     onSyncFromPhone()
                                 },
                             )
+                            SignalMarkListedReadItem(uiState.canMarkListed, onMarkListedRead)
                             DropdownMenuItem(
                                 text = {
                                     Text(if (uiState.filter == SignalChatFilter.ARCHIVED) "All chats" else "Archived")
@@ -1323,6 +1341,7 @@ private fun SignalChatsListScreen(
         },
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -1399,17 +1418,6 @@ private fun SignalChatsListScreen(
                         isEncrypted = false,
                         onClick = { onOpenChat(hit.chatId, hit.chatTitle) },
                     )
-                }
-            }
-
-            val visible = if (uiState.searchQuery.isBlank()) {
-                uiState.chats
-            } else {
-                val needle = uiState.searchQuery.trim().lowercase()
-                uiState.chats.filter {
-                    it.title.lowercase().contains(needle) ||
-                        it.number?.lowercase()?.contains(needle) == true ||
-                        it.lastMessage?.lowercase()?.contains(needle) == true
                 }
             }
 
@@ -1996,14 +2004,13 @@ private fun SignalConversationScreen(
                         val isMe = (!uiState.status?.aci.isNullOrBlank() && hit.senderId == uiState.status?.aci) ||
                             hit.senderName.equals("You", ignoreCase = true)
                         Spacer(modifier = Modifier.height(8.dp))
-                        Box(modifier = Modifier.clickable { onInChatSearchToggle(false) }) {
-                            ChatMessageBubble(
-                                body = hit.text,
-                                fromMe = isMe,
-                                senderName = if (isMe) null else hit.senderName,
-                                timeLabel = ChatTimeFormatter.formatBubbleTime(hit.timestamp),
-                            )
-                        }
+                        ChatMessageBubble(
+                            body = hit.text,
+                            fromMe = isMe,
+                            senderName = if (isMe) null else hit.senderName,
+                            timeLabel = ChatTimeFormatter.formatBubbleTime(hit.timestamp),
+                            onOpen = { onInChatSearchToggle(false) },
+                        )
                     }
                 }
             } else {
@@ -2063,11 +2070,7 @@ private fun SignalConversationScreen(
                         groupedWithPrev = groupedPrev,
                         groupedWithNext = groupedNext,
                         showMeta = !groupedNext,
-                        onLongPress = {
-                            if (!msg.isDeleted) {
-                                onActionTarget(msg)
-                            }
-                        },
+                        onLongPress = { onActionTarget(msg) },
                         onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
                         footerContent = if (msg.isDeleted || msg.attachments.isEmpty()) {
                             null
@@ -2489,9 +2492,9 @@ private fun SignalFullscreenPhotoDialog(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SignalMessageBubble(
+internal fun SignalMessageBubble(
     message: SignalMessage,
     quote: SignalQuote?,
     senderName: String?,
@@ -2503,7 +2506,6 @@ private fun SignalMessageBubble(
     onTapReaction: (String) -> Unit,
     footerContent: (@Composable () -> Unit)? = null,
 ) {
-    val haptic = LocalHapticFeedback.current
     val fromMe = message.isOutbound
     val shape = if (fromMe) {
         RoundedCornerShape(
@@ -2543,13 +2545,7 @@ private fun SignalMessageBubble(
             modifier = Modifier
                 .widthIn(max = 304.dp)
                 .clip(shape)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPress()
-                    },
-                ),
+                .chatMessageActions(if (message.isDeleted) null else onLongPress),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

@@ -41,8 +41,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -188,7 +190,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 LaunchedEffect(isActivityResumed, uiState.lastSavedPdfUri) {
                     val saved = uiState.lastSavedPdfUri ?: return@LaunchedEffect
                     if (isActivityResumed && uiState.launchMode == CameraLaunchMode.DOCUMENT_SCAN && !isFinishing) {
-                        setResult(Activity.RESULT_OK, AlphaIntentUriGrants.buildResultUriIntent(Uri.parse(saved)))
+                        setResult(Activity.RESULT_OK, AlphaIntentUriGrants.buildResultUriIntent(saved.toUri()))
                         finish()
                     }
                 }
@@ -385,6 +387,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         failPendingAgentCapture(AlphaAgentOpenContract.FAIL_NOT_READY)
         visit = null
         isActivityResumed = false
+        cameraController.orientation.observe(false)
         latestMediaJob?.cancel()
         if (!store.uiState.value.launchMode.isSecure) {
             store.updateLatestMedia(null)
@@ -392,7 +395,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }
         publishPreview()
         cancelCountdown()
-        cameraController.stopVideoRecording()
+        cameraController.interruptVideoRecording()
         contextPublisher.clear()
         super.onPause()
     }
@@ -514,7 +517,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                 requireNotNull(it.getItemAt(0).uri).toString()
             }
             CameraIntentParser.captureOutput(extra, clip) { candidate ->
-                checkUriPermission(Uri.parse(candidate), Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
+                checkUriPermission(candidate.toUri(), Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
                     PackageManager.PERMISSION_GRANTED
             }
         }.getOrElse {
@@ -548,7 +551,8 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasCamera || (!hasAudio && store.uiState.value.hasAudioPermission)) cameraController.stopVideoRecording()
+        cameraController.orientation.observe(isActivityResumed && hasCamera)
+        if (!hasCamera || (!hasAudio && store.uiState.value.hasAudioPermission)) cameraController.interruptVideoRecording()
         store.updatePermissions(
             hasCamera = hasCamera,
             hasAudio = hasAudio,
@@ -567,7 +571,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             CameraAccess.CAMERA_SETTINGS, CameraAccess.MICROPHONE_SETTINGS -> return openAppSettings()
             null -> return
         }
-        requests.edit().putBoolean(permission, true).apply()
+        requests.edit { putBoolean(permission, true) }
         permissionLauncher.launch(permission)
     }
 
@@ -650,7 +654,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     private fun openSavedPdfInFiles(uriString: String) {
         if (store.uiState.value.launchMode.isSecure) return
-        val uri = Uri.parse(uriString)
+        val uri = uriString.toUri()
         val nativeFiles = AlphaIntentUriGrants.buildViewUriIntent(
             uri = uri,
             mimeType = "application/pdf",
@@ -672,13 +676,13 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         return when (code.kind) {
             DetectedCodeKind.URL -> launchPreferringPackage(
                 preferredPackage = NATIVE_BROWSER_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
+                intentFactory = { Intent(Intent.ACTION_VIEW, code.rawValue.toUri()) },
             )
             DetectedCodeKind.SIGNAL_LINK -> {
                 if (code.isSignalPairing) return true
                 val opened = runCatching {
                     check(packageManager.checkSignatures(packageName, NATIVE_SIGNAL_PACKAGE) == PackageManager.SIGNATURE_MATCH)
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)).setPackage(NATIVE_SIGNAL_PACKAGE))
+                    startActivity(Intent(Intent.ACTION_VIEW, code.rawValue.toUri()).setPackage(NATIVE_SIGNAL_PACKAGE))
                 }.isSuccess
                 if (!opened) store.setStatusMessage("Alpha Signal is unavailable.")
                 opened
@@ -691,19 +695,19 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
             }
             DetectedCodeKind.PHONE -> launchPreferringPackage(
                 preferredPackage = NATIVE_PHONE_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_DIAL, Uri.parse(code.rawValue)) },
+                intentFactory = { Intent(Intent.ACTION_DIAL, code.rawValue.toUri()) },
             )
             DetectedCodeKind.SMS -> launchPreferringPackage(
                 preferredPackage = NATIVE_MESSAGES_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_SENDTO, Uri.parse(code.rawValue)) },
+                intentFactory = { Intent(Intent.ACTION_SENDTO, code.rawValue.toUri()) },
             )
             DetectedCodeKind.EMAIL -> launchPreferringPackage(
                 preferredPackage = NATIVE_INBOX_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_SENDTO, Uri.parse(code.rawValue)) },
+                intentFactory = { Intent(Intent.ACTION_SENDTO, code.rawValue.toUri()) },
             )
             DetectedCodeKind.GEO -> launchPreferringPackage(
                 preferredPackage = NATIVE_MAPS_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
+                intentFactory = { Intent(Intent.ACTION_VIEW, code.rawValue.toUri()) },
             )
             DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> copyCodeToClipboard(code)
         }
@@ -819,7 +823,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
 
     private fun executePhotoCapture(agentCapture: AgentPhotoRequest? = null) {
         val state = store.uiState.value
-        val outputUri = state.externalOutputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val outputUri = state.externalOutputUri?.let { runCatching { it.toUri() }.getOrNull() }
         val needsInlineThumb = state.launchMode == CameraLaunchMode.IMAGE_CAPTURE && outputUri == null
         store.markPhotoCaptureStarted()
         cameraController.takePhoto(
@@ -877,7 +881,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         if (!isActivityResumed || state.mode != CameraMode.VIDEO || state.isRecordingVideo ||
             !state.hasCameraPermission || livePreview(state) == null
         ) return
-        val outputUri = state.externalOutputUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val outputUri = state.externalOutputUri?.let { runCatching { it.toUri() }.getOrNull() }
         cameraController.startVideoRecording(
             externalOutputUri = outputUri,
             onStage = store::setRecordingStage,
@@ -927,7 +931,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         if (!isActivityResumed || !cameraFocused || !store.uiState.value.canOpenGallery(latest)) return false
         if (latest != null) {
             val nativePhotos = AlphaIntentUriGrants.buildViewUriIntent(
-                uri = Uri.parse(latest.uriString),
+                uri = latest.uriString.toUri(),
                 mimeType = if (latest.isVideo) "video/*" else "image/*",
                 targetPackage = NATIVE_PHOTOS_PACKAGE,
             )
@@ -941,7 +945,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
         }
         if (latest != null) {
             val fallback = AlphaIntentUriGrants.buildViewUriIntent(
-                uri = Uri.parse(latest.uriString),
+                uri = latest.uriString.toUri(),
                 mimeType = if (latest.isVideo) "video/*" else "image/*",
             )
             return runCatching { startActivity(fallback); true }.getOrDefault(false)

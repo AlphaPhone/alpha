@@ -190,7 +190,11 @@ pure def stepRowsComeFromAListing(before: Collection, via: str, after: Collectio
 
 The overlay checks each unread item's source against the choices in
 Settings for the same unlocked profile. Notices relayed by Core must also
-pass the check for Core. The overlay asks once per distinct package and
+pass the check for Core. A snooze receipt grouped by Alpha Reminders
+still needs permission for Reminders when Core omits the reminder ID.
+Its group starts with `alpha-reminder:` followed by the item key. A
+reminder category alone does not identify the app.
+The overlay asks once per distinct package and
 shares no title, route or message body with Settings. A missing or
 ambiguous decision withholds the digest. Changing the preference clears
 the displayed results and invalidates any lookup still in flight.
@@ -337,7 +341,9 @@ pure def showOwn(c: Collection, rows: int, channel: bool, by: O::Actor): Collect
 
 ### An own notice is dismissed only on an unlocked phone, which withdraws its delivery
 
-The lock is checked in the same step that dismisses it.
+The lock is checked in the same step that dismisses it. The dismissal
+names one of Alpha's listed rows. A repeated tap on a row already removed
+cannot dismiss another row or decrease the count again.
 
 ```quint
 pure def canDismissOwn(c: Collection, by: O::Actor): bool = by == O::Owner and c.own > 0 and not(c.locked)
