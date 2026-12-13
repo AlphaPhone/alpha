@@ -368,7 +368,8 @@ class NotesVoiceLogicTest {
         assertTrue(store.uiState.value.voiceStatusMessage.orEmpty().contains("not saved"))
         assertEquals("clip", store.uiState.value.editingNote?.voiceClips?.single()?.id)
         store.retryVoiceSaves()
-        assertTrue(db.loadAll().single().voiceClips.isEmpty())
+        assertTrue(db.loadAll().isEmpty())
+        assertEquals("clip", store.pendingVoiceSave()?.clips?.single()?.id)
         full = false
         store.retryVoiceSaves()
         store.retryVoiceSaves()

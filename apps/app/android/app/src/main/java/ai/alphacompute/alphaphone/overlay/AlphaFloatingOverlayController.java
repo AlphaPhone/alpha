@@ -8409,6 +8409,15 @@ public final class AlphaFloatingOverlayController implements
     private void cancelActiveTurnAndResetUi() {
         uiTurnEpoch.incrementAndGet();
         chatClient.cancelActiveTurn();
+        resetCancelledTurn(true);
+    }
+
+    @Override public void onSpokenTurnInterrupted() {
+        uiTurnEpoch.incrementAndGet();
+        resetCancelledTurn(false);
+    }
+
+    private void resetCancelledTurn(boolean showNotice) {
         turnInFlight = false;
         activeTurnDraft = null;
         finishCoreScreenReview();
@@ -8427,13 +8436,15 @@ public final class AlphaFloatingOverlayController implements
                 renderAssistantEntry(entry, shown, false);
             }
             clearStopNotice();
-            stopNotice = new TextView(messagesList.getContext());
-            stopNotice.setTextColor(activePalette.secondary());
-            stopNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            stopNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            stopNotice.setPadding(0, 0, 0, dp(12));
-            messagesList.addView(stopNotice);
-            stopNotice.setText("Couldn’t confirm the reply stopped. Check this chat later.");
+            if (showNotice) {
+                stopNotice = new TextView(messagesList.getContext());
+                stopNotice.setTextColor(activePalette.secondary());
+                stopNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                stopNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                stopNotice.setPadding(0, 0, 0, dp(12));
+                messagesList.addView(stopNotice);
+                stopNotice.setText("Couldn’t confirm the reply stopped. Check this chat later.");
+            }
             scrollToLatestMessage();
         }
         updateComposerActionButton();
