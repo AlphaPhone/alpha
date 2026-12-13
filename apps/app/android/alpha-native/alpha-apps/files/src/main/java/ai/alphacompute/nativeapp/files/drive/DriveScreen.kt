@@ -98,7 +98,8 @@ internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean): DriveAc
     state.retryAccounts -> DriveAccessPrompt("Couldn’t reach Drive.", false, "Try again", retryOnly = true)
     state.message != null -> DriveAccessPrompt(state.message, false)
     state.linkedEmails.isNotEmpty() -> DriveAccessPrompt(
-        state.linkedEmails.singleOrNull() ?: "Choose a linked Google account in Settings.",
+        if (state.linkedEmails.size == 1) state.linkedEmails.single() ?: "Google account connected."
+        else "Choose a linked Google account in Settings.",
         false, "Allow Drive access",
     )
     else -> DriveAccessPrompt("Connect a Google account to see your files.", false, "Connect Google")
