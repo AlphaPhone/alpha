@@ -1577,6 +1577,34 @@ class AssistantStateTest {
         assertTrue(store.uiState.value.threads.isEmpty())
     }
 
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test
+    fun calendarOwnerVoiceRequiresTheVerifiedFinalOrManualInputFromThisVisit() {
+        val visit = Any()
+        val voice = FakeVoiceBridge()
+        val store = createStore(voiceBridge = voice)
+        var spoken: String? = null
+        store.openVoiceSheet { _, words -> spoken = words }
+        requireNotNull(voice.partialCallback)("Move")
+        assertFalse(store.uiState.value.directInput(visit, "Move", true))
+        requireNotNull(voice.finalCallback)("Move lunch")
+        val final = store.uiState.value
+        assertEquals("Move lunch", spoken)
+        assertTrue(final.directInput(visit, spoken, true))
+        assertFalse(final.directInput(null, spoken, true))
+        assertFalse(final.directInput(visit, "Other words", true))
+        assertFalse(final.directInput(visit, spoken, false))
+
+        val manual = createStore(voiceBridge = FakeVoiceBridge().apply { recognitionAvailable = false })
+        manual.openVoiceSheet()
+        val id = manual.uiState.value.voiceVisit
+        assertTrue(manual.updateVoiceTranscript(id, "Meeting", ownerVisit = visit))
+        assertTrue(manual.uiState.value.directInput(visit, "Meeting", true))
+        assertFalse(manual.uiState.value.directInput(Any(), "Meeting", true))
+        assertTrue(manual.updateVoiceTranscript(id, "Filled", manual.uiState.value))
+        assertFalse(manual.uiState.value.directInput(visit, "Filled", true))
+    }
+
     @Test
     fun replacingOwnerRetiresPendingVoiceAndLateRepliesWithoutMovingPrivateHistory() = runTest {
         val gate = CompletableDeferred<Unit>()
@@ -1588,6 +1616,7 @@ class AssistantStateTest {
                 images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
                 attachments: List<String>,
                 route: ConversationRoute,
+                calendarRequest: (String) -> ai.alphacompute.nativeapp.common.ipc.CalendarSubmission?,
                 admitDestination: (String?) -> Boolean,
             ): AssistantAgentReply {
                 gate.await()

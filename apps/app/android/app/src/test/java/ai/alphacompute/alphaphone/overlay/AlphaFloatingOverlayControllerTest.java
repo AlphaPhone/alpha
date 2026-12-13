@@ -61,6 +61,55 @@ import org.robolectric.shadows.ShadowChoreographer;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void onlyCalendarMayCheckTheFocusedSheetAndOnlyForTheSameClearVisit() {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserUnlocked(true);
+        shadowOf(app.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            setField(overlay, "foregroundConfirmed", true);
+            setField(overlay, "assistantForegroundHidden", false);
+            setField(overlay, "protectedForeground", false);
+            setField(overlay, "sensitiveHidden", false);
+            setField(overlay, "setupHidden", false);
+            setField(overlay, "keyguardHidden", false);
+            var id = new java.util.concurrent.atomic.AtomicInteger(1);
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            var sheet = overlay.captureBrokerCalendarSheet(() -> {
+                reads.incrementAndGet();
+                return id.get();
+            });
+            assertFalse(overlay.captureBrokerDirectOpenSource().getAsBoolean());
+            assertEquals(0, reads.get());
+            assertTrue(sheet.getAsBoolean());
+            assertEquals(1, reads.get());
+            id.set(2);
+            assertFalse(sheet.getAsBoolean());
+            assertFalse(overlay.captureBrokerCalendarSheet(() -> -1).getAsBoolean());
+            var changed = overlay.captureBrokerCalendarSheet(id::get);
+            java.util.concurrent.atomic.AtomicLong visit = getField(overlay, "brokerForegroundVisit");
+            visit.incrementAndGet();
+            assertFalse(changed.getAsBoolean());
+            var old = overlay.captureBrokerCalendarSheet(id::get);
+            setField(overlay, "protectedForeground", true);
+            assertFalse(old.getAsBoolean());
+            var blocked = overlay.captureBrokerCalendarSheet(id::get);
+            setField(overlay, "protectedForeground", false);
+            assertFalse(blocked.getAsBoolean());
+            var active = overlay.captureBrokerCalendarSheet(id::get);
+            lock.setKeyguardLocked(true);
+            assertFalse(active.getAsBoolean());
+        } finally {
+            lock.setKeyguardLocked(false);
+            overlay.chatClientForTest().close();
+        }
+    }
+
     @Test public void liveChatHeightFollowsTheVisibleDetentAndIsWithdrawnOnLockOrPrivateForeground() throws Exception {
         var overlay = new AlphaFloatingOverlayController(org.robolectric.RuntimeEnvironment.getApplication(), () -> null);
         var metadata = new JSONObject();

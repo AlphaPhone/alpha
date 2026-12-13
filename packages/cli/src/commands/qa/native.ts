@@ -1667,6 +1667,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press System updates", reply: /^Done\.$/u, after: updateStatus },
       { prompt: "What controls are visible", reply: /^System updates\s+Visible controls include Back, Refresh update status\.$/u, after: updateStatus },
       { prompt: "Press Refresh update status", reply: /^Done\.$/u, after: updateStatus },
+      { prompt: "What controls are visible", reply: /^System updates\s+Visible controls include Back, Refresh update status\.$/u, after: updateStatus },
       { prompt: "Press Back", reply: /^Done\.$/u, after: settingsHub },
     ],
   },
