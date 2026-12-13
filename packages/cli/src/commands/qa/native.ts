@@ -153,7 +153,7 @@ function* windowNodes(xml: string) {
     const text = windowText(/\btext="([^"]*)"/.exec(attrs)?.[1]);
     const description = windowText(/\bcontent-desc="([^"]*)"/.exec(attrs)?.[1]);
     const label = text || description;
-    yield { label, pkg, x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
+    yield { label, pkg, bounds: bounds[0], x: (l + r) / 2, y: (t + b) / 2, top: t, bottom: b, text, description, attrs,
       index, parent: parent?.attrs, parentIndex: parent?.index, sized: r > l && b > t };
   }
 }
@@ -952,11 +952,21 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     || (text !== "" && text === description && attrs.includes('class="android.widget.TextView"') && attrs.includes('clickable="true"')))) {
     throw new Error("Ask Alpha has a pending action, attachment, quote, edit or private screen. Leave it untouched.");
   }
-  const fields = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
+  const editors = nodes.filter((node) => node.attrs.includes('class="android.widget.EditText"'));
+  const fieldNodes = new Set(editors);
+  const fields = pkg !== nativePackage("Messages") ? editors : editors.map((editor) => {
+    if (editor.label || !editor.attrs.includes('enabled="true"')) return editor;
+    const [child, other] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
+    if (!child || other || child.bounds !== editor.bounds || !child.description || child.text
+      || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
+      || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
+    fieldNodes.add(child);
+    return { ...editor, description: child.description };
+  });
   const field = fields.length === 1 && fields[0]?.attrs.includes('enabled="true"') ? fields[0] : undefined;
   if (fields.some(({ attrs }) => attrs.includes('password="true"'))) throw new Error("A private field is visible.");
   if (pkg === ALPHA_PACKAGE && (fields.length > 1 || (fields.length === 1 && !field))) return undefined;
-  const controls = nodes.filter((node) => !fields.includes(node));
+  const controls = nodes.filter((node) => !fieldNodes.has(node));
   const captions = controls.filter(({ attrs }) => pkg !== ALPHA_PACKAGE || !attrs.includes(`resource-id="${ALPHA_PACKAGE}:id/alpha_overlay_inference_notice"`));
   const labels = captions.flatMap(({ label, description }) => {
     if (pkg === ALPHA_PACKAGE) return [label];

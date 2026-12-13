@@ -1068,6 +1068,21 @@ test('live drafts require the exact host controls and an inert Continue (spec/ap
     + liveField(firstLabel, number) + liveField("Recipient", recipient) + liveField("Message (optional)"));
   const before = liveStep("messages-draft", 0);
   expect(before.after(compact("", ""))).toBe(true);
+  const child = (name: string) => `<node class="android.view.View" bounds="[2,4][12,16]" text="" content-desc="${name}" enabled="true" clickable="false"/>`;
+  const editor = (content: string, value = "") => liveField("", value).replace("/>", ">" + content + "</node>");
+  const newConversation = (recipient: string) => liveUi("ai.alphacompute.native.messages",
+    liveNode("New conversation") + liveNode("Cancel") + compose + editor(child("Phone number"))
+      + recipient + editor(child("Message (optional)")));
+  const name = child("Recipient");
+  expect(before.after(newConversation(editor(name)))).toBe(true);
+  expect(messages.after(newConversation(liveField("Recipient", "Alex")))).toBe(true);
+  expect(messages.after(newConversation(editor(name, "Alex")))).toBe(false);
+  for (const unrelated of [
+    editor("") + name, editor(container(false, name)), editor(name + name), editor(name + child("Phone number")),
+    editor(name.replace("[2,4][12,16]", "[3,4][11,16]")), editor(name.replace('clickable="false"', 'clickable="true"')),
+    editor(name.replace('enabled="true"', 'enabled="false"')), editor(name.replace('enabled="true"', 'enabled="true" password="true"')),
+    editor(liveNode("Recipient")), editor(liveNode("", 'content-desc="Recipient" clickable="false"')),
+  ]) expect(before.after(newConversation(unrelated))).toBe(false);
   expect(() => before.after(compact("", "Saved"))).toThrow(/already contains text/);
   expect(messages.after(compact("", "Alex"))).toBe(true);
   expect(messages.after(compact("Alex", ""))).toBe(false);
