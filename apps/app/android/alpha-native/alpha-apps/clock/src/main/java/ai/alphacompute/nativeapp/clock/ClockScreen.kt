@@ -413,7 +413,6 @@ internal fun ClockScreen(
             ClockMainShell(
                 uiState = uiState,
                 palette = palette,
-                snackbarHostState = snackbarHostState,
                 onSelectTab = onSelectTab,
                 onNewAlarm = onNewAlarm,
                 onEditAlarm = onEditAlarm,
@@ -473,6 +472,23 @@ internal fun ClockScreen(
             }
         }
     }
+    if (ringing == null && snackbarHostState.currentSnackbarData != null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = palette.secondary,
+                    contentColor = palette.foreground,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -518,7 +534,6 @@ private fun ClockAccessRow(
 private fun ClockMainShell(
     uiState: ClockUiState,
     palette: OgClockPalette,
-    snackbarHostState: SnackbarHostState,
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
@@ -545,21 +560,6 @@ private fun ClockMainShell(
     Scaffold(
         containerColor = palette.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = palette.secondary,
-                    contentColor = palette.foreground,
-                )
-            }
-        },
     ) { innerPadding ->
         Column(
             modifier = Modifier

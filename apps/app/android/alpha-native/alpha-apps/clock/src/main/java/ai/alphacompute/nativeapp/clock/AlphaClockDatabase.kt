@@ -206,8 +206,8 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
             )
             dbHelper.writableDatabase.delete(
                 ClockDbSchema.TABLE_SYNC_META,
-                "${ClockDbSchema.COL_META_KEY} = ?",
-                arrayOf(snoozeKey(alarmId)),
+                "${ClockDbSchema.COL_META_KEY} IN (?, ?)",
+                arrayOf(snoozeKey(alarmId), alarmSoundKey(alarmId)),
             )
         }
     }

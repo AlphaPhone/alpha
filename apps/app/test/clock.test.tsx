@@ -35,6 +35,8 @@ import { answering, fetched } from "./fakes/routes.ts";
 
 underAct();
 
+type ClockWrite = Omit<ClockSnapshot, "world"> & { readonly world?: ClockSnapshot["world"]; readonly worldBaseVersion?: number };
+
 interface RemoteClock {
   snapshot: ClockSnapshot;
   puts: number;
@@ -42,6 +44,9 @@ interface RemoteClock {
   offline: boolean;
   waitForPut: () => Promise<void>;
   notifyPut: () => void;
+  putReply?: Promise<void>;
+  lastPut?: ClockWrite;
+  beforeWorldPut?: () => void;
 }
 
 function emptyRemote(nowMs: number): RemoteClock {
@@ -88,10 +93,19 @@ function makePlatform(startMs: number, remote: RemoteClock) {
       }
       if (request.method === "PUT") {
         remote.puts += 1;
-        return request.json().then((body: ClockSnapshot) => {
+        return request.json().then((body: ClockWrite) => {
+          remote.lastPut = body;
+          if (body.world !== undefined) {
+            remote.beforeWorldPut?.();
+            if (body.worldBaseVersion !== remote.snapshot.version) {
+              remote.notifyPut();
+              return Response.json({ error: "clock_world_conflict" }, { status: 409 });
+            }
+          }
           remote.snapshot = syncedClock(remote.snapshot, body, body.updatedAtMs);
+          const reply = Response.json(remote.snapshot);
           remote.notifyPut();
-          return Response.json(remote.snapshot);
+          return remote.putReply === undefined ? reply : remote.putReply.then(() => reply);
         });
       }
       return undefined;
@@ -543,6 +557,270 @@ describe("Clock journeys", () => {
     await clickTab("World");
     await updated.waitFor(World.Machine, (s) => s.cities.length === 2);
     expect([button("Tokyo options"), button("London options")].map(Boolean)).toEqual([true, true]);
+  });
+
+  const oxford = { id: "agent-ox", city: "Oxford", region: "England", timeZone: "Europe/London" };
+  const london = { id: "agent-ldn", city: "London", region: "England", timeZone: "Europe/London" };
+  const tokyo = { id: "agent-tky", city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo" };
+  const paris = { id: "agent-par", city: "Paris", region: "France", timeZone: "Europe/Paris" };
+  const ordered = (...rows: typeof oxford[]) => rows.map((row, order) => ({ ...row, order }));
+
+  it('Leaves all agent cities untouched on an unrelated timer edit, even when an unknown city shares a zone (spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    remote.snapshot = { ...remote.snapshot, version: 1, world: ordered(oxford, tokyo), timers: [teaTimer(startMs)] };
+    const { runtime, waitFor } = await mountClock(startMs, remote);
+    await waitFor(World.Machine, (s) => s.cities.length > 0);
+    expect((await runtime.runPromise(World.Machine.use((m) => m.get()))).cities).toEqual([118]);
+    remote.snapshot = { ...remote.snapshot, version: 2, world: ordered(oxford, paris) };
+    await clickTab("Timers");
+    const sent = remote.waitForPut();
+    await press("Add 1 minute to Tea");
+    await sent;
+    expect(remote.lastPut).not.toHaveProperty("world");
+    expect(remote.lastPut).not.toHaveProperty("worldBaseVersion");
+    expect(remote.snapshot.world).toEqual(ordered(oxford, paris));
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect((await runtime.runPromise(World.Machine.use((m) => m.get()))).cities).toEqual([45]);
+  });
+
+  it('Merges offline removals on both sides and keeps new cities alongside a pending timer across restart (spec/app/clock/world.md, "Removing a city drops it from the list")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    remote.snapshot = { ...remote.snapshot, version: 1, world: ordered(oxford, london, tokyo), timers: [teaTimer(startMs)] };
+    const first = await mountClock(startMs, remote);
+    await first.waitFor(World.Machine, (s) => s.cities.length === 2);
+    remote.offline = true;
+    await choose("London options", "Remove");
+    await first.waitFor(World.Machine, (s) => s.cities.length === 1);
+    await clickTab("Timers");
+    await press("Add 1 minute to Tea");
+    await first.waitFor(Timers.Machine, (s) => s.items[0]?.remainingMs === 120_000);
+    await first.close();
+    const { runtime } = await mountClock(startMs, remote);
+    remote.snapshot = { ...remote.snapshot, version: 2, world: ordered(oxford, london, paris) };
+    remote.offline = false;
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect(remote.snapshot.world).toEqual(ordered(oxford, paris));
+    expect(remote.snapshot.timers[0]?.remainingMs).toBe(120_000);
+    expect((await runtime.runPromise(World.Machine.use((m) => m.get()))).cities).toEqual([45]);
+    expect((await runtime.runPromise(activeClockRecords())).snapshot().dirty).toBe(false);
+  });
+
+  it('Reads the latest agent list before a move and retains agent ids and unlisted cities across a reset (spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    remote.snapshot = { ...remote.snapshot, version: 1, world: ordered(london, tokyo) };
+    const { runtime, waitFor } = await mountClock(startMs, remote);
+    await waitFor(World.Machine, (s) => s.cities.length === 2);
+    remote.snapshot = { ...remote.snapshot, version: 2, world: ordered(london, oxford, tokyo) };
+    const sent = remote.waitForPut();
+    await choose("Tokyo options", "Move up");
+    await sent;
+    expect(remote.snapshot.world).toEqual(ordered(tokyo, oxford, london));
+    expect(remote.lastPut?.worldBaseVersion).toBe(2);
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    remote.snapshot = emptyRemote(startMs).snapshot;
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect(remote.snapshot.world).toEqual(ordered(tokyo, oxford, london));
+    expect(remote.lastPut?.worldBaseVersion).toBe(0);
+  });
+
+  it('Retains a removal when the agent adds a city between read and write (spec/app/clock/world.md, "Removing a city drops it from the list")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    remote.snapshot = { ...remote.snapshot, version: 1, world: ordered(london, tokyo) };
+    const { runtime, waitFor } = await mountClock(startMs, remote);
+    await waitFor(World.Machine, (s) => s.cities.length === 2);
+    remote.beforeWorldPut = () => {
+      delete remote.beforeWorldPut;
+      remote.snapshot = { ...remote.snapshot, version: 2, world: ordered(london, oxford, tokyo) };
+    };
+    const sent = remote.waitForPut();
+    await choose("London options", "Remove");
+    await sent;
+    expect(remote.lastPut?.worldBaseVersion).toBe(1);
+    expect(remote.snapshot.world).toEqual(ordered(london, oxford, tokyo));
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect(remote.lastPut?.worldBaseVersion).toBe(2);
+    expect(remote.snapshot.world).toEqual(ordered(oxford, tokyo));
+    expect((await runtime.runPromise(activeClockRecords())).snapshot().dirty).toBe(false);
+  });
+
+  it('Keeps a valid local timer and its label through invalid replacements while importing peers and honoring deletions (spec/app/clock/timers.md, "Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints")', async () => {
+    const startMs = Date.UTC(2026, 10, 24, 8);
+    const remote = emptyRemote(startMs);
+    const held: ClockSnapshot["timers"][number] = {
+      id: "agent-pasta", label: "Pasta", durationMs: 120_000, remainingMs: 15_000, status: "paused",
+      startedAtMs: null, endAtMs: null, ringStartedAtMs: null, revision: 1, updatedAtMs: startMs,
+    };
+    remote.snapshot = { ...remote.snapshot, version: 1, timers: [held] };
+    const { runtime, waitFor } = await mountClock(startMs, remote);
+    const read = () => runtime.runPromise(Timers.Machine.use((machine) => machine.get()));
+    await waitFor(Timers.Machine, (s) => s.items.length === 1);
+    const prior = (await read()).items[0];
+    if (!prior) throw new Error("Expected a paused timer");
+    const puts = remote.puts;
+    const peer = { ...held, id: "timer-" + prior.id, label: "Tea", remainingMs: 1 };
+    const invalid = { ...held, label: "Wrong label", revision: 2, updatedAtMs: startMs + 1, remainingMs: 0 };
+    remote.snapshot = {
+      ...remote.snapshot, version: 2, timers: [
+        peer, invalid,
+        { ...held, id: "negative", remainingMs: -1 },
+        { ...held, id: "fraction", remainingMs: 1.5 },
+        { ...held, id: "overflow", remainingMs: Number.MAX_SAFE_INTEGER },
+        { ...held, id: "too-short", durationMs: 999 },
+        { ...held, id: "too-long", durationMs: 86_400_001 },
+        { ...held, id: "missing-end", status: "running", startedAtMs: startMs },
+        { ...held, id: "bad-ready", status: "ready" },
+        { ...held, id: "bad-ring", status: "ringing" },
+      ],
+    };
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect((await read()).items).toEqual([expect.objectContaining({ status: "Paused", remainingMs: 1 }), prior]);
+    const records = await runtime.runPromise(activeClockRecords());
+    expect(records.timer(prior.id)).toEqual({ remoteId: held.id, label: held.label, updatedAtMs: startMs });
+    expect(remote.puts).toBe(puts);
+
+    remote.snapshot = { ...remote.snapshot, version: 3, timers: [peer, invalid], deletedTimerIds: [held.id] };
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect((await read()).items).toEqual([expect.objectContaining({ status: "Paused", remainingMs: 1 })]);
+    expect(records.snapshot().timers.has(prior.id)).toBe(false);
+  });
+
+  it('A paused extension beyond a day survives sync and offline restart, resumes in full and resets to the original duration (spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer")', async () => {
+    const startMs = Date.UTC(2026, 10, 24, 8);
+    const remote = emptyRemote(startMs);
+    const day = 86_400_000;
+    remote.snapshot = {
+      ...remote.snapshot, version: 1,
+      timers: [{
+        id: "long", label: "Long countdown", durationMs: day, remainingMs: day + 60_000, status: "paused",
+        startedAtMs: null, endAtMs: null, ringStartedAtMs: null, revision: 2, updatedAtMs: startMs,
+      }],
+    };
+    const first = await mountClock(startMs, remote);
+    await first.waitFor(Timers.Machine, (s) => s.items[0]?.remainingMs === day + 60_000);
+    await clickTab("Timers");
+    const pushed = remote.waitForPut();
+    await press("Add 1 minute to Long countdown");
+    await pushed;
+    expect(remote.snapshot.timers[0]).toMatchObject({ status: "paused", durationMs: day, remainingMs: day + 120_000 });
+    await first.close();
+
+    remote.offline = true;
+    const second = await mountClock(startMs + 300_000, remote);
+    await second.waitFor(Timers.Machine, (s) => s.items[0]?.status === "Paused" && s.items[0]?.remainingMs === day + 120_000);
+    await clickTab("Timers");
+    await press("Resume Long countdown");
+    await second.waitFor(Timers.Machine, (s) => s.items[0]?.status === "Running" && s.items[0].endAt - s.items[0].startedAt === day + 120_000);
+    await press("Reset Long countdown");
+    await second.waitFor(Timers.Machine, (s) => s.items[0]?.status === "Ready" && s.items[0].remainingMs === day);
+  });
+
+  function teaTimer(startMs: number): ClockSnapshot["timers"][number] {
+    return {
+      id: "tea", label: "Tea", durationMs: 60_000, remainingMs: 60_000, status: "paused",
+      startedAtMs: null, endAtMs: null, ringStartedAtMs: null, revision: 3, updatedAtMs: startMs + 5_000,
+    };
+  }
+
+  function wakeAlarm(startMs: number): ClockSnapshot["alarms"][number] {
+    return {
+      id: "wake", hour: 10, minute: 0, daysMask: 0, label: "Wake", sound: "chime", vibrate: true,
+      enabled: true, snoozeMinutes: 10, phase: "idle", fireAtMs: nextAlarmFireAt(10, 0, 0, startMs),
+      snoozeUntilMs: null, missed: false, revision: 1, updatedAtMs: startMs + 5_000,
+    };
+  }
+
+  async function withOfflineMinute(startMs: number, remote: RemoteClock) {
+    remote.snapshot = { ...remote.snapshot, version: 1, alarms: [wakeAlarm(startMs)], timers: [teaTimer(startMs)] };
+    const first = await mountClock(startMs, remote);
+    await first.waitFor(Timers.Machine, (s) => s.items[0]?.status === "Paused");
+    remote.offline = true;
+    await clickTab("Timers");
+    await press("Add 1 minute to Tea");
+    await first.waitFor(Timers.Machine, (s) => s.items[0]?.remainingMs === 120_000);
+    await first.close();
+    const second = await mountClock(startMs, remote);
+    await second.waitFor(Timers.Machine, (s) => s.items[0]?.remainingMs === 120_000);
+    return second;
+  }
+
+  it(`Keeps the higher revision on each side when the clock moves back during offline edits (spec/agent/index.md, "The agent merges the phone's Clock by the kit's merge rules")`, async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    const { runtime } = await withOfflineMinute(startMs, remote);
+    const until = startMs + 600_000;
+    const snoozed = { ...wakeAlarm(startMs), phase: "snoozed" as const, fireAtMs: until, snoozeUntilMs: until, revision: 2, updatedAtMs: startMs };
+    remote.snapshot = { ...remote.snapshot, version: 2, alarms: [snoozed] };
+    remote.offline = false;
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    const alarms = await runtime.runPromise(Alarms.Machine.use((m) => m.get()));
+    const timers = await runtime.runPromise(Timers.Machine.use((m) => m.get()));
+    expect(alarms.items[0]).toMatchObject({ phase: "Snoozed", snoozeUntil: until, revision: 2 });
+    expect(timers.items[0]).toMatchObject({ status: "Paused", remainingMs: 120_000, revision: 4 });
+    expect(remote.snapshot.alarms).toEqual([snoozed]);
+    expect(remote.snapshot.timers[0]).toMatchObject({ status: "paused", remainingMs: 120_000, revision: 4 });
+  });
+
+  it('Does not report a late reply as syncing a newer edit (spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    const { runtime, waitFor } = await withOfflineMinute(startMs, remote);
+    await clickTab("Timers");
+    const release = Promise.withResolvers<void>();
+    remote.putReply = release.promise;
+    remote.offline = false;
+    const received = remote.waitForPut();
+    const syncing = runtime.runPromise(syncClockNow());
+    try {
+      await received;
+      remote.offline = true;
+      await press("Add 1 minute to Tea");
+      await waitFor(Timers.Machine, (s) => s.items[0]?.remainingMs === 180_000);
+    } finally {
+      release.resolve();
+    }
+    expect(await syncing).toBe(false);
+    const records = await runtime.runPromise(activeClockRecords());
+    expect(records.snapshot().dirty).toBe(true);
+    expect(remote.snapshot.timers[0]?.remainingMs).toBe(120_000);
+    remote.offline = false;
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect(remote.snapshot.timers[0]?.remainingMs).toBe(180_000);
+    expect(records.snapshot().dirty).toBe(false);
+  });
+
+  it(`Refuses a mixed sync that would discard an unsent alarm or timer at capacity (spec/agent/index.md, "The agent merges the phone's Clock by the kit's merge rules")`, async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    remote.offline = true;
+    const first = await mountClock(startMs, remote);
+    await clickTab("Alarms");
+    await press("Add alarm");
+    await fill("Alarm label", "Local wake");
+    await pressOnTop("Save");
+    await first.waitFor(Alarms.Machine, (s) => s.items.length === 1);
+    await clickTab("Timers");
+    await press("Start 1m timer");
+    await first.waitFor(Timers.Machine, (s) => s.items.length === 1);
+    await first.close();
+    const { runtime } = await mountClock(startMs, remote);
+    const records = await runtime.runPromise(activeClockRecords());
+    const local = records.snapshot();
+    expect(local.dirty).toBe(true);
+    remote.offline = false;
+    for (const alarms of [false, true]) {
+      remote.snapshot = {
+        ...remote.snapshot, version: remote.snapshot.version + 1,
+        alarms: alarms ? Array.from({ length: 64 }, (_, i) => ({ ...wakeAlarm(startMs), id: "wake-" + i })) : [],
+        timers: alarms ? [] : Array.from({ length: 16 }, (_, i) => ({ ...teaTimer(startMs), id: "tea-" + i })),
+      };
+      await drawn(async () => { expect(await runtime.runPromise(syncClockNow())).toBe(false); });
+      expect(records.snapshot()).toEqual(local);
+      expect(remote.puts).toBe(0);
+    }
   });
 
   it('Bidirectional agent sync, zero spurious PUTs on pull, deletedTimerIds tombstones, offline preservation, and restart persistence (spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"; spec/app/clock/timers.md, "Reopening after a restart finishes elapsed running timers and updates live remaining times")', async () => {

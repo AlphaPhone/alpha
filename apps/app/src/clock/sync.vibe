@@ -17,7 +17,7 @@ import { alert } from "./alert.vibe"
 import { currentSurface } from "../surface.ts"
 import { InstalledApp } from "../shell/index.vibe"
 import { deviceClock } from "./device.vibe"
-import { cityById, findCityMatch } from "./cities.ts"
+import { mergedCities, sameCities, wireCities, worldChanged } from "./cities.ts"
 import { clockView } from "./clock.vibe"
 import {
   type AlarmMeta,
@@ -211,17 +211,6 @@ effect function takeStopwatch(records: ClockRecordsStore, remote: StopwatchRecor
   return true
 }
 
-function toWireWorld(cities: readonly number[]): WorldCityRecord[] {
-  const out: WorldCityRecord[] = []
-  cities.forEach((cityId, index) => {
-    const entry = cityById(cityId)
-    if (entry !== undefined) {
-      out.push({ id: `city-${entry.id}`, city: entry.city, region: entry.region, timeZone: entry.timeZone, order: index })
-    }
-  })
-  return out
-}
-
 function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, kept: Alarm | undefined): Alarm | undefined {
   if (!Number.isFinite(record.hour) || !Number.isFinite(record.minute) || !Number.isFinite(record.daysMask) || !Number.isFinite(record.snoozeMinutes)) {
     return undefined
@@ -261,38 +250,29 @@ function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, 
 }
 
 function fromWireTimer(record: TimerRecordSchema, localId: number, now: number): Timer | undefined {
-  if (!Number.isFinite(record.durationMs) || record.durationMs <= 0) return undefined
-  const durationMs = Math.min(Timers.maxDurationMs, Math.max(1000, Math.floor(record.durationMs)))
-  const revision = finiteNonNegative(record.revision, 0)
-  const status: Timer["status"] = record.status === "running" ? "Running" : record.status === "paused" ? "Paused" : record.status === "ringing" ? "Ringing" : "Ready"
-  if (status === "Ringing") {
-    const ringStartedAt = finiteNonNegative(record.ringStartedAtMs, now)
-    return { id: localId, durationMs, remainingMs: 0, status: "Ringing", startedAt: 0, endAt: 0, ringStartedAt, revision }
+  const fields = [record.durationMs, record.remainingMs, record.revision, record.updatedAtMs,
+    record.startedAtMs ?? 0, record.endAtMs ?? 0, record.ringStartedAtMs ?? 0]
+  if (fields.some((value) => !Number.isSafeInteger(value) || value < 0)) return undefined
+  const timer: Timer = {
+    id: localId, durationMs: record.durationMs, remainingMs: record.remainingMs, revision: record.revision,
+    status: record.status === "running" ? "Running" : record.status === "paused" ? "Paused" : record.status === "ringing" ? "Ringing" : "Ready",
+    startedAt: record.status === "running" ? record.startedAtMs ?? 0 : 0,
+    endAt: record.status === "running" ? record.endAtMs ?? 0 : 0,
+    ringStartedAt: record.status === "ringing" ? record.ringStartedAtMs ?? now : 0,
   }
-  if (status === "Running") {
-    const startedAt = finiteNonNegative(record.startedAtMs, now)
-    const fallbackRem = Number.isFinite(record.remainingMs) && record.remainingMs > 0 ? Math.floor(record.remainingMs) : durationMs
-    const rawEndAt = typeof record.endAtMs === "number" && Number.isFinite(record.endAtMs) && record.endAtMs > startedAt
-      ? Math.floor(record.endAtMs)
-      : startedAt + Math.max(1000, fallbackRem)
-    if (now >= rawEndAt) {
-      return { id: localId, durationMs, remainingMs: 0, status: "Ringing", startedAt: 0, endAt: 0, ringStartedAt: now, revision }
-    }
-    return { id: localId, durationMs, remainingMs: Math.max(1, rawEndAt - now), status: "Running", startedAt, endAt: rawEndAt, ringStartedAt: 0, revision }
-  }
-  if (status === "Paused") {
-    const remainingMs = Number.isFinite(record.remainingMs) && record.remainingMs > 0 ? Math.floor(record.remainingMs) : durationMs
-    return { id: localId, durationMs, remainingMs: Math.max(1, remainingMs), status: "Paused", startedAt: 0, endAt: 0, ringStartedAt: 0, revision }
-  }
-  return { id: localId, durationMs, remainingMs: durationMs, status: "Ready", startedAt: 0, endAt: 0, ringStartedAt: 0, revision }
+  if (!Timers.validTimer(timer)) return undefined
+  if (timer.status === "Paused" && !Number.isSafeInteger(now + timer.remainingMs)) return undefined
+  if (timer.status !== "Running") return timer
+  return Timers.reopen({ issued: localId, items: [timer] }, now).items[0]
 }
 
 effect function pushClockSnapshotLocked(
   coordinator: SyncCoordinator,
   records: ClockRecordsStore,
-  restoreHistory = false,
+  observed?: { readonly version: number; readonly restore: boolean },
 ): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Stopwatch.Machine | Time | KeyValueStore.KeyValueStore) {
-  const { payload, seqBefore, held, fingerprint } = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
+  const restoreHistory = observed?.restore === true
+  const captured = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
     const now = try (try Time).now()
     const alarmState = try (try Alarms.Machine).get()
     const timerState = try (try Timers.Machine).get()
@@ -302,29 +282,47 @@ effect function pushClockSnapshotLocked(
     records.setStopwatchStamp(stamp)
     const meta = records.snapshot()
     const held = alarmState.hasHidden ? records.alarm(alarmState.hidden.id).remoteId : undefined
-    const payload: ClockSnapshot = {
+    const writeWorld = restoreHistory || worldChanged(meta.syncedWorld, worldState.cities)
+    const worldBaseVersion = observed?.version
+    if (writeWorld && (worldBaseVersion === undefined || !Number.isSafeInteger(worldBaseVersion) || worldBaseVersion < 0)) return undefined
+    const world = writeWorld ? wireCities(meta.syncedWorld, worldState.cities) : undefined
+    if (writeWorld && world === undefined) return undefined
+    const payload: Omit<ClockSnapshot, "world"> & { readonly world?: readonly WorldCityRecord[]; readonly worldBaseVersion?: number } = {
       version: meta.version + 1,
       updatedAtMs: now,
       alarms: alarmState.items.map((item) => toWireAlarm(records, item)),
       timers: timerState.items.map((item) => toWireTimer(records, item)),
-      world: toWireWorld(worldState.cities),
+      ...(world === undefined || worldBaseVersion === undefined ? {} : { world, worldBaseVersion }),
       deletedAlarmIds: Alarms.sentDeletions(restoreHistory, [...meta.deletedAlarmIds], [...meta.pendingAlarmIds]).filter((id) => id !== held),
       deletedTimerIds: Alarms.sentDeletions(restoreHistory, [...meta.deletedTimerIds], [...meta.pendingTimerIds]),
       stopwatch: toWireStopwatch(stopwatchState, stamp),
     }
     return { payload, seqBefore: meta.localSeq, held, fingerprint: syncFingerprint(alarmState, timerState, worldState, stopwatchState, meta) }
   })
+  if (captured === undefined) return false
+  const { payload, seqBefore, held, fingerprint } = captured
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.put("/api/alpha/clock"), payload)
   const answered = ask(Agent, request, ClockSnapshotSchema) catch () => undefined
-  if (answered === undefined) return false
-  try Semaphore.withPermit(coordinator.alarmStateLock, effect {
-    if (Number.isFinite(answered.version) && answered.version >= 0) {
-      records.setVersion(Math.floor(answered.version))
-    }
-    records.acknowledge(seqBefore, answered.deletedAlarmIds, answered.deletedTimerIds, held)
-    try persistClockMeta()
+  if (answered === undefined || !Number.isSafeInteger(answered.version) || answered.version < payload.version) return false
+  const sentWorld = payload.world
+  if (sentWorld !== undefined && (sentWorld.length !== answered.world.length || sentWorld.some((row, index) => {
+    const saved = answered.world[index]
+    return saved === undefined || saved.id !== row.id || saved.city !== row.city || saved.timeZone !== row.timeZone
+  }))) return false
+  const accepted = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
+    if (sentWorld !== undefined) records.setSyncedWorld(answered.world)
+    records.setVersion(answered.version)
     coordinator.setLastSynced(fingerprint)
+    const unchanged = records.localSeq() === seqBefore && fingerprint === syncFingerprint(
+      try (try Alarms.Machine).get(), try (try Timers.Machine).get(),
+      try (try World.Machine).get(), try (try Stopwatch.Machine).get(), records.snapshot(),
+    )
+    if (unchanged) records.acknowledge(seqBefore, answered.deletedAlarmIds, answered.deletedTimerIds, held)
+    else if (!records.snapshot().dirty) records.markDirty()
+    try persistClockMeta()
+    return unchanged && !records.snapshot().dirty
   })
+  if (!accepted) return false
   try confirmClockSnapshot()
   return true
 }
@@ -345,7 +343,7 @@ function mergeAlarms(
   currentAlarms: Alarms.Alarms,
   metaSnap: ClockMetaState,
   now: number,
-): { readonly nextAlarms: Alarm[]; readonly nextAlarmIssued: number; readonly nextAlarmMeta: Map<number, AlarmMeta>; readonly nextDeletedAlarms: string[]; readonly pendingAlarmIds: string[] } {
+): { readonly nextAlarms: Alarm[]; readonly nextAlarmIssued: number; readonly nextAlarmMeta: Map<number, AlarmMeta>; readonly nextDeletedAlarms: string[]; readonly pendingAlarmIds: string[] } | undefined {
   const existingAlarmByRemote = new Map<string, number>()
   for (const [id, meta] of metaSnap.alarms) existingAlarmByRemote.set(meta.remoteId, id)
   let nextAlarmIssued = currentAlarms.issued
@@ -371,12 +369,12 @@ function mergeAlarms(
     }
     if (localId > nextAlarmIssued) nextAlarmIssued = localId
 
-    if (metaSnap.dirty && localItem !== undefined && localMeta !== undefined && localMeta.updatedAtMs > remoteUpdated) {
-      if (nextAlarms.length < Alarms.maxAlarms) {
-        usedAlarmIds.add(localId)
-        nextAlarms.push({ ...localItem, id: localId })
-        nextAlarmMeta.set(localId, localMeta)
-      }
+    if (metaSnap.dirty && nextAlarms.length >= Alarms.maxAlarms) return undefined
+    if (metaSnap.dirty && localItem !== undefined && localMeta !== undefined
+      && !newerStamp(record, { revision: localItem.revision, updatedAtMs: localMeta.updatedAtMs })) {
+      usedAlarmIds.add(localId)
+      nextAlarms.push({ ...localItem, id: localId })
+      nextAlarmMeta.set(localId, localMeta)
       continue
     }
 
@@ -397,7 +395,7 @@ function mergeAlarms(
     for (const item of currentAlarms.items) {
       const localMeta = metaSnap.alarms.get(item.id) ?? { label: "", sound: "radar", remoteId: `alarm-${item.id}`, updatedAtMs: 0 }
       if (seenRemoteIds.has(localMeta.remoteId) || remoteDeleted.has(localMeta.remoteId) || localDeleted.has(localMeta.remoteId)) continue
-      if (nextAlarms.length >= Alarms.maxAlarms) break
+      if (nextAlarms.length >= Alarms.maxAlarms) return undefined
       let localId = item.id
       while (usedAlarmIds.has(localId) || localId <= 0) {
         nextAlarmIssued += 1
@@ -421,7 +419,7 @@ function mergeTimers(
   currentTimers: Timers.Timers,
   metaSnap: ClockMetaState,
   now: number,
-): { readonly nextTimers: Timer[]; readonly nextTimerIssued: number; readonly nextTimerMeta: Map<number, TimerMeta>; readonly nextDeletedTimers: string[]; readonly pendingTimerIds: string[] } {
+): { readonly nextTimers: Timer[]; readonly nextTimerIssued: number; readonly nextTimerMeta: Map<number, TimerMeta>; readonly nextDeletedTimers: string[]; readonly pendingTimerIds: string[] } | undefined {
   const existingTimerByRemote = new Map<string, number>()
   for (const [id, meta] of metaSnap.timers) existingTimerByRemote.set(meta.remoteId, id)
   let nextTimerIssued = currentTimers.issued
@@ -438,41 +436,37 @@ function mergeTimers(
     const existingLocalId = existingTimerByRemote.get(record.id)
     const localItem = existingLocalId !== undefined ? currentTimers.items.find((item) => item.id === existingLocalId) : undefined
     const localMeta = existingLocalId !== undefined ? metaSnap.timers.get(existingLocalId) : undefined
-    const remoteUpdated = finiteNonNegative(record.updatedAtMs, 0)
-
     let localId = existingLocalId ?? parseNumericSuffix(record.id, nextTimerIssued + 1)
+    if (existingLocalId === undefined && (metaSnap.timers.has(localId) || !Number.isSafeInteger(localId + Timers.maxTimers))) {
+      localId = nextTimerIssued + 1
+    }
+    let parsed = fromWireTimer(record, localId, now)
+    let meta: TimerMeta = { label: record.label, remoteId: record.id, updatedAtMs: record.updatedAtMs }
+    if (localItem !== undefined && localMeta !== undefined
+      && (parsed === undefined || (metaSnap.dirty && !newerStamp(record, { revision: localItem.revision, updatedAtMs: localMeta.updatedAtMs })))) {
+      parsed = localItem
+      meta = localMeta
+    }
+    if (parsed === undefined) continue
+    if (nextTimers.length >= Timers.maxTimers) {
+      if (metaSnap.dirty) return undefined
+      continue
+    }
     while (usedTimerIds.has(localId) || localId <= 0) {
       nextTimerIssued += 1
       localId = nextTimerIssued
     }
     if (localId > nextTimerIssued) nextTimerIssued = localId
-
-    if (metaSnap.dirty && localItem !== undefined && localMeta !== undefined && localMeta.updatedAtMs > remoteUpdated) {
-      if (nextTimers.length < Timers.maxTimers) {
-        usedTimerIds.add(localId)
-        nextTimers.push({ ...localItem, id: localId })
-        nextTimerMeta.set(localId, localMeta)
-      }
-      continue
-    }
-
-    const parsed = fromWireTimer(record, localId, now)
-    if (parsed !== undefined && nextTimers.length < Timers.maxTimers) {
-      usedTimerIds.add(localId)
-      nextTimers.push(parsed)
-      nextTimerMeta.set(localId, {
-        label: record.label,
-        remoteId: record.id,
-        updatedAtMs: remoteUpdated,
-      })
-    }
+    usedTimerIds.add(localId)
+    nextTimers.push({ ...parsed, id: localId })
+    nextTimerMeta.set(localId, meta)
   }
 
   if (metaSnap.dirty) {
     for (const item of currentTimers.items) {
       const localMeta = metaSnap.timers.get(item.id) ?? { label: "", remoteId: `timer-${item.id}`, updatedAtMs: 0 }
       if (seenRemoteIds.has(localMeta.remoteId) || remoteDeleted.has(localMeta.remoteId) || localDeleted.has(localMeta.remoteId)) continue
-      if (nextTimers.length >= Timers.maxTimers) break
+      if (nextTimers.length >= Timers.maxTimers) return undefined
       let localId = item.id
       while (usedTimerIds.has(localId) || localId <= 0) {
         nextTimerIssued += 1
@@ -505,40 +499,46 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const currentWorld = try worldMachine.get()
     const metaSnap = records.snapshot()
     const remoteVersion = finiteNonNegative(remote.version, 0)
-    const remoteEmpty = remoteVersion === 0
+    const remoteEmpty = remote.version === 0
+      && remote.deletedAlarmIds.length === 0
+      && remote.deletedTimerIds.length === 0
       && remote.alarms.length === 0
       && remote.timers.length === 0
       && remote.world.length === 0
       && (remote.stopwatch === undefined || (remote.stopwatch.status === "reset" && remote.stopwatch.revision === 0))
 
-    if (remoteVersion < metaSnap.version) return remoteEmpty ? "Restore" : "Push"
-    if (metaSnap.dirty && remoteVersion === metaSnap.version) return "Push"
-    if (remoteEmpty && metaSnap.version === 0 && !metaSnap.dirty) {
+    if (remoteVersion < metaSnap.version && remoteEmpty) return "Restore"
+    const pushFirst = remoteVersion < metaSnap.version || (metaSnap.dirty && remoteVersion === metaSnap.version)
+    const editedWorld = worldChanged(metaSnap.syncedWorld, currentWorld.cities)
+    if (pushFirst && !editedWorld) return "Push"
+    if (remoteEmpty && metaSnap.version === 0 && !metaSnap.dirty && !editedWorld) {
       coordinator.setLastSynced(syncFingerprint(currentAlarms, currentTimers, currentWorld, try stopwatchMachine.get(), metaSnap))
       try confirmClockSnapshot()
       return "Synced"
     }
 
+    const sortedWorld = [...remote.world].sort((a, b) => a.order - b.order)
+    const nextCities = mergedCities(metaSnap.syncedWorld, currentWorld.cities, sortedWorld)
+    if (nextCities === undefined) return "Unapplied"
+    const applyWorld = effect {
+      const applied = sameCities(currentWorld.cities, nextCities) || (try contained(
+        worldMachine.send({ type: "applySync", synced: nextCities }, (state) => sameCities(state.cities, currentWorld.cities)),
+        "applying synced world cities",
+      ))
+      if (applied) records.setSyncedWorld(sortedWorld)
+      return applied
+    }
+    if (pushFirst) {
+      if (!(try applyWorld)) return "Unapplied"
+      try persistClockMeta()
+      return "Push"
+    }
+
     const now = try (try Time).now()
-    try takeStopwatch(records, remote.stopwatch, now)
     const mergedAlarms = currentAlarms.hasHidden ? undefined : mergeAlarms(remote, currentAlarms, metaSnap, now)
     const mergedTimers = mergeTimers(remote, currentTimers, metaSnap, now)
-
-    const sortedWorld = [...remote.world].sort((a, b) => a.order - b.order)
-    const nextCities: number[] = []
-    for (const city of sortedWorld) {
-      const matched = findCityMatch(city.timeZone, city.city)
-      if (matched !== undefined && !nextCities.includes(matched.id) && nextCities.length < World.maxCities) {
-        nextCities.push(matched.id)
-      }
-    }
-    if (metaSnap.dirty) {
-      for (const cityId of currentWorld.cities) {
-        if (!nextCities.includes(cityId) && nextCities.length < World.maxCities) {
-          nextCities.push(cityId)
-        }
-      }
-    }
+    if (mergedTimers === undefined || (!currentAlarms.hasHidden && mergedAlarms === undefined)) return "Unapplied"
+    try takeStopwatch(records, remote.stopwatch, now)
 
     const alarmsApplied = mergedAlarms !== undefined && (try contained(
       alarmMachine.send({ type: "applySync", synced: mergedAlarms.nextAlarms, nextIssued: mergedAlarms.nextAlarmIssued }),
@@ -548,14 +548,12 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
       timerMachine.send({ type: "applySync", synced: mergedTimers.nextTimers, nextIssued: mergedTimers.nextTimerIssued }),
       "applying synced timers",
     )
-    const worldApplied = try contained(
-      worldMachine.send({ type: "applySync", synced: nextCities }),
-      "applying synced world cities",
-    )
+    const worldApplied = try applyWorld
 
     const pendingAlarmIds = alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.pendingAlarmIds : metaSnap.pendingAlarmIds
     const pendingTimerIds = timersApplied ? mergedTimers.pendingTimerIds : metaSnap.pendingTimerIds
     const dirty = metaSnap.dirty || pendingAlarmIds.length > 0 || pendingTimerIds.length > 0
+      || (worldApplied && worldChanged(sortedWorld, nextCities))
     records.replaceAll({
       alarms: alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.nextAlarmMeta : metaSnap.alarms,
       timers: timersApplied ? mergedTimers.nextTimerMeta : metaSnap.timers,
@@ -572,7 +570,7 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const afterWorld = try worldMachine.get()
     if (dirty) {
       try persistClockMeta()
-      return "Push"
+      return worldApplied ? "Push" : "Unapplied"
     }
     coordinator.setLastSynced(syncFingerprint(afterAlarms, afterTimers, afterWorld, try stopwatchMachine.get(), records.snapshot()))
     try persistClockMeta()
@@ -583,7 +581,7 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const remote = ask(Agent, HttpClientRequest.get("/api/alpha/clock"), ClockSnapshotSchema) catch () => undefined
     if (remote === undefined) return false
     const reconciliation = try Semaphore.withPermit(coordinator.alarmStateLock, reconcile(remote))
-    if (reconciliation === "Restore" || reconciliation === "Push") return try pushClockSnapshotLocked(coordinator, records, reconciliation === "Restore")
+    if (reconciliation === "Restore" || reconciliation === "Push") return try pushClockSnapshotLocked(coordinator, records, { version: remote.version, restore: reconciliation === "Restore" })
     return reconciliation === "Synced"
   })
 }
@@ -636,7 +634,7 @@ const pushOnLocalMutation = started(effect {
     { concurrency: "unbounded" },
   )
   try Stream.runForEach(updates, effect () => {
-    try Semaphore.withPermit(coordinator.lock, effect {
+    const refreshWorld = try Semaphore.withPermit(coordinator.lock, effect {
       const shouldPush = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
         const alarmState = try alarmMachine.get()
         const timerState = try timerMachine.get()
@@ -650,8 +648,12 @@ const pushOnLocalMutation = started(effect {
         }
         return true
       })
-      if (shouldPush) try pushClockSnapshotLocked(coordinator, records)
+      if (!shouldPush) return false
+      if (worldChanged(records.snapshot().syncedWorld, (try worldMachine.get()).cities)) return true
+      try pushClockSnapshotLocked(coordinator, records)
+      return false
     })
+    if (refreshWorld) try syncClockNow()
   })
 }, "pushing Clock mutations to agent")
 
@@ -670,7 +672,7 @@ effect function handOffClock(state: Shell.Shell, syncing: boolean): boolean!!Han
   if (state.route === (try Ref.get(notificationRoute)) || !(try (try Device).showing()) || (try host.pendingTap()) !== undefined) return false
   if (records.snapshot().dirty && !(syncing && (try syncClockNow()))) return false
   const current = (where: Shell.Shell) => where.route === state.route && where.trail.at(-1) === "Clock"
-  if (!current(try shell.get()) || !(try launchSiblingApp("Clock"))) return false
+  if (!current(try shell.get()) || records.snapshot().dirty || !(try launchSiblingApp("Clock"))) return false
   try contained(shell.send({ type: "goBack" }, current), "returning to the launcher after opening the standalone Clock")
   return true
 }
