@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -254,6 +255,52 @@ class AlphaAgentTransportTest {
         assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
         transport.disconnect()
         assertEquals(1, probe.unbindCalls)
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test
+    fun savedCalendarMessageAndReadSubscriptionUseOneRequest() = runTest {
+        val saved = "acc8316f-4161-45a3-8541-6903fc8b0eff"
+        val session = requireNotNull(ResidentSession.read("""{"ownerScope":"${"a".repeat(64)}","epoch":1,"state":"running"}""", null))
+        val source = FakeBinderProbe(true) { frame ->
+            val (subscription, post) = frame.withReadSubscription()
+            assertEquals("assistant-read-$saved", subscription)
+            assertEquals(frame, post)
+            val sent = JSONObject(requireNotNull(post.bodyJson)).getString("clientMessageId")
+            assertEquals(saved, sent)
+            assertFalse(JSONObject(post.headersJson).has("X-Alpha-Calendar-Owner"))
+            BrokerResponseFrame(frame.callId, 200,
+                """{"userMessageId":"user","messageId":"answer","clientMessageId":"$sent","fullText":"Share your next calendar event?"}""",
+            )
+        }
+        val transport = ResilientAlphaAgentTransport(object : BinderBrokerProbe by source {
+            override val ownerSession = MutableStateFlow<ResidentSession?>(session)
+        })
+        transport.connect()
+        val answer = transport.sendAssistantPromptFor(
+            session, "What's next?", "local", emptyList(), route = ConversationRoute.Existing("conv-1"),
+            calendarRequest = { CalendarSubmission(saved, ownerInput = false) },
+        )
+        assertEquals(listOf("/api/conversations/conv-1/messages"), source.capturedRequests.map { it.path })
+        assertEquals(CalendarOrigin(session.ownerScope, session.epoch, "conv-1", saved, "user"), answer.calendarOrigin)
+        transport.disconnect()
+    }
+
+    @Test
+    fun onlyAMissingReadRequestIdGetsANewIdentity() {
+        val frame = BrokerRequestFrame("msg-1", "POST", "/api/conversations/conv-1/messages", """{"text":"Check"}""")
+        val (subscription, post) = frame.withReadSubscription()
+        val sent = JSONObject(requireNotNull(post.bodyJson))
+        val id = sent.getString("clientMessageId")
+        assertEquals("assistant-read-$id", subscription)
+        assertEquals("Check", sent.getString("text"))
+        assertTrue(CalendarOrigin("a".repeat(64), 1, "conv-1", id, "user").valid())
+        assertEquals(subscription to post, post.withReadSubscription())
+        for (value in listOf(JSONObject.NULL, "", " ", "not-an-id", "acc8316f-4161-45a3-8541-6903fc8b0eff ", 7, false)) {
+            val body = sent.put("clientMessageId", value).toString()
+            val error = runCatching { frame.copy(bodyJson = body).withReadSubscription() }.exceptionOrNull()
+            assertEquals(AssistantSendProblem.REFUSED, (error as AssistantSendFailure).problem)
+        }
     }
 
     @Test
