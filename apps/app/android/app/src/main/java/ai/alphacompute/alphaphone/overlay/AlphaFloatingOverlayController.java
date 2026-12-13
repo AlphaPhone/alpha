@@ -85,6 +85,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 import java.io.PrintWriter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -7824,17 +7825,39 @@ public final class AlphaFloatingOverlayController implements
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     private void bindScreenTile() {
+        bindScreenTile(() -> AlphaScreenContextActivity.access(appContext));
+    }
+
+    private void bindScreenTile(Supplier<AlphaScreenContextActivity.Access> access) {
+        var tile = attachScreenshotTile;
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         long generation = interactionGeneration.get();
         var binding = currentDraftBinding();
-        attachScreenshotTile.setOnClickListener(view -> {
-            if (view != attachScreenshotTile || !currentComposerControl(visit, view) || !isRootVisible()
-                || protectedForeground || controlActive || screenConsentHidden || isScreenshotTileBlockedOrFull()
-                || generation != interactionGeneration.get() || !java.util.Objects.equals(binding, currentDraftBinding())) return;
-            if (showScreenOptions()) return;
+        var source = capturedScreen;
+        BooleanSupplier current = () -> tile == attachScreenshotTile && currentComposerControl(visit, tile)
+            && isRootVisible() && !protectedForeground && !controlActive && !screenConsentHidden && !pickerHidden
+            && !isVoiceSessionActive() && !isScreenshotTileBlockedOrFull() && screenshotRequest == null
+            && generation == interactionGeneration.get() && java.util.Objects.equals(binding, currentDraftBinding())
+            && source == capturedScreen;
+        tile.setOnClickListener(view -> {
+            if (view != tile || !current.getAsBoolean()) return;
             closeAttachMediaSheet();
             captureScreenshotIntoPending(binding);
         });
+
+        var state = screenContextButton != null && binding != null ? access.get() : AlphaScreenContextActivity.Access.HIDDEN;
+        if (state != AlphaScreenContextActivity.Access.REQUESTABLE && state != AlphaScreenContextActivity.Access.BLOCKED) {
+            tile.setOnLongClickListener(null);
+            tile.setLongClickable(false);
+            ViewCompat.removeAccessibilityAction(tile, AccessibilityActionCompat.ACTION_LONG_CLICK.getId());
+            return;
+        }
+        tile.setOnLongClickListener(view -> {
+            if (view == tile && current.getAsBoolean()) bindScreenContextButton(access.get());
+            return true;
+        });
+        ViewCompat.replaceAccessibilityAction(tile, AccessibilityActionCompat.ACTION_LONG_CLICK,
+            "Screen access options", (view, args) -> view.performLongClick());
     }
 
     private boolean showScreenOptions() {
@@ -7863,11 +7886,12 @@ public final class AlphaFloatingOverlayController implements
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         var source = capturedScreen;
         BooleanSupplier eligible = () -> isRootVisible() && !protectedForeground && !controlActive && !screenConsentHidden
+            && !pickerHidden && !isVoiceSessionActive() && screenshotRequest == null && source == capturedScreen
             && generation == interactionGeneration.get() && binding.equals(currentDraftBinding());
         screenshotChoice.setVisibility(View.VISIBLE);
         screenshotChoice.setOnClickListener(view -> {
             if (view != screenshotChoice || !currentComposerControl(visit, view) || !eligible.getAsBoolean()
-                || source != capturedScreen || isScreenshotTileBlockedOrFull()) return;
+                || isScreenshotTileBlockedOrFull()) return;
             closeAttachMediaSheet();
             captureScreenshotIntoPending(binding);
         });

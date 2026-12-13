@@ -2648,10 +2648,44 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(overlay, "attachMediaSheet", tray);
             setField(overlay, "screenContextButton", button);
             setField(overlay, "screenshotChoice", option);
-            java.util.function.Predicate<AlphaScreenContextActivity.Access> bind = access -> callInstanceMethod(overlay,
-                "bindScreenContextButton", from(AlphaScreenContextActivity.Access.class, access));
+            var tile = new LinearLayout(host);
+            tray.addView(tile);
+            setField(overlay, "attachScreenshotTile", tile);
+            var access = new AtomicReference<>(AlphaScreenContextActivity.Access.REQUESTABLE);
+            java.util.function.Supplier<AlphaScreenContextActivity.Access> readAccess = access::get;
+            Runnable bindTile = () -> callInstanceMethod(overlay, "bindScreenTile",
+                from(java.util.function.Supplier.class, readAccess));
+            java.util.function.Predicate<AlphaScreenContextActivity.Access> bind = permission -> callInstanceMethod(overlay,
+                "bindScreenContextButton", from(AlphaScreenContextActivity.Access.class, permission));
             try {
                 overlay.setSeeScreenEnabledForTest(true);
+                callInstanceMethod(overlay, "hideScreenOptions");
+                bindTile.run();
+                assertTrue(tile.isLongClickable());
+                var longClick = android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK;
+                assertTrue(tile.createAccessibilityNodeInfo().getActionList().stream().anyMatch(action ->
+                    action.getId() == longClick && "Screen access options".contentEquals(String.valueOf(action.getLabel()))));
+                serving.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(6, "other"));
+                assertTrue(tile.performLongClick());
+                assertTrue(tile.performClick());
+                assertTrue(tray.isShown());
+                assertFalse(button.isShown());
+                serving.set(owner);
+                assertTrue(tile.performAccessibilityAction(longClick, null));
+                assertTrue(option.isShown());
+                assertTrue(button.isShown());
+                assertEquals(0, overlay.pendingAttachmentCount());
+                assertNull(shadowOf(host).getNextStartedActivity());
+                callInstanceMethod(overlay, "hideScreenOptions");
+                access.set(AlphaScreenContextActivity.Access.BLOCKED);
+                assertTrue(tile.performLongClick());
+                assertTrue(option.isShown());
+                assertTrue(button.isShown());
+                assertFalse(button.isEnabled());
+                callInstanceMethod(overlay, "hideScreenOptions");
+                access.set(AlphaScreenContextActivity.Access.GRANTED);
+                bindTile.run();
+                assertFalse(tile.isLongClickable());
                 assertTrue(bind.test(AlphaScreenContextActivity.Access.REQUESTABLE));
                 assertDecisionTarget(button);
                 assertDecisionTarget(option);

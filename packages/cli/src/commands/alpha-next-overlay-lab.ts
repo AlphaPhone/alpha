@@ -298,31 +298,22 @@ function labDevice(adb: Adb, avd: string) {
     await focused(host);
     await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
   }
-  async function capture(settled: Readout, clock: string, expectedWindow: string | undefined) {
+  async function capture(settled: Readout, expectedWindow: string | undefined) {
     verifyScreenshotAction(settled, settled);
     const window = tap(SHEET, settled.capture, expectedWindow, () => verifyScreenshotAction(live(), settled));
     const next = await waitFor(live, state => state.attachments !== "0" || state.screenshotChoice?.startsWith("["),
-      "Explicit screenshot or screenshot choice missing");
-    if (next.attachments === "0") {
-      const choice = next.screenshotChoice;
-      verifyScreenshotAction(next, settled, choice);
-      await sleepMs(650);
-      verifyDevice();
-      verifyScreenshotAction(live(), settled, choice);
-      const top = shell("dumpsys", "activity", "activities").match(/topResumedActivity=[^\n]* u0 ([\w.]+)\//)?.[1];
-      requireEvidence(top === clock, "Clock changed before choosing screenshot");
-      tap(SHEET, choice, window, () => verifyScreenshotAction(live(), settled, choice));
-    }
+      "A single Screen tap did not attach a screenshot");
+    requireEvidence(!next.screenshotChoice?.startsWith("["), "Screen opened an access menu instead of attaching a screenshot");
     return window;
   }
   return { shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture };
 }
 
-function verifyScreenshotAction(state: Readout, original: Readout, choice?: string): void {
+function verifyScreenshotAction(state: Readout, original: Readout): void {
   if (state.residentServing !== "true" || !/^[1-9]\d*$/.test(state.servingEpoch)) {
     throw new MissingPrerequisite("A serving resident agent is required to attach a screenshot");
   }
-  const current = choice === undefined ? state.capture === original.capture : state.screenshotChoice === choice;
+  const current = state.capture === original.capture && !state.screenshotChoice?.startsWith("[");
   requireEvidence(current && state.mode === "SHEET" && state.seeScreen === "true"
     && state.screenCurrent === "true" && state.screenOwned === "false" && state.captureEnabled === "true"
     && state.composerBusy === "false" && state.attachments === "0" && state.composerRevision === original.composerRevision
@@ -358,7 +349,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         && settled.voiceListening === "false" && settled.voiceSpeaking === "false", "Clock or the idle sheet changed");
     }
     if (key === "capture") {
-      const window = await capture(settled, clock, windowId);
+      const window = await capture(settled, windowId);
       staged = { window, revision: String(BigInt(settled.composerRevision) + 1n) };
     } else if (key === "remove") {
       if (!staged || settled.attachments !== "1" || settled.composerRevision !== staged.revision) {
@@ -483,7 +474,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         await consent(true);
         await verifyScreen(NOTES, true);
         await verifyScreen(clock, true);
-        return "Owned and external windows matched, explicit attachment staged and removed without sending";
+        return "Owned and external windows matched, one Screen tap staged a screenshot and removal sent nothing";
       });
     } finally {
       const restore = original;

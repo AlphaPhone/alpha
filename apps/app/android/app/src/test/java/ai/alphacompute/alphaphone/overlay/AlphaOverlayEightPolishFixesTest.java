@@ -255,12 +255,27 @@ public class AlphaOverlayEightPolishFixesTest {
                 controller.setSeeScreenEnabledForTest(true);
                 controller.setCapturedScreenForTest(screen);
                 View send = root.findViewById(R.id.alpha_overlay_send);
+                ViewGroup tray = org.robolectric.util.ReflectionHelpers.getField(controller, "attachMediaSheet");
+                var option = new android.widget.Button(host);
+                var consent = new android.widget.Button(host);
+                tray.addView(option);
+                tray.addView(consent);
+                setField(controller, "screenshotChoice", option);
+                setField(controller, "screenContextButton", consent);
+                java.util.function.Supplier<AlphaScreenContextActivity.Access> access =
+                    () -> AlphaScreenContextActivity.Access.REQUESTABLE;
                 Runnable take = () -> {
                     root.findViewById(R.id.alpha_overlay_attach).performClick();
                     settleMainLooper();
                     View tile = findDescendant(root, "Capture screenshot", null);
                     assertTrue(tile.isShown());
+                    org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "bindScreenTile",
+                        org.robolectric.util.ReflectionHelpers.ClassParameter.from(java.util.function.Supplier.class, access));
                     assertTrue(tile.performClick());
+                    assertFalse(option.isShown());
+                    assertFalse(consent.isShown());
+                    assertFalse(tray.isShown());
+                    assertTrue(Shadows.shadowOf(host).getNextStartedActivity() == null);
                 };
                 if (BuildConfig.ALPHA_CORE_HEADLESS) {
                     take.run();

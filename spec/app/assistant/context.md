@@ -1151,10 +1151,14 @@ current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
 On Android 17 the elected Assistant can also need Android’s permission
 to read screen context. With See screen on and a current owner, the
-attachment panel offers **Screen**. If Android needs a decision, tapping
-**Screen** reveals **Take screenshot** and **Let Alpha read the screen**.
-Only the latter with an idle composer opens the Android consent dialog.
-A screenshot is a separate one-time attachment. It never grants ongoing access.
+attachment panel offers **Screen**. Tapping **Screen** attaches one screenshot
+of the current eligible window to the draft. It never sends the draft or
+grants ongoing access. If Android needs a decision, holding **Screen** or
+using its **Screen access options** accessibility action reveals **Take
+screenshot** and **Let Alpha read the screen**. Only the latter with an idle
+composer opens the Android consent dialog. If Android blocks the request,
+the options show that restriction. A long press alone never captures or
+asks for permission.
 On Android 14 and later, the bubble stays visible while the selected app
 window is captured. The draft keeps its text. The owner can remove the
 thumbnail or send it. A retired window, chat or turn cannot add an image.
