@@ -16,6 +16,15 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONException
 import org.json.JSONObject
 
+private const val MAX_SAVED = 200
+private const val TEMPORARY_NAME = "Name updated. Tap Save to keep this place."
+internal const val MAX_PLACE_NAME = 300
+private const val UNREADABLE = "Saved places could not be read. Existing data has not been replaced."
+private const val NOT_CHANGED = "Saved places could not be changed."
+
+internal fun validPlaceName(raw: String) =
+    raw.length <= MAX_PLACE_NAME && raw.isNotBlank() && raw.none { it.isISOControl() }
+
 enum class MapsSheet {
     NONE,
     SEARCH_RESULTS,
@@ -48,6 +57,7 @@ data class MapsUiState(
     val searchAttribution: String = "",
     val selectedPlace: MapPlace? = null,
     val savedPlaces: List<SavedPlaceEntry> = emptyList(),
+    val savedReadable: Boolean = true,
     val activeSheet: MapsSheet = MapsSheet.NONE,
     val travelMode: TravelMode = TravelMode.DRIVE,
     val isLoadingRoute: Boolean = false,
@@ -79,10 +89,17 @@ data class MapsUiState(
 
     internal fun mayExport(shown: MapPlace?) = showsPlace(shown) && shown?.canKeepOrShare == true
 
-    internal fun savedEntry(place: MapPlace) = savedPlaces.firstOrNull {
-        it.providerId == place.providerId && !place.unverifiedReference && it.providerId.isGoogleProvider() == place.google &&
-            ((place.id.isNotBlank() && (it.id == place.id || it.providerPlaceId == place.id)) ||
-                (place.providerId.isBlank() && it.point == place.point))
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+    internal fun mayName(place: MapPlace) = savedReadable && mayExport(place) &&
+        (savedEntry(place) != null || (place.localPin && savedPlaces.size < MAX_SAVED))
+
+    internal fun savedEntry(place: MapPlace, slot: SavedPlaceSlot? = null) = savedPlaces.firstOrNull {
+        (slot == null || slot == it.slot) && it.providerId == place.providerId &&
+            !place.unverifiedReference && it.providerId.isGoogleProvider() == place.google && when {
+                place.savedId != null && slot == null -> it.id == place.savedId
+                place.providerId.isBlank() -> it.point == place.point
+                else -> place.id.isNotBlank() && it.providerPlaceId.ifBlank { it.id } == place.id
+            }
     }
 
     val currentNavigationStep: RouteStep?
@@ -147,8 +164,16 @@ class MapsStore(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    // spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"
+    private fun readSaved(): List<SavedPlaceEntry>? = try {
+        persistence.loadAll()
+    } catch (_: RuntimeException) {
+        null
+    }
+
     private val _uiState = MutableStateFlow(
-        MapsUiState(savedPlaces = persistence.loadAll()),
+        readSaved()?.let { MapsUiState(savedPlaces = it) }
+            ?: MapsUiState(savedReadable = false, statusMessage = UNREADABLE),
     )
     val uiState: StateFlow<MapsUiState> = _uiState.asStateFlow()
 
@@ -172,7 +197,10 @@ class MapsStore(
 
     internal fun forgetVisit() {
         requestId++
-        _uiState.update { MapsUiState(savedPlaces = it.savedPlaces, mapStyle = it.mapStyle) }
+        _uiState.update {
+            MapsUiState(savedPlaces = it.savedPlaces, savedReadable = it.savedReadable, mapStyle = it.mapStyle,
+                statusMessage = if (it.savedReadable) null else UNREADABLE)
+        }
     }
 
     fun updateSearchQuery(query: String) {
@@ -229,6 +257,7 @@ class MapsStore(
                 name = MapsProjection.formatCoordinates(directCoord),
                 address = "Pinned coordinates",
                 category = "Pin",
+                localPin = true,
                 point = directCoord,
             )
             showPlace(pin, centerCamera = true)
@@ -285,6 +314,27 @@ class MapsStore(
         showPlace(place, centerCamera)
     }
 
+    // spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
+    internal suspend fun selectAgentPlace(place: MapPlace): MapPlace? {
+        selectPlace(place)
+        if (!place.unverifiedReference || place.google) return place
+        val generic = place.providerId.isEmpty() || place.providerId == "eliza-cloud"
+        if (!generic && place.providerId !in openPlaceProviders) return place
+        val request = requestId
+        val before = uiState.value
+        val verified = remoteService.readPlace(place.id)
+        if (request != requestId || !uiState.value.showsPlace(before.selectedPlace)) return null
+        if (verified == null || !verified.canRequestDirections || verified.providerId !in openPlaceProviders ||
+            (!generic && verified.providerId != place.providerId) || verified.id != place.id || verified.point != place.point
+        ) {
+            showStatusMessage("Could not verify this place. Directions are unavailable.")
+            return place
+        }
+        val current = uiState.value
+        showPlace(verified, centerCamera = current.cameraCenter == before.cameraCenter && current.zoom == before.zoom)
+        return verified
+    }
+
     private fun showPlace(place: MapPlace, centerCamera: Boolean) {
         val recenter = centerCamera && place.canKeepOrShare
         _uiState.update { state ->
@@ -311,6 +361,7 @@ class MapsStore(
             name = label?.trim()?.takeIf { it.isNotEmpty() } ?: "Dropped Pin",
             address = formatted,
             category = "Pin",
+            localPin = true,
             point = point,
         )
         selectPlace(pin, centerCamera = true)
@@ -319,12 +370,13 @@ class MapsStore(
     fun selectSavedPlace(entry: SavedPlaceEntry) {
         selectPlace(
             MapPlace(
-                id = entry.id,
+                id = entry.providerPlaceId.ifBlank { entry.id },
+                savedId = entry.id,
                 name = entry.name,
-                address = entry.address,
                 category = entry.slot.label,
                 point = entry.point,
                 providerId = entry.providerId,
+                unverifiedReference = entry.unverifiedReference,
             ),
             centerCamera = true,
         )
@@ -333,35 +385,76 @@ class MapsStore(
     fun saveSelectedPlace(slot: SavedPlaceSlot): SavedPlaceEntry? {
         val state = _uiState.value
         val place = state.selectedPlace?.takeIf { state.mayExport(it) } ?: return null
+        if (!state.savedReadable || !place.point.valid()) return null
+        if (!validPlaceName(place.name)) {
+            showStatusMessage("A place name needs 1 to $MAX_PLACE_NAME characters on one line.")
+            return null
+        }
+        val previous = if (slot == SavedPlaceSlot.FAVORITE) state.savedEntry(place, slot)
+            else state.savedPlaces.firstOrNull { it.slot == slot }
+        if (previous == null && state.savedPlaces.size >= MAX_SAVED) {
+            _uiState.update { it.copy(statusMessage = "Saved places are full. Remove one before adding another.") }
+            return null
+        }
         val entry = SavedPlaceEntry(
-            id = when (slot) {
-                SavedPlaceSlot.HOME -> "slot-home"
-                SavedPlaceSlot.WORK -> "slot-work"
-                SavedPlaceSlot.FAVORITE -> place.id.ifBlank { "fav-${nowMs()}-${++idCounter}" }
-            },
+            id = previous?.id ?: java.util.UUID.randomUUID().toString(),
             name = place.name,
-            address = place.address.ifBlank { MapsProjection.formatCoordinates(place.point) },
-            category = place.category,
             slot = slot,
             point = place.point,
             providerId = place.providerId,
             providerPlaceId = place.id,
             updatedEpochMs = nowMs(),
         )
-        persistence.upsert(entry)
-        val refreshed = persistence.loadAll()
+        val expected = state.savedPlaces.filterNot { it.id == entry.id } + entry
+        val saved = changeSaved(expected, "Place saved on this device.") { persistence.upsert(entry) }
+        return entry.takeIf { saved }
+    }
+
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+    internal fun nameSelectedPlace(shown: MapPlace, raw: String): Boolean {
+        val state = _uiState.value
+        if (!state.mayName(shown) || !validPlaceName(raw)) return false
+        val name = raw.trim()
+        val saved = state.savedEntry(shown)
+        if (saved != null) {
+            val entry = saved.copy(name = name, updatedEpochMs = nowMs())
+            val expected = state.savedPlaces.map { if (it.id == entry.id) entry else it }
+            if (!changeSaved(expected, "Saved place renamed.") { persistence.upsert(entry) }) return false
+        }
         _uiState.update {
-            it.copy(
-                savedPlaces = refreshed,
-                statusMessage = if (slot == SavedPlaceSlot.FAVORITE) null else "Saved as ${slot.label}.",
+            if (!it.showsPlace(shown)) it else it.copy(
+                selectedPlace = shown.copy(name = name),
+                statusMessage = if (saved == null) TEMPORARY_NAME else it.statusMessage,
             )
         }
-        return entry
+        return true
     }
 
     fun deleteSavedPlace(id: String) {
-        persistence.delete(id)
-        _uiState.update { it.copy(savedPlaces = persistence.loadAll()) }
+        val state = _uiState.value
+        if (!state.savedReadable || state.savedPlaces.none { it.id == id }) return
+        changeSaved(state.savedPlaces.filterNot { it.id == id }, "Place removed from saved.") { persistence.delete(id) }
+    }
+
+    private fun changeSaved(expected: List<SavedPlaceEntry>, message: String, write: () -> Unit): Boolean {
+        val wrote = try {
+            write()
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+        val refreshed = readSaved()
+        val ok = wrote && refreshed != null && refreshed.size == expected.size && refreshed.toSet() == expected.toSet()
+        _uiState.update {
+            if (refreshed == null) it.copy(savedReadable = false, statusMessage = UNREADABLE)
+            else {
+                val shown = it.selectedPlace
+                val missing = shown?.savedId != null && refreshed.none { row -> row.id == shown.savedId }
+                it.copy(savedPlaces = refreshed, selectedPlace = if (missing) shown?.copy(savedId = null) else shown,
+                    statusMessage = if (ok) message else NOT_CHANGED)
+            }
+        }
+        return ok
     }
 
     fun isSelectedPlaceFavorite(): Boolean {
@@ -372,12 +465,17 @@ class MapsStore(
     suspend fun requestDirectionsToSelected(
         mode: TravelMode = _uiState.value.travelMode,
         explicitOrigin: GeoPoint? = null,
-    ): RoutePlan? = directions(mode, explicitOrigin, retireRequest())
+    ): RoutePlan? {
+        if (uiState.value.isNavigating) return null
+        return directions(mode, explicitOrigin, retireRequest())
+    }
 
+    // spec/app/maps/navigation.md, "A failed request keeps the route already shown"
     internal suspend fun directions(mode: TravelMode, explicitOrigin: GeoPoint?, request: Long): RoutePlan? {
         if (request != requestId) return null
         val stateBefore = _uiState.value
         val destination = stateBefore.selectedPlace ?: return null
+        if (stateBefore.isNavigating || !destination.canRequestDirections) return null
         val current = currentLocation()
         val origin = explicitOrigin ?: current ?: stateBefore.cameraCenter
         val fromFix = origin == current
@@ -387,11 +485,9 @@ class MapsStore(
         ) {
             _uiState.update {
                 it.copy(
-                    travelMode = mode,
+                    travelMode = it.activeRoute?.mode ?: mode,
                     isLoadingRoute = false,
-                    activeRoute = null,
-                    isNavigating = false,
-                    activeSheet = MapsSheet.PLACE_DETAIL,
+                    activeSheet = if (it.activeRoute != null) MapsSheet.DIRECTIONS else MapsSheet.PLACE_DETAIL,
                     statusMessage = if (it.locationPermissionGranted) {
                         "Move the map to choose a different starting point."
                     } else {
@@ -403,10 +499,7 @@ class MapsStore(
         }
         _uiState.update {
             it.copy(
-                travelMode = mode,
-                activeRoute = null,
-                activeStepIndex = 0,
-                isNavigating = false,
+                travelMode = it.activeRoute?.mode ?: mode,
                 isLoadingRoute = true,
                 activeSheet = MapsSheet.DIRECTIONS,
                 statusMessage = null,
@@ -429,14 +522,25 @@ class MapsStore(
         }
 
         if (request != requestId) return null
+        if (route == null || !route.validPreview || route.mode != mode ||
+            (stateBefore.activeRoute?.supportsGuidance == true && !route.supportsGuidance)
+        ) {
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    statusMessage = if (it.activeRoute == null) "No route available." else "No new route. Keeping the previous one.",
+                )
+            }
+            return null
+        }
         _uiState.update { state ->
             state.copy(
                 isLoadingRoute = false,
+                travelMode = mode,
                 activeRoute = route,
                 routeFromFix = fromFix,
                 activeStepIndex = 0,
                 statusMessage = when {
-                    route == null -> "No route available."
                     !route.supportsGuidance -> PREVIEW_ONLY_MESSAGE
                     !fromFix -> "Preview from the selected starting point."
                     else -> null
@@ -477,6 +581,7 @@ class MapsStore(
 
     private suspend fun previewFromPhone(mode: TravelMode, awaitLocation: suspend () -> GeoPoint?) {
         val request = requestId
+        if (uiState.value.selectedPlace?.canRequestDirections != true) return
         val origin = currentLocation() ?: awaitLocation()?.takeIf { uiState.value.locationPermissionGranted }
         if (request != requestId) return
         if (origin == null) {
@@ -505,7 +610,7 @@ class MapsStore(
         if (shown == null || state.activeRoute !== shown || state.isLoadingRoute || state.isNavigating ||
             state.activeSheet != MapsSheet.DIRECTIONS || shown.mode != state.travelMode || state.selectedPlace == null
         ) return false
-        if (!shown.supportsGuidance || !state.routeFromFix) {
+        if (!state.selectedPlace.canRequestDirections || !shown.supportsGuidance || !state.routeFromFix) {
             showStatusMessage(PREVIEW_ONLY_MESSAGE)
             return false
         }
@@ -648,6 +753,7 @@ class MapsStore(
             state.copy(
                 activeSheet = sheet,
                 selectedPlace = if (sheet == MapsSheet.NONE) null else state.selectedPlace,
+                statusMessage = state.statusMessage?.takeUnless { it == TEMPORARY_NAME && sheet != MapsSheet.PLACE_DETAIL },
                 activeRoute = if (sheet == MapsSheet.NONE) null else state.activeRoute,
                 isNavigating = if (sheet == MapsSheet.NONE) false else state.isNavigating,
             )
@@ -894,7 +1000,7 @@ class MapsStore(
     }
 
     companion object {
-        const val PREVIEW_ONLY_MESSAGE = "Preview only. Request directions from your current location for guidance."
+        const val PREVIEW_ONLY_MESSAGE = "Route preview only. Turn guidance is unavailable."
         const val PRECISE_GUIDANCE_MESSAGE = "Turn guidance needs a precise, up-to-date location."
         const val MIN_ROUTE_ORIGIN_DISTANCE_METERS = 5.0
         const val RECENTER_ZOOM = 15.5
@@ -976,27 +1082,37 @@ object MapsAgentOpenHandler {
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
         val address = target.queryOrPayload("address", "formattedAddress")
-        val providerPlaceId = target.queryOrPayload("providerPlaceId", "placeId")?.trim()?.takeIf { it.isNotEmpty() }
-        val providers = listOfNotNull(
-            target.query("provider"), target.query("providerId"), target.payloadString("provider"), target.payloadString("providerId"),
-        ).map { it.trim() }.filter { it.isNotEmpty() }
-        val provider = providers.firstOrNull { it.isGoogleProvider() } ?: providers.firstOrNull().orEmpty()
-        val mode = TravelMode.fromWire(target.queryOrPayload("mode", "travelMode"))
+        var providerPlaceId: String? = null
+        var provider = ""
 
         fun refuse(): Boolean {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
 
+        var mode = TravelMode.DRIVE
         val point = if (segment in setOf(null, "search", "directions", "navigate", "place")) {
             val payload = try {
                 target.payloadJson?.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
             } catch (_: JSONException) {
                 return refuse()
             }
-            fun coordinates(vararg keys: String) = keys.flatMap { key ->
+            fun values(vararg keys: String) = keys.flatMap { key ->
                 listOfNotNull(target.queryParams[key], payload?.opt(key)?.toString())
-            }.map { it.toDoubleOrNull() }.distinct()
+            }
+            val ids = values("providerPlaceId", "placeId").distinct()
+            val providers = values("provider", "providerId").distinct()
+            if (ids.size > 1 || providers.size > 1 || (ids + providers).any { it.isBlank() || it != it.trim() } ||
+                listOf("providerPlaceId", "placeId", "provider", "providerId").any { payload?.has(it) == true && payload.opt(it) !is String }
+            ) return refuse()
+            providerPlaceId = ids.singleOrNull()
+            provider = providers.singleOrNull().orEmpty()
+            if (segment == "directions" || segment == "navigate") {
+                val modes = values("mode", "travelMode").map { TravelMode.fromWire(it) ?: return refuse() }.distinct()
+                if (modes.size > 1) return refuse()
+                mode = modes.firstOrNull() ?: TravelMode.DRIVE
+            }
+            fun coordinates(vararg keys: String) = values(*keys).map { it.toDoubleOrNull() }.distinct()
 
             val latitudes = coordinates("lat", "latitude")
             val longitudes = coordinates("lng", "lon", "longitude")
@@ -1005,21 +1121,26 @@ object MapsAgentOpenHandler {
                 val lng = longitudes.singleOrNull() ?: return refuse()
                 val supplied = GeoPoint(lat, lng)
                 if (!supplied.valid()) return refuse()
-                if (segment == "search") supplied else {
+                if (segment == "search" || providerPlaceId != null || provider.isNotEmpty()) supplied else {
                     GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
                 }
             }
         } else null
 
+        val referenced = providerPlaceId != null || provider.isNotEmpty()
+        if (referenced && (point == null || providerPlaceId == null || segment == "search")) return refuse()
         val localCoordinates = providerPlaceId?.takeIf { it.startsWith("coordinates:") }
             ?.let { MapsProjection.parseCoordinateQuery(it.substringAfter(':')) }
-            ?.let { GeoPoint(MapsProjection.clampLatitude(it.latitude), MapsProjection.normalizeLongitude(it.longitude)) }
-        val unresolved = (providerPlaceId != null || provider.isNotBlank()) && !provider.isGoogleProvider() &&
-            provider !in setOf("osm", "osm-nominatim", "eliza-cloud-osm") &&
+        val unresolved = referenced && !provider.isGoogleProvider() &&
             !((provider.isEmpty() || provider == "coordinates") && point != null && point == localCoordinates)
 
-        suspend fun directions(place: MapPlace): Boolean {
-            store.selectPlace(place)
+        suspend fun directions(destination: MapPlace): Boolean {
+            val place = if (referenced) store.selectAgentPlace(destination) ?: return refuse()
+                else destination.also { store.selectPlace(it) }
+            if (!place.canRequestDirections) {
+                verified.reply(false, null, "Unavailable")
+                return false
+            }
             val request = store.requestId
             val origin = store.currentLocation() ?: awaitLocation()?.takeIf { store.uiState.value.locationPermissionGranted }
             if (request != store.requestId) return refuse()
@@ -1030,7 +1151,7 @@ object MapsAgentOpenHandler {
                     store.awaitingLocation(mode)
                     "awaiting-location"
                 }
-                route == null -> {
+                route == null || !route.supportsGuidance || !store.uiState.value.routeFromFix -> {
                     verified.reply(false, null, "Unavailable")
                     return false
                 }
@@ -1162,7 +1283,7 @@ object MapsAgentOpenHandler {
                         providerId = provider,
                         unverifiedReference = unresolved,
                     )
-                    store.selectPlace(targetPlace, centerCamera = true)
+                    if (store.selectAgentPlace(targetPlace) == null) return refuse()
                     verified.reply(true, """{"view":"maps","action":"place"}""", null)
                     return true
                 }

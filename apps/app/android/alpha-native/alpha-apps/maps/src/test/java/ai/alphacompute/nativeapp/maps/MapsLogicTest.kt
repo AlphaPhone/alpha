@@ -25,6 +25,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MapsLogicTest {
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    @Test
+    fun namingCoversTheMapAndRetiresEarlierActionsAndSavedRows() = runTest {
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?) = error("unexpected search")
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode) = error("unexpected route")
+        }
+        val store = MapsStore(remote)
+        store.dropPin(GeoPoint(36.0, -122.0), "Gate")
+        val entry = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        store.setActiveSheet(MapsSheet.NONE)
+        val chips = store.uiState.value
+        assertTrue(chips.offersSavedPlace(chips, entry))
+        assertFalse(chips.offersSavedPlace(chips, entry.copy()))
+        store.selectSavedPlace(entry)
+        val state = store.uiState.value
+        assertFalse(state.offersSavedPlace(chips, entry))
+        val card = requireNotNull(state.selectedPlace)
+        val visit = MapsVisits.Visit(null, "owner")
+        val editor = MapsNameEdit(visit, card, state.savedEntry(card))
+        assertTrue(editor.matches(visit, state))
+        assertFalse(editor.matches(MapsVisits.Visit(null, "owner"), state))
+        assertFalse(editor.matches(visit, state.copy(selectedPlace = card.copy())))
+        assertFalse(editor.matches(visit, state.copy(savedPlaces = listOf(entry.copy(name = "Changed")))))
+
+        val frames = MapsScreenFrames()
+        val controls = mapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.CLOSE_PLACE to Any())
+        fun draw(edit: MapsNameEdit?) = frames.capture(state, MapTileStyle.LIGHT, null, controls, visit, edit)
+        val assistant = Any()
+        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> true } }
+        val close = requireNotNull(actions.offer(assistant, draw(null))).targets.single().id
+        assertNull(draw(editor))
+        assertEquals(false, actions.perform(assistant, draw(editor), close, ScreenInput.Press))
+        assertNull(actions.offer(assistant, draw(editor)))
+        assertEquals(false, actions.perform(assistant, draw(null), close, ScreenInput.Press))
+        assertTrue(store.uiState.value.selectedPlace === card)
+        assertTrue(store.nameSelectedPlace(card, "West gate"))
+        assertFalse(editor.matches(visit, store.uiState.value))
+        store.setActiveSheet(MapsSheet.NONE)
+        val after = store.uiState.value
+        assertFalse(after.offersSavedPlace(chips, entry))
+        assertTrue(after.offersSavedPlace(after, after.savedPlaces.single()))
+    }
+
     @Test
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun lateSearchRouteAndLocationCannotReplaceNewerRequestsOrReopenDismissedSheets() = runTest {
@@ -200,6 +247,7 @@ class MapsLogicTest {
             "geo:91,0?q=coffee",
             "geo:0,0?q=37,181(Shop)",
             "google.navigation:q=91,10",
+            "google.navigation:q=0,0.01&mode=unknown",
         )) {
             assertNull(uri, MapsIntentParser.parseUri(uri))
         }
@@ -234,6 +282,8 @@ class MapsLogicTest {
               "routes": [
                 {
                   "mode": "drive",
+                  "from": {"latitude": 43.7300, "longitude": 7.4200},
+                  "to": {"latitude": 43.7312, "longitude": 7.4211},
                   "distanceMeters": 1900,
                   "durationSeconds": 240,
                   "geometry": [
@@ -280,6 +330,7 @@ class MapsLogicTest {
         """.trimIndent()
         val osrmJson = """
             {
+              "code": "Ok",
               "routes": [
                 {
                   "distance": 1250.0,
@@ -291,8 +342,8 @@ class MapsLogicTest {
                   "legs": [
                     {
                       "steps": [
-                        {"name": "Market St", "distance": 1250.0, "maneuver": {"type": "depart", "modifier": "right", "location": [-122.4194, 37.7749]}},
-                        {"name": "Mint St", "distance": 0.0, "maneuver": {"type": "arrive", "location": [-122.4077, 37.7825]}}
+                        {"name": "Market St", "mode": "walking", "distance": 1250.0, "maneuver": {"type": "depart", "modifier": "right", "location": [-122.4194, 37.7749]}},
+                        {"name": "Mint St", "mode": "walking", "distance": 0.0, "maneuver": {"type": "arrive", "location": [-122.4077, 37.7825]}}
                       ]
                     }
                   ]
@@ -350,6 +401,7 @@ class MapsLogicTest {
 
         val osrmRoute = requireNotNull(service.fetchRoute(GeoPoint(37.7749, -122.4194), GeoPoint(37.7825, -122.4077), TravelMode.WALK))
         assertEquals(MapsDataSource.OPENSTREETMAP, osrmRoute.source)
+        assertTrue(osrmRoute.supportsGuidance)
         assertEquals("Start on Market St", osrmRoute.steps.first().instruction)
     }
 
@@ -1327,6 +1379,8 @@ class MapsLogicTest {
         assertRefused("search?q=coffee&latitude=%20&longitude")
         assertRefused("directions?name=Shop&lat=91&lng=0")
         assertRefused("navigate?address=Main&lat=37")
+        assertRefused("navigate?lat=0&lng=0.01&mode=unknown")
+        assertRefused("directions?lat=0&lng=0.01&mode=walk", """{"travelMode":"drive"}""")
         assertRefused("place?name=Shop&lat=NaN&lon=10")
         assertRefused("?q=coffee&latitude=30&longitude=181")
         assertRefused("search?q=coffee", """{"lat":"","lng":""}""")

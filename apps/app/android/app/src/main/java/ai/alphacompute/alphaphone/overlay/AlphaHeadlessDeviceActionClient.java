@@ -62,6 +62,7 @@ import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -573,6 +574,43 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    public record PhoneOpen(ExecutionOutcome outcome, String handler) {
+        static final PhoneOpen UNAVAILABLE = new PhoneOpen(ExecutionOutcome.UNAVAILABLE, null);
+        static final PhoneOpen UNKNOWN = new PhoneOpen(ExecutionOutcome.UNKNOWN, null);
+
+        static PhoneOpen dispatch(
+            String installedPackage, String number, boolean dial, BooleanSupplier current,
+            Supplier<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> signed, BooleanSupplier system
+        ) {
+            if (!current.getAsBoolean() || (dial && number == null)) return UNAVAILABLE;
+            if (installedPackage == null) {
+                if (!dial || !system.getAsBoolean()) return UNAVAILABLE;
+                return current.getAsBoolean() ? new PhoneOpen(ExecutionOutcome.APPLIED, Intent.ACTION_DIAL) : UNKNOWN;
+            }
+            var receipt = signed.get();
+            if (receipt == null) return UNAVAILABLE;
+            if (!current.getAsBoolean()) return UNKNOWN;
+            if (!receipt.switched()) {
+                if (receipt.resultJson() != null || receipt.errorCode() == null) return UNKNOWN;
+                return switch (receipt.errorCode()) {
+                    case "NotReady", "RouteRefused", "Unauthorized", "TooLarge" -> UNAVAILABLE;
+                    default -> UNKNOWN;
+                };
+            }
+            if (receipt.errorCode() != null || receipt.resultJson() == null) return UNKNOWN;
+            try {
+                JSONObject result = new JSONObject(receipt.resultJson());
+                if (!"phone".equals(result.opt("view"))) return UNKNOWN;
+                boolean exact = number == null ? result.length() == 1
+                    : result.length() == 2 && "dial_prefill".equals(result.opt("action"));
+                return exact ? new PhoneOpen(ExecutionOutcome.APPLIED, installedPackage) : UNKNOWN;
+            } catch (JSONException malformed) {
+                return UNKNOWN;
+            }
+        }
+    }
+
     public record PhotosFilterResult(boolean ok, int shown, boolean more) {
         public static PhotosFilterResult unavailable() {
             return new PhotosFilterResult(false, 0, false);
@@ -874,12 +912,8 @@ public final class AlphaHeadlessDeviceActionClient {
 
         boolean openComposeDraft(String phoneNumber, String recipientName, String body);
 
-        default boolean openPhoneKeypad(String number) {
-            return false;
-        }
-
-        default String openPhoneDial(String phoneNumber) {
-            return null;
+        default PhoneOpen openPhone(String number, boolean dial, long servingEpoch) {
+            return PhoneOpen.UNAVAILABLE;
         }
 
         default boolean openView(String viewName) {
@@ -2586,8 +2620,13 @@ public final class AlphaHeadlessDeviceActionClient {
             return executeSmsCompose(rpc, state, id, digest, attemptId, sms, preResolved);
         }
         if (op instanceof PhoneKeypadOperation keypad) {
-            boolean opened = actionExecutor.openPhoneKeypad(keypad.number());
-            if (!opened) {
+            PhoneOpen opened = actionExecutor.openPhone(keypad.number(), false, state.servingEpoch());
+            if (opened.outcome() == ExecutionOutcome.UNKNOWN) {
+                postReceiptBody(rpc, state, id, digest, attemptId,
+                    new JSONObject().put("outcome", "unknown").put("operationId", id));
+                return ExecutionOutcome.UNKNOWN;
+            }
+            if (opened.outcome() != ExecutionOutcome.APPLIED) {
                 postResultReceipt(rpc, state, id, digest, attemptId, "failed",
                     new JSONObject().put("kind", "phone-keypad").put("status", "unavailable"));
                 return ExecutionOutcome.UNAVAILABLE;
@@ -2896,7 +2935,13 @@ public final class AlphaHeadlessDeviceActionClient {
                     .put("contact", isContact));
             return ExecutionOutcome.NOT_FOUND;
         }
-        String handler = sanitizeSafeText(actionExecutor.openPhoneDial(destination), 256);
+        PhoneOpen opened = actionExecutor.openPhone(destination, true, state.servingEpoch());
+        if (opened.outcome() == ExecutionOutcome.UNKNOWN) {
+            postReceiptBody(rpc, state, id, digest, attemptId,
+                new JSONObject().put("outcome", "unknown").put("operationId", id));
+            return ExecutionOutcome.UNKNOWN;
+        }
+        String handler = opened.outcome() == ExecutionOutcome.APPLIED ? sanitizeSafeText(opened.handler(), 256) : null;
         if (handler == null || handler.isEmpty()) {
             postResultReceipt(rpc, state, id, digest, attemptId, "failed",
                 new JSONObject()
@@ -3931,46 +3976,49 @@ public final class AlphaHeadlessDeviceActionClient {
                 return launchSignedAlphaUri(appContext, "messages", deepUri, payloadJson) != null;
             }
 
-            @Override public boolean openPhoneKeypad(String number) {
-                String deepUri = buildPhoneKeypadUri(number);
-                String payloadJson = "";
-                try {
-                    JSONObject payload = new JSONObject().put("view", "Phone").put("tab", "keypad");
-                    if (number != null && !number.isBlank()) {
-                        payload.put("number", number.trim());
-                    }
-                    payloadJson = payload.toString();
-                } catch (JSONException ignored) {
-                }
-                return launchSignedAlphaUri(appContext, "phone", deepUri, payloadJson) != null;
-            }
-
-            @Override public String openPhoneDial(String phoneNumber) {
-                if (phoneNumber == null || phoneNumber.isBlank()) return null;
-                String trimmed = phoneNumber.trim();
-                String deepUri = buildPhoneDialUri(trimmed);
-                String payloadJson = "";
-                try {
-                    payloadJson = new JSONObject().put("view", "Phone").put("number", trimmed).toString();
-                } catch (JSONException ignored) {
-                }
-                String launchedPkg = launchSignedAlphaUri(appContext, "phone", deepUri, payloadJson);
-                if (launchedPkg != null) {
-                    return launchedPkg;
-                }
-                Intent dialIntent = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(trimmed)))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            @Override public PhoneOpen openPhone(String number, boolean dial, long servingEpoch) {
+                var owner = AlphaAgentService.servingSession(appContext);
+                if (owner == null || owner.epoch() != servingEpoch) return PhoneOpen.UNAVAILABLE;
+                BooleanSupplier current = () -> owner.equals(AlphaAgentService.servingSession(appContext))
+                    && AlphaIpcContract.isInteractiveAndUnlocked(appContext);
+                var rule = AlphaSuitePolicyLoader.load(appContext).ruleForId("native_phone");
                 PackageManager pm = appContext.getPackageManager();
-                if (pm == null || pm.resolveActivity(dialIntent, 0) == null) {
-                    return null;
-                }
+                if (rule == null || pm == null) return PhoneOpen.UNAVAILABLE;
+                String pkg = rule.applicationId();
+                boolean installed;
                 try {
-                    appContext.startActivity(dialIntent);
-                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext).collapseOverlay();
-                    return Intent.ACTION_DIAL;
+                    pm.getApplicationInfo(pkg, 0);
+                    installed = true;
+                } catch (PackageManager.NameNotFoundException absent) {
+                    installed = false;
                 } catch (RuntimeException unavailable) {
-                    return null;
+                    return PhoneOpen.UNAVAILABLE;
                 }
+                return PhoneOpen.dispatch(installed ? pkg : null, number, dial, current, () -> {
+                    String uri = dial ? buildPhoneDialUri(number) : buildPhoneKeypadUri(number);
+                    try {
+                        JSONObject payload = new JSONObject().put("view", "Phone");
+                        if (!dial) payload.put("tab", "keypad");
+                        if (number != null) payload.put("number", number);
+                        return launchSignedAlphaUriWithReceipt(appContext, pkg, uri, payload.toString(),
+                            ACTION_RECEIPT_TIMEOUT_MS, owner);
+                    } catch (JSONException invalid) {
+                        return null;
+                    }
+                }, () -> {
+                    Intent intent = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        var target = pm.resolveActivity(intent, 0);
+                        if (target == null || target.activityInfo == null || pkg.equals(target.activityInfo.packageName)
+                            || !current.getAsBoolean()) return false;
+                        appContext.startActivity(intent);
+                    } catch (RuntimeException unavailable) {
+                        return false;
+                    }
+                    if (current.getAsBoolean()) AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext).collapseOverlay();
+                    return true;
+                });
             }
 
             @Override public boolean openView(String viewName) {

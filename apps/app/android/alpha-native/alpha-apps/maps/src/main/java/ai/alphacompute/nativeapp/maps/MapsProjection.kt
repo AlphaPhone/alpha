@@ -58,11 +58,12 @@ enum class TravelMode(
     ;
 
     companion object {
-        fun fromWire(raw: String?): TravelMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        fun fromWire(raw: String?): TravelMode? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            null, "d", "drive", "driving", "car" -> DRIVE
             "w", "walk", "walking", "foot" -> WALK
             "b", "bicycle", "bike", "cycling" -> BICYCLE
             "r", "transit" -> TRANSIT
-            else -> DRIVE
+            else -> null
         }
     }
 }
@@ -306,7 +307,7 @@ object MapsIntentParser {
         val params = parseQueryParams(body.trimStart('?'))
         val qRaw = params["q"]?.trim().orEmpty()
         if (qRaw.isEmpty()) return null
-        val mode = TravelMode.fromWire(params["mode"])
+        val mode = TravelMode.fromWire(params["mode"]) ?: return null
         val labeled = LABELED_COORD_REGEX.matchEntire(qRaw)
         if (labeled != null) {
             return ParsedMapsIntent(
