@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 private const val RELOAD_SAVED_EVENT = "Saved, but the event could not be reloaded. Refresh Calendar."
 
@@ -1197,6 +1198,69 @@ class CalendarStore(
         return visit
     }
 
+    internal fun openReviewedEdit(
+        request: CalendarEditRequest,
+        isCurrent: () -> Boolean,
+    ): Pair<CalendarDraft?, String?> {
+        val state = uiState.value
+        val zone = zoneProvider()
+        fun failed(code: String) = null to code
+        if (state.draft != null || state.pendingDeletion != null || savingVisits.isNotEmpty() || deletingEvents.isNotEmpty()) {
+            return failed(CALENDAR_DRAFT_OPEN)
+        }
+        if (!isCurrent() || state.syncStatus.deviceIncomplete) return failed(AlphaAgentOpenContract.FAIL_NOT_READY)
+        val required = CalendarPermissionsSnapshot(true, true)
+        if (state.permissions != required || systemProvider.permissionsSnapshot() != required) return failed(CALENDAR_PERMISSION)
+        val candidates = state.events.filter { it.fromProvider && it.eventId == request.eventId }
+        val event = candidates.singleOrNull() ?: return failed(if (candidates.isEmpty()) CALENDAR_NO_MATCH else CALENDAR_AMBIGUOUS)
+        if (event.isAllDay != request.allDay || event.startEpochMs != request.start || event.endEpochMs != request.end ||
+            (event.providerTitle ?: event.title).trim() != request.originalTitle
+        ) return failed(CALENDAR_NO_MATCH)
+        if (duplicateOf(event, state)) return failed(CALENDAR_AMBIGUOUS)
+        if (!event.supportsEditing || event.isAllDay || !event.recurrenceRule.isNullOrBlank() || event.backedByLifeOps ||
+            event.origin != null || event.grantId != null
+        ) return failed(CALENDAR_READ_ONLY)
+        val account = state.writableCalendars.singleOrNull {
+            it.source == CalendarSource.DEVICE && it.id == event.calendarId && it.origin == null && it.grantId == null
+        } ?: return failed(CALENDAR_READ_ONLY)
+        val draft = request.draft(event, account, zone, nextDraftVisit) ?: return failed(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+        if (!canStillEdit(draft)) return failed(CALENDAR_NO_MATCH)
+        if (!isCurrent() || zone != zoneProvider() || uiState.value !== state) return failed(AlphaAgentOpenContract.FAIL_NOT_READY)
+        nextDraftVisit++
+        updateScreen { live ->
+            if (live !== state) live else live.copy(
+                draft = draft, selectedEventId = event.id, panel = CalendarPanel.Closed, statusBanner = null,
+            )
+        }
+        if (uiState.value.draft !== draft) return failed(AlphaAgentOpenContract.FAIL_NOT_READY)
+        return draft to null
+    }
+
+    private fun duplicateOf(event: CalendarEvent, state: CalendarUiState) = state.events.any { other ->
+        other != event && other.startEpochMs == event.startEpochMs && other.title.trim().equals(event.title.trim(), ignoreCase = true)
+    }
+
+    private fun canStillEdit(draft: CalendarDraft): Boolean {
+        val original = draft.editingEvent ?: return false
+        val state = uiState.value
+        if (original !in state.events || state.syncStatus.deviceIncomplete || duplicateOf(original, state)) return false
+        val calendars = systemProvider.readCalendars() ?: return false
+        val current = calendars.singleOrNull { it.id == original.calendarId && draft.matchesCalendar(it) } ?: return false
+        return current.writable && current.detailsVisible && systemProvider.readEventById(original.eventId) == original &&
+            systemProvider.permissionsSnapshot() == CalendarPermissionsSnapshot(true, true)
+    }
+
+    internal fun confirmedEdit(draft: CalendarDraft, zone: ZoneId): String? {
+        val original = draft.editingEvent ?: return null
+        if (uiState.value.draft !== draft || zone != zoneProvider() || !canStillEdit(draft)) return null
+        val (from, to) = CalendarDateMath.computeDraftEpochRange(draft, zone)
+        val shown = JSONObject().put("title", draft.title).put("allDay", draft.isAllDay)
+            .put("start", editInstant.format(Instant.ofEpochMilli(from)))
+            .put("end", editInstant.format(Instant.ofEpochMilli(to)))
+        return JSONObject().put("view", "calendar").put("action", "edit-draft")
+            .put("eventId", original.eventId).put("shown", shown).toString()
+    }
+
     fun openEditEventDraft(eventId: String): Long? {
         val event = _uiState.value.events.firstOrNull { it.id == eventId && it.supportsEditing } ?: return null
         if (!CalendarDateMath.supportsEpoch(event.startEpochMs) || !CalendarDateMath.supportsEpoch(event.endEpochMs)) return null
@@ -1747,6 +1811,85 @@ object CalendarContextBuilder {
     }
 }
 
+// spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+internal const val CALENDAR_DRAFT_OPEN = "CalendarDraftOpen"
+private const val CALENDAR_NO_MATCH = "CalendarNoMatch"
+private const val CALENDAR_AMBIGUOUS = "CalendarAmbiguous"
+private const val CALENDAR_READ_ONLY = "CalendarReadOnly"
+private const val CALENDAR_PERMISSION = "CalendarPermissionRequired"
+private val editInstant = java.time.format.DateTimeFormatterBuilder().appendInstant(3).toFormatter()
+
+internal data class CalendarEditRequest(
+    val eventId: String,
+    val originalTitle: String,
+    val start: Long,
+    val end: Long,
+    val allDay: Boolean,
+    val title: String?,
+    val date: LocalDate?,
+    val time: LocalTime?,
+    val durationMinutes: Int?,
+    val location: String?,
+    val description: String?,
+) {
+    companion object {
+        fun parse(uri: String, body: JSONObject): CalendarEditRequest? = runCatching {
+            fun JSONObject.text(key: String, limit: Int): String? = if (!has(key)) null else (get(key) as String).also {
+                require(it.length <= limit && '\u0000' !in it && it == it.trim())
+            }
+            fun JSONObject.instant(key: String): Long {
+                val raw = get(key) as String
+                val at = Instant.parse(raw)
+                require(editInstant.format(at) == raw && CalendarDateMath.supportsEpoch(at.toEpochMilli()))
+                return at.toEpochMilli()
+            }
+            require(body.length() == 4 && body.get("operation") == "edit-draft")
+            val id = body.get("eventId") as String
+            require(id.toLongOrNull()?.let { it > 0 && it.toString() == id } == true)
+            require(uri == "alpha://calendar/event?id=$id")
+            val original = body.getJSONObject("original")
+            require(original.length() == 4)
+            val start = original.instant("start")
+            val end = original.instant("end")
+            require(start >= 0 && end > start && start % 60_000L == 0L && end % 60_000L == 0L)
+            val changes = body.getJSONObject("changes")
+            val fields = setOf("title", "date", "time", "durationMinutes", "location", "description")
+            require(changes.length() > 0 && changes.keys().asSequence().all { it in fields })
+            val minutes = if (changes.has("durationMinutes")) {
+                (changes.get("durationMinutes") as Int).also { require(it in 1..532800) }
+            } else null
+            CalendarEditRequest(
+                id, requireNotNull(original.text("title", 1000)), start, end, original.get("allDay") as Boolean,
+                changes.text("title", 500)?.also { require(it.isNotBlank() && it.none(Char::isISOControl)) },
+                changes.text("date", 10)?.let { LocalDate.parse(it).also { day -> require(CalendarDateMath.supports(day)) } },
+                changes.text("time", 5)?.let { LocalTime.parse(it).also { _ -> require(it.length == 5) } },
+                minutes, changes.text("location", 2000), changes.text("description", 16000),
+            )
+        }.getOrNull()
+    }
+
+    fun draft(event: CalendarEvent, account: CalendarAccount, zone: ZoneId, visit: Long): CalendarDraft? {
+        val local = Instant.ofEpochMilli(start).atZone(zone)
+        val dateTime = LocalDateTime.of(date ?: local.toLocalDate(), time ?: local.toLocalTime())
+        val offset = zone.rules.getValidOffsets(dateTime).singleOrNull() ?: return null
+        val from = dateTime.toInstant(offset).toEpochMilli()
+        val length = durationMinutes?.toLong()?.times(60_000L) ?: (end - start)
+        if (length !in 1L..31_968_000_000L) return null
+        val finish = from + length
+        if (from < 0L || !CalendarDateMath.supportsEpoch(from) || !CalendarDateMath.supportsEpoch(finish)) return null
+        val until = Instant.ofEpochMilli(finish).atZone(zone).toLocalDateTime()
+        if (zone.rules.getValidOffsets(until).size != 1 || !CalendarDateMath.supports(until.toLocalDate())) return null
+        val shown = CalendarDraft(
+            visit = visit, editingEvent = event, targetCalendarId = event.calendarId,
+            targetSource = CalendarSource.DEVICE, targetCalendarKey = account.selectionKey,
+            title = title ?: event.title, location = location ?: event.location, description = description ?: event.description,
+            startDate = dateTime.toLocalDate(), startHour = dateTime.hour, startMinute = dateTime.minute,
+            endDate = until.toLocalDate(), endHour = until.hour, endMinute = until.minute,
+        )
+        return shown.takeIf { it.canSave && CalendarDateMath.computeDraftEpochRange(it, zone) == (from to finish) }
+    }
+}
+
 object CalendarAgentOpenHandler {
     suspend fun apply(
         store: CalendarStore,
@@ -1754,14 +1897,33 @@ object CalendarAgentOpenHandler {
         zone: ZoneId = ZoneId.systemDefault(),
         brokerWaitTimeoutMs: Long = CalendarStore.COLD_OPEN_BROKER_WAIT_MS,
         syncTimeoutMs: Long = CalendarStore.COLD_OPEN_SYNC_TIMEOUT_MS,
+        editorVisible: suspend (CalendarDraft) -> Boolean = { false },
         isCurrent: () -> Boolean = { true },
     ): Boolean {
-        fun refuse(): Boolean {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+        fun refuse(code: String = AlphaAgentOpenContract.FAIL_ROUTE_REFUSED): Boolean {
+            verified.reply(false, null, code)
             return false
         }
         val target = verified.parseTarget()
         val state = store.uiState.value
+        val payload = verified.payload?.takeIf { it.isNotBlank() }?.let {
+            if (target == null) return refuse()
+            runCatching { JSONObject(it) }.getOrNull() ?: return refuse()
+        }
+        if (payload != null && (payload.opt("operation") == "edit-draft" || payload.has("changes") || payload.has("original"))) {
+            val request = CalendarEditRequest.parse(verified.uri, payload) ?: return refuse()
+            if (!isCurrent() || verified.claimId.isNullOrBlank() || verified.nonce.isNullOrBlank()) {
+                return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
+            val (draft, reason) = runCatching { store.openReviewedEdit(request, isCurrent) }
+                .getOrElse { return refuse(AlphaAgentOpenContract.FAIL_NOT_READY) }
+            if (draft == null) return refuse(reason ?: AlphaAgentOpenContract.FAIL_NOT_READY)
+            if (!editorVisible(draft) || !isCurrent()) return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            val result = runCatching { store.confirmedEdit(draft, zone) }.getOrNull()
+                ?: return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            if (!isCurrent()) return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            return verified.reply(true, result, null)
+        }
         if (!isCurrent() || state.draft != null || state.pendingDeletion != null ||
             target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "calendar")
         ) return refuse()

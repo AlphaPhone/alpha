@@ -207,7 +207,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
 
         @Override public AlphaHeadlessDeviceActionClient.CalendarEditResult editLocalCalendarEvent(
-            AlphaHeadlessDeviceActionClient.CalendarEditLocalOperation op
+            AlphaHeadlessDeviceActionClient.CalendarEditLocalOperation op, long epoch
         ) {
             events.add("calendar-edit:" + op.eventTitle());
             return calendarEditResult;

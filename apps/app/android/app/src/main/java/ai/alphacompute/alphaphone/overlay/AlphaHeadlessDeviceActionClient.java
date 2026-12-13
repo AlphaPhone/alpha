@@ -894,7 +894,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return null;
         }
 
-        default CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op) {
+        default CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op, long epoch) {
             return null;
         }
 
@@ -1792,16 +1792,16 @@ public final class AlphaHeadlessDeviceActionClient {
     private static CalendarEditLocalOperation parseCalendarEditLocalOperation(JSONObject operation) {
         JSONObject event = operation.optJSONObject("event");
         JSONObject change = operation.optJSONObject("change");
-        if (event == null || change == null) return null;
+        if (event == null || change == null || !AlphaCalendarEdit.validFields(event, change)) return null;
         String eventTitle = optTrimmedString(event, "title");
         String eventDate = optTrimmedString(event, "date");
         String eventTime = optTrimmedString(event, "time");
-        if (eventDate != null && !CIVIL_DATE_PATTERN.matcher(eventDate).matches()) return null;
+        if (eventDate != null && (!CIVIL_DATE_PATTERN.matcher(eventDate).matches() || parseLocalDateOrNull(eventDate) == null)) return null;
         if (eventTime != null && !CLOCK_TIME_PATTERN.matcher(eventTime).matches()) return null;
         String changeTitle = optTrimmedString(change, "title");
         String changeDate = optTrimmedString(change, "date");
         String changeTime = optTrimmedString(change, "time");
-        if (changeDate != null && !CIVIL_DATE_PATTERN.matcher(changeDate).matches()) return null;
+        if (changeDate != null && (!CIVIL_DATE_PATTERN.matcher(changeDate).matches() || parseLocalDateOrNull(changeDate) == null)) return null;
         if (changeTime != null && !CLOCK_TIME_PATTERN.matcher(changeTime).matches()) return null;
         Integer durationMinutes = null;
         if (change.has("durationMinutes") && !change.isNull("durationMinutes")) {
@@ -1809,8 +1809,8 @@ public final class AlphaHeadlessDeviceActionClient {
             if (raw < 1) return null;
             durationMinutes = raw;
         }
-        String changeLocation = optTrimmedString(change, "location");
-        String changeDescription = optTrimmedString(change, "description");
+        String changeLocation = change.has("location") ? change.optString("location") : null;
+        String changeDescription = change.has("description") ? change.optString("description") : null;
         return new CalendarEditLocalOperation(
             eventTitle, eventDate, eventTime,
             changeTitle, changeDate, changeTime, durationMinutes, changeLocation, changeDescription
@@ -2390,7 +2390,11 @@ public final class AlphaHeadlessDeviceActionClient {
             if (edit.changeTitle() != null) sb.append("\nNew title: ").append(edit.changeTitle());
             if (edit.changeDate() != null) sb.append("\nNew date: ").append(edit.changeDate());
             if (edit.changeTime() != null) sb.append("\nNew time: ").append(edit.changeTime());
-            if (edit.changeLocation() != null) sb.append("\nNew location: ").append(edit.changeLocation());
+            if (edit.changeDurationMinutes() != null) sb.append("\nDuration: ").append(edit.changeDurationMinutes()).append(" min");
+            if (edit.changeLocation() != null) sb.append(edit.changeLocation().isEmpty()
+                ? "\nClear location" : "\nNew location: " + edit.changeLocation());
+            if (edit.changeDescription() != null) sb.append(edit.changeDescription().isEmpty()
+                ? "\nClear notes" : "\nNew notes: " + edit.changeDescription());
             return new ReviewPrompt("Open calendar event to edit?", sb.toString(), "Open event", "Cancel");
         }
         if (op instanceof CalendarReadDayOperation day) {
@@ -3138,7 +3142,12 @@ public final class AlphaHeadlessDeviceActionClient {
         String attemptId,
         CalendarEditLocalOperation edit
     ) throws Exception {
-        CalendarEditResult res = actionExecutor.editLocalCalendarEvent(edit);
+        CalendarEditResult res = actionExecutor.editLocalCalendarEvent(edit, state.servingEpoch());
+        if (res != null && "unconfirmed".equals(res.status())) {
+            postReceiptBody(rpc, state, id, digest, attemptId,
+                new JSONObject().put("outcome", "unknown").put("operationId", id));
+            return ExecutionOutcome.UNKNOWN;
+        }
         if (res == null || res.status() == null) {
             postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.UNAVAILABLE;
@@ -3352,7 +3361,7 @@ public final class AlphaHeadlessDeviceActionClient {
         return ExecutionOutcome.APPLIED;
     }
 
-    private static JSONObject toDayEventJson(CalendarDayEvent ev) throws JSONException {
+    static JSONObject toDayEventJson(CalendarDayEvent ev) throws JSONException {
         return new JSONObject()
             .put("title", sanitizeCalendarTitle(ev.title()))
             .put("start", ev.startIso())
@@ -4030,8 +4039,8 @@ public final class AlphaHeadlessDeviceActionClient {
                     ACTION_RECEIPT_TIMEOUT_MS, owner);
             }
 
-            @Override public CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op) {
-                return editAndroidCalendarEvent(appContext, op, now(), timeZone());
+            @Override public CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op, long epoch) {
+                return editAndroidCalendarEvent(appContext, op, now(), timeZone(), epoch);
             }
 
             @Override public CalendarDayReadResult readCalendarDay(String date, int days) {
@@ -5104,19 +5113,22 @@ public final class AlphaHeadlessDeviceActionClient {
         return new CalendarAvailabilityReadResult(true, calendarCount, busy, transparentIgnored);
     }
 
-    private record MatchedCalendarInstance(long eventId, CalendarDayEvent event, boolean writable) {}
+    record MatchedCalendarInstance(long eventId, CalendarDayEvent event, boolean writable) {}
 
     private static CalendarEditResult editAndroidCalendarEvent(
         Context appContext,
         CalendarEditLocalOperation op,
         Instant now,
-        ZoneId zone
+        ZoneId zone,
+        long epoch
     ) {
+        var owner = AlphaAgentService.servingSession(appContext);
+        if (owner == null || owner.epoch() != epoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
         if (appContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
             return new CalendarEditResult("permission-required", zone.getId(), List.of(), null);
         }
         LocalDate baseDate = op.eventDate() != null ? parseLocalDateOrNull(op.eventDate()) : now.atZone(zone).toLocalDate();
-        if (baseDate == null) baseDate = now.atZone(zone).toLocalDate();
+        if (baseDate == null) return null;
         long rangeStart = baseDate.atStartOfDay(zone).toInstant().toEpochMilli();
         long rangeEnd = (op.eventDate() != null ? baseDate.plusDays(1) : baseDate.plusDays(30))
             .atStartOfDay(zone).toInstant().toEpochMilli();
@@ -5129,10 +5141,13 @@ public final class AlphaHeadlessDeviceActionClient {
             CalendarContract.Instances.BEGIN,
             CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
-            CalendarContract.Instances.CALENDAR_ACCESS_LEVEL
+            CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Instances.RRULE,
+            CalendarContract.Instances.RDATE,
+            CalendarContract.Instances.ORIGINAL_ID,
+            CalendarContract.Instances.ORIGINAL_SYNC_ID
         };
-        List<MatchedCalendarInstance> matches = new ArrayList<>();
-        String titleNeedle = op.eventTitle() == null ? null : op.eventTitle().toLowerCase(Locale.ROOT);
+        var candidates = new AlphaCalendarEdit.Candidates(op, zone, MAX_EDIT_CANDIDATES);
         try (Cursor cursor = appContext.getContentResolver().query(
             uriBuilder.build(),
             projection,
@@ -5147,33 +5162,29 @@ public final class AlphaHeadlessDeviceActionClient {
             int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
             int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
             int accessCol = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_ACCESS_LEVEL);
-            while (cursor.moveToNext() && matches.size() < MAX_EDIT_CANDIDATES) {
-                if (idCol < 0 || beginCol < 0 || endCol < 0) break;
-                String title = titleCol >= 0 ? sanitizeCalendarTitle(cursor.getString(titleCol)) : "";
-                if (titleNeedle != null && !title.toLowerCase(Locale.ROOT).contains(titleNeedle)) continue;
+            if (idCol < 0 || titleCol < 0 || beginCol < 0 || endCol < 0 || allDayCol < 0 || accessCol < 0) return null;
+            int rule = cursor.getColumnIndexOrThrow(CalendarContract.Instances.RRULE);
+            int dates = cursor.getColumnIndexOrThrow(CalendarContract.Instances.RDATE);
+            int parent = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_ID);
+            int sync = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_SYNC_ID);
+            while (cursor.moveToNext()) {
                 long begin = cursor.getLong(beginCol);
-                long end = Math.max(begin, cursor.getLong(endCol));
-                if (op.eventTime() != null) {
-                    ZonedDateTime zdt = Instant.ofEpochMilli(begin).atZone(zone);
-                    String hhmm = String.format(Locale.ROOT, "%02d:%02d", zdt.getHour(), zdt.getMinute());
-                    if (!op.eventTime().equals(hhmm)) continue;
-                }
-                boolean allDay = allDayCol >= 0 && cursor.getInt(allDayCol) != 0;
-                int access = accessCol >= 0
-                    ? cursor.getInt(accessCol)
-                    : CalendarContract.Calendars.CAL_ACCESS_OWNER;
-                boolean writable = access >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR;
-                matches.add(new MatchedCalendarInstance(
-                    cursor.getLong(idCol),
-                    new CalendarDayEvent(title, formatIsoMillisUtc(begin), formatIsoMillisUtc(end), allDay),
-                    writable
-                ));
+                long end = cursor.getLong(endCol);
+                boolean allDay = cursor.getInt(allDayCol) != 0;
+                boolean repeating = !cursor.isNull(rule) || !cursor.isNull(dates) || !cursor.isNull(parent) || !cursor.isNull(sync);
+                boolean writable = !allDay && !repeating && end > begin && cursor.getLong(idCol) > 0
+                    && cursor.getInt(accessCol) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR;
+                var event = new CalendarDayEvent(sanitizeCalendarTitle(cursor.getString(titleCol)),
+                    formatIsoMillisUtc(begin), formatIsoMillisUtc(end), allDay);
+                candidates.consider(new MatchedCalendarInstance(cursor.getLong(idCol), event, writable));
             }
         } catch (SecurityException denied) {
             return new CalendarEditResult("permission-required", zone.getId(), List.of(), null);
         } catch (RuntimeException unavailable) {
             return null;
         }
+        if (!owner.equals(AlphaAgentService.servingSession(appContext)) || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+        var matches = candidates.matches();
         if (matches.isEmpty()) {
             return new CalendarEditResult("no-match", zone.getId(), List.of(), null);
         }
@@ -5186,44 +5197,12 @@ public final class AlphaHeadlessDeviceActionClient {
         if (!only.writable()) {
             return new CalendarEditResult("read-only", zone.getId(), List.of(only.event()), null);
         }
-        String launched = launchSignedAlphaUri(
-            appContext,
-            "calendar",
-            buildCalendarEventUri(String.valueOf(only.eventId())),
-            ""
-        );
-        if (launched == null) return null;
-        CalendarDayEvent shown = applyCalendarEditPreview(only.event(), op, zone);
-        return new CalendarEditResult("opened", zone.getId(), List.of(only.event()), shown);
-    }
-
-    private static CalendarDayEvent applyCalendarEditPreview(
-        CalendarDayEvent original,
-        CalendarEditLocalOperation op,
-        ZoneId zone
-    ) {
-        String title = op.changeTitle() != null ? sanitizeCalendarTitle(op.changeTitle()) : original.title();
-        Instant origStart = parseInstantOrNull(original.startIso());
-        Instant origEnd = parseInstantOrNull(original.endIso());
-        if (origStart == null || origEnd == null) {
-            return new CalendarDayEvent(title, original.startIso(), original.endIso(), original.allDay());
-        }
-        long durationMs = op.changeDurationMinutes() != null
-            ? op.changeDurationMinutes() * 60_000L
-            : Math.max(0L, origEnd.toEpochMilli() - origStart.toEpochMilli());
-        ZonedDateTime startZdt = origStart.atZone(zone);
-        LocalDate date = op.changeDate() != null ? parseLocalDateOrNull(op.changeDate()) : startZdt.toLocalDate();
-        if (date == null) date = startZdt.toLocalDate();
-        LocalTime time = startZdt.toLocalTime();
-        boolean allDay = original.allDay();
-        if (op.changeTime() != null) {
-            String[] parts = op.changeTime().split(":");
-            time = LocalTime.of(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-            allDay = false;
-        }
-        long newStartMs = ZonedDateTime.of(date, time, zone).toInstant().toEpochMilli();
-        long newEndMs = newStartMs + durationMs;
-        return new CalendarDayEvent(title, formatIsoMillisUtc(newStartMs), formatIsoMillisUtc(newEndMs), allDay);
+        String payload = AlphaCalendarEdit.payload(only, op);
+        var expected = AlphaCalendarEdit.expected(only.event(), op, zone);
+        if (payload == null || expected == null) return null;
+        var receipt = launchSignedAlphaUriWithReceipt(appContext, "calendar",
+            buildCalendarEventUri(Long.toString(only.eventId())), payload, RPC_TIMEOUT_MS, owner);
+        return AlphaCalendarEdit.confirmed(only, expected, zone, receipt);
     }
 
     private static ResolvedContact resolveAndroidContact(Context appContext, String rawQuery) {

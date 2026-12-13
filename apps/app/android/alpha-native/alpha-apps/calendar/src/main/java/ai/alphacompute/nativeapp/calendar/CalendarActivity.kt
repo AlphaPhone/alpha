@@ -475,14 +475,38 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         snapshotFlow { isActivityResumed }.first { it }
                         task.agentProbe.ownerSession.first { it != null }
                     }
-                    if (session == null || !verified.matchesSession(session) || !isActivityResumed ||
-                        !store.stillOnPage(initial)
+                    if (session == null || !verified.matchesSession(session) || !isActivityResumed) {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                        return@launch
+                    }
+                    if (initial.draft != null || initial.pendingDeletion != null || savingDraft ||
+                        store.uiState.value.draft != null || store.uiState.value.pendingDeletion != null
                     ) {
+                        val edit = runCatching {
+                            org.json.JSONObject(verified.payload.orEmpty()).opt("operation") == "edit-draft"
+                        }.getOrDefault(false)
+                        verified.reply(false, null, if (edit) CALENDAR_DRAFT_OPEN else AlphaAgentOpenContract.FAIL_NOT_READY)
+                        return@launch
+                    }
+                    if (!store.stillOnPage(initial)) {
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                         return@launch
                     }
                     task.setSession(session)
-                    CalendarAgentOpenHandler.apply(store, verified) {
+                    CalendarAgentOpenHandler.apply(store, verified, editorVisible = { draft ->
+                        withTimeoutOrNull(1_500L) {
+                            combine(foregroundVisit, store.uiState, renderedCalendar) { visit, live, frame ->
+                                when {
+                                    live.draft !== draft -> false
+                                    visit != null && frame != null && frame.state === live &&
+                                        CalendarDraftField.TITLE in frame.visibleDraftControls -> true
+                                    else -> null
+                                }
+                            }.first { it != null }
+                        } == true && currentScreen()?.let { frame ->
+                            frame.state.draft === draft && CalendarDraftField.TITLE in frame.visibleDraftControls
+                        } == true
+                    }) {
                         isActivityResumed && task.agentProbe.ownerSession.value === session
                     }
                 } catch (e: CancellationException) {
