@@ -1028,7 +1028,7 @@ Native Contacts distinguishes the visible phone and email type
 choices on a new contact, including **Phone Work** and **Email Work**.
 Each group reports its selected type. A press changes only its own group
 in that draft. The owner saves the contact. While Ask Alpha has focus,
-the alarm, timer and contact forms and the city picker keep the space
+the alarm, timer, reminder and contact forms and the city picker keep the space
 their own keyboard occupied when the owner left the view. Typing a request cannot push another row
 out of view or uncover a row the owner's keyboard had hidden. Each
 request still reads the controls from the current drawing.
@@ -1620,7 +1620,9 @@ destination. A Notes checklist fill confirms the result in the same mounted
 editor and field even if keeping that edit refreshes the screen observation.
 On Home the owner's
 typed or spoken request must explicitly ask to press, tap or click the
-control by its entire visible name. Home does not allow a screen fill.
+control by its entire visible name. A tile's badge describes what is
+waiting separately from the name, so “Press Messages” works with any
+unread count. Home does not allow a screen fill.
 “Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's
 ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it

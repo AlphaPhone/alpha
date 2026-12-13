@@ -524,9 +524,11 @@ private fun AlphaSettingsNavApp(
             val scope = rememberCoroutineScope()
             val owner by viewModel.residentSession.collectAsStateWithLifecycle()
             val visit = foregroundVisit()
-            val pii = remember(entry, owner, visit) {
+            val account = accountState.signIn
+            val pii = remember(entry, owner, visit, account) {
                 viewModel.localPiiVisit(scope, owner) {
-                    visit != null && foregroundVisit() === visit && navController.presents(entry)
+                    visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                        account == viewModel.accountState.value.signIn
                 }
             }
             LifecycleResumeEffect(pii) {

@@ -14,8 +14,8 @@ import org.junit.Test
 
 class DevicePrivacyControllerTest {
 
-    private fun owner() = requireNotNull(ResidentSession.read(
-        """{"state":"running","epoch":2,"ownerScope":"${"a".repeat(64)}"}""",
+    private fun owner(epoch: Int = 2, scope: String = "a") = requireNotNull(ResidentSession.read(
+        """{"state":"running","epoch":$epoch,"ownerScope":"${scope.repeat(64)}"}""",
     ))
 
     // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
@@ -126,6 +126,185 @@ class DevicePrivacyControllerTest {
         timedOut.resume()
         testScheduler.advanceUntilIdle()
         assertFalse((timedOut.row as LocalPiiRow.Unconfirmed).writing)
+    }
+
+    // spec/app/settings/localPii.md, "Toggling local PII redaction loads the model when enabled and unloads it when disabled"
+    @Test fun localPiiLoadsAnAvailableSelectionOncePerResidentAndNeverWarmsWhenOff() = runTest {
+        val startup = LocalPiiStartup()
+        val cold = SettingsBrokerReply(200, """{"enabled":true,"loaded":false,"available":true}""")
+        val on = SettingsBrokerReply(200, """{"enabled":true,"loaded":true,"available":true}""")
+        val off = SettingsBrokerReply(200, """{"enabled":false,"loaded":false,"available":true}""")
+        val calls = mutableListOf<String>()
+        var status = cold
+        val original = owner()
+        var current = original
+        fun open(owner: ResidentSession) = LocalPiiVisit(this, owner, { owner === current }, startup) { _, method, _, body ->
+            calls += body ?: method
+            if (method == "GET") status else on
+        }
+        val visit = open(original)
+        visit.resume()
+        visit.resume()
+        testScheduler.runCurrent()
+        assertTrue((visit.row as LocalPiiRow.Status).loaded)
+        assertEquals(listOf("GET", """{"enabled":true}"""), calls)
+        visit.pause()
+        visit.resume()
+        testScheduler.runCurrent()
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        visit.pause()
+        val reopened = open(original)
+        reopened.resume()
+        testScheduler.runCurrent()
+        assertEquals(listOf("GET", "GET", "GET"), calls.drop(2))
+        reopened.pause()
+        current = owner(epoch = 3)
+        open(current).resume()
+        testScheduler.runCurrent()
+        assertEquals(listOf("GET", """{"enabled":true}"""), calls.takeLast(2))
+        calls.clear()
+        current = owner(epoch = 4)
+        status = off
+        open(current).resume()
+        testScheduler.runCurrent()
+        current = owner(epoch = 5)
+        status = on
+        open(current).resume()
+        testScheduler.runCurrent()
+        assertEquals(listOf("GET", "GET"), calls)
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test fun localPiiRetriesOnlyTheStillSelectedChoiceAfterAnUnconfirmedApply() = runTest {
+        val cold = SettingsBrokerReply(200, """{"enabled":true,"loaded":false,"available":true}""")
+        val unavailable = SettingsBrokerReply(200, """{"enabled":true,"loaded":false,"available":false}""")
+        val off = SettingsBrokerReply(200, """{"enabled":false,"loaded":false,"available":true}""")
+        val on = SettingsBrokerReply(200, """{"enabled":true,"loaded":true,"available":true}""")
+        val calls = mutableListOf<String>()
+        var get = cold
+        var post = unavailable.copy(status = 503)
+        val visit = LocalPiiVisit(this, owner(), { true }) { _, method, _, body ->
+            calls += body ?: method
+            if (method == "GET") get else post
+        }
+        visit.resume()
+        testScheduler.runCurrent()
+        assertTrue((visit.row as LocalPiiRow.Unconfirmed).writing)
+        get = unavailable
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        assertEquals(listOf("GET", """{"enabled":true}""", "GET"), calls)
+        val shown = visit.row as LocalPiiRow.Status
+        calls.clear()
+        post = on
+        visit.retry(shown)
+        visit.retry(shown)
+        testScheduler.runCurrent()
+        assertTrue((visit.row as LocalPiiRow.Status).loaded)
+        assertEquals(listOf("GET", """{"enabled":true}"""), calls)
+        calls.clear()
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        get = off
+        visit.retry(visit.row as LocalPiiRow.Status)
+        testScheduler.runCurrent()
+        assertFalse((visit.row as LocalPiiRow.Status).enabled)
+        assertEquals(listOf("GET", "GET"), calls)
+        calls.clear()
+        get = SettingsBrokerReply(200, """{"enabled":false,"loaded":false,"available":false}""")
+        post = off
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        visit.retry(visit.row as LocalPiiRow.Status)
+        testScheduler.runCurrent()
+        assertFalse((visit.row as LocalPiiRow.Status).unconfirmed)
+        assertEquals(listOf("GET", "GET", """{"enabled":false}"""), calls)
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test fun localPiiRetiresTheReadBeforeItCanWarmAnotherOwnersDetector() = runTest {
+        val first = owner()
+        var current = first
+        val calls = mutableListOf<String>()
+        val reply = CompletableDeferred<SettingsBrokerReply>()
+        val visit = LocalPiiVisit(this, first, { first === current }) { _, method, _, _ ->
+            calls += method
+            reply.await()
+        }
+        visit.resume()
+        testScheduler.runCurrent()
+        current = owner(scope = "b")
+        reply.complete(SettingsBrokerReply(200, """{"enabled":true,"loaded":false,"available":true}"""))
+        testScheduler.runCurrent()
+        assertTrue(visit.row === LocalPiiRow.Offline)
+        assertEquals(listOf("GET"), calls)
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test fun localPiiOfflineQueuesOnlyAReviewedChoiceAndRechecksRejectionsWithoutReplaying() = runTest {
+        val calls = mutableListOf<Pair<String?, Boolean?>>()
+        var reply: LocalPiiRow.Saved? = null
+        val visit = LocalPiiVisit(this, null, { true }, preference = { token, choice ->
+            calls.add(token to choice)
+            reply
+        }) { _, _, _, _ -> throw AssertionError("No resident session") }
+        visit.resume()
+        testScheduler.runCurrent()
+        assertTrue(visit.row === LocalPiiRow.Offline)
+        visit.pause()
+        reply = LocalPiiRow.Saved("first", true, false, known = false)
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        val first = visit.row as LocalPiiRow.Saved
+        reply = LocalPiiRow.Saved("next", false, true)
+        visit.setEnabled(first, false)
+        visit.setEnabled(first, true)
+        visit.setEnabled(first, false)
+        testScheduler.runCurrent()
+        val queued = visit.row as LocalPiiRow.Saved
+        assertTrue(queued.pending && !queued.enabled)
+        visit.setEnabled(first, false)
+        reply = null
+        visit.setEnabled(queued, true)
+        testScheduler.runCurrent()
+        assertTrue((visit.row as LocalPiiRow.Unconfirmed).writing)
+        visit.refresh(visit.row)
+        testScheduler.runCurrent()
+        assertTrue(visit.row === LocalPiiRow.Offline)
+        assertEquals(listOf(null to null, null to null, "first" to false, "next" to true, null to null), calls)
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test fun localPiiUnknownChoiceCanExplicitlyQueueTheDefault() = runTest {
+        val first = LocalPiiRow.Saved("first", true, false, known = false)
+        val visit = LocalPiiVisit(this, null, { true }, preference = { token, choice ->
+            if (token == null) first else if (token == "first" && choice == true) LocalPiiRow.Saved("next", true, true) else null
+        }) { _, _, _, _ -> throw AssertionError("No resident session") }
+        visit.resume()
+        testScheduler.runCurrent()
+        visit.setEnabled(first, true)
+        testScheduler.runCurrent()
+        val queued = visit.row as LocalPiiRow.Saved
+        assertTrue(queued.known && queued.pending && queued.enabled)
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test fun localPiiOfflineDropsLateChoicesWhenTheAccountOrSessionChanges() = runTest {
+        var current = true
+        val reply = CompletableDeferred<LocalPiiRow.Saved>()
+        val visit = LocalPiiVisit(this, null, { current }, preference = { _, choice ->
+            if (choice == null) LocalPiiRow.Saved("owner", false, false) else reply.await()
+        }) { _, _, _, _ -> throw AssertionError("No resident session") }
+        visit.resume()
+        testScheduler.runCurrent()
+        visit.setEnabled(visit.row as LocalPiiRow.Saved, true)
+        testScheduler.runCurrent()
+        assertTrue((visit.row as LocalPiiRow.Pending).writing)
+        current = false
+        reply.complete(LocalPiiRow.Saved("old", true, true))
+        testScheduler.runCurrent()
+        assertTrue(visit.row === LocalPiiRow.Offline)
     }
 
     private class FakeDevicePrivacyAdapter(

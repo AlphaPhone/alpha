@@ -549,6 +549,13 @@ turning sideways"). Ask Alpha rests on the frame's bottom, above the
 navigation bar, so the frame clears the keyboard once and nothing lifts the
 composer by the keyboard's height again.
 
+On Android, Message Alpha and Search messages ask the keyboard to keep
+editing inside the sheet. Turning the phone sideways while typing leaves
+Talk, attachments and Minimize within reach. When the keyboard leaves
+too little height for both fields, Search takes the composer's place until
+the owner closes it. Changing the text size resizes the fields in place,
+keeping the unsent text and selection.
+
 ```quint
 pure def frameBottom(covered: bool, visible: int, height: int): int = if (covered and visible > 0) visible else height
 

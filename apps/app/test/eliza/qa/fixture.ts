@@ -118,6 +118,7 @@ const walletShown = /^Wallet showing a balance and an address$/i;
 
 /** Clauses the running phone checks before the owner's prompt. */
 export const checkedFixtures = {
+  badgedMessages: "Home with unread messages, the Messages tile showing its badge and Home outside edit mode",
   drive: "No Google account connected",
   signal: "Signal signed out",
   tiles: "Home with its default tiles: every admitted app but Wallet and Contacts",

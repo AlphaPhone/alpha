@@ -932,6 +932,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return captureObservation(false, 1, null, true, false);
     }
 
+    CapturedObservation captureControlTarget() {
+        return captureObservation(false, 1, null, true, true);
+    }
+
     public static void interruptForScreenOff() {
         clearAssistWebUri();
         AlphaAccessibilityService service = LIVE.get();
@@ -1010,10 +1014,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         boolean blocked = !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
         if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) clearAssistWebUri();
         if (captureTargetOnly) {
-            if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) {
-                replaceNodeCache(localRevision.incrementAndGet(), null, Collections.emptyMap());
+            int revision = localRevision.get();
+            if (cacheForActuation || protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) {
+                revision = localRevision.incrementAndGet();
+                replaceNodeCache(revision, null, Collections.emptyMap());
             }
-            return new CapturedObservation(localRevision.get(), pkg, activity, null, protection, windowCount, primaryWindowId, Collections.emptyList());
+            return new CapturedObservation(revision, pkg, activity, null, protection, windowCount, primaryWindowId, Collections.emptyList());
         }
         int revision = cacheForActuation ? localRevision.incrementAndGet() : 0;
         String targetKind = pkg.isEmpty() ? "NoTarget" : (blocked ? "BlockedApp" : "AllowedApp");
