@@ -899,7 +899,7 @@ class WorkflowsLogicTest {
                 frame.method == "POST" -> executionApprovals("approved", digest = "c".repeat(64))
                 else -> "{}"
             }
-            BrokerResponseFrame(frame.callId, 200, json)
+            BrokerResponseFrame(frame.callId, if (frame.method == "POST") 202 else 200, json)
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
         assertTrue(store.refreshAll())
@@ -912,6 +912,29 @@ class WorkflowsLogicTest {
         assertFalse(store.decideApproval(requireNotNull(store.uiState.value.review), true))
         assertEquals(1, probe.requests.count { it.method == "POST" })
         assertNull(store.uiState.value.review)
+    }
+
+    // spec/app/workflows/approvals.md, "The agent's answer shows what it took: approved, denied, or not applied because the asking moved on"
+    @Test
+    fun unchangedApprovalCardStillOpensAfterRefreshButCannotAnswerAReplacement() = runTest {
+        var pending = agentApprovals()
+        val probe = FakeWorkflowsProbe { frame ->
+            if (frame.path == WorkflowsApiRoutes.APPROVALS_PENDING) BrokerResponseFrame(frame.callId, 200, pending) else null
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val card = store.uiState.value.approvals.single()
+        assertTrue(store.refreshAll())
+        assertFalse(store.openReview(card.copy()))
+        assertTrue(store.openReview(card))
+        val old = requireNotNull(store.uiState.value.review)
+        pending = agentApprovals(reason = "Different request")
+        assertTrue(store.refreshAll())
+        assertFalse(store.openReview(card))
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        assertFalse(store.decideApproval(old, true))
+        assertEquals("Different request", store.uiState.value.review?.item?.summary)
+        assertTrue(probe.requests.all { it.method == "GET" })
     }
 
     @Test
@@ -1100,6 +1123,7 @@ class WorkflowsLogicTest {
         assertTrue(store.uiState.value.approvals.isEmpty())
         delayRead = false
         assertTrue(store.refreshAll())
+        assertFalse(store.openReview(old.item))
         assertTrue(store.openReview(store.uiState.value.approvals.single()))
         assertFalse(store.decideApproval(old, false))
         assertEquals(1, probe.requests.count { it.method == "POST" })
@@ -1162,7 +1186,9 @@ class WorkflowsLogicTest {
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
         assertTrue(store.refreshAll())
-        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        val card = store.uiState.value.approvals.single()
+        assertTrue(store.openRoutineDetail("monthly-statement"))
+        assertTrue(store.openReview(card))
         val decision = async(start = CoroutineStart.UNDISPATCHED) {
             store.decideApproval(requireNotNull(store.uiState.value.review), true)
         }
@@ -1175,6 +1201,7 @@ class WorkflowsLogicTest {
         digest = "b".repeat(64)
         assertTrue(store.openRoutineDetail("monthly-statement"))
         assertEquals(digest, store.uiState.value.approvals.single().requestDigest)
+        assertFalse(store.openReview(card))
         assertEquals(1, probe.requests.count { it.method == "POST" })
     }
 

@@ -58,6 +58,18 @@ class WorkflowsStore(
         return decision.retryAfterRead != null && readStarted >= decision.retryAfterRead
     }
 
+    private fun WorkflowsUiState.pendingApprovals(
+        rows: List<PendingApprovalItem>,
+        now: Long,
+        readStarted: Long,
+    ): List<PendingApprovalItem> {
+        val shown = approvals.associateBy { it.id }
+        return rows.mapNotNull { row ->
+            if (!row.pending(now, readStarted)) return@mapNotNull null
+            shown[row.id]?.takeIf { it == row } ?: row
+        }
+    }
+
     private var listRequest = 0L
     private var detailRequest = 0L
     internal val detailNavigation: Long get() = detailRequest
@@ -169,7 +181,7 @@ class WorkflowsStore(
         _uiState.update { state ->
             state.copy(
                 routines = combined,
-                approvals = payload.approvals.filter { it.pending(now, readStarted) },
+                approvals = state.pendingApprovals(payload.approvals, now, readStarted),
                 runLogs = logs,
                 selectedRoutineLogs = payload.logs[state.selectedRoutineId] ?: state.selectedRoutineLogs,
                 isLoading = false,
@@ -265,7 +277,7 @@ class WorkflowsStore(
             val others = state.approvals.filterNot { it.workflowId == routineId }
             state.copy(
                 selectedRoutineLogs = freshLogs,
-                approvals = (extraApprovals.filter { it.pending(now, readStarted) } + others)
+                approvals = (state.pendingApprovals(extraApprovals, now, readStarted) + others)
                     .distinctBy { it.id }.filter { it.waiting(now) },
                 isLoadingDetail = false,
             )
