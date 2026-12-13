@@ -173,6 +173,7 @@ internal fun AssistantScreen(
     inferenceProvider: HostedInference?,
     navigation: AssistantScreenNavigation,
     onSelectThread: (String) -> Unit,
+    onPage: (String) -> Unit = {},
     onNewThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendPrompt: () -> Unit,
@@ -210,7 +211,8 @@ internal fun AssistantScreen(
     }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val activeTurns = uiState.activeThread?.turns.orEmpty()
+    val activeTurns = uiState.visibleTurns
+    val page = uiState.noticePage
     val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
     val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
         when (control) {
@@ -255,9 +257,9 @@ internal fun AssistantScreen(
         uiState.isSending ||
         (uiState.lastError != null && !uiState.isSending)
 
-    var searchOpen by remember(uiState.activeThreadId) { mutableStateOf(false) }
-    var searchQuery by remember(uiState.activeThreadId) { mutableStateOf("") }
-    var searchMatchIndex by remember(uiState.activeThreadId) { mutableIntStateOf(0) }
+    var searchOpen by remember(uiState.activeThreadId, page) { mutableStateOf(false) }
+    var searchQuery by remember(uiState.activeThreadId, page) { mutableStateOf("") }
+    var searchMatchIndex by remember(uiState.activeThreadId, page) { mutableIntStateOf(0) }
     val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
         val needle = searchQuery.trim()
         if (needle.isEmpty()) {
@@ -282,7 +284,15 @@ internal fun AssistantScreen(
         }
     }
 
+    LaunchedEffect(page) {
+        if (page != null) {
+            drawerState.close()
+            if (page.anchor >= 0) listState.scrollToItem(page.anchor)
+        }
+    }
+
     LaunchedEffect(
+        page,
         activeTurns.size,
         uiState.isSending,
         uiState.lastError,
@@ -290,7 +300,7 @@ internal fun AssistantScreen(
         showVoiceInterim,
         uiState.voiceTranscript,
     ) {
-        if (searchOpen) return@LaunchedEffect
+        if (searchOpen || page?.later != null || (page != null && activeTurns.size == page.turns.size)) return@LaunchedEffect
         val extraCount = (if (showVoiceInterim) 1 else 0) +
             (if (uiState.isSending) 1 else 0) +
             (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
@@ -572,6 +582,13 @@ internal fun AssistantScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(activeTurns.size, key = { idx -> activeTurns[idx].id }) { idx ->
+                        if (idx == 0 && page?.earlier != null) {
+                            TextButton(
+                                enabled = uiState.canOpenNotice(uiState.activeThread?.conversationId.orEmpty()),
+                                onClick = { onPage(page.earlier) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Earlier") }
+                        }
                         val turn = activeTurns[idx]
                         val isSelected = uiState.selectedTurnId == turn.id
                         val isSearchMatch = searchOpen && searchMatchTurnIndices.binarySearch(idx) >= 0
@@ -596,7 +613,7 @@ internal fun AssistantScreen(
                                     isSelected = isSelected,
                                     onToggleSelection = { onToggleTurnSelection(turn.id) },
                                     onReply = { onReplyToTurn(turn.id) },
-                                    onEdit = { onEditTurn(turn.id) },
+                                    onEdit = if (uiState.canStartEmptyThread) ({ onEditTurn(turn.id) }) else null,
                                     onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
                                     onActionComplete = onClearTurnSelection,
                                 )
@@ -612,6 +629,13 @@ internal fun AssistantScreen(
                                     onActionComplete = onClearTurnSelection,
                                 )
                             }
+                        }
+                        if (page?.later != null && idx == page.turns.lastIndex) {
+                            TextButton(
+                                enabled = uiState.canOpenNotice(uiState.activeThread?.conversationId.orEmpty()),
+                                onClick = { onPage(page.later) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Later") }
                         }
                     }
 
@@ -760,7 +784,7 @@ private fun UserTurnBubble(
     isSelected: Boolean,
     onToggleSelection: () -> Unit,
     onReply: () -> Unit,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
     onFork: (() -> Unit)?,
     onActionComplete: () -> Unit,
 ) {

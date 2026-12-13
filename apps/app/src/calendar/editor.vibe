@@ -1053,8 +1053,8 @@ function storedEditor(key: string, start = Editor.initial) {
       if (raw === undefined) return undefined
       const kept = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(raw) catch () => undefined
       if (kept === undefined) return raw
-      const { unreadable, issuedDraft, draftId, parked } = Editor.initial
-      const state = Editor.parseState({ unreadable, issuedDraft, draftId, parked, ...kept })
+      const { unreadable, issuedDraft, draftId, parked, creationOrigin } = Editor.initial
+      const state = Editor.parseState({ unreadable, issuedDraft, draftId, parked, creationOrigin, ...kept })
       if (state === undefined) return raw
       if (cold && state.kept && !isolatedOwner(state.owner)) {
         const slot = readSlot(store, state.owner) catch () => undefined
@@ -1062,7 +1062,7 @@ function storedEditor(key: string, start = Editor.initial) {
           return JSON.stringify(Editor.checkedRecord({ record: state, malformed: true }))
         }
       }
-      return "unreadable" in kept && "issuedDraft" in kept && "draftId" in kept && "parked" in kept ? raw : JSON.stringify(state)
+      return "unreadable" in kept && "issuedDraft" in kept && "draftId" in kept && "parked" in kept && "creationOrigin" in kept ? raw : JSON.stringify(state)
     }
     const records = migratedStore(key, effect (raw: string | undefined) => {
       if (last !== undefined && last.raw === raw) return last.value

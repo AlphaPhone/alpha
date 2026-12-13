@@ -29,7 +29,7 @@ async function preview(file: string) {
     await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
     return answer;
   };
-  return { action, phone, page, scenario, ask };
+  return { action, ask, phone, page, scenario };
 }
 
 const accountBuilds = ["launcher", "native"] as const;
@@ -141,6 +141,36 @@ it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms 
   expect(await action("reviewPlan").count()).toBe(0);
 });
 
+it('Separates reported device settings from unconfirmed choices (spec/app/settings/preferences.md, "Story: Check which device settings took effect")', async () => {
+  const { phone, page, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  await phone.locator('[data-page="DevicePrivacy"]').click();
+  const smooth = phone.getByRole("switch", { name: "Smooth display" });
+  const hours = phone.locator('[data-act="os-reboot"][data-hours="18"]');
+  expect(await smooth.getAttribute("aria-checked")).toBe("false");
+  await smooth.click();
+  await phone.getByText("Peak refresh rate set to 90 Hz").waitFor();
+  expect(await smooth.getAttribute("aria-checked")).toBe("true");
+  await smooth.click();
+  await phone.getByText("Peak refresh rate set to 60 Hz").waitFor();
+  await hours.click();
+  expect(await hours.getAttribute("aria-pressed")).toBe("true");
+  await phone.getByText("Preference only. This build does not restart your phone after inactivity.").waitFor();
+  await phone.locator('[data-act="os-reboot"][data-hours="0"]').click();
+  await scenario("display-60");
+  expect(await smooth.isDisabled()).toBe(true);
+  await scenario("display-access");
+  await smooth.click();
+  expect(await smooth.getAttribute("aria-checked")).toBe("false");
+  await scenario("device-unconfirmed");
+  await smooth.click();
+  await phone.getByText("Peak setting unavailable. This display supports up to 90 Hz.").waitFor();
+  expect(await smooth.getAttribute("aria-checked")).toBe("false");
+  await hours.click();
+  expect(await hours.getAttribute("aria-pressed")).toBe("false");
+});
+
 it('Keeps offline native redaction choices with their owner (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
   const { phone, page, scenario, action } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
@@ -185,7 +215,7 @@ it('Offers retry without claiming protection after a failed load (spec/app/setti
 });
 
 it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
-  const { phone, page, scenario, ask } = await preview("index");
+  const { ask, phone, page, scenario } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="PhoneUse"]').click();
@@ -593,7 +623,7 @@ it('Keeps the session when signing out is cancelled (spec/app/account/session.md
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
-  const { action, phone, scenario, page, ask } = await preview("inbox");
+  const { action, ask, phone, scenario, page } = await preview("inbox");
   await page.locator('[data-proto-id="proto-build"]').click();
   await scenario("signed-out");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");

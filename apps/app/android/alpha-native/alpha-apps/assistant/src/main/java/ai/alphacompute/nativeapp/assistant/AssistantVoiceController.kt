@@ -18,6 +18,7 @@ import java.util.Locale
 
 enum class VoiceCaptureMode {
     IDLE,
+    STOPPED,
     PREPARING,
     LISTENING_SPEECH_API,
     MANUAL_FALLBACK,

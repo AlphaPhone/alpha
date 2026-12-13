@@ -169,12 +169,12 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
           focus(start);
         }}>
         <DialogTitle className="shrink-0">{label}</DialogTitle>
-        <div ref={listRef} role="listbox" aria-label={`${label} options`} data-alpha-choice-list="" onKeyDown={optionKeys}
+        <div ref={listRef} role="listbox" aria-label={`${label} options`} data-alpha-choice-list="" data-screen-scrollport="" onKeyDown={optionKeys}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {choices.map((choice) => (
             <DialogClose key={choice.value} asChild>
               <button type="button" role="option" aria-selected={choice.value === value} disabled={choice.disabled}
-                data-alpha-thin-control={thin?.returnLayer}
+                data-alpha-thin-control={thin?.returnLayer} data-screen-fully-visible=""
                 ref={thin === undefined ? undefined : (node) => {
                   if (node === null) return;
                   const readback = () => choiceIsDrawn(triggerRef.current, ownerRef, choice);

@@ -3,7 +3,9 @@ package ai.alphacompute.nativeapp.assistant
 import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
@@ -97,6 +99,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var owner by mutableStateOf<ResidentSession?>(null)
     private var requestingMic = false
     private var pendingAgentOpen: Intent? = null
+    private var opening: Job? = null
+    private val broker by lazy { AndroidBinderBrokerProbe(applicationContext) }
     private var screenOff: AutoCloseable? = null
     private lateinit var voiceAccess: NativeVoiceAccess
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
@@ -211,7 +215,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         camera.restore(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
+        transport = ResilientAlphaAgentTransport(
+            probe = broker,
+            askBeforeActingProvider = { AlphaShareChoices.readAskBeforeActing(applicationContext) },
+        )
         contextPublisher = AlphaContextPublisher.create(applicationContext, "assistant")
         voiceBridge = AndroidSpeechVoiceBridge(applicationContext)
         voiceAccess = NativeVoiceAccess(this, { !isDestroyed && !isFinishing && isCurrentOwner() }) {
@@ -279,6 +286,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
                     onSelectThread = store::selectThread,
+                    onPage = ::readNoticeEdge,
                     onNewThread = store::startNewThread,
                     onComposerChange = store::updateComposer,
                     onSendPrompt = { submitActivePrompt() },
@@ -372,9 +380,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
         screenVisit.foreground(topResumed)
+        if (topResumed) takeAgentOpen()
     }
 
     private fun leaveScreen() {
+        opening?.cancel()
         window.decorView.keepScreenOn = false
         navigation.retire()
         contextPublisher.clear()
@@ -726,21 +736,45 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun discardAgentOpen() {
+        opening?.cancel()
+        opening = null
         val pending = pendingAgentOpen ?: return
         pendingAgentOpen = null
         AlphaNativeAgentOpenActivity.consumeHandoff(pending, null)
             ?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
     }
 
+    // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
+    private fun readNoticeEdge(edge: String) {
+        val visit = screenVisit.token ?: return
+        val session = owner ?: return
+        if (!isCurrentOwner() || !AlphaCrossAppIntents.isUnlocked(this)) return
+        discardAgentOpen()
+        opening = lifecycleScope.launch {
+            AssistantAgentOpenHandler.page(store, edge, broker, session) {
+                screenVisit.current(visit) && session === owner && isCurrentOwner() &&
+                    AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
+            }
+        }
+    }
+
     private fun takeAgentOpen() {
         val pending = pendingAgentOpen ?: return
-        if (!screenVisit.resumed || !isCurrentOwner()) return
+        val visit = screenVisit.token ?: return
+        val session = owner ?: return
+        if (!isCurrentOwner()) return
         pendingAgentOpen = null
-        val verified = AlphaNativeAgentOpenActivity.consumeHandoff(pending, owner) ?: return
-        if (!AlphaCrossAppIntents.isUnlocked(this) || !canStartScreenThread() || !isCurrentOwner()) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-        } else {
-            AssistantAgentOpenHandler.apply(store, verified)
+        val verified = AlphaNativeAgentOpenActivity.consumeHandoff(pending, session) ?: return
+        opening = lifecycleScope.launch {
+            try {
+                AssistantAgentOpenHandler.awaitNoticeComposer(store, verified)
+                AssistantAgentOpenHandler.open(store, verified, broker, session) {
+                    screenVisit.current(visit) && session === owner && isCurrentOwner() &&
+                        AlphaCrossAppIntents.isUnlocked(this@AssistantActivity) && canStartScreenThread()
+                }
+            } finally {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
         }
     }
 

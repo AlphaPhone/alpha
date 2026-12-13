@@ -31,12 +31,12 @@ const receipt = {
 
 type Statement = typeof record & { triggerCleanup?: "complete" };
 
-/** What this agent offers the typed builder: a manual or timed trigger and the four steps Alpha authors. */
+/** The agent's manual and timed workflows, including Calendar when a device can read it. */
 const catalog = {
   specVersion: 1, maximumSteps: 32, maximumSpecBytes: 65_536, catalogRevision: "fake-catalog-1", compilerRevision: "fake-compiler-1",
   triggers: [{ kind: "manual", available: true }, { kind: "time", available: true }],
   palette: [
-    { kind: "Read", operations: [{ id: "supplied_text", available: true }] },
+    { kind: "Read", operations: [{ id: "supplied_text", available: true }, { id: "calendar_range", available: true }] },
     { kind: "If", operations: [{ id: "contains", available: true }] },
     { kind: "Write", operations: [{ id: "compose_draft", available: true }, { id: "model_draft", available: true }] },
   ],
