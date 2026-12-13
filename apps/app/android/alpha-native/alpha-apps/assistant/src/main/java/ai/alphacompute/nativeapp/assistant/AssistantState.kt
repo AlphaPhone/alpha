@@ -987,7 +987,9 @@ class AssistantStore(
             currentState.conversationRoute
         }
         val residentId = (route as? ConversationRoute.Existing)?.id
-        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen
+        // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen && !currentState.isVoiceMicMuted
+        if (!keepVoiceOpen) voiceAutoSubmitCallback = null
         val updatedTitle: String
         val assistantSeq: Int
 
@@ -999,6 +1001,7 @@ class AssistantStore(
                     isSending = true,
                     voiceInput = if (keepVoiceOpen) AssistantVoiceInput(VoiceCaptureMode.IDLE, "") else null,
                     voicePhase = if (keepVoiceOpen) VoiceUiPhase.THINKING else VoiceUiPhase.IDLE,
+                    isVoiceMicMuted = false,
                     voiceRmsLevel = 0f,
                     selectedTurnId = null,
                     lastError = null,
@@ -1058,6 +1061,7 @@ class AssistantStore(
                     isSending = true,
                     voiceInput = if (keepVoiceOpen) AssistantVoiceInput(VoiceCaptureMode.IDLE, "") else null,
                     voicePhase = if (keepVoiceOpen) VoiceUiPhase.THINKING else VoiceUiPhase.IDLE,
+                    isVoiceMicMuted = false,
                     voiceRmsLevel = 0f,
                     lastError = null,
                     retryablePrompt = null,
@@ -1372,6 +1376,29 @@ object AssistantAgentOpenHandler {
         return true
     }
 
+    // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
+    private fun historyReply(item: JSONObject, text: String): String? {
+        val kind = if (item.isNull("failureKind")) null else item.opt("failureKind") as? String ?: return null
+        val cause = if (item.isNull("abortCause")) null else item.opt("abortCause") as? String ?: return null
+        if (kind == "aborted") {
+            val notice = "Reply stopped before finishing."
+            return if ((cause == "runtime" || cause == "restart") && text.isNotBlank()) "$text\n\n$notice" else notice
+        }
+        if (!cause.isNullOrBlank()) return null
+        if (kind.isNullOrBlank()) return text
+        if (!item.isNull("cloudCode")) return "Cloud access is unavailable. Check your account in Alpha Settings."
+        return when (kind) {
+            "limit_reached", "rate_limited" -> "Too many requests right now. Wait a moment and try again."
+            "insufficient_credits" -> "Cloud access is unavailable. Check your account in Alpha Settings."
+            "credential_invalid" -> "Sign in to Alpha again."
+            "no_provider" -> "Choose an AI provider in Alpha Settings."
+            "timeout" -> "Alpha timed out waiting for a reply."
+            "missing_capability" -> "The current AI engine does not support this request."
+            "provider_issue" -> "The AI provider could not reply."
+            else -> "Alpha could not finish this reply."
+        }
+    }
+
     private suspend fun readPage(broker: BinderBrokerProbe, conversation: String, message: String): AssistantThread? {
         suspend fun get(path: String): JSONObject? {
             val frame = BrokerRequestFrame(UUID.randomUUID().toString(), "GET", path)
@@ -1397,7 +1424,8 @@ object AssistantAgentOpenHandler {
                 else -> return null
             }
             val text = item.opt("text") as? String ?: return null
-            AssistantTurn("resident-$thread-$id", author, text, "")
+            val shown = if (author == TurnAuthor.USER) text else historyReply(item, text) ?: return null
+            AssistantTurn("resident-$thread-$id", author, shown, "")
         }
         val title = (chat.opt("title") as? String)?.trim().orEmpty().ifBlank { "Ask Alpha" }
         return AssistantThread(thread, title.take(80), "", turns, conversation)

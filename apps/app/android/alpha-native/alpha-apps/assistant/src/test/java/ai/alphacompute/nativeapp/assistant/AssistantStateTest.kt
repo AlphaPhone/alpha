@@ -706,6 +706,52 @@ class AssistantStateTest {
         assertEquals("Daily check", store.uiState.value.composerText)
     }
 
+    // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
+    @Test
+    fun anUnseenStoppedReplyNeverReachesTheNoticeCacheOrAFork() = runTest {
+        for (cause in listOf("stop", "client_left", "runtime", "restart")) {
+            val owner = session('a', 1)
+            val broker = NoticeBroker(owner)
+            broker.history = """{"messages":[{"id":"${broker.message}","role":"assistant",
+                "failureKind":"aborted","abortCause":"$cause","text":"Partial response"}]}"""
+            val db = InMemoryAssistantPersistence()
+            val store = createStore(persistence = db, probe = broker)
+            assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+            val state = store.uiState.value
+            val turn = state.visibleTurns.single()
+            val keep = cause == "runtime" || cause == "restart"
+            assertEquals(keep, turn.text.contains("Partial response"))
+            assertTrue(turn.text.isNotBlank())
+            assertFalse(turn.text == "Partial response")
+            assertEquals(0, state.noticePage?.anchor)
+            assertEquals(turn, db.loadThreads().single { it.id == state.activeThreadId }.turns.single())
+            if (!keep) {
+                assertTrue(store.forkConversationFromTurn(turn.id) != null)
+                store.submitPrompt(explicitPrompt = "Continue")
+                assertTrue(broker.calls.any { it.method == "POST" })
+                assertFalse(broker.calls.any { it.bodyJson.orEmpty().contains("Partial response") })
+            }
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    fun failedHistoryRowsKeepTheirMessageTargetWithoutExposingRawProviderDetails() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        broker.history = """{"messages":[{"id":"${broker.message}","role":"assistant",
+            "failureKind":"rate_limited","text":"raw provider error"}]}"""
+        val store = createStore(probe = broker)
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        val shown = store.uiState.value
+        assertEquals(0, shown.noticePage?.anchor)
+        assertTrue(shown.visibleTurns.single().text.isNotBlank())
+        assertFalse(shown.visibleTurns.single().text.contains("raw provider error"))
+        broker.history = broker.history.replace("\"rate_limited\"", "false")
+        assertFalse(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        assertTrue(shown === store.uiState.value)
+    }
+
     @Test
     fun noticeRequiresTheSameOwnerAndScreenAnUnchangedDraftAndTheExactMessage() = runTest {
         for (case in listOf("draft", "extras", "unlisted", "missing", "duplicate", "owner", "screen", "typing")) {
