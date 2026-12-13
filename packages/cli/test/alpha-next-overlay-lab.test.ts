@@ -1418,6 +1418,14 @@ test('the Assistant journey types Runtime consistently and still requires an exa
     liveUi("ai.alphacompute.native.assistant", liveNode(text, 'enabled="true" focused="' + focused + '" content-desc="' + field + '"', "EditText")
       + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
       + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
+  const search = liveStep("assistant-search", 3);
+  const searching = (query: string, draft: string, focused = false) => liveUi(assistant,
+    liveNode(query, 'enabled="true" focused="' + focused + '" content-desc="Search messages"', "EditText")
+    + liveNode(draft, 'enabled="true" focused="false" content-desc="Message Alpha"', "EditText")
+    + liveNode("Close search") + liveNode("Talk"));
+  expect(search.after(searching("Orchid", ""))).toBe(true);
+  expect(search.after(searching("", "Orchid"))).toBe(false);
+  expect(search.after(searching("Orchid", "", true))).toBe(false);
   const emptyVoice = liveStep("assistant-voice-close", 0);
   const namedVoice = liveStep("assistant-voice-draft", 1);
   const afterVoice = liveStep("assistant-voice-draft", 2);

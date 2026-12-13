@@ -1503,6 +1503,12 @@ function draftJourney(open: keyof typeof draftEditors, initial: Matches, form: r
 
 const assistantChat: Matches = ({ has, field }) => has("Threads") && has("Runtime status") && has("Talk")
   && !has("Close threads") && !has("Close runtime status") && (field?.text === "" || field?.text === "Message Alpha");
+const assistantActions: Matches = ({ has }) => has("Actions") && has("Search chat");
+const assistantSearch = (query: string): Matches => ({ has, fields }) =>
+  has("Close search") && has("Talk") && !has("Send") && fields.length === 2
+  && fields.every(({ attrs }) => attrs.includes('enabled="true"') && attrs.includes('focused="false"'))
+  && fields.some(({ description, text }) => description === "Search messages" && text === query)
+  && fields.some(({ description, text }) => description === "Message Alpha" && text === "");
 const manualPrompt = (text: string): Matches => ({ has, field, buttonEnabled }) =>
   field?.description === "Voice prompt" && field.text === text && field.attrs.includes('enabled="true"')
   && field.attrs.includes('focused="false"')
@@ -1732,6 +1738,20 @@ export const liveJourneys: readonly LiveJourney[] = [
         reply: /^Filled Voice prompt in the Assistant app\.$/u, after: manualPrompt("Orchid") },
       { prompt: "What controls are visible", after: manualPrompt("Orchid"),
         reply: /^The Assistant app is showing Voice input\. Visible controls include Voice prompt\.$/u },
+    ],
+  },
+  {
+    id: "live-assistant-search", app: "Assistant", criterion: "Ask Alpha opens Actions, searches only the app's chat and returns with the composer unchanged",
+    initial: assistantChat,
+    steps: [
+      { prompt: "Press Attach in the Assistant app", reply: /^Done\.$/u, after: assistantActions },
+      { prompt: "Which panel is open", reply: /^The Assistant app is showing Actions\. Visible controls include Search chat\.$/u, after: assistantActions },
+      { prompt: "Press Search chat in the Assistant app", reply: /^Done\.$/u, after: assistantSearch("") },
+      { prompt: "Please fill Search messages in the Assistant app with Orchid", privateDraft: "Orchid",
+        reply: /^Filled Search messages in the Assistant app\.$/u, after: assistantSearch("Orchid") },
+      { prompt: "What controls are visible", after: assistantSearch("Orchid"),
+        reply: /^The Assistant app is showing Search chat\. Visible controls include (?:Search messages, Close search|Close search, Search messages)\.$/u },
+      { prompt: "Press Close search in the Assistant app", reply: /^Done\.$/u, after: assistantChat },
     ],
   },
   {
