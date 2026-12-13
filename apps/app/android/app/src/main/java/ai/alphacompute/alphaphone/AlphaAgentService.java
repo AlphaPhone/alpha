@@ -45,6 +45,9 @@ import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -113,7 +116,7 @@ public final class AlphaAgentService extends AgentService {
   private static AutoCloseable pendingStartModeSync;
   private static long startModeSyncRevision;
 
-  private record SpeechHost(String name, InferenceHost host) {}
+  private record SpeechHost(String name, InferenceHost host, AlphaAgentCredentials.Owner owner, File models) {}
 
   private AgentCredentials.Account launchAccount() {
     try {
@@ -686,7 +689,7 @@ public final class AlphaAgentService extends AgentService {
       String state = snapshot.optString("state");
       return snapshot.optLong("epoch") == epoch && ("starting".equals(state) || "running".equals(state));
     });
-    String speechName = ensureSpeechHost(app, owner, () -> owner.equals(AlphaAgentCredentials.cloudOwner(epoch)));
+    String speechName = ensureSpeechHost(app, owner, false, () -> owner.equals(AlphaAgentCredentials.cloudOwner(epoch)));
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
     }
@@ -791,37 +794,57 @@ public final class AlphaAgentService extends AgentService {
       && owner.equals(AlphaAgentCredentials.owner(app));
   }
 
-  private static String ensureSpeechHost(Context app, AlphaAgentCredentials.Owner owner, BooleanSupplier launchCurrent) {
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  private static File residentModels(Context app, AlphaAgentCredentials.Owner owner, boolean localRunner) {
+    Path files = app.getFilesDir().toPath();
+    if (!localRunner && owner.device()) return null;
+    Path state = localRunner ? owner.localStateDirectory(app) : files.resolve("agent").resolve(owner.scope());
+    Path models = state.resolve("local-inference").resolve("models");
+    if (!models.startsWith(files) || !models.equals(models.normalize())) return null;
+    Path directory = files;
+    for (Path part : files.relativize(models)) {
+      directory = directory.resolve(part);
+      if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) break;
+      if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return null;
+    }
+    return models.toFile();
+  }
+
+  static String ensureSpeechHost(Context app, AlphaAgentCredentials.Owner owner, boolean localRunner,
+                                 BooleanSupplier launchCurrent) {
     if (!launchCurrent.getAsBoolean() || !canStartSpeech(app, owner)) return null;
     long generation;
     synchronized (SHARED_SPEECH_LOCK) {
-      if (sharedSpeech != null) return sharedSpeech.name();
-      generation = speechGeneration;
+      generation = ++speechGeneration;
     }
+    File models = residentModels(app, owner, localRunner);
+    SpeechHost previous;
+    synchronized (SHARED_SPEECH_LOCK) {
+      if (generation != speechGeneration || !launchCurrent.getAsBoolean()) return null;
+      previous = sharedSpeech;
+      if (previous != null && previous.owner().equals(owner) && previous.models().equals(models)) return previous.name();
+      sharedSpeech = null;
+    }
+    if (previous != null) previous.host().stop();
+    if (models == null) return null;
     SpeechHost started;
     try {
       String name = "alpha-talk-" + UUID.randomUUID();
-      File models = new File(app.getNoBackupFilesDir(), "resident-speech-models");
-      if (!models.isDirectory() && !models.mkdirs()) return null;
       var assets = VoiceAssets.install(app);
       if (!launchCurrent.getAsBoolean() || !canStartSpeech(app, owner)) return null;
-      started = new SpeechHost(name, LocalInferenceHost.start(app, name, assets, models));
+      started = new SpeechHost(name, LocalInferenceHost.start(app, name, assets, models), owner, models);
     } catch (IOException | RuntimeException | LinkageError unavailable) {
       return null;
     }
     boolean authorized = canStartSpeech(app, owner);
-    String existing = null;
     synchronized (SHARED_SPEECH_LOCK) {
       if (authorized && generation == speechGeneration && launchCurrent.getAsBoolean()) {
-        if (sharedSpeech == null) {
-          sharedSpeech = started;
-          return started.name();
-        }
-        existing = sharedSpeech.name();
+        sharedSpeech = started;
+        return started.name();
       }
     }
     started.host().stop();
-    return existing;
+    return null;
   }
 
   /**
@@ -1015,7 +1038,7 @@ public final class AlphaAgentService extends AgentService {
     variables.remove(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
     variables.remove(SPEECH_SOCKET);
     if (variables.containsKey(VOICE_MODE_ENV)) {
-      String speechName = ensureSpeechHost(context, owner, current);
+      String speechName = ensureSpeechHost(context, owner, true, current);
       if (speechName != null) variables.put(SPEECH_SOCKET, speechName);
       variables.put(VOICE_MODE_ENV, isLocalVoiceMode(context) ? "local" : "cloud");
     }
