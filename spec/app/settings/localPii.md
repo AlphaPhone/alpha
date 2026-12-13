@@ -8,9 +8,12 @@ outbound cloud requests and restore them on replies.
 When the owner disables Local PII redaction in Settings › Privacy, Alpha
 persists the choice, immediately requests unloading the on-device PII model
 (`UnloadPiiModel`) to free phone memory, and stops local neural PII scanning.
-Starting with the setting disabled leaves the model unloaded without loading
-weights. Enabling it loads the model (`WarmPiiModel`) and resumes local PII
-tokenization and restoration. Deterministic secret redaction (`secretSwap`) and
+A disabled start requests no weights. Enabling requests a model load
+(`WarmPiiModel`). If the weights are missing or the detector fails its
+local check, Settings leaves protection unconfirmed. Only a working
+detector can resume neural scanning. A disabled result confirms scanning
+has stopped. It does not measure memory reclaimed by the operating system.
+Deterministic secret redaction (`secretSwap`) and
 native notification privacy filtering (`NotificationPrivacyFilter`) remain
 active regardless of this toggle.
 
@@ -23,21 +26,31 @@ active regardless of this toggle.
 
 ### Toggling local PII redaction loads the model when enabled and unloads it when disabled
 
-Every availability report or owner toggle advances `generation`, invalidating
-callbacks from earlier load or unload operations. Reporting availability while
-disabled moves directly to `PiiUnloaded` without emitting `WarmPiiModel` when
-no model is resident, or emits `UnloadPiiModel` if one was loaded or loading.
-Enabling while available moves to `PiiLoading` and emits `WarmPiiModel`.
-Disabling while loaded or loading moves to `PiiUnloading` and emits
-`UnloadPiiModel`. Only a callback matching the current `generation` may finish
-a warm or unload transition.
+An accepted change advances the generation. While the agent is offline,
+the switch records the owner's preference. When the agent reconnects, it
+receives that choice even if the owner turned protection off while it was
+away. A disabled startup requests confirmation without warming the model.
+
+Settings reads the resident's choice on start and on a change of account
+or resident. An unsent or unconfirmed choice for that owner takes
+precedence, including one made while the read is under way. A new choice
+replaces the earlier one. Only confirmation for the same owner, sign-in,
+resident and generation clears that owner's pending choice.
+
+Settings shows protection as ready only after the current agent confirms
+the detector works. It reports an unload only after the same agent confirms
+that the detector is disabled. A failed request leaves the choice intact
+and shows that the change is unconfirmed. An answer from an earlier
+generation cannot change this result. The agent protects secrets independently
+of the detector, as specified in the agent's cloud privacy rule.
 
 ```quint
 type PiiActor = Owner | Phone
-type PiiModelStatus = PiiUnloaded | PiiLoading | PiiLoaded | PiiUnloading | PiiUnavailable
+type PiiModelStatus = PiiUnloaded | PiiLoading | PiiLoaded | PiiUnloading | PiiUnavailable | PiiUnconfirmed
 type PiiEffect =
-  | WarmPiiModel({ generation: int })
-  | UnloadPiiModel({ generation: int })
+  | KeepPiiChoice({ generation: int, on: bool })
+  | WarmPiiModel({ generation: int, chosen: bool })
+  | UnloadPiiModel({ generation: int, chosen: bool })
 type LocalPiiState = {
   enabled: bool,
   available: bool,
@@ -57,16 +70,10 @@ pure val initial: LocalPiiState = {
   unloadCount: 0
 }
 
-pure def isModelActive(status: PiiModelStatus): bool =
-  status == PiiLoaded or status == PiiLoading
-
 pure def scansLocally(s: LocalPiiState): bool =
   s.enabled and s.available and s.modelStatus == PiiLoaded
 
-pure def secretGuardActive(on: bool): bool =
-  on or not(on)
-
-type PiiToggleRow = PiiRowLoaded | PiiRowLoading | PiiRowUnloaded | PiiRowUnloading | PiiRowUnavailable
+type PiiToggleRow = PiiRowLoaded | PiiRowLoading | PiiRowUnloaded | PiiRowUnloading | PiiRowUnavailable | PiiRowUnconfirmed
 
 pure def piiRow(s: LocalPiiState): PiiToggleRow = {
   val status = s.modelStatus
@@ -77,53 +84,35 @@ pure def piiRow(s: LocalPiiState): PiiToggleRow = {
     | PiiUnloading => PiiRowUnloading
     | PiiUnloaded => PiiRowUnloaded
     | PiiUnavailable => PiiRowUnavailable
+    | PiiUnconfirmed => PiiRowUnconfirmed
   }
 }
 
 pure def canSyncAvailability(s: LocalPiiState, available: bool, on: bool, by: PiiActor): bool =
   by == Phone and (available != s.available or on != s.enabled)
 
-pure def syncAvailability(s: LocalPiiState, available: bool, on: bool, by: PiiActor): LocalPiiStep = {
+pure def applyPiiChoice(s: LocalPiiState, available: bool, on: bool, chosen: bool): LocalPiiStep = {
   val nextGen = s.generation + 1
   if (not(available)) {
     state: { ...s, available: false, enabled: on, modelStatus: PiiUnavailable, generation: nextGen },
-    out: List()
+    out: if (chosen) List(KeepPiiChoice({ generation: nextGen, on: on })) else List()
   } else if (on) {
-    if (s.available and s.modelStatus == PiiLoaded) {
-      state: { ...s, available: true, enabled: true, generation: nextGen },
-      out: List()
-    } else {
-      state: { ...s, available: true, enabled: true, modelStatus: PiiLoading, generation: nextGen },
-      out: List(WarmPiiModel({ generation: nextGen }))
-    }
-  } else if (s.available and isModelActive(s.modelStatus)) {
-    state: { ...s, available: true, enabled: false, modelStatus: PiiUnloading, generation: nextGen },
-    out: List(UnloadPiiModel({ generation: nextGen }))
+    state: { ...s, available: true, enabled: true, modelStatus: PiiLoading, generation: nextGen },
+    out: List(WarmPiiModel({ generation: nextGen, chosen: chosen }))
   } else {
-    state: { ...s, available: true, enabled: false, modelStatus: PiiUnloaded, generation: nextGen },
-    out: List()
+    state: { ...s, available: true, enabled: false, modelStatus: PiiUnloading, generation: nextGen },
+    out: List(UnloadPiiModel({ generation: nextGen, chosen: chosen }))
   }
 }
+
+pure def syncAvailability(s: LocalPiiState, available: bool, on: bool, by: PiiActor): LocalPiiStep =
+  applyPiiChoice(s, available, on, false)
 
 pure def canSetEnabled(s: LocalPiiState, on: bool, by: PiiActor): bool =
   by == Owner and on != s.enabled
 
-pure def setEnabled(s: LocalPiiState, on: bool, by: PiiActor): LocalPiiStep = {
-  val nextGen = s.generation + 1
-  if (not(s.available)) {
-    state: { ...s, enabled: on, modelStatus: PiiUnavailable, generation: nextGen },
-    out: List()
-  } else if (on) {
-    state: { ...s, enabled: true, modelStatus: PiiLoading, generation: nextGen },
-    out: List(WarmPiiModel({ generation: nextGen }))
-  } else if (isModelActive(s.modelStatus)) {
-    state: { ...s, enabled: false, modelStatus: PiiUnloading, generation: nextGen },
-    out: List(UnloadPiiModel({ generation: nextGen }))
-  } else {
-    state: { ...s, enabled: false, modelStatus: PiiUnloaded, generation: nextGen },
-    out: List()
-  }
-}
+pure def setEnabled(s: LocalPiiState, on: bool, by: PiiActor): LocalPiiStep =
+  applyPiiChoice(s, s.available, on, true)
 
 pure def canFinishWarm(s: LocalPiiState, generation: int, succeeded: bool, by: PiiActor): bool =
   by == Phone and s.available and s.enabled and s.modelStatus == PiiLoading and generation == s.generation
@@ -135,19 +124,22 @@ pure def finishWarm(s: LocalPiiState, generation: int, succeeded: bool, by: PiiA
     loadCount: s.loadCount + 1
   } else {
     ...s,
-    modelStatus: PiiUnloaded
+    modelStatus: PiiUnconfirmed
   },
   out: List()
 }
 
-pure def canFinishUnload(s: LocalPiiState, generation: int, by: PiiActor): bool =
+pure def canFinishUnload(s: LocalPiiState, generation: int, succeeded: bool, by: PiiActor): bool =
   by == Phone and s.available and not(s.enabled) and s.modelStatus == PiiUnloading and generation == s.generation
 
-pure def finishUnload(s: LocalPiiState, generation: int, by: PiiActor): LocalPiiStep = {
-  state: {
+pure def finishUnload(s: LocalPiiState, generation: int, succeeded: bool, by: PiiActor): LocalPiiStep = {
+  state: if (succeeded) {
     ...s,
     modelStatus: PiiUnloaded,
     unloadCount: s.unloadCount + 1
+  } else {
+    ...s,
+    modelStatus: PiiUnconfirmed
   },
   out: List()
 }
@@ -176,6 +168,7 @@ pure def stepGenerationAndCountersMonotonic(before: LocalPiiState, after: LocalP
 
 pure def stepEffectsMatchModelLifecycle(before: LocalPiiState, after: LocalPiiState, out: List[PiiEffect]): bool =
   out.every(eff => match eff {
+    | KeepPiiChoice(k) => not(after.available) and k.on == after.enabled and k.generation == after.generation
     | WarmPiiModel(w) => after.enabled and after.available and after.modelStatus == PiiLoading and w.generation == after.generation
     | UnloadPiiModel(u) => not(after.enabled) and after.available and after.modelStatus == PiiUnloading and u.generation == after.generation
   })
@@ -186,11 +179,21 @@ pure def lawDisabledNeverScansLocally(s: LocalPiiState): bool =
 pure def lawStaleWarmCallbackRefused(s: LocalPiiState, generation: int, succeeded: bool, by: PiiActor): bool =
   generation != s.generation implies not(canFinishWarm(s, generation, succeeded, by))
 
-pure def lawStaleUnloadCallbackRefused(s: LocalPiiState, generation: int, by: PiiActor): bool =
-  generation != s.generation implies not(canFinishUnload(s, generation, by))
+pure def lawStaleUnloadCallbackRefused(s: LocalPiiState, generation: int, succeeded: bool, by: PiiActor): bool =
+  generation != s.generation implies not(canFinishUnload(s, generation, succeeded, by))
 
-pure def lawSecretGuardAlwaysActive(on: bool): bool =
-  secretGuardActive(on)
+pure def alwaysUnloadedRequiresConfirmation(s: LocalPiiState): bool =
+  s.modelStatus == PiiUnloaded implies (not(s.enabled) and s.available and s.unloadCount > 0)
+
+pure def lawDisabledReconnectDoesNotWarm(s: LocalPiiState): bool =
+  syncAvailability(s, true, false, Phone).out == List(UnloadPiiModel({ generation: s.generation + 1, chosen: false }))
+
+pure def lawAnOfflineChoiceIsKept(s: LocalPiiState, on: bool): bool =
+  not(s.available) and canSetEnabled(s, on, Owner) implies
+    setEnabled(s, on, Owner).out == List(KeepPiiChoice({ generation: s.generation + 1, on: on }))
+
+pure def lawFailedUnloadCannotConfirmRelease(s: LocalPiiState): bool =
+  finishUnload(s, s.generation, false, Phone).state.modelStatus == PiiUnconfirmed
 ```
 
 ### Startup disabled, load, unload and reload cycles are reachable
@@ -210,6 +213,12 @@ pure def sometimesModelUnloadedAfterLoad(s: LocalPiiState): bool =
 pure def sometimesReloadedAfterUnload(s: LocalPiiState): bool =
   scansLocally(s) and s.loadCount >= 2 and s.unloadCount >= 1
 
+pure val eval_witness_sometimesStartedDisabledWithoutLoading = (
+  ("setEnabled", false, Owner),
+  ("syncAvailability", true, false, Phone),
+  ("finishUnload", 2, true, Phone)
+)
+
 pure val eval_witness_sometimesModelLoaded = (
   ("syncAvailability", true, true, Phone),
   ("finishWarm", 1, true, Phone)
@@ -219,14 +228,14 @@ pure val eval_witness_sometimesModelUnloadedAfterLoad = (
   ("syncAvailability", true, true, Phone),
   ("finishWarm", 1, true, Phone),
   ("setEnabled", false, Owner),
-  ("finishUnload", 2, Phone)
+  ("finishUnload", 2, true, Phone)
 )
 
 pure val eval_witness_sometimesReloadedAfterUnload = (
   ("syncAvailability", true, true, Phone),
   ("finishWarm", 1, true, Phone),
   ("setEnabled", false, Owner),
-  ("finishUnload", 2, Phone),
+  ("finishUnload", 2, true, Phone),
   ("setEnabled", true, Owner),
   ("finishWarm", 3, true, Phone)
 )

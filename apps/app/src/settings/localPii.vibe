@@ -1,8 +1,9 @@
 // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"; spec/app/settings/localPii.md, "Toggling local PII redaction loads the model when enabled and unloads it when disabled"; spec/app/settings/localPii.md, "Disabled state never keeps the PII model loaded or scanning, and secret protection stays active"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as LocalPii from "../../gen/app__settings__localPii.effect.vibe"
+import { accountShelfSnapshot, accountShelfUpdates, authorityOf } from "../account/bridge.vibe"
 import { Agent, ask } from "../platform/index.vibe"
-import { From, answer, contained, reacting, started, together } from "../runtime/index.vibe"
+import { From, type Job, type SentBy, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 
 export const LOCAL_PII_PREFERENCE_KEY = "alpha.localPiiRedaction"
 export const LOCAL_PII_ROUTE = "/api/alpha/privacy/local-pii"
@@ -13,66 +14,150 @@ schema LocalPiiResponse {
   available?: boolean
 }
 
-effect function readPersistedPreference(): boolean!!KeyValueStore.KeyValueStore {
+effect function readPersistedPreference(key: string): boolean!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
-  const raw = store.get(LOCAL_PII_PREFERENCE_KEY) catch () => undefined
+  const raw = store.get(key) catch () => undefined
   return raw !== "false"
 }
 
-export effect function persistLocalPiiPreference(enabled: boolean): void!!KeyValueStore.KeyValueStore {
+effect function persistLocalPiiPreference(key: string, enabled: boolean): void!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
-  store.set(LOCAL_PII_PREFERENCE_KEY, enabled ? "true" : "false") catch () => undefined
+  store.set(key, enabled ? "true" : "false") catch () => undefined
 }
 
-effect function requestToggle(enabled: boolean): boolean!!Agent {
+interface Owner {
+  readonly authority: string
+  readonly key: string
+  readonly pendingKey: string
+}
+
+function currentOwner(): Owner {
+  const identity = accountShelfSnapshot().identity
+  const account = identity ? encodeURIComponent(JSON.stringify([identity.organizationId, identity.userId])) : "device"
+  const key = LOCAL_PII_PREFERENCE_KEY + "." + account
+  return { authority: identity ? authorityOf(identity) : "", key, pendingKey: key + ".pending" }
+}
+
+service PiiVisit {
+  readonly lock: Semaphore.Semaphore
+  readonly active: Ref.Ref<{ authority: string; epoch: number }>
+}
+
+const visits = Layer.effect(PiiVisit, effect {
+  const active = try Ref.make({ authority: "", epoch: -1 })
+  return { active, lock: Semaphore.makeUnsafe(1) }
+})
+
+type Ports = PiiVisit | LocalPii.Machine | KeyValueStore.KeyValueStore | Agent
+
+effect function servingEpoch(): number!!Agent {
+  const agent = try Agent
+  const status = agent.life.status() catch () => undefined
+  return status?.available && status.state === "running" ? status.epoch : -1
+}
+
+effect function synchronize(): void!!Ports {
+  const { active, lock } = try PiiVisit
+  const model = try LocalPii.Machine
+  const store = try KeyValueStore.KeyValueStore
+  const { authority, key, pendingKey } = currentOwner()
+  const epoch = try servingEpoch()
+  if (authority !== currentOwner().authority) return
+  const held = try Ref.get(active)
+  const current = try model.get()
+  if (current.available && authority === held.authority && epoch === held.epoch) return
+  if (current.available) {
+    try contained(model.send({ type: "syncAvailability", available: false, on: current.enabled }, From.phone), "retire local PII availability")
+  }
+  const visit = { authority, epoch }
+  try Ref.set(active, visit)
+  const before = try model.get()
+  const pending = store.get(pendingKey) catch () => undefined
+  const chosen = pending === "true" || pending === "false"
+  const remote = epoch >= 0 && !chosen
+    ? ask(Agent, HttpClientRequest.get(LOCAL_PII_ROUTE), LocalPiiResponse) catch () => undefined
+    : undefined
+  const available = epoch >= 0 && (chosen || remote !== undefined)
+  const on = chosen ? pending === "true" : remote !== undefined ? remote.enabled : try readPersistedPreference(key)
+  if ((try servingEpoch()) !== epoch) return
+  try lock.withPermits(1)(effect {
+    if ((try Ref.get(active)) !== visit || authority !== currentOwner().authority || (try model.get()).generation !== before.generation) return
+    if (LocalPii.canSyncAvailability(before, available, on, "Phone")) {
+      try contained(model.send({ type: "syncAvailability", available, on }, From.phone), "sync local PII availability")
+    }
+  })
+}
+
+effect function keepChoice(owner: Owner, generation: number, enabled: boolean): boolean!!Ports {
+  const { lock } = try PiiVisit
+  const model = try LocalPii.Machine
+  const store = try KeyValueStore.KeyValueStore
+  return try lock.withPermits(1)(effect {
+    if ((try model.get()).generation !== generation) return false
+    const stored = effect { try store.set(owner.pendingKey, enabled ? "true" : "false"); return true } catch () => false
+    if (stored && currentOwner().authority === owner.authority) try persistLocalPiiPreference(owner.key, enabled)
+    return stored
+  })
+}
+
+effect function requestToggle(owner: Owner, generation: number, enabled: boolean, chosen: boolean): boolean!!Ports {
+  const { active, lock } = try PiiVisit
+  const store = try KeyValueStore.KeyValueStore
+  const model = try LocalPii.Machine
+  const visit = try Ref.get(active)
+  if (chosen && !(try keepChoice(owner, generation, enabled))) return false
+  const current = effect {
+    return visit.epoch >= 0 && visit.authority === owner.authority && owner.authority === currentOwner().authority
+      && (try Ref.get(active)) === visit && (try model.get()).generation === generation
+  }
+  if ((try servingEpoch()) !== visit.epoch || !(try current)) return false
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(LOCAL_PII_ROUTE), { enabled })
   const reply = ask(Agent, request, LocalPiiResponse) catch () => undefined
-  if (reply === undefined) return false
-  return !enabled || reply.loaded
+  if (reply?.available !== true || reply.enabled !== enabled || reply.loaded !== enabled || (try servingEpoch()) !== visit.epoch) return false
+  return try lock.withPermits(1)(effect {
+    if (!(try current)) return false
+    const pending = store.get(owner.pendingKey) catch () => undefined
+    if (pending === (enabled ? "true" : "false")) try ignore(store.remove(owner.pendingKey))
+    try persistLocalPiiPreference(owner.key, enabled)
+    return true
+  })
 }
 
-function carry(fx: LocalPii.PiiEffect) {
+function carry(fx: LocalPii.PiiEffect): Job<LocalPii.Event, Ports, SentBy<LocalPii.PiiActor>> {
+  const owner = currentOwner()
   return match (fx) {
-    when { tag: "WarmPiiModel", let generation }: answer(
-      `warm local PII ${generation}`,
+    when { tag: "KeepPiiChoice", let generation, let on }: run("remember local PII", effect {
+      if ((try keepChoice(owner, generation, on)) && owner.authority === currentOwner().authority) try synchronize()
+    }, From.phone);
+    when { tag: "WarmPiiModel", let generation, let chosen }: answer(
+      "apply local PII",
       effect {
-        const succeeded = try requestToggle(true)
+        const succeeded = try requestToggle(owner, generation, true, chosen)
         return { type: "finishWarm", generation, succeeded } as const
       },
       { type: "finishWarm", generation, succeeded: false } as const,
       From.phone,
     );
-    when { tag: "UnloadPiiModel", let generation }: answer(
-      `unload local PII ${generation}`,
+    when { tag: "UnloadPiiModel", let generation, let chosen }: answer(
+      "apply local PII",
       effect {
-        try ignore(requestToggle(false))
-        return { type: "finishUnload", generation } as const
+        const succeeded = try requestToggle(owner, generation, false, chosen)
+        return { type: "finishUnload", generation, succeeded } as const
       },
-      { type: "finishUnload", generation } as const,
+      { type: "finishUnload", generation, succeeded: false } as const,
       From.phone,
     );
   }
 }
 
-const tracking = started(Effect.scoped(effect {
-  const model = try LocalPii.Machine
+const tracking = started(effect {
   const agent = try Agent
-  const sync = effect (available: boolean) => {
-    const on = try readPersistedPreference()
-    const current = try model.get()
-    if (LocalPii.canSyncAvailability(current, available, on, "Phone")) {
-      try contained(model.send({ type: "syncAvailability", available, on }, From.phone), "sync local PII availability")
-    }
-  }
-  const initialStatus = agent.life.status() catch () => undefined
-  try sync(initialStatus?.state === "running")
-  const persisted = Stream.drop(Stream.changes(Stream.map(model.changes, (state) => state.enabled)), 1)
-  try fork.scoped Stream.runForEach(persisted, persistLocalPiiPreference)
   const updates = Stream.catch(agent.life.changes, () => Stream.empty)
-  try Stream.runForEach(updates, effect (status) => {
-    try sync(status.state === "running")
-  })
-}), "local PII availability sync")
+  const changes = Stream.merge(Stream.map(updates, () => undefined),
+    Stream.map(Stream.changes(Stream.map(accountShelfUpdates, (snap) => snap.identity ? authorityOf(snap.identity) : "")), () => undefined))
+  const checks = Stream.merge(Stream.succeed(undefined), changes)
+  try Stream.runDrain(Stream.switchMap(checks, () => Stream.fromEffectDrain(synchronize())))
+}, "local PII availability sync")
 
 /** Local PII redaction controls for Settings › Privacy, synced with the resident agent and persisted preference. */
-export const localPiiControls = together(reacting(LocalPii, { carry }), tracking)
+export const localPiiControls = Layer.provideMerge(together(reacting(LocalPii, { carry }), tracking), visits)

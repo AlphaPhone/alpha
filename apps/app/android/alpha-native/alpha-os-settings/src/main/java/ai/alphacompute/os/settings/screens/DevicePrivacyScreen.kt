@@ -13,6 +13,8 @@ import ai.alphacompute.os.settings.device.AutoRebootInterval
 import ai.alphacompute.os.settings.device.CellularSimStatus
 import ai.alphacompute.os.settings.device.DevicePrivacyUiState
 import ai.alphacompute.os.settings.device.HardwareControlCapability
+import ai.alphacompute.os.settings.device.LocalPiiRow
+import ai.alphacompute.os.settings.device.LocalPiiVisit
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
@@ -30,12 +32,16 @@ import androidx.compose.material.icons.rounded.UsbOff
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 @Composable
 internal fun DevicePrivacyScreen(
     state: DevicePrivacyUiState,
+    pii: LocalPiiVisit,
     onBack: () -> Unit,
     onSmoothDisplayToggle: (Boolean) -> Unit,
     onAdaptiveBrightnessToggle: (Boolean) -> Unit,
@@ -64,6 +70,52 @@ internal fun DevicePrivacyScreen(
                     icon = Icons.Rounded.Info,
                     text = state.statusNote,
                 )
+            }
+        }
+
+        // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+        item(key = "privacy_header") {
+            SettingsSectionHeader(title = "Privacy")
+        }
+
+        item(key = "privacy_local_pii") {
+            val shown = pii.row
+            val label = "Local PII redaction"
+            SettingsCardGroup(modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                item {
+                    when (shown) {
+                        LocalPiiRow.Offline -> SettingsActionRow(
+                            title = label, summary = "Connect to Alpha to check this setting.",
+                        )
+                        is LocalPiiRow.Pending -> SettingsActionRow(
+                            title = label,
+                            summary = if (shown.writing) "Updating the model…" else "Checking the model…",
+                        )
+                        is LocalPiiRow.Unconfirmed -> SettingsActionRow(
+                            title = label, trailingText = "Retry",
+                            summary = if (shown.writing) "Change unconfirmed. Check the current setting."
+                                else "Couldn’t read the current setting.",
+                            onClick = { pii.refresh(shown) },
+                        )
+                        is LocalPiiRow.Status -> SettingsSwitchRow(
+                            title = label,
+                            leadingIcon = Icons.Rounded.Shield,
+                            checked = shown.enabled,
+                            summary = when {
+                                !shown.available -> "The on-device model is unavailable. Secret protection stays on."
+                                shown.loaded -> "Hides personal details on this phone before cloud requests."
+                                shown.enabled -> "Local protection hasn’t been confirmed."
+                                else -> "Local scanning is off. Secret protection stays on."
+                            },
+                            onCheckedChange = { pii.setEnabled(shown, it) },
+                        )
+                    }
+                }
+                if (shown is LocalPiiRow.Status && (!shown.available || shown.enabled && !shown.loaded)) {
+                    item {
+                        SettingsActionRow(title = "Check model status", onClick = { pii.refresh(shown) })
+                    }
+                }
             }
         }
 

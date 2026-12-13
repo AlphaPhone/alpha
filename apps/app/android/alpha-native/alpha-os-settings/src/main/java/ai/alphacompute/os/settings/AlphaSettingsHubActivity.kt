@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -123,6 +124,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                 AlphaSettingsNavApp(
                     viewModel = viewModel,
                     devicePrivacyController = devicePrivacyController,
+                    foregroundVisit = { foregroundVisitToken },
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
                     routeFrames = routeFrames,
@@ -184,6 +186,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     devicePrivacyController: DevicePrivacyController,
+    foregroundVisit: () -> Any?,
     requestedRoute: String?,
     routeRequestNonce: Int,
     routeFrames: SettingsRouteFrames<NavBackStackEntry>,
@@ -518,12 +521,25 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(DevicePrivacyRoute.ROUTE) { entry ->
+            val scope = rememberCoroutineScope()
+            val owner by viewModel.residentSession.collectAsStateWithLifecycle()
+            val visit = foregroundVisit()
+            val pii = remember(entry, owner, visit) {
+                viewModel.localPiiVisit(scope, owner) {
+                    visit != null && foregroundVisit() === visit && navController.presents(entry)
+                }
+            }
+            LifecycleResumeEffect(pii) {
+                pii.resume()
+                onPauseOrDispose { pii.pause() }
+            }
             LaunchedEffect(Unit) {
                 devicePrivacyController.refresh()
             }
             SettingsDetail(SettingsHubSection.DEVICE_PRIVACY, entry, navController, onRouteRendered) { back ->
                 DevicePrivacyScreen(
                     state = devicePrivacyState,
+                    pii = pii,
                     onBack = back,
                     onSmoothDisplayToggle = { devicePrivacyController.setSmoothDisplay(it) },
                     onAdaptiveBrightnessToggle = { devicePrivacyController.setAdaptiveBrightness(it) },

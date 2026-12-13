@@ -1,5 +1,9 @@
 package ai.alphacompute.os.settings.device
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
 import android.Manifest
 import android.app.KeyguardManager
 import android.content.Context
@@ -14,9 +18,17 @@ import android.os.Build
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.view.Display
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +41,82 @@ object DevicePrivacyRoute {
     fun matches(raw: String?): Boolean {
         val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
         return normalized == ROUTE || normalized == "privacy" || normalized == "hardware"
+    }
+}
+
+// spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+internal sealed interface LocalPiiRow {
+    data object Offline : LocalPiiRow
+    class Pending(val writing: Boolean) : LocalPiiRow
+    class Unconfirmed(val writing: Boolean) : LocalPiiRow
+    class Status(val enabled: Boolean, val loaded: Boolean, val available: Boolean) : LocalPiiRow
+}
+
+internal class LocalPiiVisit(
+    private val scope: CoroutineScope,
+    private val session: ResidentSession?,
+    private val current: () -> Boolean,
+    private val request: suspend (ResidentSession, String, String, String?) -> SettingsBrokerReply,
+) {
+    var row by mutableStateOf<LocalPiiRow>(LocalPiiRow.Offline)
+        private set
+    private var work: Job? = null
+
+    fun resume() {
+        if (row === LocalPiiRow.Offline) submit(null)
+    }
+
+    fun pause() {
+        row = LocalPiiRow.Offline
+        work?.cancel()
+        work = null
+    }
+
+    fun refresh(shown: LocalPiiRow) {
+        if (row === shown && (shown is LocalPiiRow.Unconfirmed || shown is LocalPiiRow.Status)) submit(null)
+    }
+
+    fun setEnabled(shown: LocalPiiRow.Status, enabled: Boolean) {
+        if (row === shown && shown.enabled != enabled) submit(enabled)
+    }
+
+    private fun submit(choice: Boolean?) {
+        val owner = session ?: return
+        if (!current()) return pause()
+        val pending = LocalPiiRow.Pending(choice != null)
+        row = pending
+        work = scope.launch {
+            if (row !== pending) return@launch
+            if (!current()) {
+                row = LocalPiiRow.Offline
+                return@launch
+            }
+            val result = try {
+                withTimeoutOrNull(10_000L) {
+                    val method = if (choice == null) "GET" else "POST"
+                    val body = choice?.let { SettingsJson.obj("enabled" to it.toString()) }
+                    decode(request(owner, method, AlphaBinderContract.PATH_LOCAL_PII, body), choice)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            ensureActive()
+            if (row === pending) {
+                row = if (!current()) LocalPiiRow.Offline else result ?: LocalPiiRow.Unconfirmed(pending.writing)
+            }
+        }
+    }
+
+    private fun decode(reply: SettingsBrokerReply, choice: Boolean?): LocalPiiRow.Status? {
+        if (!reply.isSuccess || reply.status != 200 || reply.body.length > 1_024) return null
+        val status = SettingsJson.parseObject(reply.body) ?: return null
+        if (status.entries.size != 3) return null
+        val enabled = status.bool("enabled") ?: return null
+        val loaded = status.bool("loaded") ?: return null
+        val available = status.bool("available") ?: return null
+        if (loaded && (!enabled || !available)) return null
+        if (choice != null && (!available || choice != enabled || choice != loaded)) return null
+        return LocalPiiRow.Status(enabled, loaded, available)
     }
 }
 
