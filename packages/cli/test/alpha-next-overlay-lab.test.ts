@@ -1625,7 +1625,8 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(privateReply.observe(receipt, idleSheet)).toBeUndefined();
   expect(privateReply.observe(receipt, idleSheet)).toBeDefined();
   const address = liveStep("browser-address", 2);
-  const filled = stableReply(address);
+  const privateValues = new Set<string>();
+  const filled = stableReply(address, privateValues);
   const done = (prompt: string) => liveAnswer(liveNode(prompt) + liveNode("Done."));
   expect(() => filled.observe(done(address.prompt), idleSheet)).toThrow("echoed");
   expect(filled.observe(done("Press Edit address"), idleSheet)).toBeUndefined();
@@ -1636,7 +1637,15 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + liveField("", value) + liveNode("Cancel editing") + liveNode("Clear address"));
   expect(address.after(browser("orchid.invalid"))).toBe(true);
   expect(address.after(browser("other.invalid"))).toBe(false);
-  const readAddress = liveStep("browser-address", 3).reply;
+  const followUp = liveStep("browser-address", 3);
+  const readAddress = followUp.reply;
+  const readingAgain = stableReply(followUp, privateValues);
+  const summary = liveNode(followUp.prompt) + liveNode("Edit address&#10;Visible controls include Clear address, Cancel editing, Address.");
+  const leaked = liveAnswer(liveNode("Prior reply", 'content-desc="Found orchid.invalid"') + summary);
+  expect(() => readingAgain.checked(leaked)).toThrow("echoed");
+  expect(() => readingAgain.observe(leaked, idleSheet)).toThrow("echoed");
+  expect(readingAgain.observe(liveAnswer(summary), idleSheet)).toBeUndefined();
+  expect(readingAgain.observe(liveAnswer(summary), idleSheet)).toBeDefined();
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
   expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
