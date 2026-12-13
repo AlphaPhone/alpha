@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import android.Manifest;
 import android.app.AlarmManager;
 import android.app.Application;
 import android.app.PendingIntent;
@@ -26,6 +27,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
@@ -126,6 +128,44 @@ public final class AlphaWidgetProvidersTest {
         assertEquals(R.layout.alpha_search_widget, views.getLayoutId());
 
         new AlphaSearchWidgetProvider().onReceive(app, new Intent(AlphaSearchWidgetProvider.ACTION_REFRESH));
+    }
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    @Test
+    public void cachedRenderUsesOnePublicationGuardFromReadThroughHostUpdate() {
+        AlphaDayWidgetProvider.updateSummary(app, "Current", "Morning");
+        var delivered = new java.util.ArrayList<Integer>();
+        AlphaWidgetTheme.publish(app, new int[]{17, 29}, context -> {
+            assertTrue(Thread.holdsLock(AlphaWidgetTheme.PUBLICATION));
+            return AlphaDayWidgetProvider.buildViews(context);
+        }, (ids, views) -> {
+            assertTrue(Thread.holdsLock(AlphaWidgetTheme.PUBLICATION));
+            TextView title = views.apply(app, new FrameLayout(app)).findViewById(R.id.alpha_day_summary);
+            assertEquals("Current", title.getText().toString());
+            for (int id : ids) delivered.add(id);
+        });
+        assertEquals(java.util.List.of(17, 29), delivered);
+    }
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    @Test
+    public void permissionLossBeforeACacheOnlyRenderRetiresCountsAndRoutingButKeepsNewRemoteResults() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_SMS);
+        var signal = AlphaCommsWidgetProvider.Source.SIGNAL;
+        AlphaCommsWidgetProvider.updateSummary(app, "Signal: Prior", "Messages, Signal", 1, "Live", signal, true);
+        assertEquals("SIGNAL", cache.getString("comms_unread_source", null));
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.READ_SMS);
+        View retired = AlphaCommsWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+        assertEquals(View.GONE, retired.findViewById(R.id.alpha_comms_badge).getVisibility());
+        assertFalse(cache.contains("comms_unread_source"));
+        assertFalse(cache.contains("comms_summary_headline"));
+        assertFalse(cache.contains("comms_summary_detail"));
+        assertEquals("Unavailable", cache.getString("comms_summary_status", null));
+        AlphaCommsWidgetProvider.updateSummary(app, "Signal: Current", "Signal", 1, "Partial", signal, false);
+        View remote = AlphaCommsWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+        assertEquals(View.VISIBLE, remote.findViewById(R.id.alpha_comms_badge).getVisibility());
+        assertEquals("SIGNAL", cache.getString("comms_unread_source", null));
+        assertEquals("Signal: Current", cache.getString("comms_summary_headline", null));
     }
 
     @Test
