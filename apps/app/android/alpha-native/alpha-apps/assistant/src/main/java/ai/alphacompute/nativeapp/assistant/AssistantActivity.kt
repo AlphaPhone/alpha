@@ -258,7 +258,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         voiceAccess = NativeVoiceAccess(this, { !isDestroyed && !isFinishing && isCurrentOwner() }) {
             voiceEntry.retire()
             requestingMic = false
-            store.retireVoice()
+            store.retireVoice(::cancelSendJob)
         }
         speechOutput = AndroidTextToSpeechOutput(applicationContext, voiceAccess::allowed)
         store = AssistantStore(

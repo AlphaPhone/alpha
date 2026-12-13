@@ -386,7 +386,8 @@ class AssistantStore(
     private var nextAttachmentRead = 0L
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
-    private var activeSend: Any? = null
+    private class Send(val talk: Boolean)
+    private var activeSend: Send? = null
     private var readVisit = Any()
     private var waitingForRead: kotlinx.coroutines.CompletableDeferred<String?>? = null
 
@@ -1101,7 +1102,12 @@ class AssistantStore(
         }
     }
 
-    internal fun retireVoice() {
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    internal fun retireVoice(cancelJob: () -> Unit = {}) {
+        if (activeSend?.talk == true && _uiState.value.isSending) {
+            retireSending(null)
+            cancelJob()
+        }
         handedOffReply = null
         closeVoiceSheet()
         _uiState.update { it.copy(voiceVisit = it.voiceVisit + 1, readingAloudTurnId = null) }
@@ -1157,14 +1163,15 @@ class AssistantStore(
         voiceRmsLevel = 0f,
     )
 
-    fun cancelSending() {
+    fun cancelSending() = retireSending("Couldn’t confirm the reply stopped. Check this chat later.")
+
+    private fun retireSending(message: String?) {
         if (!_uiState.value.isSending) return
-        transport.retireChatTurn()
         activeSend = null
         handedOffReply = null
+        transport.retireChatTurn()
         _uiState.update { state ->
-            if (!state.isSending) state
-            else state.stopSending().copy(lastError = "Couldn’t confirm the reply stopped. Check this chat later.")
+            if (!state.isSending) state else state.stopSending().copy(lastError = message)
         }
     }
 
@@ -1200,12 +1207,25 @@ class AssistantStore(
         val pendingScreenshots = if (explicitPrompt == null) currentState.attachedScreenshots else emptyList()
         val rawPrompt = (explicitPrompt ?: currentState.composerText).trim()
         if (rawPrompt.isEmpty() && pendingScreenshots.isEmpty()) return
+        // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen && !currentState.isVoiceMicMuted
+        if (keepVoiceOpen && !voiceAllowed()) return retireVoice()
+        if (currentState.voicePhase == VoiceUiPhase.SPEAKING || handedOffReply != null) {
+            if (!stopSpeech() || !currentEditor(currentState)) return
+            handedOffReply = null
+        }
         retireReadReply()
         val startedReadVisit = readVisit
-        val send = Any()
+        val send = Send(keepVoiceOpen)
         activeSend = send
         fun isCurrent() = activeSend === send && persistence === sendingPersistence &&
             transport.ownerSession.value === sendingSession
+        fun acceptsReply(): Boolean {
+            if (!isCurrent()) return false
+            if (!send.talk || voiceAllowed()) return true
+            retireVoice()
+            return false
+        }
         val prompt = rawPrompt.ifEmpty {
             AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots)
         }
@@ -1281,8 +1301,6 @@ class AssistantStore(
             currentState.conversationRoute
         }
         val residentId = (route as? ConversationRoute.Existing)?.id
-        // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
-        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen && !currentState.isVoiceMicMuted
         if (!keepVoiceOpen) voiceAutoSubmitCallback = null
         val userSeq = baseTurns.size
         val assistantSeq = userSeq + 1
@@ -1382,11 +1400,10 @@ class AssistantStore(
                 },
             )
         } catch (e: CancellationException) {
-            if (!isCurrent()) throw e
-            cancelSending()
+            if (acceptsReply()) cancelSending()
             throw e
         } catch (t: Throwable) {
-            if (!isCurrent()) return
+            if (!acceptsReply()) return
             val failure = t as? AssistantSendFailure
             val problem = failure?.problem ?: AssistantSendProblem.UNKNOWN
             val interrupted = failure?.receipts?.takeIf { it.isNotEmpty() || problem == AssistantSendProblem.APPLIED }?.let {
@@ -1417,7 +1434,7 @@ class AssistantStore(
             return
         }
 
-        if (!isCurrent()) {
+        if (!acceptsReply()) {
             reply.reviewedRead?.complete(null)
             return
         }
