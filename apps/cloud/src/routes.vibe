@@ -10,7 +10,6 @@ function wireRoute(route: TableRoute) {
   return { method: wireVerb[route.verb], path: route.path, ...(query.length === 0 ? {} : { query }) }
 }
 
-// The most specific prefix wins. Keep Drive's file ID syntax local to its routes.
 const drivePrefix = "/api/v1/eliza/google/drive"
 const isDrive = (route: TableRoute) => route.path.startsWith(`${drivePrefix}/`)
 export const nativeDriveChanges = nativeDriveEdits.map(wireRoute)
