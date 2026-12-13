@@ -104,6 +104,57 @@ class NotesLogicTest {
         return NotesStore(transport, persistence, initialSeedNotes = initialSeedNotes, trashClock = trashClock, eraseDeviceClip = eraseClip)
     }
 
+    // spec/app/notes/editor.md, "Story: Write a note"
+    @Test
+    fun emptyDraftSurvivesOnlyItsEditorAndCannotDeleteAnExistingNoteOnClose() {
+        val persistence = InMemoryNotesPersistence()
+        val store = createStore(persistence)
+        val id = store.createNote()
+        store.addToChecklist(id)
+        store.updateNoteTitle(id, "  ")
+        assertTrue(persistence.loadAll().isEmpty())
+        assertTrue(createStore(persistence).uiState.value.notes.isEmpty())
+        val task = NotesTask()
+        task.rememberEditor(store.uiState.value.editor, null, blank = store.blankForRotation())
+        val rotated = createStore(persistence)
+        task.restoreEditor(rotated, null)
+        assertEquals(id, rotated.uiState.value.editingNoteId)
+        assertEquals(1, rotated.uiState.value.editingNote?.checklist?.size)
+        rotated.deleteNote(id)
+        assertNull(rotated.uiState.value.editor)
+        assertTrue(rotated.uiState.value.notes.isEmpty())
+        assertTrue(persistence.loadTrash().isEmpty())
+
+        val saved = rotated.createNote(initialTitle = "Saved")
+        rotated.updateNoteTitle(saved, "")
+        rotated.closeEditor()
+        assertEquals(saved, createStore(persistence).uiState.value.notes.single().id)
+        assertTrue(persistence.loadTrash().isEmpty())
+    }
+
+    // spec/app/notes/editor.md, "More over a new note offers Share, Pin and Delete"
+    @Test
+    fun pinAndShareNameOnlyBlankNewNotesAcrossTheListAndTrash() {
+        val persistence = InMemoryNotesPersistence()
+        val store = createStore(persistence)
+        val first = store.createNote()
+        store.togglePin(first)
+        store.closeEditor()
+        assertEquals("New note", persistence.loadAll().single().title)
+        assertTrue(persistence.loadAll().single().isPinned)
+        val old = store.createNote(initialTitle = "new note #5")
+        store.deleteNote(old)
+        store.createNote()
+        val shown = requireNotNull(store.uiState.value.editingNote)
+        assertEquals("New note 6", store.prepareShare(shown)?.title)
+        assertNull(store.prepareShare(shown))
+        store.closeEditor()
+        val kept = store.createNote(initialTitle = "My title")
+        store.togglePin(kept)
+        assertEquals("My title", store.prepareShare(requireNotNull(store.uiState.value.editingNote))?.title)
+        assertEquals(setOf("New note", "New note 6", "My title"), persistence.loadAll().map { it.title }.toSet())
+    }
+
     @Test
     fun deviceEditorRestorationIsSingleUseAndNeverReplaysTheOriginalShare() {
         val task = NotesTask()
@@ -586,7 +637,8 @@ class NotesLogicTest {
         assertFalse(perform(list.id("New note"), ScreenInput.Press))
         assertTrue(perform(requireNotNull(offer()).id("New note"), ScreenInput.Press))
         val noteId = requireNotNull(store.uiState.value.editingNoteId)
-        assertTrue(persistence.loadAll().any { it.id == noteId })
+        assertEquals(noteId, store.blankForRotation()?.id)
+        assertTrue(persistence.loadAll().isEmpty())
         placed = setOf(NotesScreenControl.BACK, NotesScreenControl.MORE_OPTIONS, NotesScreenControl.TITLE)
         val clipped = requireNotNull(offer())
         assertEquals("notes-editor", clipped.layer)
@@ -626,7 +678,8 @@ class NotesLogicTest {
         menuReceipt.complete(frame())
         assertTrue(closed.await())
         assertEquals(noteId, store.uiState.value.editingNoteId)
-        assertTrue(persistence.loadAll().single().title.isEmpty())
+        assertTrue(requireNotNull(store.uiState.value.editingNote).title.isEmpty())
+        assertTrue(persistence.loadAll().isEmpty())
         assertFalse(perform(beforeOwnerOpenedMenu.id("Title"), ScreenInput.Fill("stale owner menu target")))
 
         placed = placed + NotesScreenControl.BODY

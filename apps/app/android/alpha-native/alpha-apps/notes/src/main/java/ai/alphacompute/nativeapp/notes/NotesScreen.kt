@@ -295,6 +295,7 @@ internal fun NotesScreen(
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
+    onPrepareShare: (NoteEntry) -> NoteEntry? = { it },
     onSetTint: (String, NoteTint) -> Unit,
     onToggleChecklistItem: (String, String) -> Unit,
     onAddChecklistItem: (String) -> Unit,
@@ -380,6 +381,7 @@ internal fun NotesScreen(
                 onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
                 onUpdateBody = { onUpdateBody(editingNote.id, it) },
                 onTogglePin = { onTogglePin(editingNote.id) },
+                onPrepareShare = onPrepareShare,
                 onSetTint = { onSetTint(editingNote.id, it) },
                 onToggleChecklistItem = { itemId -> onToggleChecklistItem(editingNote.id, itemId) },
                 onAddChecklistItem = { onAddChecklistItem(editingNote.id) },
@@ -1859,6 +1861,7 @@ private fun NoteEditorScreen(
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
     onTogglePin: () -> Unit,
+    onPrepareShare: (NoteEntry) -> NoteEntry?,
     onSetTint: (NoteTint) -> Unit,
     onToggleChecklistItem: (String) -> Unit,
     onAddChecklistItem: () -> Unit,
@@ -2021,7 +2024,7 @@ private fun NoteEditorScreen(
                                     palette = palette,
                                     onClick = {
                                         onOverflowChange(false)
-                                        shareNoteText(context, note)
+                                        onPrepareShare(note)?.let { shareNoteText(context, it) }
                                     },
                                 )
                                 if (note.checkedItems.isNotEmpty()) {

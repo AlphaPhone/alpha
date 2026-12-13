@@ -24,6 +24,7 @@ import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
+import ai.eliza.voice.SpeechAudioFocusPolicy;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -258,6 +259,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             onAssistantError(error == null ? TURN_FAILED : error.message());
         }
         void onVoiceState(boolean listening, String statusText);
+        default void onSpokenTurnInterrupted() {}
         default void onVoicePlaybackState(boolean speaking) {}
         default void onVoicePausedChanged(boolean paused) {}
         default void onVoicePartialTranscript(String partial) {}
@@ -3893,7 +3895,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String id = resolveRecordingId(data, "");
             if (!id.isEmpty()) onVoiceThread(() -> {
                 VoiceCapture capture = voiceCapture;
-                if (capture == null || !capture.recording || !id.equals(capture.recordingId)) return;
+                if (capture == null || capture.liveId != null || !id.equals(capture.recordingId)) return;
+                if ("failed".equals(data.opt("status")) && SpeechAudioFocusPolicy.CALL_ACTIVE.equals(data.opt("interrupted"))) {
+                    interruptCaptureForCall(capture);
+                    return;
+                }
+                if (!capture.recording) return;
                 if ("recorded".equals(data.optString("status"))) {
                     recordingReleased(id);
                     discardDraft(capture);
@@ -3958,6 +3965,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private boolean currentVoiceCapture(VoiceCapture capture) {
         return voiceCapture == capture && !closed.get();
+    }
+
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    private void interruptCaptureForCall(VoiceCapture capture) {
+        if (!currentVoiceCapture(capture)) return;
+        if (!voiceOwnerCurrent(capture)) {
+            retireVoiceCapture();
+            return;
+        }
+        if (isSpokenTurnPending()) {
+            cancelActiveTurn();
+            listener.onSpokenTurnInterrupted();
+        }
+        if (currentVoiceCapture(capture)) stopActiveVoiceSession();
     }
 
     private boolean canAcquireRecorder(VoiceCapture capture) {
@@ -4052,6 +4073,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
+                if (SpeechAudioFocusPolicy.CALL_ACTIVE.equals(code) && capture.recordingId.isEmpty()) {
+                    interruptCaptureForCall(capture);
+                    return;
+                }
                 Log.w(TAG, "Voice capture startRecording rejected (" + code + "): " + message);
                 if (capture.recording) finishVoiceCapture(capture, message == null ? "Voice unavailable" : message, null);
             })
@@ -4118,7 +4143,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }),
             (code, message) -> onVoiceThread(() -> {
                 if (!currentVoiceCapture(capture) || !id.equals(capture.liveId) || !capture.recording) return;
-                if (capture.recordingId.isEmpty() && voiceOwnerCurrent(capture)
+                if (SpeechAudioFocusPolicy.CALL_ACTIVE.equals(code) && capture.recordingId.isEmpty()) {
+                    interruptCaptureForCall(capture);
+                } else if (capture.recordingId.isEmpty() && voiceOwnerCurrent(capture)
                     && ("UNIMPLEMENTED".equals(code) || "Native voice enrollment unavailable".equals(message))) {
                     capture.liveId = null;
                     startDraftRecording(capture, dispatcher);
@@ -4144,6 +4171,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         if (data.has("error") && !data.isNull("error")) {
             capture.liveFinal = null;
+            if ("liveCaptureEnded".equals(event) && SpeechAudioFocusPolicy.CALL_ACTIVE.equals(data.opt("error"))) {
+                interruptCaptureForCall(capture);
+                return;
+            }
             retireVoiceCapture();
             listener.onVoiceState(false, "Voice unavailable");
             return;
