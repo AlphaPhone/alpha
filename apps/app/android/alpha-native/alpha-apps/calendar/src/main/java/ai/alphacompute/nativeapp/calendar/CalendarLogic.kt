@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.ipc.CalendarSnoozeRequest
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -118,6 +119,9 @@ data class CalendarReopen(
     val sending: Boolean = false,
 )
 
+// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+class CalendarSnooze(val item: CalendarReminder, val untilMs: Long)
+
 data class CalendarReminderCompletion(
     val dueAtMs: Long,
     val completedAtMs: Long,
@@ -138,6 +142,10 @@ data class CalendarReminder(
 ) : CalendarEntry {
     // spec/app/reminders/index.md, "A dated reminder with no time comes due at nine in the morning of its date"
     internal val minute: Int get() = dueMinute ?: 540
+
+    internal val canSnooze: Boolean
+        get() = completedAtMs == null && alertMinutes != null && alertMinutes in 0..1440 &&
+            revision in 1L until Int.MAX_VALUE.toLong() && CalendarSnoozeRequest.supports(id)
 
     internal val canReopen: Boolean
         get() = completedAtMs != null && recurrence == "none" && revision > 0
@@ -405,7 +413,17 @@ data class CalendarUiState(
     val reminders: List<CalendarReminder> = emptyList(),
     val selectedReminder: CalendarReminder? = null,
     val reopening: CalendarReopen? = null,
+    val snoozing: CalendarSnooze? = null,
 ) {
+    internal val reminderBusy: Boolean get() = reopening != null || snoozing != null
+
+    internal val snoozeLabel: String?
+        get() = when {
+            snoozing != null -> "Saving snooze…"
+            selectedReminder?.canSnooze == true -> "Snooze reminder 10 minutes"
+            else -> null
+        }
+
     private val disconnected: Boolean
         get() = !permissions.readCalendar && !syncStatus.agentConnected && !syncStatus.cloudConnected && events.isEmpty()
 
@@ -890,6 +908,7 @@ class CalendarStore(
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val requestSnooze: suspend (CalendarReminder, Long) -> Boolean = { _, _ -> false },
 ) {
     private val _uiState = MutableStateFlow(CalendarUiState(selectedDate = todayProvider()))
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
@@ -949,9 +968,11 @@ class CalendarStore(
                 (changed.selectedDate != current.selectedDate || changed.panel != CalendarPanel.Closed ||
                     changed.selectedEventId != null || changed.draft != null || changed.pendingDeletion != null)
             ) changed.copy(selectedReminder = null) else changed
-            val next = if (selected.reopening != null && selected.reopening.item !== selected.selectedReminder) {
-                selected.copy(reopening = null)
-            } else selected
+            val next = when {
+                selected.reopening != null && selected.reopening.item !== selected.selectedReminder -> selected.copy(reopening = null)
+                selected.snoozing != null && selected.snoozing.item !== selected.selectedReminder -> selected.copy(snoozing = null)
+                else -> selected
+            }
             if (next == current && kind != ScreenUpdate.REFRESH) current else next.copy(
                 screenRevision = current.screenRevision + 1,
                 navigationRevision = if (kind == ScreenUpdate.FEED) current.navigationRevision else current.screenRevision + 1,
@@ -1023,13 +1044,16 @@ class CalendarStore(
         }
     }
 
-    suspend fun syncRemoteSources(): CalendarUiState? {
+    suspend fun syncRemoteSources(): CalendarUiState? = syncRemoteSources(null)
+
+    private suspend fun syncRemoteSources(hold: CalendarSnooze?): CalendarUiState? {
         val request = ++remoteRequest
         val month = _uiState.value.visibleMonth
         val zone = zoneProvider()
         val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
         updateScreen(ScreenUpdate.FEED) {
-            it.copy(reminders = emptyList(), selectedReminder = null, syncStatus = it.syncStatus.copy(isSyncing = true))
+            val pending = it.copy(syncStatus = it.syncStatus.copy(isSyncing = true))
+            if (hold != null && it.snoozing === hold) pending else pending.copy(reminders = emptyList(), selectedReminder = null)
         }
         val result = try {
             remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone).also { currentCoroutineContext().ensureActive() }
@@ -1222,6 +1246,45 @@ class CalendarStore(
         return true
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    internal suspend fun snoozeReminder(shown: CalendarUiState): Boolean {
+        val item = shown.selectedReminder ?: return false
+        if (uiState.value !== shown || shown.reminderBusy || phoneOnly || !item.canSnooze ||
+            shown.syncStatus.remindersIncomplete || shown.syncStatus.isSyncing || shown.reminders.none { it === item }
+        ) return false
+        val client = remoteSyncClient
+        val now = nowMs()
+        val until = now + 600_000L
+        if (until <= now || until <= 0L || !CalendarDateMath.supportsEpoch(until)) return false
+        val attempt = CalendarSnooze(item, until)
+        updateScreen { it.copy(snoozing = attempt, statusBanner = null) }
+        val navigation = uiState.value.navigationRevision
+        fun current() = client === remoteSyncClient && uiState.value.snoozing === attempt
+        val accepted = try {
+            currentCoroutineContext().ensureActive()
+            requestSnooze(item, until).also { currentCoroutineContext().ensureActive() }
+        } catch (cancelled: CancellationException) {
+            if (current()) invalidateSnapshot()
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!current()) return false
+        val fresh = syncRemoteSources(attempt) ?: return false
+        if (client !== remoteSyncClient || fresh.navigationRevision != navigation || uiState.value !== fresh) return false
+        val expected = if (accepted) item.copy(revision = item.revision + 1, snoozedUntilMs = until) else item
+        val row = fresh.reminders.singleOrNull { it.id == item.id }
+        if (accepted && row != null && row.revision <= expected.revision && row != expected) invalidateSnapshot()
+        updateScreen {
+            it.copy(
+                selectedReminder = row?.takeIf { candidate -> candidate == expected },
+                statusBanner = if (accepted) "Snooze saved for 10 minutes."
+                    else "Couldn’t confirm snooze. Check Reminders before trying again.",
+            )
+        }
+        return accepted
+    }
+
     // spec/app/calendar/reminderReopen.md, "The review holds one complete selection and one attempt"
     internal fun startReopen(shown: CalendarUiState): Boolean {
         val item = shown.selectedReminder ?: return false
@@ -1280,7 +1343,7 @@ class CalendarStore(
     }
 
     internal fun closeReminder(shown: CalendarUiState): Boolean {
-        if (shown.reopening != null) return false
+        if (shown.reminderBusy) return false
         if (uiState.value !== shown || shown.selectedReminder == null) return false
         updateScreen { it.copy(selectedReminder = null) }
         return true
@@ -1964,7 +2027,7 @@ object CalendarContextBuilder {
         val selected = state.selectedEvent
         val dayEvents = CalendarDateMath.eventsOnDate(state.events, state.selectedDate, zone)
         return when {
-            state.reopening != null -> ForegroundContextSnapshot(
+            state.reminderBusy -> ForegroundContextSnapshot(
                 view = "calendar",
                 route = "alpha://calendar",
                 screen = "review",

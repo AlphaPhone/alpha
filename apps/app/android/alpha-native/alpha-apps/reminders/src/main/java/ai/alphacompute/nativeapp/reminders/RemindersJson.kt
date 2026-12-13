@@ -206,9 +206,23 @@ object RemindersJsonCodec {
         }
     }
 
-    fun parseSnapshot(json: String?): RemindersSnapshot? {
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    private fun RJsonValue.Obj.activeReminder(): Boolean {
+        fun integer(key: String) = (entries[key] as? RJsonValue.Num)?.raw?.toIntOrNull()
+        return integer("revision")?.let { it > 0 } == true && bool("completed") == false &&
+            entries["completedAtMs"] === RJsonValue.Null && str("dueDate") != null &&
+            (entries["dueMinute"] === RJsonValue.Null || integer("dueMinute") != null) &&
+            (entries["alertMinutes"] === RJsonValue.Null || integer("alertMinutes") != null) &&
+            (entries["notifiedAtMs"] === RJsonValue.Null || (entries["notifiedAtMs"] as? RJsonValue.Num)?.raw?.toLongOrNull() != null)
+    }
+
+    fun parseSnapshot(json: String?, calendarId: String? = null): RemindersSnapshot? {
         val root = RemindersJsonParser.parse(json) as? RJsonValue.Obj ?: return null
         val target = root.obj("snapshot") ?: root
+        if (calendarId != null && target.arr("items").none {
+                it is RJsonValue.Obj && it.str("id") == calendarId && it.activeReminder()
+            }
+        ) return null
         return parseSnapshotObject(target)
     }
 
@@ -228,9 +242,14 @@ object RemindersJsonCodec {
         return RemindersSnapshot(version, updated, lists, items, deletedTaskIds)
     }
 
-    fun parseItemResponse(json: String?): Pair<ReminderItem?, RemindersSnapshot?> {
+    fun parseItemResponse(json: String?, snooze: Boolean = false): Pair<ReminderItem?, RemindersSnapshot?> {
         val root = RemindersJsonParser.parse(json) as? RJsonValue.Obj ?: return null to null
-        return parseItem(root.obj("item")) to root.obj("snapshot")?.let(::parseSnapshotObject)
+        val row = root.obj("item")
+        val snapshot = root.obj("snapshot")
+        if (snooze && (row == null || !row.activeReminder() || row.entries["notifiedAtMs"] !== RJsonValue.Null ||
+                snapshot == null || row !in snapshot.arr("items"))
+        ) return null to null
+        return parseItem(row) to snapshot?.let(::parseSnapshotObject)
     }
 
     fun parseScheduledTasks(json: String?): List<ScheduledReminderTask> {

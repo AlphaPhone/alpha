@@ -250,6 +250,146 @@ class RemindersLogicTest {
         return BrokerResponseFrame(request.callId, 200, body)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun calendarSnoozesOnlyTheAcknowledgedRevisionAndArmsAfterCommit() = runTest {
+        val until = fixedNowMs + 600_000L
+        val disk = bannerDisk()
+        val other = banner.copy(id = "same-title", notifiedAtMs = null)
+        disk.upsertItem(other)
+        val next = banner.copy(revision = 5, notifiedAtMs = null, snoozedUntilMs = until, updatedAtMs = fixedNowMs + 1)
+        var armed = 0
+        val scheduler = object : ReminderAlarmScheduler {
+            override fun schedule(item: ReminderItem, triggerAtMs: Long) {
+                assertEquals(next, disk.loadItems().single { it.id == banner.id })
+                assertEquals(next, item)
+                assertEquals(5, disk.loadRevisions().items[item.id])
+                assertEquals(until, triggerAtMs)
+                armed++
+            }
+            override fun cancel(itemId: String) = throw AssertionError(itemId)
+        }
+        val probe = FakeRemindersProbe { request ->
+            assertEquals(0, armed)
+            assertEquals(banner, disk.loadItems().single { it.id == banner.id })
+            assertEquals("POST", request.method)
+            assertEquals(RemindersApiRoutes.snooze(banner.id), request.path)
+            assertTrue(request.bodyJson.orEmpty().contains(""""expectedRevision":4"""))
+            assertTrue(request.bodyJson.orEmpty().contains(""""untilMs":$until"""))
+            bannerReply(request, next)
+        }
+        suspend fun send() = snoozeFromCalendar(banner.id, 4, until, disk, RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true })
+        assertTrue(send())
+        assertFalse(send())
+        assertEquals(1, armed)
+        assertEquals(1, probe.requests.size)
+        assertEquals(other, disk.loadItems().single { it.id == other.id })
+        assertEquals(until, newStore(disk).uiState.value.items.single { it.id == banner.id }.snoozedUntilMs)
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun firstCalendarSnoozeImportsJustTheConfirmedScheduledRowAndNeverResurrectsADelete() = runTest {
+        val until = fixedNowMs + 600_000L
+        val scheduled = banner.copy(listId = "work", dueMinute = 945, notifiedAtMs = null, alertMinutes = 15)
+        val next = scheduled.copy(revision = 5, snoozedUntilMs = until, updatedAtMs = fixedNowMs)
+        val other = scheduled.copy(id = "other")
+        val row = RemindersJsonCodec.encodeRestoreBody(scheduled).substringAfter(':').dropLast(1)
+        val extra = RemindersJsonCodec.encodeRestoreBody(other).substringAfter(':').dropLast(1)
+        val snapshot = """{"version":2,"updatedAtMs":$fixedNowMs,"lists":[{"id":"work","name":"Work"}],"items":[$row,$extra]}"""
+        for (outcome in listOf("saved", "partial", "deleted", "declined", "edited")) {
+            val disk = InMemoryRemindersPersistence()
+            if (outcome == "deleted") disk.commitSnapshot(emptyList(), emptyList(), ReminderRevisions(2, mapOf(banner.id to 4)))
+            val offline = other.copy(title = "Offline")
+            disk.upsertItem(offline)
+            val scheduler = RecordingAlarmScheduler()
+            val probe = FakeRemindersProbe { request ->
+                assertTrue(scheduler.scheduled.isEmpty())
+                if (request.method == "GET") {
+                    assertEquals(RemindersApiRoutes.BASE, request.path)
+                    if (outcome == "edited") disk.upsertItem(scheduled.copy(title = "Local"))
+                    BrokerResponseFrame(request.callId, if (outcome == "partial") 206 else 200, snapshot)
+                } else {
+                    assertEquals("POST", request.method)
+                    if (outcome == "declined") null else bannerReply(request, next)
+                }
+            }
+            val result = snoozeFromCalendar(banner.id, 4, until, disk, RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true })
+            assertEquals(outcome == "saved", result)
+            assertEquals(offline, disk.loadItems().single { it.id == offline.id })
+            if (result) {
+                assertEquals(next, disk.loadItems().single { it.id == next.id })
+                assertEquals(mapOf(next.id to 5), disk.loadRevisions().items)
+                assertEquals("Work", disk.loadLists().single { it.id == "work" }.name)
+                assertEquals(mapOf(next.id to until), scheduler.scheduled)
+            } else {
+                assertTrue(scheduler.scheduled.isEmpty())
+                assertTrue(disk.loadItems().none { it.snoozedUntilMs != null })
+            }
+            assertEquals(if (outcome == "saved" || outcome == "declined") 1 else 0, probe.requests.count { it.method == "POST" })
+        }
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun calendarRefusesUnacknowledgedIneligibleAndStaleSelectionsWithoutSending() = runTest {
+        val probe = FakeRemindersProbe()
+        val scheduler = RecordingAlarmScheduler()
+        for (item in listOf(
+            banner.copy(revision = 5), banner.copy(completed = true), banner.copy(alertMinutes = null),
+            banner.copy(dueDate = null), banner.copy(notifiedAtMs = fixedNowMs + 600_000L),
+        )) {
+            val disk = bannerDisk().apply { upsertItem(item) }
+            assertFalse(snoozeFromCalendar(item.id, item.revision, fixedNowMs + 600_000L, disk, RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true }))
+        }
+        assertFalse(snoozeFromCalendar(banner.id, 3, fixedNowMs + 600_000L, bannerDisk(), RemindersAgentClient(probe), scheduler, { fixedNowMs }, { true }))
+        assertTrue(probe.requests.isEmpty())
+        assertTrue(scheduler.scheduled.isEmpty())
+    }
+
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+    @Test
+    fun lateOrMismatchedCalendarReceiptsNeverRearmOrReplaceAnotherEdit() = runTest {
+        val until = fixedNowMs + 600_000L
+        val next = banner.copy(revision = 5, snoozedUntilMs = until, notifiedAtMs = null)
+        val edited = banner.copy(title = "Changed", revision = 5)
+        for (outcome in listOf("owner", "edit", "expired", "partial", "revision", "fraction", "missing", "day", "snooze", "refused", "persistence")) {
+            val backing = bannerDisk()
+            val disk = object : RemindersPersistence by backing {
+                override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmedVersion: Int?) =
+                    outcome != "persistence" && backing.replaceCurrentItem(before, after, confirmedVersion)
+            }
+            var active = true
+            var clock = fixedNowMs
+            val scheduler = RecordingAlarmScheduler()
+            val probe = FakeRemindersProbe { request ->
+                when (outcome) {
+                    "owner" -> active = false
+                    "edit" -> disk.upsertItem(edited)
+                    "expired" -> clock = until
+                }
+                when (outcome) {
+                    "partial" -> bannerReply(request, next).copy(status = 206)
+                    "revision" -> bannerReply(request, next.copy(revision = 6))
+                    "fraction", "missing" -> bannerReply(request, next).let {
+                        val raw = if (outcome == "fraction") it.bodyJson.replace("\"revision\":5", "\"revision\":5.5")
+                            else it.bodyJson.replace("\"completed\":false,", "")
+                        it.copy(bodyJson = raw)
+                    }
+                    "day" -> bannerReply(request, next.copy(dueDate = "2026-12-09"))
+                    "snooze" -> bannerReply(request, next.copy(snoozedUntilMs = until + 1))
+                    "refused" -> BrokerResponseFrame(request.callId, 409, "{}")
+                    else -> bannerReply(request, next)
+                }
+            }
+            assertFalse(snoozeFromCalendar(banner.id, 4, until, disk, RemindersAgentClient(probe), scheduler, { clock }, { active }))
+            assertEquals(1, probe.requests.size)
+            assertEquals(if (outcome == "edit") edited else banner, disk.loadItems().single())
+            assertTrue(scheduler.scheduled.isEmpty())
+            assertTrue(scheduler.cancelled.isEmpty())
+        }
+    }
+
     // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
     @Test
     fun missedDatesUseEachClampedDayAndSkipOnlyElapsedAlertInstants() {

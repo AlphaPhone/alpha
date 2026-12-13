@@ -48,7 +48,7 @@ internal fun CalendarStore.calendarScreenSurface(
     confirm: suspend ((CalendarScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (uiState.value !== state || state.reopening != null || state.pendingDeletion != null ||
+    if (uiState.value !== state || state.reminderBusy || state.pendingDeletion != null ||
         state.draft?.approvalPending == true
     ) return null
     suspend fun confirmState(matches: (CalendarUiState) -> Boolean) = confirm { matches(it.state) }

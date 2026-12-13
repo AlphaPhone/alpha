@@ -257,6 +257,7 @@ fun CalendarScreen(
     onOpenEvent: (String) -> Unit,
     onOpenReminder: (CalendarReminder) -> Unit,
     onCloseReminder: () -> Unit,
+    onSnooze: (() -> Unit)?,
     onStartReopen: (() -> Unit)?,
     onCancelReopen: () -> Unit,
     onConfirmReopen: () -> Unit,
@@ -369,7 +370,8 @@ fun CalendarScreen(
     uiState.selectedReminder?.let { reminder ->
         CalendarReminderPage(
             palette, reminder, zone, today, nowMinutes,
-            uiState.statusBanner, onDismissStatusBanner, onStartReopen, navigation, onCloseReminder,
+            uiState.statusBanner, onDismissStatusBanner, onStartReopen,
+            uiState.snoozeLabel, uiState.snoozing != null, onSnooze, navigation, onCloseReminder,
         )
         SideEffect { onScreenRendered(true) }
         return
@@ -1727,6 +1729,9 @@ private fun CalendarReminderPage(
     statusBanner: String?,
     onDismissStatus: () -> Unit,
     onStartReopen: (() -> Unit)?,
+    snoozeLabel: String?,
+    snoozing: Boolean,
+    onSnooze: (() -> Unit)?,
     navigation: ScreenPlacements<CalendarPanel>,
     onBack: () -> Unit,
 ) {
@@ -1739,6 +1744,7 @@ private fun CalendarReminderPage(
     ) {
         TextButton(
             onClick = onBack,
+            enabled = !snoozing,
             modifier = Modifier.heightIn(min = 48.dp)
                 .screenPlacement(navigation, CalendarPanel.Closed, CLOSE_REMINDER_LABEL),
         ) {
@@ -1772,6 +1778,17 @@ private fun CalendarReminderPage(
                 Text("Reminders · $alert", color = palette.secondary)
                 reminder.recurrence?.takeIf { it.isNotBlank() && !it.equals("none", true) }?.let {
                     Text("Repeats · $it", color = palette.secondary)
+                }
+            }
+            // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
+            if (snoozeLabel != null && onSnooze != null) {
+                item {
+                    Button(
+                        onClick = onSnooze,
+                        enabled = !snoozing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+                    ) { Text(snoozeLabel) }
                 }
             }
             if (reminder.canReopen && onStartReopen != null) {
