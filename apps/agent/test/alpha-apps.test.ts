@@ -3055,6 +3055,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           view: "reminders", reading: { layer: "reminders-editor-priority", text: "Priority" },
           displayed: [{ role: "button", label: "High" }],
         })).toMatchObject({ text: "[answer] Priority is open in Reminders.", toolCalls: [] });
+        const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
+        for (const [layer, text] of [
+          ["settings-os-account", "Account"],
+          ["settings-os-passwords", "Passwords & autofill"],
+          ["settings-os-provider-keys", "AI engine & API keys"],
+          ["settings-os-updates", "System updates"],
+          ["settings-os-device-privacy", "Device & privacy"],
+        ] as const) {
+          expect(await ask("Which panel is open?", { ...settings, reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open in Settings.`, toolCalls: [] });
+        }
+        expect(await ask("Which panel is open?", {
+          ...settings, reading: { layer: "settings-os-updates", text: "System updates\nPrivate build" },
+        })).toMatchObject({ text: "[answer] The current view is Settings.", toolCalls: [] });
+        expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private build");
         const drive = { view: "drive", displayed: [{ role: "button", label: "Home" }] } as const;
         expect(await ask("Which tab is open?", {
           ...drive, reading: { layer: "Drive", tab: "Files · My Drive", text: "Files · My Drive" },

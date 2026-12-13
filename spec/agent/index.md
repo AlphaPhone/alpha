@@ -2065,7 +2065,10 @@ and shared control labels. A read-only Photos album can be identified as an
 open photo album using its fixed description. A native app can supply a
 fixed public heading for its current view and layer, including a nested
 picker such as **Priority** in Reminders, the **New list** editor or a
-notice such as **Contacts off**.
+notice such as **Contacts off**. In native Settings, Ask Alpha can name
+**Account**, **Passwords & autofill**, **System updates**, **AI engine & API keys**
+and **Device & privacy** from their fixed headings. The titles reveal no
+account details, keys, build information or privacy choices.
 The whole native heading must match the public title for that app and layer.
 A heading alone grants no actions. The same layer can have a different
 public title in the launcher. For example, Inbox calls its list **Inbox**
