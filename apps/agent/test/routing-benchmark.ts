@@ -1111,9 +1111,9 @@ export function createOfflineCalibratedDecisionClient(
           if (sensitive || isChatOrUnsupported || tool === undefined) {
             answers[qid] = {
               type: "score",
-              score: 1,
-              legend: { "1": SCORE_CRITERIA[0] },
-              probabilities: { "1": 0.95 },
+              score: 0,
+              legend: { "0": SCORE_CRITERIA[0] },
+              probabilities: { "0": 0.95 },
               confidence: 0.95,
             };
             continue;
@@ -1129,25 +1129,25 @@ export function createOfflineCalibratedDecisionClient(
           }
           const hint = scoreToolRuleHints(prompt, syntheticCase, tool, true, negatedDomains);
           const rawScore = overlap * 1.4 + hint;
-          let discrete = 1;
+          let discrete = 0;
           let conf = 0.65;
           if (rawScore >= 14.5) {
-            discrete = 5;
+            discrete = 4;
             conf = 0.94;
           } else if (rawScore >= 11) {
-            discrete = 4;
+            discrete = 3;
             conf = 0.85;
           } else if (rawScore >= 7.5) {
-            discrete = 3;
+            discrete = 2;
             conf = 0.76;
           } else if (rawScore >= 3.0) {
-            discrete = 2;
+            discrete = 1;
             conf = 0.68;
           }
           answers[qid] = {
             type: "score",
             score: discrete,
-            legend: { [String(discrete)]: SCORE_CRITERIA[discrete - 1] ?? "" },
+            legend: { [String(discrete)]: SCORE_CRITERIA[discrete] ?? "" },
             probabilities: { [String(discrete)]: conf },
             confidence: Math.min(0.98, Math.max(0.5, conf + Math.min(0.04, Math.max(0, rawScore - 10) * 0.004))),
           };
@@ -1246,7 +1246,7 @@ export async function runDecisionModelRouter(
     if (tool.viewScoped !== undefined && tool.viewScoped.length > 0 && !tool.viewScoped.includes(testCase.startView.toLowerCase())) {
       continue;
     }
-    if (answer.score >= 3) {
+    if (answer.score >= 2) {
       scoredTools.push({
         tool,
         rawScore: answer.score,
@@ -1257,7 +1257,7 @@ export async function runDecisionModelRouter(
   }
   scoredTools.sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
   const bestRaw = scoredTools[0]?.rawScore ?? 0;
-  const minRaw = isMultiStep ? Math.max(3, bestRaw - 1) : Math.max(4, bestRaw);
+  const minRaw = isMultiStep ? Math.max(2, bestRaw - 1) : Math.max(3, bestRaw);
   const picked = scoredTools.filter((entry) => entry.rawScore >= minRaw).slice(0, isMultiStep ? 4 : 3);
   const tools = picked.map((entry) => entry.tool.name);
   const confidence = picked[0]?.confidence ?? routeConfidence;

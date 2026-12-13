@@ -16,6 +16,7 @@ import {
 import {
   buildDecisionParamsForCase,
   buildScaledCatalog,
+  createOfflineCalibratedDecisionClient,
   formatBenchmarkMarkdown,
   loadProdCatalog,
   runDecisionModelRouter,
@@ -112,7 +113,27 @@ describe("decision-models wire contract and Alpha plugin integration", () => {
         questions: { q1: baseQuestion },
         images: [{ data: "https://example.com/pic.png", mediaType: "image/png" }],
       }),
-    ).toThrow(/never remote URLs/);
+    ).toThrow(/never remote or non-image URIs/);
+    expect(() =>
+      validateDecisionParams({
+        state: {},
+        questions: { q1: baseQuestion },
+        images: [{ data: "file:///etc/passwd", mediaType: "image/png" }],
+      }),
+    ).toThrow(/never remote or non-image URIs/);
+    expect(() =>
+      validateDecisionParams({
+        state: {},
+        questions: { q1: baseQuestion },
+        images: [{ data: "data:text/html;base64,PHNjcmlwdD4=", mediaType: "image/png" }],
+      }),
+    ).toThrow(/never remote or non-image URIs/);
+    expect(() =>
+      validateDecisionParams({
+        state: undefined as unknown as null,
+        questions: { q1: baseQuestion },
+      }),
+    ).toThrow(/requires a defined state/);
     expect(() =>
       validateDecisionParams(
         {
@@ -277,6 +298,11 @@ describe("decision-models wire contract and Alpha plugin integration", () => {
 
     const handler = handlers.get(DECISION_MODEL_TYPE);
     expect(handler).toBeDefined();
+    await expect(
+      handler!(runtime, {
+        questions: { ok: { type: "noul", instructions: "Ok?" } },
+      }),
+    ).rejects.toThrow(/requires \{ state, questions \}/);
     const response = await handler!(runtime, {
       state: { prompt: "ping" },
       questions: { ok: { type: "noul", instructions: "Ok?" } },
@@ -379,5 +405,24 @@ describe("Tier-1 Alpha routing benchmark", () => {
     };
     const decision = await runDecisionModelRouter(timerCase!, prod, failingClient);
     expect(decision.tools).toContain("CLOCK_TIMER");
+  });
+
+  it("emits 0-indexed score answers strictly within 0..4 matching the Clef 2 and Jev wire contract", async () => {
+    const prod = loadProdCatalog();
+    const dataset = buildGoldenRoutingDataset();
+    const client = createOfflineCalibratedDecisionClient(prod);
+    for (const sample of [dataset[0], dataset[40], dataset[120]]) {
+      if (sample === undefined) continue;
+      const built = buildDecisionParamsForCase(sample, prod.slice(0, 12));
+      const res = await client.decide(built.params);
+      for (const answer of Object.values(res.answers)) {
+        if (answer.type === "score") {
+          expect(Number.isInteger(answer.score)).toBe(true);
+          expect(answer.score).toBeGreaterThanOrEqual(0);
+          expect(answer.score).toBeLessThanOrEqual(4);
+          expect(answer.legend[String(answer.score)]).toBeDefined();
+        }
+      }
+    }
   });
 });

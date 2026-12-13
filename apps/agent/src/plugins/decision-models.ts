@@ -120,10 +120,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function encodeImageBase64(data: Uint8Array | string): string {
   if (typeof data === "string") {
     const trimmed = data.trim();
-    if (/^https?:\/\//i.test(trimmed)) {
-      throw new Error("Decision images must be inline bytes or base64, never remote URLs.");
-    }
     const prefix = /^data:image\/(?:png|jpeg|webp);base64,/i.exec(trimmed);
+    if (prefix === null && /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+      throw new Error("Decision images must be inline bytes or base64, never remote or non-image URIs.");
+    }
     const raw = prefix ? trimmed.slice(prefix[0].length) : trimmed;
     if (raw.length === 0) throw new Error("Decision image payload is empty.");
     return raw;
@@ -142,6 +142,9 @@ export function validateDecisionParams(
   params: DecisionParams,
   options: { readonly maxImages?: number; readonly rejectWebp?: boolean } = {},
 ): void {
+  if (params.state === undefined) {
+    throw new Error("Decision request requires a defined state payload.");
+  }
   const entries = Object.entries(params.questions);
   if (entries.length < 1 || entries.length > 64) {
     throw new Error(`Decision questions must contain 1..64 entries, got ${entries.length}.`);
@@ -493,7 +496,12 @@ export function registerAlphaDecisionModels(
   target.registerModel(
     DECISION_MODEL_TYPE,
     async (_agent: unknown, rawParams: unknown) => {
-      if (!isRecord(rawParams) || !isRecord(rawParams.questions)) {
+      if (
+        !isRecord(rawParams) ||
+        !("state" in rawParams) ||
+        rawParams.state === undefined ||
+        !isRecord(rawParams.questions)
+      ) {
         throw new Error("DECISION model requires { state, questions } parameters.");
       }
       return await client.decide(rawParams as unknown as DecisionParams);
