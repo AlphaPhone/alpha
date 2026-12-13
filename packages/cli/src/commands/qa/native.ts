@@ -1276,6 +1276,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
   let clipped = false;
   return {
     checked,
+    hasPriorReceipt: (ui: LiveWindow | undefined) => shownPrompt ? ui?.has(shownPrompt) : ui?.labels.some((text) => reply.test(text)),
     get waiting() { return phase === "waiting"; },
     get needsSpace() { return clipped; },
     observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
@@ -1302,7 +1303,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const expired = ownerText !== undefined && text === "I couldn’t start that action because the screen changed or expired.";
       if (!expired && !reply.test(text)) return undefined;
       if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
-        clipped = !privateDraft && !review && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
+        clipped = !privateDraft && phase !== "required" && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
         return undefined;
       }
       previous = text;
@@ -1383,8 +1384,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     };
     const send = await visibleSend(draft);
     if (!send) return fail("Keep the previous reply above the composer and the focused draft and Send above a visible keyboard with gesture navigation.");
-    if ((privateDraft || step.review) && [open, draft].some((ui) => step.shownPrompt
-      ? ui?.has(step.shownPrompt) : ui?.labels.some((text) => step.reply.test(text)))) {
+    if ((privateDraft || step.review) && [open, draft].some(answer.hasPriorReceipt)) {
       return fail("The previous chat already shows a draft receipt.");
     }
     if (privateDraft || step.review) recordTyping = false;
@@ -1497,6 +1497,11 @@ const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.rowAboveD
 const blankReminder = (priority: string): Matches => (ui) => ui.has("New reminder") && ui.has("Back") && ui.has("Save")
   && ui.fields.length === 2 && ui.fields.every((field) => field.text === "")
   && ui.rowAboveDock("Priority", priority) && ui.rowAboveDock("List", "Reminders");
+function reviewedReminderPress(label: string, reason: string, after: Matches): LiveStep {
+  const prompt = "Press " + label;
+  return { prompt, shownPrompt: prompt, reply: /^Done\.$/u, after,
+    review: { title: "Press “" + label + "”", detail: "Reminders\n\n" + reason } };
+}
 const reminderLists: Matches = ({ has, fields }) => fields.length === 0 && has("List") && has("Back")
   && has("Reminders") && !has("Save") && !has("Priority");
 const reminderPriority: Matches = ({ has, fields }) => fields.length === 0 && !has("Save")
@@ -1985,8 +1990,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press List", reply: /^Done\.$/u, after: reminderLists },
       { prompt: "What controls are visible", after: reminderLists,
         reply: /^List\s+Visible controls include Back, Select list in position 1\.$/u },
-      { prompt: "Press Select list in position 1", reply: /^Done\.$/u, after: blankReminder("High"),
-        review: { title: "Press “Select list in position 1”", detail: "Reminders\n\nSelect list in position 1 for this draft. The reminder stays unsaved." } },
+      reviewedReminderPress("Select list in position 1", "Select list in position 1 for this draft. The reminder stays unsaved.", blankReminder("High")),
     ],
   },
   {
@@ -2019,8 +2023,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-reminders-return", app: "Reminders", initial: secondReminder,
     criterion: "Ask Alpha returns from the second Orchid bench match after owner review, clears the search and opens the same saved reminder from All",
     steps: [
-      { prompt: "Press Back", reply: /^Done\.$/, after: reminderMatches,
-        review: { title: "Press “Back”", detail: "Reminders\n\nGoing back can discard unsaved changes to this reminder." } },
+      reviewedReminderPress("Back", "Going back can discard unsaved changes to this reminder.", reminderMatches),
       { prompt: "Press Clear", reply: /^Done\.$/, after: reminderOverview },
       { prompt: "Press All", reply: /^Done\.$/, after: ({ has, field }) => has("All") && has("Sort and filter")
         && field?.text === "" && has("Orchid bench 02") && !has("Clear") },

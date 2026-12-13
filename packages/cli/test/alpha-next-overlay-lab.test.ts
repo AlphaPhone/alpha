@@ -1428,6 +1428,27 @@ test('live drafts wait for the owner and the exact new receipt (spec/app/assista
     expect(answer.observe(receipt, idleSheet)).toMatchObject({ description: "Minimize chat" });
     expect(() => answer.observe(review, active)).toThrow("Unexpected review");
   }
+  const select = liveStep("reminders-choices");
+  const press = stableReply(select);
+  const earlier = liveNode("Press List") + liveNode("Done.");
+  const fresh = liveAnswer(earlier + liveNode("Press Select list in position 1") + liveNode("Done."));
+  expect(press.hasPriorReceipt(liveAnswer(earlier + liveNode("What controls are visible")
+    + liveNode("List&#10;&#10;Visible controls include Back, Select list in position 1.")))).toBe(false);
+  expect(press.hasPriorReceipt(fresh)).toBe(true);
+  const back = stableReply(liveStep("reminders-return", 0));
+  expect(back.hasPriorReceipt(fresh)).toBe(false);
+  expect(back.hasPriorReceipt(liveAnswer(liveNode("Press Back") + liveNode("Done.")))).toBe(true);
+  expect(() => stableReply(select).observe(fresh, idleSheet)).toThrow("without the required owner review");
+  const choice = liveNode("Ask Alpha sheet") + liveNode("Stop") + liveNode("Press “Select list in position 1”")
+    + liveNode("Reminders&#10;&#10;Select list in position 1 for this draft. The reminder stays unsaved.")
+    + decision("Decline") + decision("Approve");
+  expect(press.observe(liveUi(core, choice, select.review), active)).toBeUndefined();
+  expect(press.observe(liveAnswer(earlier), idleSheet)).toBeUndefined();
+  expect(press.observe(liveAnswer(earlier), idleSheet)).toBeUndefined();
+  expect(press.observe(liveAnswer(liveNode("Done.")), overlayState("mode=SHEET sheetDetent=HALF turnInFlight=false"))).toBeUndefined();
+  expect(press.needsSpace).toBe(true);
+  expect(press.observe(fresh, idleSheet)).toBeUndefined();
+  expect(press.observe(fresh, idleSheet)).toMatchObject({ description: "Minimize chat" });
 });
 
 test('the Assistant journey keeps the exact Runtime draft and Send above the same keyboard during capture (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {

@@ -554,8 +554,6 @@ fun SettingsRadioRow(
                 modifier = titleModifier,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
             if (!summary.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
