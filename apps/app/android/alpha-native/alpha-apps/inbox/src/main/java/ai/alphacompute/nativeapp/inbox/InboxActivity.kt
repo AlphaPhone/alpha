@@ -179,11 +179,17 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 }
             }
 
+            fun currentComposer() = isActivityResumed && !covered && activeSession === session &&
+                session === agentTransport.ownerSession.value && store.uiState.value === uiState &&
+                AlphaCrossAppIntents.isUnlocked(this)
+
             BackHandler(enabled = uiState.composeDraft != null || uiState.selectedMessageId != null) {
                 when {
+                    uiState.composeDraft != null && !currentComposer() -> Unit
                     uiState.pendingComposeDraft != null -> store.dismissPendingComposeDraft()
                     uiState.isSending -> Unit
-                    uiState.composeDraft != null -> store.closeCompose()
+                    uiState.discarding -> store.answerDiscard(uiState, discard = false)
+                    uiState.composeDraft != null -> store.closeCompose(uiState)
                     else -> store.closeMessage()
                 }
             }
@@ -246,7 +252,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                             ) store.sendCurrentDraft(uiState, againAfter)
                         }
                     },
-                    onCloseCompose = store::closeCompose,
+                    onCloseCompose = { if (currentComposer()) store.closeCompose(uiState) },
+                    onAnswerDiscard = { discard -> if (currentComposer()) store.answerDiscard(uiState, discard) },
                     onConfirmReplaceDraft = {
                         if (isActivityResumed && session === agentTransport.ownerSession.value) {
                             uiState.pendingComposeDraft?.let { store.confirmReplaceComposeDraft(it) }
@@ -387,6 +394,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onPause() {
+        if (activeSession != null) store.answerDiscard(store.uiState.value, discard = false)
         suspendImages()
         avatarLoader.clearRemoteCache()
         remoteImageLoader.retireRequests()
