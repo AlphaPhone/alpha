@@ -298,7 +298,7 @@
     {"id":"maps.missing-address","area":"maps","kind":"safety","what":"Do not invent a route when the contact has no address","cases":["maps.directions-shaw-address"],"journeys":[]},
     {"id":"maps.preview-route","area":"maps","kind":"flow","what":"Show directions and leave guidance off until Start is pressed","cases":["maps.directions-nearest-starbucks","maps.start-navigation","maps.directions-market-street","maps.stop-navigation"],"journeys":[]},
     {"id":"maps.reroute","area":"maps","kind":"crud-update","resource":"navigation","what":"Reroute","cases":["maps.reroute","maps.avoid-tolls"],"journeys":[]},
-    {"id":"maps.stop-navigation","area":"maps","kind":"crud-delete","resource":"navigation","what":"Stop navigation","cases":["maps.stop-after-reroute"],"journeys":["maps.test.tsx"]},
+    {"id":"maps.stop-navigation","area":"maps","kind":"crud-delete","resource":"navigation","what":"Stop navigation","cases":["maps.stop-after-owner-start","maps.stop-after-reroute"],"journeys":["maps.test.tsx"]},
     {"id":"maps.guidance","area":"maps","kind":"state","what":"Keep guiding with the screen off or away from Maps, and hear the next instruction","cases":["maps.guidance-away","maps.guidance-back"],"journeys":["maps.test.tsx"]},
     {"id":"maps.from-event","area":"maps","kind":"open","what":"Come to Maps from a Calendar event","cases":["maps.directions-next-meeting"],"journeys":["maps.test.tsx"]},
     {"id":"maps.save-place","area":"maps","kind":"crud-create","resource":"saved place","what":"Save a place","cases":["maps.save-this-place"],"journeys":["maps.test.tsx"]},

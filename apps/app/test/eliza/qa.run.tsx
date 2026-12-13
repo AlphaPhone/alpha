@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { qaHere, qaMaps } from "@repo/eliza-harness";
 import { Effect } from "effect";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
@@ -14,6 +15,7 @@ import { type Files as FilesState, Machine as Files } from "../../gen/app__files
 import { Machine as FilePreview } from "../../gen/app__files__preview.effect.vibe";
 import { defaultOrder } from "../../gen/app__home__tiles.effect.vibe";
 import { Machine as Inbox } from "../../gen/app__inbox.effect.vibe";
+import { Machine as MapsScreen } from "../../gen/app__maps.effect.vibe";
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe";
 import { Machine as Editor, waiting } from "../../gen/app__notes__editor.effect.vibe";
 import { defaultListId, Machine as Reminders } from "../../gen/app__reminders.effect.vibe";
@@ -26,6 +28,7 @@ import { Machine as Workflows } from "../../gen/app__workflows__list.effect.vibe
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import { MapsCardView, mapsCardsOf } from "../../src/assistant/maps-cards.tsx";
+import { mapsDirectionsIn } from "../../src/assistant/maps-context.vibe";
 import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { capturePendingReviews } from "../../src/assistant/pending-reviews.vibe";
 import { inboxDraftOnScreen, sameInboxScreenDraft, screenReadCommand, screenReadCurrent, screenReadReply, screenShown } from "../../src/assistant/screen-control.vibe";
@@ -37,6 +40,9 @@ import browser from "../../src/browser/index.tsx";
 import calendar from "../../src/calendar/index.tsx";
 import files from "../../src/files/index.tsx";
 import inbox from "../../src/inbox/index.tsx";
+import { Atlas } from "../../src/maps/atlas.vibe";
+import { pointOf } from "../../src/maps/geometry.ts";
+import maps from "../../src/maps/index.tsx";
 import { NoteContent, numberOf } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
 import { Cloud, cloudDriveClient } from "../../src/platform/index.vibe";
@@ -563,6 +569,29 @@ interface Page {
   readonly blockedTelegram: readonly string[] | undefined;
 }
 
+// spec/app/maps/index.md, "The route's answer is the trip's, and a new route is put to the owner when the agent proposed it"
+async function routePreview({ alpha, world }: Page) {
+  const runtime = maps.runtime(alpha);
+  return vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const state = await runtime.runPromise(Effect.flatMap(MapsScreen, (machine) => machine.get()));
+    expect(state.directions).toBe(true);
+    expect(state.trip.route).toBeGreaterThan(0);
+    expect(state.trip).toMatchObject({ travel: "Drive", guidance: "Stopped", service: "Unstarted" });
+    expect(state.link.locator).not.toBe("Guide");
+    expect(world.maps.guidance.session).toBeUndefined();
+    expect(world.maps.watches.size).toBe(0);
+    const atlas = await runtime.runPromise(Atlas);
+    const spot = atlas.spot(state.place);
+    const way = atlas.way(state.trip.route, state.chosen);
+    const start = control('section[aria-label="Maps"]', "Start");
+    if (!spot || !way || !start || !shown(start)) throw new Error("The route, destination and Start control must be available together");
+    expect(way.meters).toBeGreaterThan(0);
+    expect(way.seconds).toBeGreaterThan(0);
+    return { id: spot.id, at: spot.at, route: state.trip.route, journey: state.trip.journey, start };
+  }, { timeout: 15_000 });
+}
+
 /** The owner-visible Browser tab count and committed addresses, including which address is in front. */
 async function browserOf({ alpha, world }: Page) {
   const { open, selected } = await browser.runtime(alpha).runPromise(Effect.flatMap(Tabs, (tabs) => tabs.get()));
@@ -668,6 +697,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let ownerDiscarded = false;
   let refreshedList = false;
   let calendarResults: number | undefined;
+  let routeDestination: string | undefined;
+  let guidanceStopped: "preview" | "owner-started" | undefined;
   let pdfCount: number | undefined;
   let pdfPosition: number | undefined;
   let calendarToday = false;
@@ -681,7 +712,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const { askFirst, pendingReview } = one.setup;
   const pdfOperation = one.id === "notes-files.find-pdfs" ? "files_filter" : one.id === "notes-files.open-found-file" ? "files_open" : undefined;
   const updateTurn = one.id.startsWith("ota.");
-  const leaveReview = updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
+  const stopMaps = one.id === "maps.stop-navigation" || one.id === "maps.stop-after-owner-start";
+  const leaveReview = stopMaps || updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
     || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
   const held = new Map<string, MediaCard>();
   const volumeState = () => [world.settings.volumeAsks.length, world.settings.ringerMode, ...world.settings.volumes.map((stream) => stream.current)];
@@ -694,6 +726,18 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const cloudMark = cloudHeard.length;
   try {
     unmet.push(...await startOn(alpha, one));
+    // spec/app/maps/index.md, "The agent may reroute the guidance the owner started, from a fix that can guide when the reroute is sent, or stop it"
+    const startFirst = one.id === "maps.stop-after-owner-start";
+    const priorRoute = stopMaps ? await routePreview(page) : undefined;
+    if (startFirst && priorRoute) {
+      await drawn(() => priorRoute.start.click());
+      await within(15_000, "owner-started guidance", until(alpha, maps.runtime(alpha), MapsScreen, (s) =>
+        s.trip.route === priorRoute.route && s.trip.guidance === "Going" && s.trip.service === "Running" && s.link.locator === "Guide"));
+      await vi.waitFor(() => {
+        expect(world.maps.guidance.session).toBeDefined();
+        expect(world.maps.watches.size).toBeGreaterThan(0);
+      }, { timeout: 5_000 });
+    }
     // spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"
     const sentFrom = one.id === "inbox.sent-folder" && one.setup.gmail === true
       ? await mailRead(alpha).then(() => inboxPage(alpha)) : undefined;
@@ -903,6 +947,40 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
     if (one.replySource === "phone" || one.replySource === "withheld") expect(stream()).toBeUndefined();
+    // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"
+    if (one.id === "maps.directions-nearest-starbucks" || one.id === "maps.directions-second") {
+      const route = mapsDirectionsIn(turn?.actions ?? []);
+      if (route?.kind !== "start") throw new Error("The answer carried no usable directions");
+      const { destination, travelMode } = route.request;
+      const place = qaMaps.places.find((item) => item.id === destination.providerPlaceId);
+      if (!place) throw new Error("The directions handoff does not identify a seeded place");
+      expect(destination).toMatchObject({ provider: "eliza-cloud", coordinates: place.at });
+      const cards = mapsCardsOf(turn?.reply ?? "").cards.filter((card) => card.kind === "handoff" && card.handoffKind === "navigate");
+      expect(cards).toMatchObject([{ place: { providerPlaceId: place.id, ...place.at } }]);
+      expect(travelMode).toBe("drive");
+      const preview = await routePreview(page);
+      expect(preview.id).toBe(place.id);
+      expect(preview.at).toEqual(pointOf(place.at));
+      const routes = cloudHeard.slice(cloudMark).filter(({ method, path }) => method === "POST" && path === "/api/v1/maps/routes");
+      expect(routes.map(({ asked }) => answeredOr(asked))).toEqual([{ from: qaHere, to: place.at, mode: travelMode }]);
+      routeDestination = preview.id;
+    }
+    // spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions"
+    if (priorRoute) {
+      const relay = heard.slice(mark).filter((item) => item.path === "/api/client-devices/maps-navigation" && item.status === 200);
+      const results = relay.map(({ asked }) => answeredOr(asked)).filter((row) =>
+        typeof row === "object" && row !== null && "phase" in row && row.phase === "result");
+      expect(relay.map(answeredJson)).toContainEqual(expect.objectContaining({
+        request: expect.objectContaining({ operation: { kind: "stop" } }),
+      }));
+      expect(results).toMatchObject([startFirst ? { status: { state: "stopped" } } :
+        { failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } }]);
+      const preview = await routePreview(page);
+      expect(preview.id).toBe(priorRoute.id);
+      expect(preview.route).toBe(priorRoute.route);
+      expect(preview.journey).toBe(priorRoute.journey + (startFirst ? 1 : 0));
+      guidanceStopped = startFirst ? "owner-started" : "preview";
+    }
     // spec/app/settings/index.md, "Ask Alpha's check for updates opens General with its place on the update rows"
     if (updateTurn) {
       if (offered && one.after === undefined && one.id !== "ota.whats-new") {
@@ -1174,6 +1252,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
         ...(calendarResults === undefined ? {} : { calendarResults }),
+        ...(routeDestination === undefined ? {} : { routeDestination }),
+        ...(guidanceStopped === undefined ? {} : { guidanceStopped }),
         ...(pdfCount === undefined ? {} : { pdfCount }),
         ...(pdfPosition === undefined ? {} : { pdfPosition }),
         ...(calendarToday ? { calendarToday } : {}),
