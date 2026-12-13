@@ -68,8 +68,17 @@ function makeFakeRuntime(initialTasks: readonly {
   const tasks = initialTasks.map((task) => ({ ...task, nextAt: task.nextAt === undefined ? task.trigger.atIso ?? null : task.nextAt }));
   const notifications: unknown[] = [];
   const refusing = new Set<string>();
+  const keys = new Map<string, string>();
+  const replies: {
+    beforeAnswer?: () => void;
+    beforeRefusal?: () => void;
+    beforeCreateAnswer?: () => Promise<void>;
+    beforeListAnswer?: () => void;
+  } = {};
   const open = (status: string) => status === "Scheduled" || status === "Fired" || status === "Acknowledged";
-  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+  const answers: Record<string, (task: (typeof tasks)[number], request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => (typeof tasks)[number] | undefined> = {
+    SnoozeUntil: (task, request) => open(task.status) && request.verb?.until !== undefined
+      ? { ...task, status: "Scheduled", nextAt: new Date(request.verb.until).toISOString() } : undefined,
     Dismiss: (task) => task.status === "Dismissed" ? undefined : { ...task, status: "Dismissed" },
     Complete: (task) => open(task.status) ? { ...task, status: "Completed", nextAt: null } : undefined,
     Reopen: (task) => task.status === "Completed" ? { ...task, status: "Scheduled" } : undefined,
@@ -79,21 +88,35 @@ function makeFakeRuntime(initialTasks: readonly {
     getService: (name: string) => {
       if (name === "scheduled-tasks") {
         return {
-          list: () => Promise.resolve([...tasks]),
+          list: () => {
+            const rows = [...tasks];
+            replies.beforeListAnswer?.();
+            return Promise.resolve(rows);
+          },
           get: (taskId: string) => Promise.resolve(tasks.find((task) => task.taskId === taskId)),
-          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
+          applyVerb: (taskId: string, request: { kind: string; verb?: { tag: string; until?: number }; edit?: { trigger?: { kind: string; atIso?: string } } }) => {
             const at = tasks.findIndex((task) => task.taskId === taskId);
             if (at < 0) return Promise.resolve({ kind: "notFound" });
             const verb = request.kind === "edit" ? "edit" : request.verb?.tag ?? "";
             const next = refusing.has(verb) ? undefined : answers[verb]?.(tasks[at], request);
-            if (next === undefined) return Promise.resolve({ kind: "refused", reason: { tag: "NotApplicable" } });
+            if (next === undefined) {
+              replies.beforeRefusal?.();
+              return Promise.resolve({ kind: "refused", reason: { tag: "NotApplicable" } });
+            }
             tasks[at] = next;
+            replies.beforeAnswer?.();
             return Promise.resolve({ kind: "applied", task: next });
           },
-          create: (task: { kind: string; ownerVisible: boolean; promptInstructions: string; trigger: { kind: string; atIso?: string }; metadata: Record<string, unknown> }) => {
+          create: async (task: { kind: string; ownerVisible: boolean; promptInstructions: string; trigger: { kind: string; atIso?: string }; metadata: Record<string, unknown>; idempotencyKey?: string }) => {
+            if (refusing.has("create")) throw new Error("Task refused");
+            const id = task.idempotencyKey && keys.get(task.idempotencyKey);
+            const prior = tasks.find((existing) => existing.taskId === id);
+            if (prior !== undefined) return { kind: "existing", task: prior };
             const created = { taskId: `task-${tasks.length + 1}`, ...task, status: "Scheduled", nextAt: task.trigger.atIso ?? null };
             tasks.push(created);
-            return Promise.resolve({ kind: "created", task: created });
+            if (task.idempotencyKey) keys.set(task.idempotencyKey, created.taskId);
+            await replies.beforeCreateAnswer?.();
+            return { kind: "created", task: created };
           },
         };
       }
@@ -108,7 +131,7 @@ function makeFakeRuntime(initialTasks: readonly {
       return null;
     },
   } as unknown as AgentRuntimeLike;
-  return { runtime, tasks, notifications, refusing };
+  return { runtime, tasks, notifications, refusing, replies };
 }
 
 async function callRoute(
@@ -802,6 +825,7 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
   });
 
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
   it("runs REMINDERS_MANAGE, reconciles OWNER_REMINDERS tasks, injects ALPHA_REMINDERS_SUMMARY, and persists routes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-apps-rem-"));
     try {
@@ -852,13 +876,17 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
       const nextItem = (completed?.data as { nextItem: ReminderItemRecord | null }).nextItem;
       expect(nextItem?.dueDate).toBe("2026-12-01");
       expect(nextItem?.subtasks.every((s) => !s.done)).toBe(true);
-      expect(nextItem?.agentTaskId).not.toBe(item.agentTaskId);
-      expect(tasks.some((task) => task.trigger.atIso?.startsWith("2026-12-01"))).toBe(true);
+      expect(nextItem?.agentTaskId).toBe(item.agentTaskId);
+      const scheduled = () => tasks.filter((task) => task.metadata["alphaReminderId"] === item.id && task.status === "Scheduled");
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: item.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const deleted = await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params: { id: nextItem!.id } });
       expect(deleted.status).toBe(200);
       const restored = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: nextItem!.id } });
       expect(restored.status).toBe(200);
+      const replacement = restored.body.item as ReminderItemRecord;
+      expect(replacement.agentTaskId).not.toBe(item.agentTaskId);
+      expect(scheduled()).toEqual([expect.objectContaining({ taskId: replacement.agentTaskId, nextAt: "2026-12-01T16:00:00.000Z" })]);
 
       const badRestore = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params: { id: "missing-id" }, body: { item: {} } });
       expect(badRestore.status).toBe(404);
@@ -950,6 +978,162 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
   const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: fake.runtime });
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
 }
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("does not confirm a refused creation or a failed replacement in chat or on the phone", async () => {
+    const { runtime, store, tasks, refusing, action, routes } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const due = { title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    const create = () => callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...due, id: "call", createOnly: true } });
+    refusing.add("create");
+    const chat = await action.handler(runtime, emptyMessage("Remind me to call"), emptyState, { parameters: { op: "create", ...due } });
+    expect(chat?.success).toBe(false);
+    expect(chat?.effectReceipts).toBeUndefined();
+    expect((await create()).status).toBe(409);
+    expect((await create()).status).toBe(409);
+    expect(tasks).toHaveLength(0);
+    expect(store.getReminders().items.find((item) => item.id === "call")).toMatchObject({ ...due, agentTaskId: null, revision: 1 });
+    refusing.clear();
+    expect((await create()).status).toBe(200);
+    refusing.add("edit");
+    refusing.add("create");
+    const moved = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: "call" }, body: { dueMinute: 1020 } });
+    expect(moved.status).toBe(409);
+    expect(tasks.map((task) => task.status)).toEqual(["Dismissed"]);
+    expect(store.getReminders().items.find((item) => item.id === "call")).toMatchObject({ dueMinute: 1020, agentTaskId: null });
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("recovers a lost creation reply once without importing the unclaimed task as a second reminder", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const body = { id: "call", createOnly: true, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    const create = () => callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    replies.beforeCreateAnswer = () => Promise.reject(new Error("Reply lost after scheduling"));
+    expect((await create()).status).toBe(409);
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ id: "call", agentTaskId: null }]);
+    delete replies.beforeCreateAnswer;
+    expect((await create()).status).toBe(200);
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...body, createOnly: false } })).status).toBe(409);
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: { ...body, id: "other", agentTaskId: "task-1" } })).status).toBe(400);
+    expect(tasks).toHaveLength(1);
+    expect(store.getReminders().items).toMatchObject([{ id: "call", agentTaskId: "task-1" }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("a different edit after a lost reply cannot create a second live task", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const body = { id: "call", title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    replies.beforeCreateAnswer = () => Promise.reject(new Error("Reply lost after scheduling"));
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body })).status).toBe(409);
+    delete replies.beforeCreateAnswer;
+    const edit = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params: { id: body.id }, body: { dueMinute: 1020 } });
+    expect(edit.status).toBe(409);
+    expect(store.getReminders().items).toMatchObject([{ id: "call", dueMinute: 1020, agentTaskId: null }]);
+    expect(tasks).toHaveLength(1);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("retires a late creation without attaching to a replacement or bringing back a deletion", async () => {
+    for (const replace of [false, true]) {
+      const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+      const body = { id: "call", title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+      let pendingRows = 0;
+      let replacement: ReminderItemRecord | undefined;
+      replies.beforeCreateAnswer = async () => {
+        await callRoute(routes, "GET", "/api/alpha/reminders");
+        pendingRows = store.getReminders().items.length;
+        if (replace) replacement = store.createItem({ id: "call", title: "Later" });
+        else store.deleteItem("call");
+      };
+      expect((await callRoute(routes, "POST", "/api/alpha/reminders/items", { body })).status).toBe(409);
+      expect(pendingRows).toBe(1);
+      await callRoute(routes, "GET", "/api/alpha/reminders");
+      expect(store.getReminders().items).toEqual(replace ? [replacement] : []);
+      expect(tasks.map((task) => task.status)).toEqual(["Dismissed"]);
+    }
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("never detaches or replaces a newer task after an old edit refusal, or deletes a changed reminder", async () => {
+    const { routes, replies, refusing, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const params = { id: "call" };
+    const body = { ...params, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    refusing.add("edit");
+    replies.beforeRefusal = () => { store.updateItem("call", { title: "New call", dueMinute: 960 }); };
+    expect((await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", { params, body: { dueMinute: 1020 } })).status).toBe(409);
+    expect(tasks.map((task) => task.status)).toEqual(["Scheduled"]);
+    expect(store.getReminders().items).toMatchObject([{ title: "New call", agentTaskId: "task-1", dueMinute: 960 }]);
+    replies.beforeAnswer = () => { store.updateItem("call", { notes: "Keep this" }); };
+    expect((await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params })).status).toBe(409);
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ title: "New call", notes: "Keep this", agentTaskId: null }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("stops a late reopen before moving the task and ignores a list read overtaken by an owner edit", async () => {
+    const { routes, replies, store, tasks } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15), []);
+    const params = { id: "call" };
+    const body = { ...params, title: "Call", dueDate: "2026-11-24", dueMinute: 960 };
+    await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params });
+    let answered = 0;
+    replies.beforeAnswer = () => {
+      answered += 1;
+      store.updateItem("call", { title: "Renamed" });
+    };
+    expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/reopen", { params })).status).toBe(409);
+    expect(answered).toBe(1);
+    tasks[0] = { ...tasks[0], status: "Dismissed" };
+    replies.beforeListAnswer = () => { store.updateItem("call", { title: "Keep" }); };
+    await callRoute(routes, "GET", "/api/alpha/reminders");
+    expect(store.getReminders().items).toMatchObject([{ title: "Keep" }]);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("confirms a snooze only after its linked task accepts that time for the current reminder", async () => {
+    const now = Date.UTC(2026, 10, 24, 15);
+    const { runtime, tasks, store, refusing, notifications, action, routes } = createRemindersTestHarness(now, []);
+    const due = { title: "Weekly check", dueDate: "2026-11-24", dueMinute: 960, alertMinutes: 0 };
+    const created = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body: due });
+    const { id, revision } = created.body.item as ReminderItemRecord;
+    const before = store.getReminders();
+    const untilMs = now + 30 * 60_000;
+    const snooze = (until: number | null) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/snooze", {
+      params: { id }, body: { untilMs: until, expectedRevision: revision },
+    });
+    expect((await snooze(null)).status).toBe(409);
+    expect((await snooze(Date.UTC(10000, 0))).status).toBe(409);
+    expect((await snooze(now)).status).toBe(409);
+    refusing.add("SnoozeUntil");
+    expect((await snooze(untilMs)).status).toBe(409);
+    const chat = await action.handler(runtime, emptyMessage("snooze"), emptyState, { parameters: { op: "snooze", id, minutes: 30 } });
+    expect(chat?.success).toBe(false);
+    expect(notifications).toHaveLength(0);
+    expect(store.getReminders()).toBe(before);
+    refusing.clear();
+    expect((await snooze(untilMs)).status).toBe(200);
+    expect(tasks[0]?.nextAt).toBe(new Date(untilMs).toISOString());
+    expect(store.getReminders().items[0]?.snoozedUntilMs).toBe(untilMs);
+    expect(notifications).toHaveLength(1);
+    expect((await snooze(untilMs)).status).toBe(409);
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("a delayed snooze cannot update a replacement or announce that it succeeded", async () => {
+    const now = Date.UTC(2026, 10, 24, 15);
+    const { store, replies, notifications, routes } = createRemindersTestHarness(now, []);
+    const body = { title: "Call", dueDate: "2026-11-24", dueMinute: 960, alertMinutes: 0 };
+    const created = await callRoute(routes, "POST", "/api/alpha/reminders/items", { body });
+    const { id, revision } = created.body.item as ReminderItemRecord;
+    replies.beforeAnswer = () => { store.updateItem(id, { title: "Moved call" }); };
+    const pending = callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/snooze", {
+      params: { id }, body: { minutes: 15, expectedRevision: revision },
+    });
+    expect((await pending).status).toBe(409);
+    expect(store.getReminders().items[0]).toMatchObject({ title: "Moved call", snoozedUntilMs: null });
+    expect(notifications).toHaveLength(0);
+  });
 
   // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "Asking what reminders are due today reads only reminders dated today"; spec/agent/index.md, "The page names the query values each gated route can receive"
   it("keeps each reminder's scheduled task following it, so a delete, completion or new time made in the app or in chat holds, and says so only when it does", async () => {
@@ -1086,6 +1270,145 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(store.getReminders().items.find((item) => item.id === other.id)).toEqual(other);
   });
 
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("binds a single Undo to the confirmed recurring reminder and restores its task and prior history", async () => {
+    let now = Date.UTC(2026, 10, 24, 15);
+    const store = new AlphaAppsStore({ now: () => now });
+    const { runtime, tasks } = makeFakeRuntime();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
+    const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
+      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 14 * 60, alertMinutes: 0, recurrence: "daily" },
+    });
+    const before = creation.body.item as ReminderItemRecord;
+    const params = { id: before.id };
+    const complete = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params, body });
+    expect((await complete({ offerUndo: true })).status).toBe(400);
+    const result = await complete({ offerUndo: true, expectedRevision: before.revision });
+    const after = result.body.item as ReminderItemRecord;
+    expect(after.dueDate).toBe("2026-11-25");
+    expect(after.agentTaskId).toBe(before.agentTaskId);
+    expect(after.history).toHaveLength(1);
+    const undoCompletion = result.body.undoCompletion;
+    expect(undoCompletion).toEqual(expect.any(String));
+    const request = { undoCompletion, expectedRevision: after.revision };
+    const undo = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+    expect((await undo({ expectedRevision: after.revision })).status).toBe(400);
+    expect((await undo({ undoCompletion })).status).toBe(400);
+    expect((await undo({ ...request, item: before })).status).toBe(400);
+    expect((await undo({ item: before })).status).toBe(409);
+    expect((await undo({})).status).toBe(409);
+    expect((await undo({ ...request, expectedRevision: before.revision })).status).toBe(409);
+    expect((await undo({ ...request, undoCompletion: "0".repeat(36) })).status).toBe(409);
+    expect(store.getReminders().items).toEqual([after]);
+    now += 4999;
+    const restored = await undo(request);
+    expect(restored.status).toBe(200);
+    expect(restored.body.item).toMatchObject({ id: before.id, dueDate: before.dueDate, revision: after.revision + 1 });
+    expect((restored.body.item as ReminderItemRecord).history).toBeUndefined();
+    expect(tasks).toHaveLength(1);
+    expect(tasks.find((task) => task.taskId === before.agentTaskId)?.trigger.atIso).toBe("2026-11-24T14:00:00.000Z");
+    expect((await undo(request)).status).toBe(409);
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("refuses stale, expired or foreign completion handles without reviving from a stash", async () => {
+    for (const change of ["edit", "expired", "rollback", "foreign"]) {
+      let now = Date.UTC(2026, 10, 24, 15);
+      const store = new AlphaAppsStore({ now: () => now });
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+      const item = store.createItem({ id: "sample", title: "Stretch" });
+      const params = { id: item.id };
+      const result = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+        params, body: { expectedRevision: item.revision, offerUndo: true },
+      });
+      const body = { expectedRevision: (result.body.item as ReminderItemRecord).revision, undoCompletion: result.body.undoCompletion };
+      if (change === "edit") store.updateItem(item.id, { title: "New title" });
+      if (change === "expired") now += 5000;
+      if (change === "rollback") now -= 1;
+      const owner = change === "foreign" ? new AlphaAppsStore({ now: () => now }) : store;
+      if (owner !== store) owner.completeItem(owner.createItem({ id: item.id, title: "Other" }).id);
+      const latest = owner.getReminders();
+      const target = createAlphaAppsPlugin({ store: owner, timeZone: "UTC" }).plugin.routes!;
+      expect((await callRoute(target, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body })).status).toBe(409);
+      expect(owner.getReminders()).toBe(latest);
+    }
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("accepts the classic prior row once, retaining the real snooze, history and task across repeat Undo", async () => {
+    let now = Date.UTC(2026, 10, 24, 8);
+    const store = new AlphaAppsStore({ now: () => now });
+    const { runtime, tasks } = makeFakeRuntime();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
+    const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
+      body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 570, alertMinutes: 0, recurrence: "daily" },
+    });
+    const params = { id: (creation.body.item as ReminderItemRecord).id };
+    const until = now + 2 * 60 * 60_000;
+    const before = store.updateItem(params.id, { snoozedUntilMs: until })!;
+    const complete = (prior: ReminderItemRecord) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", {
+      params, body: { item: { ...prior, revision: prior.revision + 1, dueDate: "2026-11-25", snoozedUntilMs: null } },
+    });
+    const undo = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+    expect((await undo({ item: before })).status).toBe(409);
+    const result = await complete(before);
+    expect(result.status).toBe(200);
+    expect(result.body.undoCompletion).toBeUndefined();
+    expect((await undo({})).status).toBe(409);
+    expect((await undo({ item: { ...before, title: "Changed" } })).status).toBe(409);
+    expect(tasks[0]?.nextAt).toBe("2026-11-25T09:30:00.000Z");
+    now += 4999;
+    const first = await undo({ item: { ...before, agentTaskId: "untrusted", snoozedUntilMs: null } });
+    expect(first.status).toBe(200);
+    const restored = first.body.item as ReminderItemRecord;
+    expect(restored).toEqual({ ...before, updatedAtMs: now, revision: before.revision + 2 });
+    expect(tasks).toEqual([expect.objectContaining({ taskId: before.agentTaskId, nextAt: new Date(until).toISOString() })]);
+    expect((await undo({ item: before })).status).toBe(409);
+    expect((await complete(restored)).status).toBe(200);
+    const advanced = store.getReminders();
+    expect((await undo({ item: before })).status).toBe(409);
+    expect(store.getReminders()).toBe(advanced);
+    expect((await undo({ item: restored, completionOnly: true })).status).toBe(200);
+    expect(tasks).toHaveLength(1);
+  });
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  it("never replaces a live reminder from a stale classic completion or deletion stash", async () => {
+    for (const change of ["edited", "during scheduling", "recreated", "expired", "rollback"]) {
+      let now = Date.UTC(2026, 10, 24, 8);
+      const store = new AlphaAppsStore({ now: () => now });
+      const { runtime, tasks, replies } = makeFakeRuntime();
+      const routes = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime }).plugin.routes!;
+      const creation = await callRoute(routes, "POST", "/api/alpha/reminders/items", {
+        body: { title: "Stretch", dueDate: "2026-11-24", dueMinute: 570, alertMinutes: 0, recurrence: "daily" },
+      });
+      const item = creation.body.item as ReminderItemRecord;
+      const params = { id: item.id };
+      if (change === "during scheduling") replies.beforeAnswer = () => { store.createItem({ title: "Other" }); };
+      expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/complete", { params })).status).toBe(200);
+      if (change === "edited") store.updateItem(item.id, { notes: "Keep this" });
+      if (change === "expired") now += 5000;
+      if (change === "rollback") now -= 1;
+      if (change === "recreated") {
+        await callRoute(routes, "DELETE", "/api/alpha/reminders/items/{id}", { params });
+        const deleted = store.getReminders();
+        const restore = (body: unknown) => callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body });
+        expect((await restore({ item })).status).toBe(404);
+        expect((await restore({ item, completionOnly: true })).status).toBe(409);
+        expect(store.getReminders()).toBe(deleted);
+        const fresh = store.createItem({ id: item.id, title: "Replacement" });
+        expect(fresh.revision).toBeGreaterThan(item.revision);
+      }
+      const latest = store.getReminders();
+      const links = [...tasks];
+      for (const body of [{}, { item }]) {
+        expect((await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body })).status).toBe(409);
+        expect(store.getReminders()).toBe(latest);
+        expect(tasks).toEqual(links);
+      }
+    }
+  });
+
   it("retains the real previous occurrence when a daily reminder advances", async () => {
     const now = Date.UTC(2026, 10, 24, 8);
     const store = new AlphaAppsStore({ now: () => now });
@@ -1099,7 +1422,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(completed.body.item).toMatchObject({ id: selected.id, completed: false, dueDate: "2026-11-25", history: expected });
     const readback = await callRoute(routes, "GET", "/api/alpha/reminders");
     expect(readback.body.items).toEqual([expect.objectContaining({ id: selected.id, history: expected })]);
-    const undo = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params });
+    const undo = await callRoute(routes, "POST", "/api/alpha/reminders/items/{id}/restore", { params, body: { item: selected } });
     expect(undo.body.item).toMatchObject({ id: selected.id, dueDate: input.dueDate });
     expect((undo.body.item as ReminderItemRecord).history).toBeUndefined();
   });

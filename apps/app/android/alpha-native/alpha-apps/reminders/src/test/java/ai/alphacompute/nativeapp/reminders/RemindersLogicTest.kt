@@ -285,7 +285,7 @@ class RemindersLogicTest {
         )
         val disk = bannerDisk().apply { upsertItem(original) }
         val scheduler = RecordingAlarmScheduler()
-        val probe = FakeRemindersProbe()
+        val probe = FakeRemindersProbe { request -> bannerReply(request, disk.loadItems().single()) }
         val store = RemindersStore(disk, RemindersAgentClient(probe), scheduler, { now }, { zone })
         assertTrue(store.toggleComplete(original.id))
         assertTrue(probe.requests.single().bodyJson.orEmpty().contains(""""expectedRevision":4"""))
@@ -368,6 +368,127 @@ class RemindersLogicTest {
             assertEquals(disk.loadItems(), store.uiState.value.items)
             assertEquals(cancellations, scheduler.cancelled)
             assertTrue(probe.requests.isEmpty())
+        }
+    }
+
+    // spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+    @Test
+    fun historyKeepsDueInstantsSeparateFromSnoozeAndCountsSkippedWeekdaysAndMonths() {
+        val old = banner.copy(
+            dueDate = "2026-12-04", recurrence = ReminderRecurrence.WEEKDAYS, snoozedUntilMs = fixedNowMs,
+        )
+        val completed = ReminderAlarmContract.complete(old, fixedNowMs, utcZone)
+        val due = Instant.parse("2026-12-04T14:00:00Z").toEpochMilli()
+        assertEquals(listOf(ReminderCompletion(4, due, fixedNowMs, 2)), completed.history)
+        val monthly = old.copy(dueDate = "2025-01-31", recurrence = ReminderRecurrence.MONTHLY)
+        val march = Instant.parse("2025-03-01T00:00:00Z").toEpochMilli()
+        assertEquals(1, ReminderAlarmContract.complete(monthly, march, utcZone).history.single().skippedDates)
+        var item = completed
+        repeat(32) { item = ReminderAlarmContract.complete(item, fixedNowMs, utcZone) }
+        assertEquals((5..36).toList(), item.history.map { it.revision })
+        val encoded = RemindersJsonCodec.encodeRestoreBody(item)
+        assertEquals(item, RemindersJsonCodec.parseItemResponse(encoded).first)
+        assertNull(RemindersJsonCodec.parseItemResponse(encoded.replaceFirst("\"skippedDates\":0", "\"skippedDates\":-1")).first)
+    }
+
+    // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
+    @Test
+    fun completionUndoSurvivesSameOwnerReopenButCannotCrossOwnersTimeOrASecondWrite() = runTest {
+        for (change in listOf("same", "expiry", "rollback", "edit", "next")) {
+            val before = banner.copy(
+                recurrence = ReminderRecurrence.DAILY, subtasks = listOf(ReminderSubtask("s", "Prepare", true)),
+                history = listOf(ReminderCompletion(3, fixedNowMs - 86_400_000, fixedNowMs - 1000)),
+            )
+            val disk = bannerDisk().apply { upsertItem(before) }
+            val scheduler = RecordingAlarmScheduler()
+            var wall = fixedNowMs
+            var elapsed = 100L
+            fun open(owner: String) = RemindersStore(
+                disk, RemindersAgentClient(FakeRemindersProbe(false)), scheduler,
+                { wall }, { utcZone }, ownerScope = owner, elapsedProvider = { elapsed },
+            )
+            val store = open("a")
+            assertTrue(store.toggleComplete(before.id))
+            val offer = requireNotNull(store.uiState.value.completionOffer)
+            assertNull(open("b").uiState.value.completionOffer)
+            val resumed = open("a")
+            assertEquals(offer, resumed.uiState.value.completionOffer)
+            when (change) {
+                "expiry" -> elapsed += 5000
+                "rollback" -> wall--
+                "edit" -> assertTrue(open("a").toggleFlag(before.id))
+                "next" -> open("a").createReminder("Another")
+                else -> elapsed += 4999
+            }
+            assertEquals(change == "same", resumed.undoCompletion(offer))
+            val saved = disk.loadItems().single { it.id == before.id }
+            if (change == "same") {
+                assertEquals(before.copy(updatedAtMs = wall, revision = 6), saved)
+                assertTrue(scheduler.scheduled.isEmpty())
+                assertFalse(resumed.undoCompletion(offer))
+            } else {
+                assertEquals(2, saved.history.size)
+                assertNotNull(resumed.uiState.value.completionProblem)
+            }
+        }
+    }
+
+    // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+    @Test
+    fun onlyABoundAcknowledgementCanRestoreOnlineAndAnUnknownResultIsNeverReplayed() = runTest {
+        val key = "fd10547a-7b00-4db5-912e-1d8aaa78c2e4"
+        for (answer in listOf("confirmed", "old-agent", "unknown", "refused", "changed", "epoch")) {
+            val disk = bannerDisk()
+            val probe = FakeRemindersProbe { frame ->
+                if (frame.path == RemindersApiRoutes.complete(banner.id)) {
+                    assertTrue(frame.bodyJson.orEmpty().contains(""""offerUndo":true"""))
+                    if (answer == "refused") {
+                        BrokerResponseFrame(frame.callId, 409, """{"error":"reminder_revision_changed"}""")
+                    } else {
+                        val reply = bannerReply(frame, disk.loadItems().single())
+                        if (answer == "old-agent") reply else reply.copy(
+                            bodyJson = reply.bodyJson.dropLast(1) + ""","undoCompletion":"$key"}""",
+                        )
+                    }
+                } else {
+                    assertEquals(RemindersApiRoutes.restore(banner.id), frame.path)
+                    assertEquals("""{"expectedRevision":5,"undoCompletion":"$key"}""", frame.bodyJson)
+                    if (answer == "changed") disk.upsertItem(banner.copy(revision = 7, title = "Newer edit"))
+                    if (answer == "unknown") null else bannerReply(frame, banner.copy(revision = 6))
+                }
+            }
+            fun open(epoch: Long) = RemindersStore(
+                disk, RemindersAgentClient(probe), RecordingAlarmScheduler(), { fixedNowMs }, { utcZone },
+                ownerScope = "a", epoch = epoch, elapsedProvider = { 100L },
+            )
+            val store = open(7)
+            assertEquals(answer != "refused", store.toggleComplete(banner.id))
+            if (answer == "refused" || answer == "old-agent") {
+                assertNull(store.uiState.value.completionOffer)
+                assertEquals(answer == "old-agent", disk.loadItems().single().completed)
+                if (answer == "refused") assertNotNull(store.uiState.value.completionProblem)
+                assertEquals(1, probe.requests.size)
+                continue
+            }
+            val offer = requireNotNull(store.uiState.value.completionOffer)
+            if (answer == "epoch") {
+                assertNull(open(8).uiState.value.completionOffer)
+                assertNull(open(7).uiState.value.completionOffer)
+                assertFalse(store.undoCompletion(offer))
+                assertEquals(1, probe.requests.size)
+                continue
+            }
+            val resumed = open(7)
+            assertEquals(answer == "confirmed", resumed.undoCompletion(offer))
+            assertFalse(resumed.undoCompletion(offer))
+            assertNull(open(7).uiState.value.completionOffer)
+            assertEquals(2, probe.requests.size)
+            when (answer) {
+                "confirmed" -> assertEquals(banner.copy(revision = 6), disk.loadItems().single())
+                "changed" -> assertEquals("Newer edit", disk.loadItems().single().title)
+                else -> assertTrue(disk.loadItems().single().completed)
+            }
+            if (answer != "confirmed") assertNotNull(resumed.uiState.value.completionProblem)
         }
     }
 
@@ -633,7 +754,29 @@ class RemindersLogicTest {
                         {
                           "tasks": [
                             {
+                              "taskId":"orphan",
+                              "kind":"personal-assistant.reminder",
+                              "ownerVisible":true,
+                              "state":{"status":"scheduled"},
+                              "promptInstructions":"Do not recreate the removed row",
+                              "metadata":{"alphaReminderId":"deleted-row"}
+                            },
+                            {
+                              "taskId":"ambiguous",
+                              "kind":"personal-assistant.reminder",
+                              "state":{"status":"scheduled"},
+                              "promptInstructions":"Missing visibility"
+                            },
+                            {
+                              "taskId":"failed",
+                              "kind":"personal-assistant.reminder",
+                              "ownerVisible":true,
+                              "state":{"status":"failed"},
+                              "promptInstructions":"Failed task"
+                            },
+                            {
                               "taskId":"invalid-trigger",
+                              "state":{"status":"scheduled"},
                               "kind":"personal-assistant.reminder",
                               "ownerVisible":true,
                               "promptInstructions":"Out of range",

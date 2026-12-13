@@ -168,6 +168,27 @@ private fun RJsonValue.Obj.arr(key: String): List<RJsonValue> = (entries[key] as
 private fun RJsonValue.Obj.obj(key: String): RJsonValue.Obj? = entries[key] as? RJsonValue.Obj
 
 object RemindersJsonCodec {
+    fun encodeHistory(history: List<ReminderCompletion>) = history.joinToString(prefix = "[", postfix = "]") {
+        """{"revision":${it.revision},"dueAtMs":${it.dueAtMs},"completedAtMs":${it.completedAtMs},"skippedDates":${it.skippedDates}}"""
+    }
+
+    fun decodeHistory(raw: String): List<ReminderCompletion>? = parseHistory(RemindersJsonParser.parse(raw))
+
+    private fun parseHistory(value: RJsonValue?): List<ReminderCompletion>? {
+        val rows = (value as? RJsonValue.Arr)?.items ?: return null
+        if (rows.size > 32) return null
+        return rows.map { entry ->
+            val row = entry as? RJsonValue.Obj ?: return null
+            fun number(key: String) = (row.entries[key] as? RJsonValue.Num)?.raw?.toLongOrNull()
+            val revision = number("revision")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() } ?: return null
+            val due = number("dueAtMs")?.takeIf { it in -86_400_000L..253402387199999L } ?: return null
+            val done = number("completedAtMs")?.takeIf { it in 0L..253402387199999L } ?: return null
+            val skipped = if ("skippedDates" !in row.entries) 0L else
+                number("skippedDates")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() } ?: return null
+            ReminderCompletion(revision.toInt(), due, done, skipped.toInt())
+        }
+    }
+
     fun serializeSubtasks(subtasks: List<ReminderSubtask>): String {
         if (subtasks.isEmpty()) return "[]"
         return subtasks.joinToString(prefix = "[", postfix = "]") { sub ->
@@ -218,7 +239,7 @@ object RemindersJsonCodec {
             val obj = elem as? RJsonValue.Obj ?: return@mapNotNull null
             val taskId = obj.str("taskId")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val kind = obj.str("kind").orEmpty()
-            val ownerVisible = obj.bool("ownerVisible") ?: true
+            val ownerVisible = obj.bool("ownerVisible") ?: return@mapNotNull null
             val stateObj = obj.obj("state")
             val triggerObj = obj.obj("trigger")
             val atIso = when (val value = triggerObj?.entries?.get("atIso")) {
@@ -236,7 +257,7 @@ object RemindersJsonCodec {
                 ownerVisible = ownerVisible,
                 title = title,
                 notes = metaObj?.str("body").orEmpty(),
-                status = stateObj?.str("status")?.lowercase() ?: "scheduled",
+                status = stateObj?.str("status")?.lowercase() ?: return@mapNotNull null,
                 triggerAtIso = atIso,
                 alphaReminderId = metaObj?.str("alphaReminderId"),
                 listId = metaObj?.str("listId"),
@@ -301,6 +322,7 @@ object RemindersJsonCodec {
         append(""","subtasks":${serializeSubtasks(item.subtasks)}""")
         append(""","completed":${item.completed}""")
         append(""","completedAtMs":${item.completedAtMs?.toString() ?: "null"}""")
+        if (item.history.isNotEmpty()) append(""","history":${encodeHistory(item.history)}""")
         append(""","snoozedUntilMs":${item.snoozedUntilMs?.toString() ?: "null"}""")
         append(""","notifiedAtMs":${item.notifiedAtMs?.toString() ?: "null"}""")
         append(""","agentTaskId":${nullableString(item.agentTaskId)}""")
@@ -372,6 +394,7 @@ object RemindersJsonCodec {
             subtasks = subtasks,
             completed = obj.bool("completed") ?: false,
             completedAtMs = obj.long("completedAtMs"),
+            history = if ("history" in obj.entries) parseHistory(obj.entries["history"]) ?: return null else emptyList(),
             snoozedUntilMs = snoozedUntilMs,
             notifiedAtMs = obj.long("notifiedAtMs"),
             agentTaskId = obj.str("agentTaskId")?.takeIf { it.isNotBlank() },

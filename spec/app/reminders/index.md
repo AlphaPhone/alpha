@@ -559,6 +559,19 @@ pure def deleteItem(s: Reminders, itemId: int, at: int): Moved =
 
 ### Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state
 
+Standalone Reminders shows dated completion history, including skipped dates,
+in the reminder editor. It retains the last 32 occurrences in the selected
+source's private database. Older rows keep their recorded completion time
+without inventing past due dates. The original due instant excludes a snooze.
+
+An in-app completion on the device or while offline holds the previous
+occurrence and its history in that same source for five seconds. Reopening
+the app or rotating the screen never restarts this time. An online completion
+offers Undo only after the resident confirms the exact item and returns its
+one-use identifier. Changing the item or the active signed session invalidates
+the corresponding online offer. A refused or uncertain answer remains visible
+until dismissed. An uncertain Undo is never sent again automatically.
+
 ```quint
 pure def canUndoAction(s: Reminders, now: int): bool =
   U::canUndo(s.undo, now) and not(writing(s))

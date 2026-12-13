@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type StopwatchCommand, clockDeletions, clockRecordReplaced, nextDueDate, stopwatchCommanded } from "../../gen/agent.ts";
+import { type StopwatchCommand, canRestoreReminderCompletion, clockDeletions, clockRecordReplaced, nextDueDate, stopwatchCommanded } from "../../gen/agent.ts";
 import { type Stopwatch, initial as resetStopwatch, validStopwatch } from "../../gen/app__clock__stopwatch.ts";
 import { type CivilDate, type Repeat, validDate } from "../../gen/app__reminders__recurrence.ts";
 import { maxTombstones, remembered } from "../../gen/kit__merge.ts";
@@ -571,6 +571,7 @@ export class AlphaAppsStore {
   private clock: ClockSnapshot;
   private reminders: RemindersSnapshot;
   private readonly deletedItems = new Map<string, ReminderItemRecord>();
+  private completionUndo: { readonly key: string; readonly classic: boolean; readonly before: ReminderItemRecord; readonly after: ReminderItemRecord; readonly at: number } | undefined;
   private readonly clockFn: () => number;
 
   constructor(options: { readonly stateDirectory?: string; readonly now?: () => number } = {}) {
@@ -596,6 +597,7 @@ export class AlphaAppsStore {
   private saveReminders(next: RemindersSnapshot): RemindersSnapshot {
     if (this.remindersFile !== undefined) writeAtomic(this.remindersFile, next);
     this.reminders = next;
+    this.completionUndo = undefined;
     return next;
   }
 
@@ -1037,8 +1039,10 @@ export class AlphaAppsStore {
     const listId = this.reminders.lists.some((list) => list.id === requestedList) ? requestedList : DEFAULT_LIST_ID;
     const dueDate = input.dueDate && parseCivilDate(input.dueDate) !== undefined ? input.dueDate.trim() : null;
     const dueMinute = dueDate === null || input.dueMinute === null || input.dueMinute === undefined ? null : clampInt(input.dueMinute, 0, 1439);
+    const id = input.id?.trim() || `rem-${randomUUID().slice(0, 8)}`;
+    const replaced = this.reminders.items.find((row) => row.id === id) ?? this.deletedItems.get(id);
     const item: ReminderItemRecord = {
-      id: input.id?.trim() || `rem-${randomUUID().slice(0, 8)}`,
+      id,
       listId,
       title: input.title.trim().slice(0, 240),
       notes: (input.notes ?? "").trim().slice(0, 2000),
@@ -1054,12 +1058,13 @@ export class AlphaAppsStore {
       snoozedUntilMs: null,
       notifiedAtMs: null,
       agentTaskId: input.agentTaskId ?? null,
-      revision: 1,
+      revision: (replaced?.revision ?? 0) + 1,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };
     const items = [...this.reminders.items.filter((entry) => entry.id !== item.id), item];
     this.saveReminders({ ...this.reminders, version: this.reminders.version + 1, updatedAtMs: nowMs, items });
+    this.deletedItems.delete(id);
     return item;
   }
 
@@ -1113,7 +1118,6 @@ export class AlphaAppsStore {
     const recurring = existing.recurrence !== "none" && existing.dueDate !== null;
     const next = recurring ? nextFutureOccurrence(existing, nowMs, timeZone) : undefined;
     if (recurring && next === undefined) return undefined;
-    this.deletedItems.set(id, existing);
     const dueAtMs = existing.dueDate === null ? null : civilToEpochMs(existing.dueDate, existing.dueMinute, timeZone);
     const elapsed = next !== undefined && next.skippedDates > 0 ? { skippedDates: next.skippedDates } : {};
     const history = dueAtMs === null ? {} : { history: [...(existing.history ?? []),
@@ -1128,7 +1132,6 @@ export class AlphaAppsStore {
         ...history,
         snoozedUntilMs: null,
         notifiedAtMs: null,
-        agentTaskId: null,
         revision: existing.revision + 1,
         updatedAtMs: nowMs,
       };
@@ -1149,14 +1152,6 @@ export class AlphaAppsStore {
     return this.updateItem(id, { completed: false, completedAtMs: null });
   }
 
-  snoozeItem(id: string, options: { readonly minutes?: number; readonly untilMs?: number }): ReminderItemRecord | undefined {
-    const existing = this.reminders.items.find((entry) => entry.id === id);
-    if (existing === undefined) return undefined;
-    const nowMs = this.now();
-    const until = options.untilMs ?? nowMs + clampInt(options.minutes ?? 10, 1, 10_080) * 60_000;
-    return this.updateItem(id, { snoozedUntilMs: until, notifiedAtMs: null });
-  }
-
   deleteItem(id: string): ReminderItemRecord | undefined {
     const stashed = this.stashReminder(id);
     if (stashed === undefined) return undefined;
@@ -1169,19 +1164,53 @@ export class AlphaAppsStore {
     return existing;
   }
 
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
+  offerCompletionUndo(before: ReminderItemRecord, completed: ReminderItemRecord, after: ReminderItemRecord, version: number, classic: boolean): string | undefined {
+    const at = completed.updatedAtMs;
+    if (before.completed || before.id !== completed.id || before.revision + 1 !== completed.revision ||
+      this.reminders.version - version !== after.revision - completed.revision ||
+      this.reminders.items.find((row) => row.id === before.id) !== after ||
+      !isDeepStrictEqual(after, { ...completed, agentTaskId: after.agentTaskId, revision: after.revision, updatedAtMs: after.updatedAtMs }) ||
+      !canRestoreReminderCompletion(after.revision, after.revision, true, this.now() - at)) return undefined;
+    const key = randomUUID();
+    this.completionUndo = { key, classic, before, after, at };
+    return classic ? undefined : key;
+  }
+
+  restoreCompletion(id: string, expectedRevision: number, key: string): ReminderItemRecord | undefined {
+    const held = this.completionUndo;
+    const current = this.reminders.items.find((row) => row.id === id);
+    const now = this.now();
+    if (held !== undefined && (now < held.at || now - held.at >= 5000)) this.completionUndo = undefined;
+    if (held === undefined || current === undefined ||
+      !canRestoreReminderCompletion(expectedRevision, current.revision, held.key === key && held.after === current, now - held.at)) return undefined;
+    const restored = { ...held.before, revision: current.revision + 1, agentTaskId: current.agentTaskId, updatedAtMs: now };
+    const items = this.reminders.items.map((row) => row === current ? restored : row);
+    this.saveReminders({ ...this.reminders, items, version: this.reminders.version + 1, updatedAtMs: now });
+    return restored;
+  }
+
+  // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
   restoreItem(id: string, fallback?: unknown): ReminderItemRecord | undefined {
+    if (this.reminders.items.some((row) => row.id === id)) {
+      const held = this.completionUndo;
+      if (!held?.classic || held.before.id !== id || !isPlainRecord(fallback)) return undefined;
+      const fields = ["id", "revision", "title", "notes", "listId", "dueDate", "dueMinute", "alertMinutes", "recurrence",
+        "priority", "flagged", "completed", "subtasks"] as const;
+      if (!fields.every((field) => isDeepStrictEqual(fallback[field], held.before[field]))) return undefined;
+      return this.restoreCompletion(id, held.after.revision, held.key);
+    }
     const nowMs = this.now();
     const stashed = this.deletedItems.get(id);
+    if (stashed !== undefined && fallback !== undefined &&
+      (!isPlainRecord(fallback) || fallback.revision !== stashed.revision)) return undefined;
     const prior = stashed ?? parseReminderFallback(id, fallback, this.reminders.lists, nowMs);
     if (prior === undefined) return undefined;
-    this.deletedItems.delete(id);
     const listId = this.reminders.lists.some((list) => list.id === prior.listId) ? prior.listId : DEFAULT_LIST_ID;
     const restored: ReminderItemRecord = { ...prior, id, listId, agentTaskId: null, revision: prior.revision + 1, updatedAtMs: nowMs };
-    const exists = this.reminders.items.some((entry) => entry.id === id);
-    const items = exists
-      ? this.reminders.items.map((entry) => (entry.id === id ? restored : entry))
-      : [...this.reminders.items, restored];
+    const items = [...this.reminders.items, restored];
     this.saveReminders({ ...this.reminders, version: this.reminders.version + 1, updatedAtMs: nowMs, items });
+    this.deletedItems.delete(id);
     return restored;
   }
 
@@ -1202,6 +1231,8 @@ export class AlphaAppsStore {
     for (const task of tasks) {
       if (task.kind !== "personal-assistant.reminder") continue;
       const existingIdx = items.findIndex((item) => item.agentTaskId === task.taskId);
+      const source = task.metadata["alphaReminderId"];
+      if (typeof source === "string" && source !== "" && items[existingIdx]?.id !== source) continue;
       if (task.status === "Dismissed") {
         if (existingIdx >= 0) {
           items.splice(existingIdx, 1);
