@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.ipc.AlphaCalendarCompletionMailbox;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
@@ -2170,6 +2171,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 || terminal.has("conversationId") && !conversationId.equals(terminal.opt("conversationId"))
                 || terminal.has("clientMessageId") && !requestId.equals(terminal.opt("clientMessageId"))
                 || terminal.has("requestId") && !requestId.equals(terminal.opt("requestId"))) return null;
+            var actions = terminal.optJSONArray("actionResults");
+            if (destination.directAllowed() && (actions == null || actions.length() != 1
+                || terminal.has("review") || terminal.has("proposal"))) {
+                return addressedTo(destination.session(), destination.caller(), false, null);
+            }
             return this;
         }
 
@@ -2178,7 +2184,7 @@ public final class AlphaHeadlessDeviceActionClient {
             if (session == null || session.epoch() != epoch || session.ownerScope() == null || session.ownerScope().isBlank()
                 || !CALENDAR_REQUEST_KEY.matcher(requestId).matches() || !AlphaCalendarCompletionMailbox.allowed(caller)) return this;
             return new CalendarRequest(requestId, conversationId, epoch, agent, owner, enrollment,
-                new CalendarDestination(session, caller, directAllowed), sheetSource);
+                new CalendarDestination(session, caller, directAllowed && !AlphaPreferencesProvider.hasUnconfirmedChoices()), sheetSource);
         }
     }
 
@@ -2251,7 +2257,7 @@ public final class AlphaHeadlessDeviceActionClient {
         } else if (proposal.operation() instanceof CalendarEditLocalOperation) {
             if (!turn.calendarDraftAllowed() || proposal.calendarOrigin() == null || calendarDelivery == null
                 || !currentCalendarRead(proposal, state, turn) || turn.calendarRequest().destination() == null
-                || !turn.calendarRequest().destination().directAllowed()) return false;
+                || !turn.calendarRequest().destination().directAllowed() || AlphaPreferencesProvider.hasUnconfirmedChoices()) return false;
             if (AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(turn.calendarRequest().destination().caller())) {
                 source = turn.calendarRequest().sheetSource();
                 if (source == null) return false;
