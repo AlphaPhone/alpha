@@ -2946,6 +2946,31 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const renderer = { viewDelivery: "completed-action", uiClientId: "renderer-1", uiViews: declaredViews };
         // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
         declaredViews.push("updates");
+        // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"
+        declaredViews.push("downloads", "all-files", "documents", "files-trash");
+        const inFiles = {
+          view: "files", renderer: true, tools: linked.tools, reading: { text: "Files" }, rendererMetadata: { voiceUi: renderer },
+          displayed: [{ role: "button", label: "Downloads" }, { role: "button", label: "Back" }],
+        } as const;
+        for (const [request, view] of [["Show me downloads", "downloads"], ["Show me all files", "all-files"],
+          ["Show my documents", "documents"], ["Open Trash", "files-trash"]]) {
+          expect(await ask(request, { ...inFiles, hosted: true })).toMatchObject({
+            toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: [view] } } } }],
+          });
+        }
+        for (const change of [
+          { view: "inbox" }, { sensitive: true }, { signed: false }, { withoutScreen: true }, { attached: true },
+          { reading: { text: "Draft", layer: "files-trash-item" } }, { reading: { text: "Files", truncated: true } },
+          { reading: { text: "Files", revisionOffset: -1 } },
+          { rendererMetadata: { voiceUi: renderer, pendingReviews: [{}] } },
+          { rendererMetadata: { voiceUi: { ...renderer, uiViews: ["files"] } } },
+        ] as const) {
+          expect(await ask("Show me downloads", { ...inFiles, ...change, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+        for (const request of ["Show me Browser downloads", "Show me downloads and delete them", "How do I open Trash?"]) {
+          expect(await ask(request, { ...inFiles, hosted: true })).toMatchObject({ toolChoice: "auto" });
+        }
+
         const updatePage = { view: "settings", renderer: true, tools: linked.tools, reading: { text: "Settings" },
           rendererMetadata: { voiceUi: renderer } } as const;
         for (const [request, view] of [["Check for updates", "settings"], ["Check if there's an update for Alpha", "home"],
