@@ -40,6 +40,12 @@ pure def lawStartStaysInTheDay(start: int): bool =
 ### The duration is at least one minute, and an end at or before the start is refused
 
 A date edit changes the chosen day, never the duration.
+On a timed new event in standalone Calendar, Ask Alpha can press a fully
+visible alternative day by its displayed label. The new day must have
+that local start time exactly once. Calendar confirms the new dates and
+times on the same locally kept draft. The offer omits field values and
+the selected day. A change to the draft retires the previous choices.
+
 End earlier is disabled when the duration is already exactly one minute.
 In standalone Calendar's timed new event draft, Ask Alpha can use End earlier
 and End later when they change the rendered end. The start stays fixed. The

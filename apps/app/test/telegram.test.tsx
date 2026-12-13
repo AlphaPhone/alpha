@@ -893,7 +893,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   it("renders Stage 3B entities, link previews, inline bot callbacks, HTTPS-only Mini Apps, slash commands, reply keyboards, and withholds rich metadata on user:777000", async () => {
     const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU6sAAAAASUVORK5CYII=";
     const world = signedInWorld(1_700_001_000_000);
-    const richText = "\uD83D\uDE80 BoldItalic Under Strike code block secret Docs #tag BadLink example.org team@alpha.test +1-555-0100 @sam Bob #ship $ALP /status Quoted note";
+    const richText = "\uD83D\uDE80 BoldItalic Under Strike code block secret Docs #tag BadLink example.org team@alpha.test +1-555-0100 555-0101 ext. 23 5550102/5550103 @sam Bob #ship $ALP /status Quoted note";
     const spanOf = (needle: string) => {
       const offset = richText.indexOf(needle);
       expect(offset).toBeGreaterThanOrEqual(0);
@@ -959,6 +959,8 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
           { type: "url", ...spanOf("example.org") },
           { type: "email", ...spanOf("team@alpha.test") },
           { type: "phone", ...spanOf("+1-555-0100") },
+          { type: "phone", ...spanOf("555-0101 ext. 23") },
+          { type: "phone", ...spanOf("5550102/5550103") },
           { type: "mention", ...spanOf("@sam") },
           { type: "mentionName", ...spanOf("Bob"), userId: 42 },
           { type: "hashtag", ...spanOf("#ship") },
@@ -1046,6 +1048,8 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(emailLink?.getAttribute("href")).toBe("mailto:team@alpha.test");
     const phoneLink = [...richArticle.querySelectorAll("a")].find((one) => one.textContent === "+1-555-0100");
     expect(phoneLink?.getAttribute("href")).toBe("tel:+15550100");
+    expect(richArticle.textContent).toContain("555-0101 ext. 23 5550102/5550103");
+    expect(richArticle.querySelectorAll('a[href^="tel:"]').length).toBe(1);
 
     const spoilerBtn = richArticle.querySelector<HTMLButtonElement>('[data-telegram-spoiler="hidden"]')!;
     expect(spoilerBtn.querySelectorAll("a, button").length).toBe(0);

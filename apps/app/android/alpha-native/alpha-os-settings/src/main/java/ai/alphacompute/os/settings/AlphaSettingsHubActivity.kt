@@ -336,14 +336,14 @@ private fun AlphaSettingsNavApp(
                 )
             }
             DisposableEffect(refresh) { onDispose { refresh.retire() } }
-            val shown = updatesState
-            SideEffect { refresh.rendered(shown) }
+            val drawnUpdates = updatesState
+            SideEffect { refresh.rendered(drawnUpdates) }
             SettingsDetail(
                 SettingsHubSection.UPDATES, entry, navController, onRouteRendered,
                 covered = refresh::covered, readButtons = refresh::buttons,
             ) { back ->
                 SystemUpdatesScreen(
-                    state = shown,
+                    state = drawnUpdates,
                     onBack = back,
                     onRefresh = { viewModel.refreshSystemUpdates() },
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->
@@ -362,7 +362,7 @@ private fun AlphaSettingsNavApp(
                     onOpenAndroidSystemUpdate = {
                         val visit = foregroundVisit()
                         if (visit != null && navController.presents(entry)) {
-                            viewModel.openAndroidSystemUpdate(shown) {
+                            viewModel.openAndroidSystemUpdate(drawnUpdates) {
                                 foregroundVisit() === visit && navController.presents(entry)
                             }
                         }

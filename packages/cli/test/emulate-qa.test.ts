@@ -6,7 +6,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
 import { afterEach, describe, expect, test } from "vitest";
-import { coverage, coverageLines, deviceReports } from "../src/commands/qa/coverage.ts";
+import { coverage, coverageLines, deviceReports, readQaList } from "../src/commands/qa/coverage.ts";
 import type { Serial } from "../src/commands/qa/device-adb.ts";
 import { actOnPrompt, insertPrompt, openPage } from "../src/commands/qa/device-page.ts";
 import { type DeviceCaseResult, shotsOf } from "../src/commands/qa/device-run.ts";
@@ -570,6 +570,24 @@ describe("pnpm cli qa story-driven commands", () => {
     expect(data).toMatchObject({ ok: false, summary: { total: 2, linked: 0, passing: 0, incomplete: 1, modelOnly: 1 } });
     expect(data?.problems).toContain(result.error);
     expect(data?.next).toContain("qa trace");
+  });
+
+  test("lists the blank Browser address steps and the local Sent read without counting voice or device checks as typed prompts", () => {
+    const qa = path.resolve(import.meta.dirname, "../src/commands/qa");
+    const found = coverage(readQaList(path.join(qa, "qa-list.json"), []), path.join(qa, "matrix"), [], []);
+    expect(found.problems).toEqual([]);
+    expect(found.unlisted).toEqual([]);
+    const ids = (line: string) => found.lines.find((item) => item.line === line)?.cases.map((one) => one.id);
+    expect(ids("Open the browser (the steps that follow it)")).toEqual(expect.arrayContaining([
+      "browser.edit-blank", "browser.fill-blank", "browser.clear-blank", "browser.cancel-blank",
+    ]));
+    expect(ids("Tap Sent (local test mailbox only)")).toEqual(["inbox.sent-folder"]);
+    expect(ids("Agent should be able to fill in any labeled value and press any button on screen in any view")).toContain("screen.reset-calendar-search");
+    const untyped = found.uncovered.join("\n");
+    expect(untyped).toContain("Home: Stop (while Alpha is talking)");
+    for (const number of [10, 11, 12, 13, 23, 24, 30, 31]) {
+      expect(untyped).toContain(`Owner bugs: #${String(number)} `);
+    }
   });
 
   test("surfaces spec story coverage in qa coverage when rootDir is provided while keeping legacy calls intact", () => {

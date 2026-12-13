@@ -3,6 +3,7 @@ package ai.alphacompute.os.overlay.ipc
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
+import ai.alphacompute.nativeapp.common.ipc.ChatTurnTickets
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.os.overlay.model.ActiveAppContext
@@ -133,6 +134,10 @@ class AlphaOverlayAgentClient internal constructor(
     private var wantsBinding = false
     @Volatile
     private var remoteBroker: IBinder? = null
+    private val chatTurns = ChatTurnTickets { id, leave -> ChatTurnTickets.retire(remoteBroker, id, leave) }
+
+    internal fun retireChatTurn() = chatTurns.leave()
+
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -184,6 +189,7 @@ class AlphaOverlayAgentClient internal constructor(
     }
 
     private fun clearBrokerLocked() {
+        retireChatTurn()
         remoteBroker = null
         sessions.bind(null)
         destination.set(Destination(null))
@@ -312,11 +318,13 @@ class AlphaOverlayAgentClient internal constructor(
 
     fun restoreConversation(session: ResidentSession?, savedId: String?, startFresh: Boolean) {
         if (session !== ownerSession.value) return
+        retireChatTurn()
         destination.set(Destination(session, savedId?.takeUnless { startFresh }, startFresh))
     }
 
     /** Drops the cached conversation so the next turn is sent to a newly created conversation. */
     fun resetConversation() {
+        retireChatTurn()
         destination.set(Destination(ownerSession.value, fresh = true))
     }
 
@@ -455,11 +463,12 @@ class AlphaOverlayAgentClient internal constructor(
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         val unavailable = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Couldn’t confirm delivery. Check this chat.")
         if (!current() || session !== ownerSession.value) return unavailable
+        val call = chatTurns.start()
         val target = resolveDestination(session, destination.get(), DEFAULT_TIMEOUT_MS) ?: return unavailable
         val conversation = target.id ?: return unavailable
         if (!current() || session !== ownerSession.value || destination.get() !== target) return unavailable
         val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
-            callId = nextCallId("msg"),
+            callId = call(),
             conversationId = conversation,
             prompt = turn.question,
             reviewedEmail = turn.email,
@@ -481,6 +490,7 @@ class AlphaOverlayAgentClient internal constructor(
         timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
         contextCurrent: () -> Boolean = { appContext == null },
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
+        val call = chatTurns.start()
         val selected = destination.get()
         val broker = ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS))
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
@@ -500,7 +510,7 @@ class AlphaOverlayAgentClient internal constructor(
         }
         suspend fun post(): BinderHttpResponse? {
             val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
-                nextCallId("msg"), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
+                call(), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
             )
             return executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = canDispatch)
         }

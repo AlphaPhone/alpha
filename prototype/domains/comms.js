@@ -11,6 +11,11 @@ const KEYPAD_KEYS = [
   ["*", ""], ["0", "+"], ["#", ""],
 ];
 
+function keypadDigits(number) {
+  const digits = (number || "").replace(/[\s().–‑-]/g, "");
+  return digits.length <= MAX_DIAL_DIGITS && !/[^\d+*#]|\d\+|\+.*\+/.test(digits) ? digits : "";
+}
+
 function initialsOf(name) {
   return String(name || "?").trim().split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
 }
@@ -544,7 +549,7 @@ function renderPhone(S) {
     const isEmergency = digitsOnly === "911" || digitsOnly === "112";
     body = `<div class="keypad-wrap" data-proto-id="phone-keypad">
       <div class="keypad-display">
-        <input class="keypad-input" type="tel" aria-label="Phone number" placeholder=" " value="${esc(num)}" data-input="phone-number" data-proto-id="phone-number-input" maxlength="${MAX_DIAL_DIGITS}" />
+        <input class="keypad-input" type="tel" aria-label="Phone number" placeholder=" " value="${esc(num)}" data-input="phone-number" data-proto-id="phone-number-input" />
         ${matched ? `<button type="button" class="keypad-match-pill" data-act="phone-dial-matched" data-number="${esc(matched.phones[0].number)}" data-name="${esc(matched.name)}" data-proto-id="phone-keypad-match">
           <strong>${esc(matched.name)}</strong><span style="color:var(--muted-foreground)" class="tabular">${esc(matched.phones[0].number)}</span>
         </button>` : ""}
@@ -1598,7 +1603,7 @@ P.registerDomain("comms", {
       if (vm) vm.audioState = "loaded";
     },
     "vm-callback": (S, el) => {
-      S.comms.phoneNumber = el.dataset.number || "";
+      S.comms.phoneNumber = keypadDigits(el.dataset.number);
       S.comms.phoneTab = "Keypad";
     },
     "vm-message": openAddressedSms,
@@ -1694,7 +1699,7 @@ P.registerDomain("comms", {
       return false;
     },
     "sms-call-thread": (S, el, ctx) => {
-      S.comms.phoneNumber = el.dataset.number || "";
+      S.comms.phoneNumber = keypadDigits(el.dataset.number);
       S.comms.phoneTab = "Keypad";
       ctx.navTo("Phone");
       return false;
@@ -1819,7 +1824,7 @@ P.registerDomain("comms", {
     "ct-close": (S) => { S.comms.contactsOpenId = null; S.comms.contactsConfirmDelete = false; },
     "ct-reach-call": (S, el, ctx) => {
       // Spec: Call opens Phone with number filled in, and does nothing else (never auto-dials)
-      S.comms.phoneNumber = el.dataset.number || "";
+      S.comms.phoneNumber = keypadDigits(el.dataset.number);
       S.comms.phoneTab = "Keypad";
       ctx.navTo("Phone");
       return false;
@@ -1964,9 +1969,10 @@ P.registerDomain("comms", {
     "phone-contact-name": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.name = el.value; },
     "phone-contact-phone": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.phone = el.value; },
     "phone-contact-label": (S, el) => { if (S.comms.phoneContactDraft) S.comms.phoneContactDraft.label = el.value; },
-    "phone-number": (S, el) => {
-      const digits = el.value.replace(/[^\d+*#]/g, "");
-      if (digits.length <= MAX_DIAL_DIGITS) S.comms.phoneNumber = digits;
+    "phone-number": (S, el, ctx, event) => {
+      const digits = keypadDigits(el.value);
+      if (!digits && el.value && event?.data?.length === 1) return;
+      S.comms.phoneNumber = digits;
     },
     "vm-seek": (S, el) => { S.comms.voicemailPos = Number(el.value) || 0; },
     "sms-query": (S, el) => { S.comms.smsQuery = el.value; },

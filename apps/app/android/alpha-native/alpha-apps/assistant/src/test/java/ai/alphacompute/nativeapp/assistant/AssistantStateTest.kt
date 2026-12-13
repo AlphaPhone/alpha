@@ -104,6 +104,11 @@ class AssistantStateTest {
     }
 
     private class CalendarBroker : BinderBrokerProbe {
+        val retired = mutableListOf<Pair<String, Boolean>>()
+        override fun retireChatTurn(callId: String, leavePage: Boolean) {
+            retired += callId to leavePage
+        }
+
         val capturedPaths = mutableListOf<String>()
         var creates = 0
         val frames = mutableListOf<BrokerRequestFrame>()
@@ -1544,6 +1549,32 @@ class AssistantStateTest {
         )
         assertFalse(AssistantAgentOpenHandler.apply(store, wrongHost))
         assertEquals(false to "RouteRefused", replies.last())
+    }
+
+    @Test
+    fun localThreadChangesAndOwnerReplacementRetireExactlyTheOriginatingCall() = runTest {
+        val probe = CalendarBroker()
+        val store = createStore(probe = probe)
+        store.submitPrompt("First")
+        val first = store.uiState.value.activeThreadId
+        val call = probe.frames.last().callId
+        store.selectThread(first)
+        store.selectThread("missing")
+        assertTrue(probe.retired.isEmpty())
+        store.startNewThread()
+        val second = store.uiState.value.activeThreadId
+        assertTrue(second != first)
+        assertEquals(listOf(call to true), probe.retired)
+        store.submitPrompt("Second")
+        val next = probe.frames.last().callId
+        store.selectThread(first)
+        store.selectThread(second)
+        assertEquals(listOf(call to true, next to true), probe.retired)
+        store.submitPrompt("Third")
+        val last = probe.frames.last().callId
+        store.replaceOwner(InMemoryAssistantPersistence())
+        assertEquals(listOf(call to true, next to true, last to true), probe.retired)
+        assertTrue(store.uiState.value.threads.isEmpty())
     }
 
     @Test
