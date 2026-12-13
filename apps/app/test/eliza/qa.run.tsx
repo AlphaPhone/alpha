@@ -494,7 +494,7 @@ function emptyTransferDraft() {
 }
 
 /** Type `text` in Ask Alpha as the owner does: where the app's own bar stands in for it on Phone, Messages and Contacts, press Open Alpha to raise it; where it rests as the pill, press Type to open the field. */
-async function write(text: string) {
+async function write(text: string, focusComposer: boolean) {
   const dock = control("[data-alpha-comms-dock]", "Open Alpha");
   if (composerField() === undefined && dock !== undefined) {
     await drawn(() => dock.click());
@@ -509,6 +509,7 @@ async function write(text: string) {
   await drawn(() => {
     const field = composerField();
     if (field === undefined) throw new Error("the composer's field closed before typing");
+    if (focusComposer) field.focus();
     typeInto(field, text);
   });
 }
@@ -823,7 +824,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     const readsScreen = one.replySource !== "withheld" && (one.id.startsWith("screen.see-")
       || one.id === "screen.read-reminder-choices" || one.id === "screen.what-am-i-looking-at" || one.id === "screen.scroll-settings");
     if (readsScreen && one.startView === "Home" && button("Open conversation")) await press("Open conversation");
-    await write(one.prompt);
+    await write(one.prompt, updateTurn && world.update.checkHeld !== undefined);
     const kept = await vi.waitFor(() => {
       if (composerUnavailable() === "sensitive") return true;
       expect((onWallet ? submitQuestion() : button("Send"))?.disabled).toBe(false);
