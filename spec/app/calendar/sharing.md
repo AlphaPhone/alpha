@@ -245,6 +245,14 @@ another form or draft is in the way; or that Calendar may read no
 calendar. Only then, with nothing opened, does Ask Alpha show the agent's
 answer under the owner's message; a form that opened speaks for itself.
 
+The device editor can open an occurrence outside the month on display.
+Calendar checks that month before changing the view. Blank recurrence
+columns do not make a single event a series. If Calendar reports a new
+ambiguity, Core checks the original query once more before sharing any
+matches. A rejected handoff cannot supply event details. When the editor
+cannot be confirmed, Calendar closes only the untouched draft it opened.
+An edit the owner already made stays open.
+
 ```quint
 type EditForm = FormOpened | NoEventMatches | SeveralEventsMatch | EventReadOnly | DraftInTheWay | CalendarNeedsAccess
 

@@ -18,6 +18,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -26,6 +28,14 @@ final class AlphaCalendarEdit {
 
     private static final Set<String> TARGET = Set.of("title", "date", "time");
     private static final Set<String> CHANGE = Set.of("title", "date", "time", "durationMinutes", "location", "description");
+
+    static boolean isRecurring(String rrule, String rdate, String originalId, String originalSyncId) {
+        return hasText(rrule) || hasText(rdate) || hasText(originalId) || hasText(originalSyncId);
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
 
     static boolean validFields(JSONObject event, JSONObject change) {
         if (event.length() == 0 || change.length() == 0) return false;
@@ -130,6 +140,30 @@ final class AlphaCalendarEdit {
                 AlphaHeadlessDeviceActionClient.formatIsoMillisUtc(start.plus(duration).toEpochMilli()), false);
         } catch (DateTimeException | ArithmeticException invalid) {
             return null;
+        }
+    }
+
+    /** A failed launch cannot supply event data. Only Core's original, scoped query may establish ambiguity. */
+    static CalendarEditResult afterLaunch(MatchedCalendarInstance original, CalendarDayEvent expected, ZoneId zone,
+            ActionOpenReceipt reply, BooleanSupplier current, Supplier<Candidates> reread) {
+        var result = confirmed(original, expected, zone, reply);
+        if (reply == null || reply.switched() || reply.resultJson() != null ||
+            !"CalendarAmbiguous".equals(reply.errorCode()) || expected == null || !original.writable()) return result;
+        try {
+            if (!current.getAsBoolean()) return result;
+            var fresh = reread.get();
+            if (fresh == null || !current.getAsBoolean()) return result;
+            var matches = fresh.matches();
+            if (!matches.contains(original) || matches.size() < 2) return result;
+            var ids = new java.util.HashSet<Long>();
+            var events = new ArrayList<CalendarDayEvent>(matches.size());
+            for (var row : matches) {
+                if (row.eventId() <= 0 || !ids.add(row.eventId())) return result;
+                events.add(row.event());
+            }
+            return new CalendarEditResult("several", zone.getId(), List.copyOf(events), null);
+        } catch (RuntimeException unavailable) {
+            return result;
         }
     }
 

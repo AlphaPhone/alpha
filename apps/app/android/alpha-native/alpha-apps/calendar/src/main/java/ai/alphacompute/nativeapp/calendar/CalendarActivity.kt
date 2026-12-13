@@ -482,9 +482,11 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     if (initial.draft != null || initial.pendingDeletion != null || savingDraft ||
                         store.uiState.value.draft != null || store.uiState.value.pendingDeletion != null
                     ) {
-                        val edit = runCatching {
+                        val edit = try {
                             org.json.JSONObject(verified.payload.orEmpty()).opt("operation") == "edit-draft"
-                        }.getOrDefault(false)
+                        } catch (_: org.json.JSONException) {
+                            false
+                        }
                         verified.reply(false, null, if (edit) CALENDAR_DRAFT_OPEN else AlphaAgentOpenContract.FAIL_NOT_READY)
                         return@launch
                     }

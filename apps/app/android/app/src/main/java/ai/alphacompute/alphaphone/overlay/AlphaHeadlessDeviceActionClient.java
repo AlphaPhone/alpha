@@ -5115,6 +5115,10 @@ public final class AlphaHeadlessDeviceActionClient {
 
     record MatchedCalendarInstance(long eventId, CalendarDayEvent event, boolean writable) {}
 
+    private static String cursorText(Cursor cursor, int col) {
+        return cursor.isNull(col) ? null : cursor.getString(col);
+    }
+
     private static CalendarEditResult editAndroidCalendarEvent(
         Context appContext,
         CalendarEditLocalOperation op,
@@ -5135,55 +5139,19 @@ public final class AlphaHeadlessDeviceActionClient {
         Uri.Builder uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon();
         ContentUris.appendId(uriBuilder, rangeStart);
         ContentUris.appendId(uriBuilder, rangeEnd);
-        String[] projection = new String[] {
-            CalendarContract.Instances.EVENT_ID,
-            CalendarContract.Instances.TITLE,
-            CalendarContract.Instances.BEGIN,
-            CalendarContract.Instances.END,
-            CalendarContract.Instances.ALL_DAY,
-            CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
-            CalendarContract.Instances.RRULE,
-            CalendarContract.Instances.RDATE,
-            CalendarContract.Instances.ORIGINAL_ID,
-            CalendarContract.Instances.ORIGINAL_SYNC_ID
-        };
-        var candidates = new AlphaCalendarEdit.Candidates(op, zone, MAX_EDIT_CANDIDATES);
-        try (Cursor cursor = appContext.getContentResolver().query(
-            uriBuilder.build(),
-            projection,
-            null,
-            null,
-            CalendarContract.Instances.BEGIN + " ASC"
-        )) {
-            if (cursor == null) return null;
-            int idCol = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID);
-            int titleCol = cursor.getColumnIndex(CalendarContract.Instances.TITLE);
-            int beginCol = cursor.getColumnIndex(CalendarContract.Instances.BEGIN);
-            int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
-            int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
-            int accessCol = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_ACCESS_LEVEL);
-            if (idCol < 0 || titleCol < 0 || beginCol < 0 || endCol < 0 || allDayCol < 0 || accessCol < 0) return null;
-            int rule = cursor.getColumnIndexOrThrow(CalendarContract.Instances.RRULE);
-            int dates = cursor.getColumnIndexOrThrow(CalendarContract.Instances.RDATE);
-            int parent = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_ID);
-            int sync = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_SYNC_ID);
-            while (cursor.moveToNext()) {
-                long begin = cursor.getLong(beginCol);
-                long end = cursor.getLong(endCol);
-                boolean allDay = cursor.getInt(allDayCol) != 0;
-                boolean repeating = !cursor.isNull(rule) || !cursor.isNull(dates) || !cursor.isNull(parent) || !cursor.isNull(sync);
-                boolean writable = !allDay && !repeating && end > begin && cursor.getLong(idCol) > 0
-                    && cursor.getInt(accessCol) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR;
-                var event = new CalendarDayEvent(sanitizeCalendarTitle(cursor.getString(titleCol)),
-                    formatIsoMillisUtc(begin), formatIsoMillisUtc(end), allDay);
-                candidates.consider(new MatchedCalendarInstance(cursor.getLong(idCol), event, writable));
-            }
+        Uri range = uriBuilder.build();
+        BooleanSupplier current = () -> owner.equals(AlphaAgentService.servingSession(appContext))
+            && AlphaIpcContract.isInteractiveAndUnlocked(appContext) && zone.equals(ZoneId.systemDefault())
+            && appContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
+        AlphaCalendarEdit.Candidates candidates;
+        try {
+            candidates = readCalendarEditCandidates(appContext, op, zone, range);
         } catch (SecurityException denied) {
             return new CalendarEditResult("permission-required", zone.getId(), List.of(), null);
         } catch (RuntimeException unavailable) {
             return null;
         }
-        if (!owner.equals(AlphaAgentService.servingSession(appContext)) || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+        if (candidates == null || !current.getAsBoolean()) return null;
         var matches = candidates.matches();
         if (matches.isEmpty()) {
             return new CalendarEditResult("no-match", zone.getId(), List.of(), null);
@@ -5202,7 +5170,64 @@ public final class AlphaHeadlessDeviceActionClient {
         if (payload == null || expected == null) return null;
         var receipt = launchSignedAlphaUriWithReceipt(appContext, "calendar",
             buildCalendarEventUri(Long.toString(only.eventId())), payload, RPC_TIMEOUT_MS, owner);
-        return AlphaCalendarEdit.confirmed(only, expected, zone, receipt);
+        return AlphaCalendarEdit.afterLaunch(only, expected, zone, receipt, current,
+            () -> readCalendarEditCandidates(appContext, op, zone, range));
+    }
+
+    private static AlphaCalendarEdit.Candidates readCalendarEditCandidates(
+        Context appContext, CalendarEditLocalOperation op, ZoneId zone, Uri range
+    ) {
+        String[] projection = new String[] {
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Instances.RRULE,
+            CalendarContract.Instances.RDATE,
+            CalendarContract.Instances.ORIGINAL_ID,
+            CalendarContract.Instances.ORIGINAL_SYNC_ID
+        };
+        var candidates = new AlphaCalendarEdit.Candidates(op, zone, MAX_EDIT_CANDIDATES);
+        try (Cursor cursor = appContext.getContentResolver().query(
+            range,
+            projection,
+            null,
+            null,
+            CalendarContract.Instances.BEGIN + " ASC"
+        )) {
+            if (cursor == null) return null;
+            int idCol = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID);
+            int titleCol = cursor.getColumnIndex(CalendarContract.Instances.TITLE);
+            int beginCol = cursor.getColumnIndex(CalendarContract.Instances.BEGIN);
+            int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
+            int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
+            int accessCol = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_ACCESS_LEVEL);
+            if (idCol < 0 || titleCol < 0 || beginCol < 0 || endCol < 0 || allDayCol < 0 || accessCol < 0) return null;
+            int rule = cursor.getColumnIndexOrThrow(CalendarContract.Instances.RRULE);
+            int dates = cursor.getColumnIndexOrThrow(CalendarContract.Instances.RDATE);
+            int parent = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_ID);
+            int sync = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ORIGINAL_SYNC_ID);
+            while (cursor.moveToNext()) {
+                if (cursor.isNull(accessCol) || cursor.getInt(accessCol) < CalendarContract.Calendars.CAL_ACCESS_READ) continue;
+                long begin = cursor.getLong(beginCol);
+                long end = cursor.getLong(endCol);
+                boolean allDay = cursor.getInt(allDayCol) != 0;
+                boolean repeating = AlphaCalendarEdit.isRecurring(
+                    cursorText(cursor, rule),
+                    cursorText(cursor, dates),
+                    cursorText(cursor, parent),
+                    cursorText(cursor, sync)
+                );
+                boolean writable = !allDay && !repeating && end > begin && cursor.getLong(idCol) > 0
+                    && cursor.getInt(accessCol) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR;
+                var event = new CalendarDayEvent(sanitizeCalendarTitle(cursor.getString(titleCol)),
+                    formatIsoMillisUtc(begin), formatIsoMillisUtc(end), allDay);
+                candidates.consider(new MatchedCalendarInstance(cursor.getLong(idCol), event, writable));
+            }
+        }
+        return candidates;
     }
 
     private static ResolvedContact resolveAndroidContact(Context appContext, String rawQuery) {

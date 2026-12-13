@@ -1415,6 +1415,44 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(1, editRes.getJSONArray("events").length());
         assertEquals("2026-12-10T18:00:00.000Z", editRes.getJSONObject("shown").getString("start"));
 
+        AlphaHeadlessDeviceActionClient.CalendarDayEvent duplicate = new AlphaHeadlessDeviceActionClient.CalendarDayEvent(
+            "Standup", "2026-12-10T17:00:00.000Z", "2026-12-10T17:45:00.000Z", false
+        );
+        var original = new AlphaHeadlessDeviceActionClient.MatchedCalendarInstance(42L, orig, true);
+        var zone = ZoneId.of("America/Los_Angeles");
+        var move = new AlphaHeadlessDeviceActionClient.CalendarEditLocalOperation(
+            "Standup", "2026-12-10", null, null, null, "10:00", null, null, null);
+        exec.calendarEditResult = AlphaCalendarEdit.afterLaunch(
+            original, updated, zone, new ActionOpenReceipt(false, null, "CalendarAmbiguous"), () -> true, () -> {
+                var fresh = new AlphaCalendarEdit.Candidates(move, zone, 5);
+                fresh.consider(original);
+                fresh.consider(new AlphaHeadlessDeviceActionClient.MatchedCalendarInstance(43L, duplicate, false));
+                return fresh;
+            });
+        List<RecordedRpc> ambiguousCalls = new ArrayList<>();
+        JSONObject ambiguousProp = proposalJson(
+            "prop-cal-edit-ambiguous",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject()
+                .put("type", "calendar_edit_local")
+                .put("event", new JSONObject().put("title", "Standup").put("date", "2026-12-10"))
+                .put("change", new JSONObject().put("time", "10:00"))
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(ambiguousCalls, ambiguousProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        JSONObject ambiguousRes = lastReceipt(ambiguousCalls).getJSONObject("result");
+        assertEquals(1, ambiguousRes.getInt("version"));
+        assertEquals("calendar_edit_local", ambiguousRes.getString("kind"));
+        assertEquals("several", ambiguousRes.getString("status"));
+        assertEquals(2, ambiguousRes.getJSONArray("events").length());
+        assertFalse(ambiguousRes.has("shown"));
+
         exec.calendarDayResult = new AlphaHeadlessDeviceActionClient.CalendarDayReadResult(
             "read", "America/Los_Angeles", true, List.of(orig)
         );

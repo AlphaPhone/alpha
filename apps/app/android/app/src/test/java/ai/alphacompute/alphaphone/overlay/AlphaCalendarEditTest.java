@@ -13,6 +13,7 @@ import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.Calend
 import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.MatchedCalendarInstance;
 import java.time.ZoneId;
 import java.util.List;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -98,6 +99,87 @@ public final class AlphaCalendarEditTest {
         for (String[] pair : new String[][] {{"2027-03-14", "02:15"}, {"2027-11-07", "01:30"}}) {
             var change = new CalendarEditLocalOperation("Maple", null, null, null, pair[0], pair[1], null, null, null);
             assertNull(AlphaCalendarEdit.expected(ORIGINAL, change, ZONE));
+        }
+    }
+
+    @Test public void blankRecurrenceColumnsStayEditableWhileNonBlankRecurrenceValuesStayReadOnly() {
+        assertFalse(AlphaCalendarEdit.isRecurring(null, null, null, null));
+        assertFalse(AlphaCalendarEdit.isRecurring("", "", "", ""));
+        assertFalse(AlphaCalendarEdit.isRecurring("   ", "\t", " ", ""));
+        assertTrue(AlphaCalendarEdit.isRecurring("FREQ=WEEKLY", null, null, null));
+        assertTrue(AlphaCalendarEdit.isRecurring("", "20261215T090000Z", "", ""));
+        assertTrue(AlphaCalendarEdit.isRecurring(null, null, "42", null));
+        assertTrue(AlphaCalendarEdit.isRecurring(null, null, null, "sync-42"));
+    }
+
+    @Test public void onlyAnEmptyAmbiguousRefusalCanRequestOneFreshProviderLookup() throws Exception {
+        var expected = AlphaCalendarEdit.expected(ORIGINAL, MOVE, ZONE);
+        var ambiguous = new ActionOpenReceipt(false, null, "CalendarAmbiguous");
+        var other = new MatchedCalendarInstance(43L, new CalendarDayEvent(
+            "Maple", ORIGINAL.startIso(), "2026-12-14T01:30:00.000Z", false), false);
+        var unrelated = new CalendarDayEvent("Unrelated", ORIGINAL.startIso(), ORIGINAL.endIso(), false);
+        var supplied = new JSONObject().put("view", "calendar").put("action", "edit-draft")
+            .put("events", new JSONArray().put(AlphaHeadlessDeviceActionClient.toDayEventJson(ORIGINAL))
+                .put(AlphaHeadlessDeviceActionClient.toDayEventJson(unrelated))).toString();
+        for (var refusal : List.of(
+            new ActionOpenReceipt(false, supplied, "CalendarAmbiguous"),
+            new ActionOpenReceipt(false, "", "CalendarAmbiguous"),
+            new ActionOpenReceipt(true, null, "CalendarAmbiguous"),
+            new ActionOpenReceipt(false, null, "Timeout"),
+            new ActionOpenReceipt(false, supplied, "CalendarNoMatch")
+        )) {
+            var result = AlphaCalendarEdit.afterLaunch(MATCH, expected, ZONE, refusal, () -> true,
+                () -> { throw new AssertionError("Unexpected provider lookup"); });
+            assertEquals("unconfirmed", result.status());
+            assertTrue(result.events().isEmpty());
+            assertNull(result.shown());
+        }
+
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var result = AlphaCalendarEdit.afterLaunch(MATCH, expected, ZONE, ambiguous, () -> true, () -> {
+            assertEquals(1, reads.incrementAndGet());
+            var fresh = new AlphaCalendarEdit.Candidates(MOVE, ZONE, 5);
+            fresh.consider(new MatchedCalendarInstance(45L, unrelated, true));
+            fresh.consider(new MatchedCalendarInstance(46L, new CalendarDayEvent(
+                "Maple", "2026-12-14T02:00:00.000Z", "2026-12-14T02:15:00.000Z", false), true));
+            fresh.consider(MATCH);
+            fresh.consider(other);
+            return fresh;
+        });
+        assertEquals(1, reads.get());
+        assertEquals("several", result.status());
+        assertEquals(List.of(ORIGINAL, other.event()), result.events());
+        assertNull(result.shown());
+    }
+
+    @Test public void missingChangedDuplicateOrRetiredMatchesNeverSupplyEvidence() {
+        var expected = AlphaCalendarEdit.expected(ORIGINAL, MOVE, ZONE);
+        var ambiguous = new ActionOpenReceipt(false, null, "CalendarAmbiguous");
+        for (String failure : List.of("missing", "changed", "same-id", "one", "earlier", "denied", "lost", "retired", "unavailable")) {
+            var live = new java.util.concurrent.atomic.AtomicBoolean(!failure.equals("retired"));
+            var result = AlphaCalendarEdit.afterLaunch(MATCH, expected, ZONE, ambiguous, live::get, () -> {
+                assertTrue(live.get());
+                if (failure.equals("denied")) throw new SecurityException();
+                if (failure.equals("unavailable")) return null;
+                var fresh = new AlphaCalendarEdit.Candidates(MOVE, ZONE, 5);
+                fresh.consider(switch (failure) {
+                    case "missing" -> new MatchedCalendarInstance(44L, ORIGINAL, true);
+                    case "changed" -> new MatchedCalendarInstance(42L, new CalendarDayEvent(
+                        "Maple", ORIGINAL.startIso(), "2026-12-14T01:25:00.000Z", false), true);
+                    default -> MATCH;
+                });
+                if (!failure.equals("one")) fresh.consider(switch (failure) {
+                    case "same-id" -> MATCH;
+                    case "earlier" -> new MatchedCalendarInstance(43L, new CalendarDayEvent(
+                        "Maple", "2026-12-13T01:00:00.000Z", "2026-12-13T01:15:00.000Z", false), true);
+                    default -> new MatchedCalendarInstance(43L, ORIGINAL, true);
+                });
+                if (failure.equals("lost")) live.set(false);
+                return fresh;
+            });
+            assertEquals(failure, "unconfirmed", result.status());
+            assertTrue(failure, result.events().isEmpty());
+            assertNull(result.shown());
         }
     }
 }

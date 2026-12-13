@@ -75,6 +75,7 @@ class CalendarLogicTest {
             ),
         ),
         private val events: MutableList<CalendarEvent> = mutableListOf(),
+        private val filterByWindow: Boolean = false,
     ) : CalendarSystemProvider {
         var nextId = 50L
         val deletedIds = mutableListOf<String>()
@@ -82,7 +83,9 @@ class CalendarLogicTest {
         override fun permissionsSnapshot(): CalendarPermissionsSnapshot = perms
         override fun readCalendars(): List<CalendarAccount>? = if (perms.readCalendar) calendars.toList() else null
         override fun readEvents(windowStartMs: Long, windowEndMs: Long, calendars: List<CalendarAccount>): List<CalendarEvent>? {
-            return if (perms.readCalendar) events.toList() else null
+            if (!perms.readCalendar) return null
+            if (!filterByWindow) return events.toList()
+            return events.filter { it.endEpochMs > windowStartMs && it.startEpochMs < windowEndMs }
         }
 
         override fun readEventById(eventId: String): CalendarEvent? =
@@ -188,16 +191,16 @@ class CalendarLogicTest {
             )
             store.refreshLocalCalendar()
             afterLoad(events)
-            val replies = mutableListOf<String?>()
+            val replies = mutableListOf<Pair<String?, String?>>()
             val open = VerifiedAgentOpen("alpha://calendar/event?id=42", "claim", 1, "nonce", body.toString(),
                 AgentOpenReplySink { _, ok, result, error ->
-                    replies += error
+                    replies += error to result
                     assertFalse(ok)
-                    assertNull(result)
                 })
             assertFalse(CalendarAgentOpenHandler.apply(store, open, pacific, editorVisible = visible))
-            assertEquals(listOf(code), replies)
-            if (code != AlphaAgentOpenContract.FAIL_NOT_READY) assertNull(store.uiState.value.draft)
+            assertEquals(listOf(code), replies.map { it.first })
+            assertNull(replies.single().second)
+            assertNull(store.uiState.value.draft)
         }
         rejected("CalendarNoMatch", row = maple.copy(title = "Renamed"))
         rejected("CalendarNoMatch", row = maple.copy(endEpochMs = mapleStart + 1_800_000L))
@@ -217,6 +220,106 @@ class CalendarLogicTest {
             JSONObject().put("time", "02:15").put("date", "2027-03-14"),
             JSONObject().put("title", "New").put("send", true),
         )) rejected(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, body = editPayload(change))
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun anOwnerEditSurvivesARefusedOrCancelledOpeningOfTheSameDraft() = runTest {
+        for (cancel in listOf(false, true)) {
+            val provider = FakeCalendarSystemProvider(events = mutableListOf(maple))
+            val store = CalendarStore(systemProvider = provider, zoneProvider = { pacific }, todayProvider = { fixedToday })
+            store.refreshLocalCalendar()
+            val open = VerifiedAgentOpen("alpha://calendar/event?id=42", "claim", 1, "nonce", editPayload().toString(),
+                AgentOpenReplySink { _, ok, result, _ ->
+                    assertFalse(ok)
+                    assertNull(result)
+                })
+            try {
+                val shown = CalendarAgentOpenHandler.apply(store, open, pacific, editorVisible = { draft ->
+                    assertTrue(store.updateDraftField(draft.visit, CalendarDraftField.TITLE, "Owner changes"))
+                    if (cancel) throw kotlinx.coroutines.CancellationException("Visit ended")
+                    false
+                })
+                assertFalse(cancel)
+                assertFalse(shown)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                assertTrue(cancel)
+            }
+            assertEquals("Owner changes", store.uiState.value.draft?.title)
+            assertEquals(maple, provider.readEventById("42"))
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun signedEditLoadsTargetMonthOutsideVisibleWindowAndPreservesGuards() = runTest {
+        val futureStart = java.time.Instant.parse("2027-04-15T18:00:00.000Z").toEpochMilli()
+        val futureEnd = futureStart + 1_800_000L
+        val futureEvent = maple.copy(
+            id = "dev-99-$futureStart",
+            eventId = "99",
+            title = "Spring Check",
+            startEpochMs = futureStart,
+            endEpochMs = futureEnd,
+        )
+        val events = mutableListOf(futureEvent)
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(events = events, filterByWindow = true),
+            zoneProvider = { pacific },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        assertTrue(store.uiState.value.events.isEmpty())
+        assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
+        val futurePayload = JSONObject()
+            .put("operation", "edit-draft")
+            .put("eventId", "99")
+            .put("original", JSONObject().put("title", "Spring Check").put("allDay", false)
+                .put("start", "2027-04-15T18:00:00.000Z").put("end", "2027-04-15T18:30:00.000Z"))
+            .put("changes", JSONObject().put("time", "12:00"))
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        fun open(ticket: Int) = VerifiedAgentOpen(
+            "alpha://calendar/event?id=99",
+            "claim-$ticket",
+            ticket,
+            "nonce-$ticket",
+            futurePayload.toString(),
+            AgentOpenReplySink { _, ok, result, error -> replies += Triple(ok, result, error) },
+        )
+        val visible: suspend (CalendarDraft) -> Boolean = { it === store.uiState.value.draft }
+        assertFalse(CalendarAgentOpenHandler.apply(store, open(1), pacific, editorVisible = visible, isCurrent = { false }))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, replies.last().third)
+        assertNull(store.uiState.value.draft)
+        assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
+
+        assertTrue(CalendarAgentOpenHandler.apply(store, open(2), pacific, editorVisible = visible))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertEquals(futureEvent, draft.editingEvent)
+        assertEquals(YearMonth.of(2027, 4), store.uiState.value.visibleMonth)
+        assertEquals(LocalDate.of(2027, 4, 15), store.uiState.value.selectedDate)
+        assertEquals(12, draft.startHour)
+        assertEquals(30, draft.endMinute)
+        assertEquals(listOf(futureEvent), events)
+        val confirmed = JSONObject(requireNotNull(replies.last().second))
+        assertEquals("2027-04-15T19:00:00.000Z", confirmed.getJSONObject("shown").getString("start"))
+        assertEquals("2027-04-15T19:30:00.000Z", confirmed.getJSONObject("shown").getString("end"))
+
+        assertTrue(store.closeDraft(draft.visit))
+        store.selectDate(fixedToday)
+        assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
+        events += futureEvent.copy(id = "local-ev-dup", eventId = "dup")
+        assertFalse(CalendarAgentOpenHandler.apply(store, open(3), pacific, editorVisible = visible))
+        assertEquals("CalendarAmbiguous", replies.last().third)
+        assertNull(replies.last().second)
+        assertNull(store.uiState.value.draft)
+        assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
+
+        events.clear()
+        assertFalse(CalendarAgentOpenHandler.apply(store, open(4), pacific, editorVisible = visible))
+        assertEquals("CalendarNoMatch", replies.last().third)
+        assertNull(replies.last().second)
+        assertNull(store.uiState.value.draft)
+        assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
     }
 
     private class CountingDayBroadcaster : DayWidgetBroadcaster {
