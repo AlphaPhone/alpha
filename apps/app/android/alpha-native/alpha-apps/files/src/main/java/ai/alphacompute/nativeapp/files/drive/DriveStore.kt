@@ -29,6 +29,7 @@ internal data class DriveState(
     val busy: Boolean = false,
     val writing: Boolean = false,
     val message: String? = null,
+    val listingTicket: Long = 0L,
 ) {
     val canSelect get() = account?.writable == true && !location.drives && !location.searching &&
         location.section != DriveSection.STORAGE && selected == null
@@ -62,6 +63,7 @@ internal class DriveStore(
 ) {
     private val model = MutableStateFlow(DriveState())
     val state = model.asStateFlow()
+    private var ticket = 0L
     private var work: Job? = null
     private var watch: Job? = null
     private var closed = false
@@ -75,27 +77,34 @@ internal class DriveStore(
         model.value = DriveState()
     }
 
+    private suspend fun landing(accounts: List<DriveAccount>): DriveState {
+        val base = DriveState(accounts = accounts)
+        val only = accounts.singleOrNull() ?: return base
+        return page(base.copy(account = only))
+    }
+
     fun connect() {
         if (!active() || model.value.writing) return
         watch?.cancel()
-        run(DriveState()) {
-            val accounts = api.accounts()
-            val base = DriveState(accounts = accounts)
-            val only = accounts.singleOrNull()
-            if (only == null) base else page(base.copy(account = only))
-        }
+        run(DriveState()) { landing(api.accounts()) }
         watch = scope.launch {
             while (active()) {
                 delay(30_000)
-                val accounts = model.value.accounts
-                if (accounts.isEmpty()) continue
+                if (!active()) break
+                val snapshot = model.value
+                val accounts = snapshot.accounts
+                if (accounts.isEmpty() && snapshot != DriveState()) continue
                 try {
                     val refreshed = withContext(io) { api.accounts() }
-                    if (refreshed.toSet() != accounts.toSet()) throw DriveFailure(403)
+                    if (accounts.isEmpty()) {
+                        if (refreshed.isNotEmpty() && active() && model.value === snapshot) {
+                            run(snapshot) { landing(refreshed) }
+                        }
+                    } else if (refreshed.toSet() != accounts.toSet()) throw DriveFailure(403)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    if (!active() || model.value.accounts !== accounts) continue
+                    if (!active() || model.value.accounts !== accounts || (accounts.isEmpty() && model.value !== snapshot)) continue
                     work?.cancel()
                     val warning = if (model.value.writing) "Change unconfirmed. " else ""
                     model.value = DriveState(message = warning + "Drive access could not be verified. Reconnect to continue.")
@@ -110,8 +119,11 @@ internal class DriveStore(
         load: suspend () -> DriveState,
     ) {
         work?.cancel()
-        model.value = pending.copy(busy = true, writing = writing, review = null, undo = false, message = null)
-        val loading = model.value
+        // spec/app/drive/index.md, "Only the newest listing ticket's answer updates the view"
+        val loading = pending.copy(
+            busy = true, writing = writing, review = null, undo = false, message = null, listingTicket = ++ticket,
+        )
+        model.value = loading
         work = scope.launch {
             val next = try {
                 withContext(io) { load() }
@@ -137,7 +149,10 @@ internal class DriveStore(
             }
             ensureActive()
             if (active() && model.value === loading) {
-                model.value = next.copy(busy = false, writing = false, undo = false)
+                model.value = next.copy(
+                    busy = false, writing = false, undo = false,
+                    listingTicket = if (next.accounts.isEmpty()) 0L else loading.listingTicket,
+                )
             }
         }
     }

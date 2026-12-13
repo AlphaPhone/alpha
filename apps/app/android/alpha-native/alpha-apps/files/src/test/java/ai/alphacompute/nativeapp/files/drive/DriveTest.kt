@@ -193,6 +193,51 @@ class DriveTest {
         store.close()
     }
 
+    @Test fun aReadGrantArrivingAfterResumeLoadsOnceAndKeepsTheOwnersNextView() = runTest {
+        val cloud = Cloud()
+        cloud.roster = JSONArray()
+        val store = connect(cloud)
+        assertEquals(DriveState(), store.state.value)
+        cloud.roster.put(grant(other))
+        cloud.current = grant(other)
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(other, store.state.value.account)
+        assertFalse(store.state.value.canSelect)
+        assertEquals("file_1", store.state.value.items.single().id)
+        store.open(store.state.value, store.state.value.items.single())
+        runCurrent()
+        val details = store.state.value
+        assertEquals("file_1", details.selected?.id)
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertTrue(store.state.value === details)
+        assertEquals(1, cloud.sent.count { it.path == files })
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
+    }
+
+    @Test fun lateDriveAccessRequiresAChoiceAndNeverLoadsForARetiredOwner() = runTest {
+        for (retire in listOf(false, true)) {
+            val cloud = Cloud()
+            cloud.roster = JSONArray()
+            var current = true
+            val store = connect(cloud) { current }
+            cloud.special = { frame, _ ->
+                if (frame.path == "$google/accounts") {
+                    current = !retire
+                    JSONArray().put(grant(other)).apply { if (!retire) put(grant()) }
+                } else null
+            }
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertEquals(if (retire) emptyList() else listOf(other, account), store.state.value.accounts)
+            assertNull(store.state.value.account)
+            assertEquals(listOf("$google/accounts", "$google/accounts"), cloud.sent.map { it.path })
+            store.close()
+        }
+    }
+
     @Test fun routesUseOwnerGrantAndSubjectWithoutRawQueries() = runTest {
         val cloud = Cloud()
         val phrase = "O'Brien & q=trashed"
@@ -400,6 +445,17 @@ class DriveTest {
     }
 
     // spec/app/drive/viewer.md, "Story: View PDF, media, images, text and sandboxed HTML safely"
+    @Test fun fileDetailsUseHumanReadableTypesAndDatesWithoutGuessingFromNames() {
+        val file = DriveEntry("id1", "cover.pdf", "text/plain", modified = "2026-12-12T20:15:00Z")
+        assertEquals("Plain text", file.fileType())
+        assertEquals("Google Docs", file.copy(mime = "application/vnd.google-apps.document").fileType())
+        assertEquals("Folder", file.copy(mime = "application/vnd.google-apps.folder").fileType())
+        assertEquals("File", file.copy(mime = "application/octet-stream").fileType())
+        assertEquals(ai.alphacompute.nativeapp.files.FilesOrganizer.formatDateTime(1797106500000L), file.modifiedLabel())
+        assertNull(file.copy(modified = "yesterday").modifiedLabel())
+        assertNull(file.copy(modified = null).modifiedLabel())
+    }
+
     @Test fun previewsCheckFileIdentityDigestAndEveryRangeBound() = runTest {
         val cloud = Cloud()
         val target = cloud.api.list(account, DriveLocation(), null).items.single()
@@ -422,6 +478,26 @@ class DriveTest {
         val document = target.copy(mime = "application/vnd.google-apps.document")
         response = JSONObject(binary.toString()).put("mimeType", "application/pdf").put("sourceMimeType", document.mime)
         assertEquals(DrivePreviewKind.PDF, cloud.api.preview(account, document).kind)
+    }
+
+    // spec/app/drive/index.md, "Only the newest listing ticket's answer updates the view"
+    @Test fun unchangedRefreshRebindsVisibleActionsAndRejectsRetiredOnes() = runTest {
+        val cloud = Cloud()
+        val store = connect(cloud)
+        val before = store.state.value
+        store.navigate(before, before.location)
+        runCurrent()
+        val shown = store.state.value
+        assertEquals(before.items, shown.items)
+        assertFalse(before == shown)
+        val search = DriveLocation(DriveSection.SEARCH, search = "notes")
+        store.navigate(before, search)
+        assertTrue(store.state.value === shown)
+        store.navigate(shown, search)
+        runCurrent()
+        assertEquals(search, store.state.value.location)
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
     }
 
     // spec/app/drive/index.md, "Only the newest listing ticket's answer updates the view"
@@ -452,6 +528,10 @@ class DriveTest {
             assertNull(store.state.value.account)
             assertTrue(store.state.value.items.isEmpty())
             assertTrue(store.state.value.accounts.isEmpty())
+            val revoked = store.state.value
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertTrue(store.state.value === revoked)
             store.close()
         }
     }
