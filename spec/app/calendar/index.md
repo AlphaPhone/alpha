@@ -888,7 +888,9 @@ the owner before is refused. A list returned by the agent can name or connect
 calendars only while the requesting account is still signed in.
 
 Calendar checks the owner before refreshing on return, even when the
-shell remains on Calendar. A change of account in the account area or a
+shell remains on Calendar. Until that check finishes, the previous
+screen and its actions stay hidden. A form waiting for a save remains
+mounted. A change of account in the account area or a
 new sign-in in a standalone Calendar also triggers a check. A change
 without a matching cloud confirmation isolates the new visit.
 
@@ -1044,7 +1046,9 @@ pure def openOn(s: Calendar, day: int): Viewed =
 
 ### The assistant is given the open event only while it shows, and the day shown only on a plain, current day
 
-The event is given while its detail shows with no form over it, never
+Calendar gives no event or calendar source while hidden or checking the
+owner on return. The event is given while its detail shows with no form
+over it, never
 while it is away in Maps or Android Calendar or read again; one of the
 phone's only once the phone's newest inspection answered, at the revision
 it said. Closing it, another owner signing in, or a read that shows it
@@ -1060,9 +1064,9 @@ it from the phone through the agenda read rather than from its own calendar.
 
 ```quint
 pure def selectedEvent(s: Calendar): int =
-  if (s.open != 0 and s.detail == Showing and s.form == NoFormShown and (not(s.local) or s.inspection.status == R::Loaded)) s.open else 0
+  if (s.front and s.open != 0 and s.detail == Showing and s.form == NoFormShown and (not(s.local) or s.inspection.status == R::Loaded)) s.open else 0
 
-pure def sourceGiven(s: Calendar): bool = s.form == NewFormShown and P::allows(s.access) and s.inspection.status == R::Loaded
+pure def sourceGiven(s: Calendar): bool = s.front and s.form == NewFormShown and P::allows(s.access) and s.inspection.status == R::Loaded
 
 pure def ready(s: Calendar): bool =
   canRefresh(s) and not(reading(s))
@@ -1072,7 +1076,8 @@ pure def dayGiven(s: Calendar): bool =
   s.front and not(s.covered) and uncovered(s) and s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and not(s.writing) and s.owner > 0 and ready(s)
 
 pure def alwaysTheSelectionIsWhatShows(s: Calendar): bool =
-  (selectedEvent(s) != 0 implies (s.open == selectedEvent(s) and s.detail == Showing and s.form == NoFormShown))
+  (selectedEvent(s) != 0 implies (s.front and s.open == selectedEvent(s) and s.detail == Showing and s.form == NoFormShown))
+    and (sourceGiven(s) implies s.front)
     and not(dayGiven(s) and (selectedEvent(s) != 0 or sourceGiven(s)))
     and not(sourceGiven(s) and selectedEvent(s) != 0)
 ```

@@ -10,7 +10,7 @@ import * as Held from "../../gen/app__calendar__deletions.effect.vibe"
 import { Agent, Cloud, Refused, VoiceBridge, ask } from "../platform/index.vibe"
 import { isStandaloneAppSurface } from "../surface.ts"
 import { fromAreas } from "../home/cards.vibe"
-import { contained, started, together } from "../runtime/index.vibe"
+import { type Shelf, contained, createShelf, started, together } from "../runtime/index.vibe"
 import { LinkCache } from "./link.vibe"
 import { Requests, Shown, isolatedOwner } from "./stores.vibe"
 import { unreadAt } from "./shown.ts"
@@ -83,6 +83,7 @@ effect function probeConnected(owner: string): (Calendars | undefined)!!(Agent |
 
 /** Settled once Calendar has read who is signed in on start, so cold-start drafts never open under owner 0 before owner 1 arrives. */
 export service OwnerReady {
+  readonly confirmed: Shelf<number | undefined>
   wait(): void!!
   mark(): void!!
 }
@@ -90,6 +91,7 @@ export service OwnerReady {
 const ownerReady = Layer.effect(OwnerReady, effect {
   const settled = try Deferred.make<void>()
   return {
+    confirmed: createShelf<number | undefined>(undefined),
     wait: () => Deferred.await(settled),
     mark: () => Effect.asVoid(Deferred.succeed(settled, undefined)),
   }
@@ -98,9 +100,12 @@ const ownerReady = Layer.effect(OwnerReady, effect {
 // spec/app/calendar/index.md, "Google's rows are only ever an owner's who is signed in and connected"; spec/app/calendar/index.md, "Connecting an account reads the day from Google; disconnecting takes its rows away at once"; spec/app/calendar/link.md, "Cloud overload is unavailable and retryable, never a changed account"
 /** Tell Calendar's machines who is signed in: the view, the form, the deletions and the Google link change owner together, and whether the agent has Google. */
 effect function tellOwner(last: { id: string; owner: number; isolated: number; probe: { readonly owner: number } | undefined }, expected?: string) {
+  const beforeRead = accountShelfSnapshot().identity?.userId
   const confirmed = expected === "" ? "" : try account()
-  const who = expected ?? confirmed
-  if (who === undefined || (expected !== undefined && (accountShelfSnapshot().identity?.userId ?? "") !== expected)) {
+  const announced = accountShelfSnapshot().identity?.userId
+  if (expected === undefined && beforeRead !== announced && (announced ?? "") !== confirmed) return
+  const who = expected ?? confirmed ?? announced
+  if (who === undefined || (expected !== undefined && (announced ?? "") !== expected) || (confirmed === undefined && who === last.id)) {
     return
   }
   const verified = who === confirmed ? try numberOf(who) : undefined
@@ -108,6 +113,8 @@ effect function tellOwner(last: { id: string; owner: number; isolated: number; p
   const verifiedOwner = choices === undefined ? undefined : verified
   if (verifiedOwner === undefined && (last.id !== who || !isolatedOwner(last.owner))) last.isolated += 1
   const owner = verifiedOwner ?? last.isolated
+  const gate = try OwnerReady
+  gate.confirmed.set(who === confirmed ? owner : undefined)
   last.id = who
   last.owner = owner
   const hidden = choices ?? []
@@ -125,7 +132,7 @@ effect function tellOwner(last: { id: string; owner: number; isolated: number; p
   try contained((try Link.Machine).send({ type: "ownerChanged", owner }), "telling the Google link who is signed in")
   try contained(view.send({ type: "ownerChanged", owner, hidden: [...hidden] }), "telling Calendar who is signed in")
   try contained((try Held.Machine).send({ type: "ownerChanged", owner }), "telling the deletions who is signed in")
-  try contained((try Editor.Machine).send({ type: "ownerChanged", owner }), "telling the form who is signed in")
+  if (who === confirmed) try contained((try Editor.Machine).send({ type: "ownerChanged", owner }), "telling the form who is signed in")
   if (owner === 0 || isolatedOwner(owner) || (!changed && before.connected)) return
   if (last.probe !== undefined) return
   const issued = { owner }
@@ -154,7 +161,7 @@ export effect function followOwner() {
   const bridge = Context.getOption(try Effect.context<never>(), VoiceBridge)
   const settled = isStandaloneAppSurface() && Option.isSome(bridge) ? Stream.as(bridge.value.signIns, undefined) : Stream.empty
   try fork.scoped Stream.runForEach(Stream.merge(ids, settled), (id) => turn.withPermits(1)(effect {
-    if (id !== last.id) try contained(tellOwner(last, id), "following the signed-in account")
+    if (id !== last.id || gate.confirmed.get() === undefined) try contained(tellOwner(last, id), "following the signed-in account")
   }))
   try fork.scoped Effect.ensuring(first, effect {
     starting = false
@@ -166,13 +173,17 @@ export effect function followOwner() {
 // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
 /** If `Editor.Machine` had a write in flight when the owner changed, retry `ownerChanged` as soon as the write settles. */
 const editorOwner = started(effect {
+  const gate = try OwnerReady
   const view = try View.Machine
   const editor = try Editor.Machine
   const watched = Stream.map(Stream.zipLatest(view.changes, editor.changes), ([v, e]) => ({ target: v.owner, current: e.owner, busy: inFlight(e) }))
   try Stream.runForEach(
     Stream.changesWith(watched, (a, b) => a.target === b.target && a.current === b.current && a.busy === b.busy),
     effect ({ target, current, busy }) => {
-      if (!busy && current !== target) try contained(editor.send({ type: "ownerChanged", owner: target }), "retrying Editor owner switch after write settled")
+      if (!busy && current !== target && gate.confirmed.get() === target) {
+        try contained(editor.send({ type: "ownerChanged", owner: target }, (s) => s.owner === current && gate.confirmed.get() === target),
+          "retrying Editor owner switch after write settled")
+      }
     },
   )
 }, "synchronizing Editor owner after in-flight writes")
