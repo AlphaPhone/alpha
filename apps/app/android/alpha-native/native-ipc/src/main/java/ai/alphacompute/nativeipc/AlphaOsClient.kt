@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -138,6 +139,7 @@ class AlphaOsClient(
     private var platformServiceBound: Boolean = false
     private val platformRecovery = BrokerReconnect(scope)
     private val agentRecovery = BrokerReconnect(scope)
+    private var appFunctionsJob: Job? = null
     private var playJob: Job? = null
     private var avfLaunchJob: Job? = null
     private var linuxBridgeJob: Job? = null
@@ -308,14 +310,12 @@ class AlphaOsClient(
             }
             schedulePlatformBindTimeout()
         }
+        refreshAppFunctions { AppFunctionsBridge(ctx).discover("") }
         scope.launch(Dispatchers.IO) {
             val bridgeConnected = runCatching {
                 controlBridgeClient?.connect(600L) ?: false
             }.getOrDefault(false)
             val vdSupported = bridgeConnected && (controlBridgeClient?.supportsVirtualDisplay() == true)
-            val appFunctionsBridge = runCatching { AppFunctionsBridge(ctx) }.getOrNull()
-            val appFunctionsLive = appFunctionsBridge?.isAvailable() ?: (Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API)
-            val appFunctions = discoverAppFunctions(appFunctionsBridge)
 
             // Real Phase 1 AlphaPlayBridge audit against live PackageManager.
             readPlayAudit()
@@ -337,14 +337,14 @@ class AlphaOsClient(
                         meetsLocalRamGuardrail = NotificationPolicyEngine.meetsLocalModelRamGuardrail(liveRam),
                     ),
                     phoneUse = current.phoneUse.copy(
-                        appFunctionsAvailable = appFunctionsLive,
                         controlBridgeV2Connected = bridgeConnected,
                         virtualDisplaySupported = vdSupported,
                         virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                         liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                         liveOsWritePermissionsGranted = hasWritePerms,
-                        controlTierLabel = buildControlTierLabel(appFunctionsLive, vdSupported, current.phoneUse.accessibilityActive),
-                        discoveredFunctions = appFunctions,
+                        controlTierLabel = buildControlTierLabel(
+                            current.phoneUse.discoveredFunctions.isNotEmpty(), vdSupported, current.phoneUse.accessibilityActive,
+                        ),
                         currentSettingValues = liveSettings,
                     ),
                     notifications = notificationEngine.currentState(),
@@ -420,7 +420,7 @@ class AlphaOsClient(
                     val phone = current.phoneUse
                     current.copy(phoneUse = phone.copy(
                         accessibilityActive = enabled,
-                        controlTierLabel = buildControlTierLabel(phone.appFunctionsAvailable, phone.virtualDisplaySupported, enabled),
+                        controlTierLabel = buildControlTierLabel(phone.discoveredFunctions.isNotEmpty(), phone.virtualDisplaySupported, enabled),
                     ))
                 }
             }
@@ -1564,20 +1564,13 @@ class AlphaOsClient(
                 meetsLocalRamGuardrail = meetsGuardrail,
             ),
             phoneUse = PhoneUseState(
-                appFunctionsAvailable = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
                 accessibilityActive = false,
                 controlBridgeV2Connected = false,
                 virtualDisplaySupported = false,
                 virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                 liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                 liveOsWritePermissionsGranted = ReversibleProfileManager.hasLiveOsWritePermissions(context),
-                controlTierLabel = buildControlTierLabel(
-                    appFunctionsReady = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
-                    bridgeV2 = false,
-                    accessibility = false,
-                ),
                 executionMode = savedExecutionMode,
-                discoveredFunctions = defaultDiscoveredAppFunctions(),
                 takeoverGuards = PhoneUseState.defaultTakeoverGuards(),
                 currentSettingValues = activeProfileManager.currentValues(),
             ),
@@ -1613,26 +1606,44 @@ class AlphaOsClient(
             Context.BIND_AUTO_CREATE
         }
 
-    private fun discoverAppFunctions(bridge: AppFunctionsBridge?): List<DiscoveredAppFunction> {
-        val discovered = runCatching {
-            val outcome = bridge?.discover("")
-            if (outcome != null && outcome.ok && outcome.functions.isNotEmpty()) {
-                outcome.functions.map { fn ->
-                    DiscoveredAppFunction(
-                        functionId = fn.functionId,
-                        packageName = fn.packageName,
-                        appLabel = fn.packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() },
-                        displayName = fn.displayName.ifBlank { fn.functionId },
-                        description = fn.description.ifBlank { "Structured Android 17 AppFunction" },
-                        parameters = fn.parameterNames,
-                        enabled = fn.enabled,
-                    )
-                }
-            } else {
-                emptyList()
+    internal fun refreshAppFunctions(discover: () -> AppFunctionsBridge.DiscoveryOutcome) {
+        appFunctionsJob?.cancel()
+        publishAppFunctions(null)
+        appFunctionsJob = scope.launch {
+            val outcome = try {
+                runInterruptible(ioDispatcher, discover)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-        }.getOrDefault(emptyList())
-        return discovered.ifEmpty { defaultDiscoveredAppFunctions() }
+            currentCoroutineContext().ensureActive()
+            publishAppFunctions(outcome)
+        }
+    }
+
+    private fun publishAppFunctions(outcome: AppFunctionsBridge.DiscoveryOutcome?) {
+        val verified = outcome?.takeIf { it.ok }
+        val actions = verified?.functions.orEmpty().filter { it.enabled }.map { fn ->
+            DiscoveredAppFunction(
+                functionId = fn.functionId,
+                packageName = fn.packageName,
+                appLabel = fn.packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() },
+                displayName = fn.displayName.ifBlank { fn.functionId },
+                description = fn.description,
+                parameters = fn.parameterNames,
+            )
+        }
+        _state.update { current ->
+            val phone = current.phoneUse
+            current.copy(phoneUse = phone.copy(
+                appFunctionsAvailable = verified != null,
+                discoveredFunctions = actions,
+                controlTierLabel = buildControlTierLabel(
+                    actions.isNotEmpty(), phone.virtualDisplaySupported, phone.accessibilityActive,
+                ),
+            ))
+        }
     }
 
     private fun queryInstalledLauncherApps(ctx: Context): List<InstalledAppDescriptor> {
@@ -1675,39 +1686,4 @@ class AlphaOsClient(
             NotificationPolicyEngine.bytesToRamGb(info.totalMem)
         }.getOrDefault(8.0)
     }
-
-    private fun defaultDiscoveredAppFunctions(): List<DiscoveredAppFunction> = listOf(
-        DiscoveredAppFunction(
-            functionId = "calendar.createEvent",
-            packageName = "ai.alphacompute.calendar",
-            appLabel = "Calendar",
-            displayName = "Create calendar event",
-            description = "Schedule an event directly via structured AppFunction schema.",
-            parameters = listOf("title", "startTime", "durationMin"),
-        ),
-        DiscoveredAppFunction(
-            functionId = "notes.appendChecklist",
-            packageName = "ai.alphacompute.native.notes",
-            appLabel = "Notes",
-            displayName = "Add checklist item",
-            description = "Append an item to a pinned note without UI tapping.",
-            parameters = listOf("noteId", "itemText"),
-        ),
-        DiscoveredAppFunction(
-            functionId = "messages.draftReply",
-            packageName = "ai.alphacompute.native.messages",
-            appLabel = "Messages",
-            displayName = "Draft message reply",
-            description = "Prepare an SMS/RCS draft for owner review before sending.",
-            parameters = listOf("threadId", "body"),
-        ),
-        DiscoveredAppFunction(
-            functionId = "media.togglePlayback",
-            packageName = "com.android.music",
-            appLabel = "Media",
-            displayName = "Control media playback",
-            description = "Play, pause, or skip active audio sessions.",
-            parameters = listOf("command"),
-        ),
-    )
 }

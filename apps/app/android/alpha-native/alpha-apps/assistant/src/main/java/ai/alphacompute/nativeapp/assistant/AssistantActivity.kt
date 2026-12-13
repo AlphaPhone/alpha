@@ -272,7 +272,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             camera.finish(false)
             screenVisit.foreground(false)
         }
-        if (savedInstanceState == null) {
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
             AssistantOnboardingGate.launchWelcomeIfUnconfigured(
                 context = this,
                 intent = intent,
@@ -407,6 +407,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!shouldConsumeLaunch(intent.flags)) return
         voiceEntry.retire()
         requestingMic = false
         setIntent(intent)
@@ -869,11 +870,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                 subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
                 text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
                 streamUris = streamUris,
-                sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
-                    ?: intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE),
+                sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE),
+                legacySourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE),
             )
-            if (share == null || (streamUris.isNotEmpty() && !share.blockedSelfCapture &&
-                    share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
+            if (share == null || share.blockedSelfCapture ||
+                (streamUris.isNotEmpty() && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
             ) {
                 store.setAttachmentNotice("This attachment could not be opened.")
                 return
@@ -943,6 +944,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         const val EXTRA_HANDOFF_HEARD: String = "handoff_heard"
         const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
         const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
 
         internal fun shouldHandoffVoiceOnStop(
             isVoiceSheetOpen: Boolean,

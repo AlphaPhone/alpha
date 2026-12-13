@@ -21,6 +21,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 import org.junit.Before;
@@ -464,6 +465,64 @@ public final class AlphaHeadlessBridgeTest {
 
         assertEquals("Alice Smith", AlphaHeadlessWidgetSync.formatSenderDisplay("\"Alice Smith\" <alice@example.com>"));
         assertEquals("bob@example.com", AlphaHeadlessWidgetSync.formatSenderDisplay("<bob@example.com>"));
+    }
+
+    // spec/agent/index.md, "Only a complete, current mailbox read can declare the Inbox empty"
+    @Test
+    public void disconnectRetiresMailEvenWithAnOutstandingReadOrNoServingAgent() {
+        var beforeAccounts = new AtomicReference<Runnable>();
+        var beforeAnswer = new AtomicReference<Runnable>();
+        var serving = new AtomicBoolean(true);
+        var grant = new AtomicReference<>("first");
+        var sync = new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> ok("{\"timers\":[]}"),
+            path -> {
+                if (path.contains("/google/accounts")) {
+                    Runnable disconnect = beforeAccounts.getAndSet(null);
+                    if (disconnect != null) disconnect.run();
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, """
+                        [{"connectionId":"%s","connected":true,"grantedCapabilities":["google.gmail.triage"]}]
+                        """.formatted(grant.get()));
+                }
+                Runnable disconnect = beforeAnswer.getAndSet(null);
+                if (disconnect != null) disconnect.run();
+                return new AlphaHeadlessWidgetSync.HttpReply(200, """
+                    {"messages":[{"id":"m","subject":"Private mail","from":"Sue","isUnread":true}]}
+                    """);
+            },
+            serving::get, () -> 0, System::currentTimeMillis
+        );
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        sync.mailDisconnected("other");
+        assertEquals("Private mail", prefs.getString("mail_summary_subject", ""));
+        assertEquals("Sue", prefs.getString("mail_summary_sender", ""));
+        assertEquals(1, prefs.getInt("mail_unread_count", -1));
+
+        beforeAnswer.set(() -> sync.mailDisconnected("first"));
+        var raced = sync.syncOnce(provider ->
+            provider == AlphaMailWidgetProvider.class || provider == AlphaClockWidgetProvider.class);
+        assertFalse(raced.mailUpdated());
+        assertTrue(raced.clockUpdated());
+        assertFalse(prefs.contains("mail_summary_subject"));
+        assertFalse(prefs.contains("mail_summary_sender"));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
+        assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
+
+        beforeAccounts.set(() -> sync.mailDisconnected("first"));
+        beforeAnswer.set(() -> { throw new AssertionError("Queried a retired mail grant"); });
+        assertFalse(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        beforeAnswer.set(null);
+        grant.set("second");
+        assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        assertEquals(1, prefs.getInt("mail_unread_count", -1));
+        serving.set(false);
+        sync.mailDisconnected("second");
+        assertFalse(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+        assertFalse(prefs.contains("mail_summary_subject"));
+        assertFalse(prefs.contains("mail_summary_sender"));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
     }
 
     // spec/app/inbox/access.md, "Story: Do only what the grant allows"

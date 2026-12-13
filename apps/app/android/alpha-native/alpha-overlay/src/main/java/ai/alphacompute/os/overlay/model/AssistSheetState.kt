@@ -187,6 +187,15 @@ internal class OwnerComposerVisit {
         if (!connected) draft = null
     }
 
+    // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
+    fun beginShare(share: ScreenshotIntentPayload?, hasStreams: Boolean): Boolean {
+        if (draft != null || unverifiedEdit || share == null || share.blockedSelfCapture ||
+            (hasStreams && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
+        ) return false
+        retire()
+        return true
+    }
+
     fun discardDraft() {
         retire()
         draft = null

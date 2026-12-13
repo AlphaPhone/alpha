@@ -1305,6 +1305,11 @@ Only the voice input visit that started recognition can receive its
 callbacks or submit a final result.
 If Android refuses recognition before the Assistant process has made a
 capture attempt, Ask Alpha can describe the **Voice prompt** field.
+Typing into Ask Alpha cannot focus an idle Voice prompt, Message Alpha
+or Search messages field in the standalone app. A field the owner
+already focused keeps its focus. Closing the empty manual panel returns
+to chat. Once the prompt contains text, Ask Alpha can identify the field
+but cannot close the panel or send the text.
 **Fill Voice prompt in the Assistant app with** and a literal updates that
 manual draft. The receipt waits for the same voice visit and conversation
 to show the exact value, and the composer and attachments stay in place.

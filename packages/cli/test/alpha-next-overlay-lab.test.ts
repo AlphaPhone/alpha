@@ -1414,6 +1414,22 @@ test('the Assistant journey types Runtime consistently and still requires an exa
   expect(liveDraft(draft(close.prompt, false), close.prompt, close.prompt)).toBeUndefined();
   const fill = liveStep("assistant-draft", 3);
   expect(liveDraft(draft(fill.prompt.replace("Morning", "morning")), fill.prompt, fill.prompt)).toBeUndefined();
+  const manual = (text: string, send: boolean, extra = "", field = "Voice prompt", focused = false) =>
+    liveUi("ai.alphacompute.native.assistant", liveNode(text, 'enabled="true" focused="' + focused + '" content-desc="' + field + '"', "EditText")
+      + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
+      + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
+  const emptyVoice = liveStep("assistant-voice-close", 0);
+  const namedVoice = liveStep("assistant-voice-draft", 1);
+  const afterVoice = liveStep("assistant-voice-draft", 2);
+  expect(emptyVoice.after(manual("", false))).toBe(true);
+  expect(emptyVoice.after(manual("", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, "", "Voice prompt", true))).toBe(false);
+  expect(emptyVoice.after(manual("", false, liveNode("Stop listening")))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true))).toBe(true);
+  expect(namedVoice.after(manual("Orchid", false))).toBe(false);
+  expect(namedVoice.after(manual("Orchid", true, "", "Message Alpha"))).toBe(false);
+  expect(afterVoice.after(manual("", false))).toBe(false);
+  expect(afterVoice.reply.test("The Assistant app is showing Voice input. Visible controls include Close voice input, Voice prompt.")).toBe(false);
   const reply = stableReply(close);
   const done = liveAnswer(liveNode(close.prompt) + liveNode("Done."));
   expect(reply.observe(done, idleSheet)).toBeUndefined();
