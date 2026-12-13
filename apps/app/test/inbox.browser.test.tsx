@@ -149,6 +149,21 @@ it('Keep a Files hand-off with its owner (spec/app/inbox/adding.md, "Story: Add 
   await until(alpha, mail, Changes, (state) => !state.review.showing && state.confirmations === 0 && state.requests === 0);
   await expect.element(subject).toHaveValue(title);
   expect([world.ask.metadata.length, world.inbox.changes, world.inbox.drafts.size]).toEqual([requests + 1, [], 0]);
+  // spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
+  await send("Discard this draft", () => []);
+  const discard = page.getByRole("alertdialog", { name: "Discard this draft?", exact: true });
+  await expect.element(discard).toBeVisible();
+  await expect.element(discard.getByRole("button", { name: "Discard", exact: true })).toBeEnabled();
+  await discard.getByRole("button", { name: "Keep", exact: true }).click();
+  await until(alpha, mail, Writing, (state) => !state.discarding && state.open);
+  await expect.element(subject).toHaveValue(title);
+  await expect.element(draft.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(body);
+  await send("Please discard this email draft", () => []);
+  await expect.element(discard).toBeVisible();
+  await discard.getByRole("button", { name: "Discard", exact: true }).click();
+  await until(alpha, mail, Writing, (state) => !state.open);
+  await expect.element(compose).toBeEnabled();
+  expect([world.ask.metadata.length, world.inbox.changes, world.inbox.drafts.size]).toEqual([requests + 1, [], 0]);
 }, 30_000);
 
 // spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"; spec/app/inbox/message.md, "Story: Read a message"
