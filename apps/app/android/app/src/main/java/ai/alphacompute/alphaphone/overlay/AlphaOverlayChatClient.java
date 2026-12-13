@@ -2471,15 +2471,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
                 Map<String, Object> turnHeaders = AlphaAgentBrokerService.alignClientIdHeader(rawTurnHeaders, headlessViewClientId);
                 StreamedReply reply = new StreamedReply(prompt, preTurnReviews);
-                if (!sensitiveTurn && !speakReply && !hasUserAttachments && quotedText.isEmpty() && forkContext.isBlank()
-                    && !payload.has("images") && prompt.equals(payload.opt("text"))) {
-                    reply.historyKey = payload.getString("clientMessageId");
-                }
                 if (coordinator != null && !sensitiveTurn && !conversationRoom.isBlank()) {
                     String room = conversationRoom;
                     reply.drive = coordinator.driveReview(channel, reply.turnScope, room, () ->
                         turnCurrent.getAsBoolean() && room.equals(conversationRoom) && epoch == channel.policy().servingEpoch()
                         && reply.viewOrigin != null && !reply.done, reviewPresenter());
+                }
+                if (!sensitiveTurn && !speakReply && !hasUserAttachments && quotedText.isEmpty() && forkContext.isBlank()
+                    && !payload.has("images") && prompt.equals(payload.opt("text"))) {
+                    reply.historyKey = payload.getString("clientMessageId");
                 }
                 JSONObject metadata = payload.optJSONObject("metadata");
                 if (reply.drive != null) {
