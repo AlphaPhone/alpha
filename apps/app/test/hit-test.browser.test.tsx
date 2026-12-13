@@ -6074,7 +6074,7 @@ describe("Browser hit-test", () => {
     await contactView.close();
   }, 30_000);
 
-  it('Searches Calendar without changing events (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+  it('Resets Calendar search (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     calendar.calendar.granted = true;
@@ -6085,6 +6085,7 @@ describe("Browser hit-test", () => {
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Reset event search", exact: true })).toBeVisible();
     await actThin("Reset event search");
     await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
     await expect.element(page.getByRole("region", { name: "Search results" }).getByRole("button", { name: /Afternoon design review/ })).toBeVisible();
@@ -8820,6 +8821,7 @@ describe("Browser hit-test", () => {
     const ends = draft.getByLabelText("End date", { exact: true });
     await expect.element(starts).toHaveValue("2026-11-27");
     expect(thinBridge()?.perform(staleDay)).toBe("refused");
+    draft.getByRole("button", { name: "Thu 26", exact: true }).element().scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
     await actThin("Thu 26");
     await expect.element(starts).toHaveValue("2026-11-26");
     await expect.element(ends).toHaveValue("2026-11-26");
