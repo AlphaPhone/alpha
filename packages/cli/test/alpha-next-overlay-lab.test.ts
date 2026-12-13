@@ -1234,11 +1234,20 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Files", files(access))).toBeUndefined();
   expect(initialBlocker("Files", files(access + liveNode("Allow all files access")))).toContain("access screen");
   expect(initialBlocker("Files", files(liveNode("Files tools") + liveNode("Internal storage")))).toBeUndefined();
+  const filled = liveStep("files-tools", -3);
+  const clear = liveNode("Clear filter") + liveNode("Close filter");
+  expect(filled.after(files(liveNode("Orchid") + clear))).toBe(false);
+  expect(filled.after(files(liveField("", "Orchid") + clear))).toBe(true);
+  expect(liveStep("files-tools", -2).after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(true);
   const map = (next: string, search = "") => liveUi("ai.alphacompute.native.maps",
     liveField("Search", search) + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next));
   expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+  const query = liveStep("maps-style", -2);
+  expect(query.after(map("Light map", "Orchid"))).toBe(false);
+  expect(query.after(liveUi("ai.alphacompute.native.maps", liveField("Search", "Orchid")
+    + ["Light map", "Zoom in", "Zoom out", "Clear search"].map((name) => liveNode(name)).join("")))).toBe(true);
 
   const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
     liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
