@@ -1147,6 +1147,13 @@ public final class AlphaHeadlessDeviceActionClient {
         return null;
     }
 
+    private static boolean needsResidentReadGuard(PendingDeviceProposal proposal, FilesTurn turn) {
+        var request = turn == null ? null : turn.calendarRequest();
+        var destination = request == null ? null : request.destination();
+        return destination != null && destination.resident() != null
+            && readCapability(proposal.operation()) != null && calendarReadCapability(proposal.operation()) != null;
+    }
+
     private static ReadTurn reviewedReply(PendingDeviceProposal proposal, FilesTurn turn) {
         if (turn == null || proposal.workflow() || readCapability(proposal.operation()) == null) return null;
         if (calendarReadCapability(proposal.operation()) != null && turn.calendarRequest() != null
@@ -2505,9 +2512,10 @@ public final class AlphaHeadlessDeviceActionClient {
         if (turn == null || turn.calendarSource() == null || proposal.calendarOrigin() == null) return false;
         try {
             var source = turn.calendarSource();
-            var read = reviewedReply(proposal, turn);
+            boolean resident = needsResidentReadGuard(proposal, turn);
+            var read = resident ? turn.readTurn() : reviewedReply(proposal, turn);
             return currentCalendarRead(proposal, state, turn)
-                && (read == null || read.matches(proposal, state, turn.reply()))
+                && (read == null ? !resident : read.matches(proposal, state, turn.reply()))
                 && source.current().getAsBoolean()
                 && (!(proposal.operation() instanceof CalendarAvailabilityOperation) || source.availability().getAsBoolean())
                 && turn.current().getAsBoolean() && cachedEnrollment == state;
@@ -3065,7 +3073,8 @@ public final class AlphaHeadlessDeviceActionClient {
                 postDecision(rpc, state, proposal.id(), proposal.digest(), "reject");
                 return ExecutionOutcome.REJECTED_BY_OWNER;
             }
-            Rpc admission = read == null ? rpc : read.admission(rpc, proposal);
+            ReadTurn guard = needsResidentReadGuard(proposal, originatingTurn) ? originatingTurn.readTurn() : read;
+            Rpc admission = guard == null ? rpc : guard.admission(rpc, proposal);
             if (!postDecision(admission, state, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
             }
@@ -3097,7 +3106,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 CalendarDestination destination = proposal.calendarOrigin() == null ? null : originatingTurn.calendarRequest().destination();
                 return executeCalendarEditLocal(rpc, state, proposal, attemptId, edit, destination);
             }
-            if (read != null && !READ_ID.matcher(attemptId).matches()) return ExecutionOutcome.ABORTED;
+            if (guard != null && !READ_ID.matcher(attemptId).matches()) return ExecutionOutcome.ABORTED;
             if (calendarRead) {
                 var outcome = executeCalendarRead(rpc, state, proposal, attemptId, originatingTurn);
                 if (read != null && outcome == ExecutionOutcome.APPLIED
