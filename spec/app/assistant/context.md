@@ -968,7 +968,11 @@ the Back offer. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
 light write. Browser can fill a blank tab's address and open a new tab
-through its own controls. On a current normal secure loaded
+through its own controls. On an uncovered normal blank launcher tab,
+**Edit address** opens the empty **Address** editor even when the bar
+shows a hint. Filling that field, pressing **Clear address** and then
+**Cancel editing** leaves the same tab blank without navigating.
+On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
 the same tab and page, if any. The screen offer withholds original and draft
