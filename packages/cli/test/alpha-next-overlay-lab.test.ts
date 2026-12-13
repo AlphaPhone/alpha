@@ -1649,4 +1649,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing, Address.")).toBe(true);
   expect(readAddress.test("Edit address\nVisible controls include Clear address, Cancel editing.")).toBe(false);
   expect(readAddress.test("Edit address\nVisible controls include Address, Clear address, Cancel editing. orchid.invalid")).toBe(false);
+  const library = (...visible: string[]) => liveUi("ai.alphacompute.native.browser",
+    ["Back to page", "Bookmarks", "History", "Downloads", ...visible].map((text) => liveNode(text)).join(""));
+  const bookmarks = liveStep("browser-library", 2);
+  const history = liveStep("browser-library", 4);
+  expect(bookmarks.after(library("No bookmarks"))).toBe(true);
+  expect(history.after(library("No bookmarks"))).toBe(false);
+  expect(history.after(library("No history", "Clear history"))).toBe(true);
+  for (const other of ["No bookmarks", "Retry", "Reset browser data", "Remove from history", "Remove bookmark"]) {
+    const covered = library("No history", "Clear history", other);
+    expect(bookmarks.after(covered)).toBe(false);
+    expect(history.after(covered)).toBe(false);
+  }
+  expect(history.reply.test("History\nVisible controls include Back to page, Bookmarks, History, Clear history.")).toBe(false);
+  expect(history.reply.test("Bookmarks\nVisible controls include Back to page, Bookmarks, History.")).toBe(false);
 });
