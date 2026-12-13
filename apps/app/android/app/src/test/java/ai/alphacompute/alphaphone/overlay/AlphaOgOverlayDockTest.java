@@ -938,17 +938,36 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertTrue(controller.isSheetExpanded());
             ReflectionHelpers.setField(visit, "localAssistant", true);
+            controller.beginAssistantTurnForTest();
+            controller.onAssistantDone("Done.", false);
+            drainFrame();
             ReflectionHelpers.setField(session, "coreAssistVisit", null);
             controller.collapseSheet();
             drainFrame();
             assertFalse(controller.isRootVisible());
+            assertFalse(controller.isSheetWindowAttached());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
             controller.expandFromAssist("gesture", "", false);
             drainFrame();
             assertTrue(controller.isSheetExpanded());
             assertTrue(controller.isRootVisible());
+            controller.endAssist(visit);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertEquals(1L, collectAllTextViews(controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_messages))
+                .stream().filter(view -> "Done.".equals(view.getText().toString().trim())).count());
             controller.collapseSheet();
             drainFrame();
             assertFalse(controller.isRootVisible());
+            controller.onResidentChanged();
+            drainFrame();
+            controller.expandFromAssist("gesture", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(collectAllTextViews(controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_messages))
+                .stream().noneMatch(view -> "Done.".equals(view.getText().toString().trim())));
+            controller.collapseSheet();
+            drainFrame();
 
             controller.onVoiceState(true, "Listening...");
             drainFrame();
