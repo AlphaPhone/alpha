@@ -494,15 +494,28 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
                 brokerProbe.openScopedAlert(
                     intent,
                     address,
-                    openStorage = ::openStorage,
-                    agentRoute = { ClockAgentOpenHandler.apply(store, it) },
+                    openStorage = { source -> if (!agentOpen) openStorage(source) },
+                    agentRoute = { verified ->
+                        ClockAgentOpenHandler.apply(store, verified) {
+                            val source = brokerProbe.alertSession.value
+                            if (source == null || !verified.matchesSession(source.resident)) return@apply null
+                            openStorage(source)
+                            store.takeIf { activeSource == source && brokerProbe.alertSession.value == source }
+                        }
+                    },
                     openItem = { openAlert(intent, it) },
                 )
             }
             return
         }
-        if (address != null || intent.action != Intent.ACTION_MAIN) openStorage(null)
-        openAlert(intent, address?.itemId)
+        if (address != null) {
+            openStorage(null)
+            openAlert(intent, address.itemId)
+        } else if (intent.action != Intent.ACTION_MAIN) {
+            val parsed = parseClockIntent(intent) ?: return
+            openStorage(null)
+            if (store.applyParsedIntent(parsed)) finish()
+        }
     }
 
     private fun openAlert(intent: Intent, alertId: String?) {
@@ -515,24 +528,39 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             }
             return
         }
+    }
 
+    private fun parseClockIntent(intent: Intent): ParsedClockIntent? {
         val daysExtra = intent.getIntegerArrayListExtra(AlarmClock.EXTRA_DAYS)
-        val hourExtra = if (intent.hasExtra(AlarmClock.EXTRA_HOUR)) {
-            intent.getIntExtra(AlarmClock.EXTRA_HOUR, -1).takeIf { it >= 0 }
-        } else {
-            null
-        }
-        val minuteExtra = if (intent.hasExtra(AlarmClock.EXTRA_MINUTES)) {
-            intent.getIntExtra(AlarmClock.EXTRA_MINUTES, -1).takeIf { it >= 0 }
-        } else {
-            null
-        }
+        if (intent.hasExtra(AlarmClock.EXTRA_DAYS) && daysExtra == null) return null
+        val hourExtra = if (intent.hasExtra(AlarmClock.EXTRA_HOUR)) intent.getIntExtra(AlarmClock.EXTRA_HOUR, -1) else null
+        val minuteExtra = if (intent.hasExtra(AlarmClock.EXTRA_MINUTES)) intent.getIntExtra(AlarmClock.EXTRA_MINUTES, -1) else null
         val lengthExtra = extractPositiveIntExtra(intent, AlarmClock.EXTRA_LENGTH)
         val snoozeExtra = extractPositiveIntExtra(intent, AlarmClock.EXTRA_ALARM_SNOOZE_DURATION)
+        if (intent.hasExtra(AlarmClock.EXTRA_LENGTH) && lengthExtra == null) return null
+        if (intent.hasExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION) && snoozeExtra == null) return null
 
-        val parsed = ClockIntentParser.parse(
+        var hour = hourExtra
+        if (intent.action == AlarmClock.ACTION_DISMISS_ALARM || intent.action == AlarmClock.ACTION_SNOOZE_ALARM) {
+            val mode = intent.getStringExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE)
+            val message = intent.getStringExtra(AlarmClock.EXTRA_MESSAGE)
+            if (intent.hasExtra(AlarmClock.EXTRA_MESSAGE) && message.isNullOrBlank()) return null
+            if (intent.data != null) return null
+            when (mode) {
+                null -> if (intent.hasExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE)) return null
+                AlarmClock.ALARM_SEARCH_MODE_LABEL -> if (message.isNullOrBlank()) return null
+                AlarmClock.ALARM_SEARCH_MODE_TIME -> if (hour == null) return null
+                else -> return null
+            }
+            if (intent.hasExtra(AlarmClock.EXTRA_IS_PM)) {
+                val pm = intent.getBooleanExtra(AlarmClock.EXTRA_IS_PM, false)
+                if (hour == null || hour !in 1..12 || intent.getBooleanExtra(AlarmClock.EXTRA_IS_PM, true) != pm) return null
+                hour = hour % 12 + if (pm) 12 else 0
+            }
+        }
+        return ClockIntentParser.parse(
             action = intent.action,
-            hour = hourExtra,
+            hour = hour,
             minute = minuteExtra,
             message = intent.getStringExtra(AlarmClock.EXTRA_MESSAGE),
             days = daysExtra,
@@ -542,11 +570,7 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             lengthSeconds = lengthExtra,
             snoozeMinutes = snoozeExtra,
             dataUri = intent.dataString,
-        ) ?: return
-
-        if (store.applyParsedIntent(parsed)) {
-            finish()
-        }
+        )
     }
 
     companion object {

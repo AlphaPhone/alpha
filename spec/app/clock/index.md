@@ -80,6 +80,11 @@ pure val timerIdValues = Set(0, 1, 2)
 A completed Ask Alpha view for a Clock tab selects it under this rule.
 When the Android system overlay opens the standalone Clock, the signed
 handoff names the tab and Clock acknowledges opening it after selecting it.
+Clock refuses an unknown route or a request while the alarm editor,
+timer creator or city picker is open. It makes that decision before
+switching from device storage to the account. The handoff must still
+belong to the verified session when the account opens. Ringing alarms
+and timers keep their own delivery path.
 
 ```quint
 pure def canSelectTab(s: ClockView, tab: Tab): bool = s.sheet == NoSheet and tab != s.tab

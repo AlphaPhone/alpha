@@ -1,13 +1,14 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@repo/launcher-records";
 import { readTurnContext, showsApp, turnNotes } from "@elizaos/agent-host";
+import { Option, Schema } from "effect";
 import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
-  type AlphaAppsStore, addCivilDays, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf, todayCivilDate,
+  type AlphaAppsStore, addCivilDays, AlphaStoreCapacityError, ClockIdConflictError, ClockWorldConflictError, MAX_TIMER_DURATION_MS, isValidTimeZone, parseCivilDate, parseClockSyncPayload, parseSound, stopwatchOf, todayCivilDate,
 } from "./store.ts";
 import { DestructiveActionGate, askFirstConfirmedParam } from "./ask-first.ts";
 import {
-  type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString,
+  type AgentAction, type AgentProvider, type AgentRoute, asRecord, readRawString, readString,
 } from "./types.ts";
 
 interface CityEntry {
@@ -219,13 +220,11 @@ function repeatDays(mask: number): string {
 }
 
 /** The repeat days the model named, each by its name or as weekdays, weekends or daily, as a mask; any name that is no day is returned for it to correct. */
-function parseDaysMask(input: unknown): { readonly mask: number } | { readonly unknown: readonly string[] } {
-  if (typeof input === "number" && Number.isFinite(input)) return { mask: Math.max(0, Math.min(127, Math.trunc(input))) };
-  const values: readonly unknown[] = Array.isArray(input) ? input : input === undefined || input === null ? [] : [input];
+function parseDaysMask(input: string | readonly string[]): { readonly mask: number } | { readonly unknown: readonly string[] } {
+  const values = typeof input === "string" ? [input] : input;
   const unknown: string[] = [];
   let mask = 0;
-  for (const day of values) {
-    const name = typeof day === "string" ? day : "non-text value";
+  for (const name of values) {
     const bit = dayBits.get(name.trim().toLowerCase());
     if (bit === undefined) unknown.push(name);
     else mask |= bit;
@@ -236,45 +235,57 @@ function parseDaysMask(input: unknown): { readonly mask: number } | { readonly u
 const unknownDays = (unknown: readonly string[]) =>
   ({ success: false, text: `Not a day of the week: ${unknown.join(", ")}. Name each repeat day, sunday to saturday, or weekdays, weekends or daily, or leave days out for an alarm that rings once.` });
 
-function parseAlarmTime(params: Record<string, unknown>): { readonly hour: number; readonly minute: number } | undefined {
-  const hourParam = readNumber(params, "hour");
-  if (hourParam === undefined) return undefined;
-  return { hour: Math.max(0, Math.min(23, Math.trunc(hourParam))), minute: Math.max(0, Math.min(59, Math.trunc(readNumber(params, "minute") ?? 0))) };
+// spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+const timerDuration = Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: MAX_TIMER_DURATION_MS }));
+const isTimerDuration = Schema.is(timerDuration);
+const timerLabel = Schema.optionalKey(Schema.String);
+const readTimerCreate = Schema.decodeUnknownOption(Schema.Struct({
+  id: Schema.optionalKey(Schema.Trimmed.check(Schema.isNonEmpty())),
+  durationMs: timerDuration,
+  label: timerLabel,
+  startImmediately: Schema.optionalKey(Schema.Boolean),
+}), { onExcessProperty: "error" });
+const readTimerPatch = Schema.decodeUnknownOption(Schema.Union([
+  Schema.Struct({ action: Schema.Literals(["start", "pause", "resume", "reset", "dismiss"]), label: timerLabel }),
+  Schema.Struct({ action: Schema.Literal("add_time"), addMs: Schema.Int.check(Schema.isGreaterThan(0)), label: timerLabel }),
+  Schema.Struct({ label: Schema.String }),
+]), { onExcessProperty: "error" });
+
+const timerUnits = { durationMs: 1, addMs: 1, durationSeconds: 1000, addSeconds: 1000, hours: 3_600_000, minutes: 60_000, seconds: 1000 };
+
+function parseTimerDurationMs(params: Record<string, unknown>, adding: boolean): number | undefined {
+  const fields = Object.entries(timerUnits).filter(([key]) => Object.hasOwn(params, key));
+  if (fields.length === 0) return adding ? 60_000 : undefined;
+  let total = 0;
+  for (const [key, factor] of fields) {
+    const value = params[key];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return undefined;
+    if (fields.length > 1 && key !== "hours" && key !== "minutes" && key !== "seconds") return undefined;
+    if (!adding && (key === "addMs" || key === "addSeconds")) return undefined;
+    total += value * factor;
+  }
+  return total > 0 && Number.isSafeInteger(total) ? total : undefined;
 }
 
-function parseTimerDurationMs(params: Record<string, unknown>): number | undefined {
-  const directMs = readNumber(params, "durationMs");
-  if (directMs !== undefined && directMs > 0) return directMs;
-  const directSec = readNumber(params, "durationSeconds") ?? readNumber(params, "addSeconds");
-  if (directSec !== undefined && directSec > 0) return directSec * 1000;
-  const total = (readNumber(params, "hours") ?? 0) * 3600 + (readNumber(params, "minutes") ?? 0) * 60 + (readNumber(params, "seconds") ?? 0);
-  return total > 0 ? total * 1000 : undefined;
-}
-
-/**
- * The one alarm the model named: by id, by label, or by its time; an update names it by id, since its label and time are the new ones.
- * An id that is no alarm's names the one alarm with that label, as when the model gives the label where the id is asked.
- * A label that names no single alarm leaves the time to name it. When neither names one, only the sole candidate is acted on:
- * for snooze and dismiss the only alarm ringing, and when the model named nothing at all, the only alarm. Nothing is guessed:
- * a ringing alarm never wins over the one named.
- */
-function findAlarmTarget(alarms: readonly ClockAlarmRecord[], params: Record<string, unknown>, op: string): ClockAlarmRecord | undefined {
-  const id = readString(params, "id");
-  const labelled = (name: string) => {
-    const matches = alarms.filter((entry) => entry.label.toLowerCase() === name.toLowerCase());
-    return matches.length === 1 ? matches[0] : undefined;
-  };
-  if (id !== undefined) return alarms.find((entry) => entry.id === id) ?? (op === "update" ? undefined : labelled(id));
-  if (op === "update") return alarms.length === 1 ? alarms[0] : undefined;
-  const label = readString(params, "label");
-  const byLabel = label === undefined ? undefined : labelled(label);
-  if (byLabel !== undefined) return byLabel;
-  const time = parseAlarmTime(params);
-  const byTime = time === undefined ? [] : alarms.filter((entry) => entry.hour === time.hour && entry.minute === time.minute);
-  if (byTime.length === 1) return byTime[0];
-  const ringing = alarms.filter((entry) => entry.phase === "ringing");
-  if ((op === "snooze" || op === "dismiss") && ringing.length === 1) return ringing[0];
-  return label === undefined && time === undefined && alarms.length === 1 ? alarms[0] : undefined;
+/** A unique time may resolve an unmatched label. Only an unnamed request can fall back to the ringing alarm. */
+function findAlarmTarget(alarms: readonly ClockAlarmRecord[], params: Partial<ClockAlarmRecord>, op: string): ClockAlarmRecord | undefined {
+  const { id, hour, minute } = params;
+  const single = (matches: readonly ClockAlarmRecord[]) => matches.length === 1 ? matches[0] : undefined;
+  if (op === "update") return id === undefined ? single(alarms) : alarms.find((alarm) => alarm.id === id);
+  const label = params.label?.trim();
+  if (label === "" || (minute !== undefined && hour === undefined)) return undefined;
+  const labelled = (name: string) => alarms.filter((alarm) => alarm.label.toLowerCase() === name.toLowerCase());
+  const atTime = (alarm: ClockAlarmRecord) => hour === undefined || (alarm.hour === hour && alarm.minute === (minute ?? 0));
+  if (id !== undefined) {
+    const alarm = alarms.find((entry) => entry.id === id) ?? single(labelled(id));
+    return alarm && atTime(alarm) && (label === undefined || alarm.label.toLowerCase() === label.toLowerCase()) ? alarm : undefined;
+  }
+  if (label !== undefined || hour !== undefined) {
+    const named = label === undefined ? alarms : labelled(label);
+    return single((named.length === 0 && hour !== undefined ? alarms : named).filter(atTime));
+  }
+  if (op === "snooze" || op === "dismiss") return single(alarms.filter((alarm) => alarm.phase === "ringing")) ?? single(alarms);
+  return single(alarms);
 }
 
 const liveTimer = (timer: ClockTimerRecord) => timer.status === "running" || timer.status === "paused" || timer.status === "ringing";
@@ -295,12 +306,11 @@ function findTimerTarget(timers: readonly ClockTimerRecord[], params: Record<str
   return label === undefined && live.length === 1 ? live[0] : undefined;
 }
 
-function inferAlarmOp(params: Record<string, unknown>): string {
-  return readString(params, "action")?.toLowerCase() ?? readString(params, "op")?.toLowerCase() ?? "set";
-}
-
-function inferTimerOp(params: Record<string, unknown>): string {
-  return readString(params, "action")?.toLowerCase() ?? readString(params, "op")?.toLowerCase() ?? "start";
+function clockOperation(params: Record<string, unknown>): string | undefined {
+  const action = readString(params, "action")?.toLowerCase();
+  const op = readString(params, "op")?.toLowerCase();
+  if (("action" in params && !action) || ("op" in params && !op) || (action && op && action !== op)) return undefined;
+  return action ?? op;
 }
 
 function inferWorldOp(params: Record<string, unknown>): string {
@@ -344,7 +354,7 @@ function listAlarms(store: AlphaAppsStore, timeZone: string, params: Record<stri
     return { success: true, text: lines.length === 0 ? "No alarms set." : `${now}\nAlarms:\n${lines.join("\n")}`, data: { op: "list", alarms, readOnlyOperation: true } };
   }
   const today = todayCivilDate(nowMs, timeZone);
-  const day = asked === "today" ? today : asked === "tomorrow" ? addCivilDays(today, 1) : /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : undefined;
+  const day = asked === "today" ? today : asked === "tomorrow" ? addCivilDays(today, 1) : parseCivilDate(asked) !== undefined ? asked : undefined;
   if (day === undefined) return { success: false, text: `Name the day as today, tomorrow or YYYY-MM-DD, not "${asked}".` };
   const named = day === today ? `today, ${day}` : day === addCivilDays(today, 1) ? `tomorrow, ${day}` : day;
   const ringing = alarms.filter((alarm) => ringsOn(alarm, day, timeZone));
@@ -355,10 +365,10 @@ function listAlarms(store: AlphaAppsStore, timeZone: string, params: Record<stri
 function restoreAlarms(store: AlphaAppsStore, timeZone: string, lastDeleted: LastDeleted) {
   if (lastDeleted.alarms.length === 0) return { success: false, text: "No alarm deleted here since the agent started is waiting to come back; set it again by its time." };
   try {
-    const restored = lastDeleted.alarms.map((alarm) => store.createAlarm({
+    const restored = store.createAlarms(lastDeleted.alarms.map((alarm) => ({
       hour: alarm.hour, minute: alarm.minute, daysMask: alarm.daysMask, label: alarm.label, sound: alarm.sound,
       vibrate: alarm.vibrate, enabled: alarm.enabled, snoozeMinutes: alarm.snoozeMinutes, timeZone,
-    }));
+    })));
     lastDeleted.alarms = [];
     const told = restored.map((alarm) => `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""}${repeating(alarm)}${alarm.enabled ? nextRing(alarm, timeZone) : ", off as it was"}`);
     return { success: true, text: `Restored the deleted alarm${restored.length === 1 ? "" : "s"}: ${told.join("; ")}.`, data: { op: "restore", alarms: restored } };
@@ -376,7 +386,11 @@ function handleClockAlarm(
   gate: DestructiveActionGate,
   lastDeleted: LastDeleted,
 ) {
-  const op = inferAlarmOp(params);
+  const action = clockOperation(params);
+  const parsed = readAlarmTool({ ...params, action: action === "create" ? "set" : action });
+  if (Option.isNone(parsed)) return { success: false, text: "Check the alarm action, target, time and settings." };
+  const request = parsed.value;
+  const op = request.action;
   const snapshot = store.getClock();
   if (op === "list") return listAlarms(store, timeZone, params);
   if (op === "restore") return restoreAlarms(store, timeZone, lastDeleted);
@@ -422,23 +436,25 @@ function handleClockAlarm(
     const told = turnedOff.length === 0 ? "Every alarm was already off." : `Turned off ${turnedOff.length} alarm${turnedOff.length === 1 ? "" : "s"}: ${turnedOff.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}. They are kept, to turn on again.`;
     return { success: left === 0, ...(left === 0 ? { turnComplete: true } : {}), text: left === 0 ? told : `${told} ${left} could not be turned off.`, data: { op, alarms: turnedOff } };
   }
-  if (op === "set" || op === "create") {
-    const parsed = parseAlarmTime(params);
-    if (parsed === undefined) return { success: false, text: "Please specify an alarm time (for example, 7:30 AM)." };
-    const days = parseDaysMask(params.daysMask ?? params.days);
-    if ("unknown" in days) return unknownDays(days.unknown);
+  const noMatch = { success: false, text: "No single alarm matches: name it by its id from the Clock context." };
+  const unchanged = { success: false, text: "No alarm setting would change." };
+  if (op === "set" || op === "update") {
+    const { hour, minute, label, sound, vibrate, enabled, snoozeMinutes, daysMask } = request;
+    const days = request.days === undefined ? undefined : parseDaysMask(request.days);
+    if (days !== undefined && "unknown" in days) return unknownDays(days.unknown);
+    if (days !== undefined && daysMask !== undefined && days.mask !== daysMask) return { success: false, text: "The repeat days disagree." };
+    const fields = { hour, minute, label: label?.trim(), sound, vibrate, enabled, snoozeMinutes, daysMask: days?.mask ?? daysMask };
+    if (op === "update") {
+      const target = findAlarmTarget(snapshot.alarms, request, op);
+      if (target === undefined) return noMatch;
+      const keys = Object.keys(fields) as (keyof typeof fields)[];
+      if (keys.every((key) => fields[key] === undefined || fields[key] === target[key])) return unchanged;
+      const updated = store.updateAlarm(target.id, { ...fields, timeZone });
+      if (updated === undefined) return noMatch;
+      return { success: true, turnComplete: true, text: `Updated alarm ${formatHourMinute(updated.hour, updated.minute)}${repeating(updated)}${nextRing(updated, timeZone)}.`, data: { op, alarm: updated } };
+    }
     try {
-      const created = store.createAlarm({
-        hour: parsed.hour,
-        minute: parsed.minute,
-        daysMask: days.mask,
-        label: readString(params, "label") ?? "",
-        sound: normalizeSound(params.sound),
-        vibrate: readBoolean(params, "vibrate") ?? true,
-        enabled: readBoolean(params, "enabled") ?? true,
-        snoozeMinutes: readNumber(params, "snoozeMinutes") ?? DEFAULT_SNOOZE_MINUTES,
-        timeZone,
-      });
+      const created = store.createAlarm({ ...fields, hour: request.hour, minute: minute ?? 0, timeZone });
       const text = `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`;
       const data = { op: "set", alarm: created };
       if (created.daysMask !== 0 || created.fireAtMs === null) return { success: true, turnComplete: true, text, data };
@@ -452,11 +468,8 @@ function handleClockAlarm(
       throw error;
     }
   }
-  if (op !== "snooze" && op !== "dismiss" && op !== "delete" && op !== "toggle" && op !== "update") {
-    return { success: false, text: `Unknown alarm action "${op}".` };
-  }
-  const target = findAlarmTarget(snapshot.alarms, params, op);
-  if (target === undefined) return { success: false, text: "No single alarm matches: name it by its id from the Clock context." };
+  const target = findAlarmTarget(snapshot.alarms, request, op);
+  if (target === undefined) return noMatch;
   const quiet = (nothing: string) => {
     const text = `The ${formatHourMinute(target.hour, target.minute)}${target.label ? ` "${target.label}"` : ""} alarm ${nothing}.`;
     return { success: false, text, userFacingText: text, verifiedUserFacing: true };
@@ -464,11 +477,15 @@ function handleClockAlarm(
   if (op === "snooze" && target.phase !== "ringing") return quiet("is not ringing, so there is nothing to snooze");
   if (op === "dismiss" && target.phase !== "ringing" && target.phase !== "snoozed") return quiet("is not ringing or snoozed, so there is nothing to dismiss");
   if (op === "snooze") {
-    const updated = store.snoozeAlarm(target.id, readNumber(params, "snoozeMinutes") ?? readNumber(params, "minutes"));
+    const { snoozeMinutes, minutes } = request;
+    if (snoozeMinutes !== undefined && minutes !== undefined && minutes !== snoozeMinutes) return { success: false, text: "The snooze lengths disagree." };
+    const updated = store.snoozeAlarm(target.id, snoozeMinutes ?? minutes);
+    if (updated === undefined) return noMatch;
     return { success: true, turnComplete: true, text: `Snoozed ${formatHourMinute(target.hour, target.minute)} alarm.`, data: { op, alarm: updated } };
   }
   if (op === "dismiss") {
     const updated = store.dismissAlarm(target.id, timeZone);
+    if (updated === undefined) return noMatch;
     return { success: true, turnComplete: true, text: `Dismissed ${formatHourMinute(target.hour, target.minute)} alarm.`, data: { op, alarm: updated } };
   }
   if (op === "delete") {
@@ -484,30 +501,15 @@ function handleClockAlarm(
     });
     if (blocked !== undefined) return blocked;
     const removed = store.deleteAlarm(target.id);
-    if (removed !== undefined) lastDeleted.alarms = [removed];
+    if (removed === undefined) return noMatch;
+    lastDeleted.alarms = [removed];
     return { success: true, text: `Deleted ${formatHourMinute(target.hour, target.minute)} alarm; restore brings it back as it was.`, data: { op, alarm: removed } };
   }
-  if (op === "toggle") {
-    const enabled = readBoolean(params, "enabled") ?? !target.enabled;
-    const updated = store.updateAlarm(target.id, { enabled, timeZone });
-    return { success: true, turnComplete: true, text: `Alarm ${formatHourMinute(target.hour, target.minute)} ${enabled ? "enabled" : "disabled"}.`, data: { op, alarm: updated } };
-  }
-  const parsedTime = parseAlarmTime(params);
-  const named = params.daysMask ?? params.days;
-  const days = named === undefined || named === null ? undefined : parseDaysMask(named);
-  if (days !== undefined && "unknown" in days) return unknownDays(days.unknown);
-  const updated = store.updateAlarm(target.id, {
-    hour: parsedTime?.hour,
-    minute: parsedTime?.minute,
-    daysMask: days?.mask,
-    label: readRawString(params, "label"),
-    sound: params.sound === undefined ? undefined : normalizeSound(params.sound, target.sound),
-    vibrate: readBoolean(params, "vibrate"),
-    enabled: readBoolean(params, "enabled"),
-    snoozeMinutes: readNumber(params, "snoozeMinutes"),
-    timeZone,
-  });
-  return { success: true, turnComplete: true, text: `Updated alarm ${formatHourMinute(updated?.hour ?? target.hour, updated?.minute ?? target.minute)}${updated === undefined ? "" : `${repeating(updated)}${nextRing(updated, timeZone)}`}.`, data: { op: "update", alarm: updated } };
+  const enabled = request.enabled ?? !target.enabled;
+  if (enabled === target.enabled) return unchanged;
+  const updated = store.updateAlarm(target.id, { enabled, timeZone });
+  if (updated === undefined) return noMatch;
+  return { success: true, turnComplete: true, text: `Alarm ${formatHourMinute(target.hour, target.minute)} ${enabled ? "enabled" : "disabled"}.`, data: { op, alarm: updated } };
 }
 
 function handleClockTimer(
@@ -516,7 +518,13 @@ function handleClockTimer(
   message: ClockMessage,
   gate: DestructiveActionGate,
 ) {
-  const op = inferTimerOp(params);
+  const op = clockOperation(params);
+  const id = readString(params, "id");
+  const hasDuration = Object.keys(timerUnits).some((key) => Object.hasOwn(params, key));
+  if (!op || "status" in params || "remainingMs" in params || ("id" in params && !id) || ("label" in params && typeof params.label !== "string") ||
+      (hasDuration && op !== "start" && op !== "create" && op !== "add_time")) {
+    return { success: false, text: "Check the timer action, target and duration." };
+  }
   const snapshot = store.getClock();
   if (op === "list") {
     const lines = snapshot.timers.map((t) => `${t.label || "Timer"}: ${formatDuration(t.remainingMs)} (${t.status}) [${t.id}]`);
@@ -543,14 +551,20 @@ function handleClockTimer(
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
   }
   if (op === "pause_all") {
-    const paused = snapshot.timers.filter((timer) => timer.status === "running").flatMap((timer) => store.updateTimer(timer.id, { action: "pause" }) ?? []);
-    const left = store.getClock().timers.filter((timer) => timer.status === "running").length;
-    const told = paused.length === 0 ? "No timer was running." : `Paused ${paused.length} timer${paused.length === 1 ? "" : "s"}.`;
+    const running = snapshot.timers.filter((timer) => timer.status === "running");
+    const paused = running.flatMap((timer) => store.updateTimer(timer.id, { action: "pause" }) ?? []);
+    const left = running.length - paused.length;
+    const told = running.length === 0 ? "No timer was running." : `Paused ${paused.length} timer${paused.length === 1 ? "" : "s"}.`;
     return { success: left === 0, ...(left === 0 ? { turnComplete: true } : {}), text: left === 0 ? told : `${told} ${left} could not be paused.`, data: { op, timers: paused } };
   }
+  if (op === "start" && id !== undefined && !hasDuration) {
+    const started = store.updateTimer(id, { action: "start" });
+    if (started === undefined) return { success: false, text: "Only a ready timer can start. Resume a paused timer." };
+    return { success: true, turnComplete: true, text: `Started ${formatDuration(started.remainingMs)} timer.`, data: { op, timer: started } };
+  }
   if (op === "start" || op === "create") {
-    const durationMs = parseTimerDurationMs(params);
-    if (durationMs === undefined) return { success: false, text: "A new timer needs its durationSeconds; to run a paused timer again, resume it." };
+    const durationMs = parseTimerDurationMs(params, false);
+    if (id !== undefined || !isTimerDuration(durationMs)) return { success: false, text: "A new timer needs a duration from 1 second to 24 hours and no existing timer ID." };
     const created = store.createTimer({ durationMs, label: readString(params, "label") ?? "", startImmediately: true });
     if (created === undefined) return { success: false, text: "Clock already holds as many timers as it can: cancel one first." };
     return { success: true, turnComplete: true, text: `Started ${formatDuration(created.durationMs)} timer${created.label ? ` for ${created.label}` : ""}.`, data: { op: "start", timer: created } };
@@ -573,19 +587,16 @@ function handleClockTimer(
     });
     if (blocked !== undefined) return blocked;
     const removed = store.deleteTimer(target.id);
+    if (removed === undefined) return { success: false, text: "That timer is no longer available." };
     return { success: true, text: `Cancelled timer${target.label ? ` (${target.label})` : ""}.`, data: { op: "cancel", timer: removed } };
   }
   if (op === "add_time") {
-    const durationGiven = params.addMs !== undefined || params.durationMs !== undefined || params.durationSeconds !== undefined
-      || params.addSeconds !== undefined || params.hours !== undefined || params.minutes !== undefined || params.seconds !== undefined;
-    const rawAddMs = readNumber(params, "addMs");
-    const addMs = rawAddMs !== undefined ? (rawAddMs > 0 ? rawAddMs : undefined) : parseTimerDurationMs(params);
-    if (durationGiven && addMs === undefined) {
-      return { success: false, text: "Specify a positive duration to add to the timer." };
-    }
-    const deltaMs = addMs ?? 60_000;
-    const updated = store.updateTimer(target.id, { action: "add_time", addMs: deltaMs });
-    return { success: true, turnComplete: true, text: `Added ${formatDuration(deltaMs)} to timer (${formatDuration(updated?.remainingMs ?? target.remainingMs)} remaining).`, data: { op, timer: updated } };
+    const addMs = parseTimerDurationMs(params, true);
+    if (addMs === undefined) return { success: false, text: "Specify a positive duration to add to the timer." };
+    const updated = store.updateTimer(target.id, { action: "add_time", addMs });
+    if (updated === undefined) return { success: false, text: "That timer could not be extended." };
+    const amount = addMs % 1000 === 0 ? formatDuration(addMs) : `${addMs} ms`;
+    return { success: true, turnComplete: true, text: `Added ${amount} to timer (${formatDuration(updated.remainingMs)} remaining).`, data: { op, timer: updated } };
   }
   const timerName = target.label ? `"${target.label}" timer` : "timer";
   if (op === "dismiss" && target.status !== "ringing") {
@@ -594,12 +605,12 @@ function handleClockTimer(
   if (op === "pause" && target.status !== "running") {
     return { success: false, text: `The ${timerName} is ${target.status}, so it cannot be paused.` };
   }
-  if (op === "resume" && target.status !== "paused" && target.status !== "ready") {
+  if (op === "resume" && target.status !== "paused") {
     return { success: false, text: `The ${timerName} is ${target.status}, so it cannot be resumed.` };
   }
-  const mapped: "pause" | "resume" | "reset" | "dismiss" = op === "pause" ? "pause" : op === "resume" ? "resume" : op === "reset" ? "reset" : "dismiss";
-  const updated = store.updateTimer(target.id, { action: mapped });
-  return { success: true, turnComplete: true, text: `Timer ${mapped === "pause" ? "paused" : mapped === "resume" ? "resumed" : mapped === "reset" ? "reset" : "dismissed"}.`, data: { op: mapped, timer: updated } };
+  const updated = store.updateTimer(target.id, { action: op });
+  if (updated === undefined) return { success: false, text: `The ${timerName} could not be changed.` };
+  return { success: true, turnComplete: true, text: `Timer ${op === "pause" ? "paused" : op === "resume" ? "resumed" : op === "reset" ? "reset" : "dismissed"}.`, data: { op, timer: updated } };
 }
 
 function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>) {
@@ -758,7 +769,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
         { name: "days", description: "Repeat days, each by name (monday), or weekdays, weekends, daily. Omit for one-time.", required: false, schema: { type: "array", items: { type: "string" } } },
         labelParameter(),
         { name: "enabled", description: "On/off.", required: false, schema: { type: "boolean" } },
-        { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
+        { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1, maximum: 60 } },
         { name: "day", description: "list: only alarms that ring this day: today, tomorrow or YYYY-MM-DD.", required: false, schema: { type: "string" } },
         idParameter(),
         askFirstConfirmedParam(),
@@ -768,10 +779,10 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     noted(makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers. action:'start' with durationSeconds creates and starts a timer immediately with no review and ends the turn. pause_all pauses running timers; cancel_all cancels all timers when explicitly asked. Use CLOCK_STOPWATCH for stopwatch.",
+      "Alpha Clock countdown timers. action:'start' with durationSeconds creates and starts a timer immediately with no review and ends the turn. Start by id only for a ready timer. Resume a paused timer. pause_all pauses running timers; cancel_all cancels all timers when explicitly asked. Use CLOCK_STOPWATCH for stopwatch.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "pause_all", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
-        { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
+        { name: "durationSeconds", description: "Use 1 to 86400 seconds to start. Adding time defaults to 60 seconds.", required: false, schema: { type: "integer", minimum: 1 } },
         labelParameter(),
         idParameter(),
         askFirstConfirmedParam(),
@@ -860,19 +871,68 @@ export function clockProvider(store: AlphaAppsStore, launchZone: string): AgentP
   };
 }
 
+// spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases"
+const alarmHour = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 }));
+const alarmMinute = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 59 }));
+const snoozeLength = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 }));
+const alarmFields = {
+  daysMask: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 127 }))),
+  label: Schema.optionalKey(Schema.String),
+  sound: Schema.optionalKey(Schema.declare((value): value is ClockAlarmRecord["sound"] => parseSound(value) !== undefined)),
+  vibrate: Schema.optionalKey(Schema.Boolean),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  snoozeMinutes: Schema.optionalKey(snoozeLength),
+};
+const alarmToolBase = { op: Schema.optionalKey(Schema.String), confirmed: Schema.optionalKey(Schema.Boolean) };
+const alarmToolTime = { hour: Schema.optionalKey(alarmHour), minute: Schema.optionalKey(alarmMinute) };
+const alarmToolId = Schema.optionalKey(Schema.Trimmed.check(Schema.isNonEmpty()));
+const alarmToolLabel = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200)));
+const alarmTarget = { ...alarmToolBase, ...alarmToolTime, id: alarmToolId, label: alarmToolLabel };
+const alarmSettings = {
+  ...alarmToolBase, ...alarmToolTime, ...alarmFields, label: alarmToolLabel,
+  days: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+};
+const readAlarmTool = Schema.decodeUnknownOption(Schema.Union([
+  Schema.Struct({ ...alarmSettings, action: Schema.Literal("set"), hour: alarmHour }),
+  Schema.Struct({ ...alarmSettings, action: Schema.Literal("update"), id: alarmToolId }),
+  Schema.Struct({ ...alarmTarget, action: Schema.Literal("toggle"), enabled: alarmFields.enabled }),
+  Schema.Struct({ ...alarmTarget, action: Schema.Literal("snooze"), snoozeMinutes: alarmFields.snoozeMinutes, minutes: Schema.optionalKey(snoozeLength) }),
+  Schema.Struct({ ...alarmTarget, action: Schema.Literal("dismiss") }),
+  Schema.Struct({ ...alarmTarget, action: Schema.Literal("delete") }),
+  Schema.Struct({ ...alarmToolBase, action: Schema.Literal("list"), day: Schema.optionalKey(Schema.Trimmed.check(Schema.isNonEmpty())) }),
+  Schema.Struct({ ...alarmToolBase, action: Schema.Literal("disable_all") }),
+  Schema.Struct({ ...alarmToolBase, action: Schema.Literal("delete_all") }),
+  Schema.Struct({ ...alarmToolBase, action: Schema.Literal("restore") }),
+]), { onExcessProperty: "error" });
+const readAlarmCreate = Schema.decodeUnknownOption(Schema.Struct({
+  ...alarmFields, id: Schema.optionalKey(Schema.Trimmed.check(Schema.isNonEmpty())), hour: alarmHour, minute: alarmMinute,
+}), { onExcessProperty: "error" });
+const readAlarmPatch = Schema.decodeUnknownOption(Schema.Struct({
+  ...alarmFields, hour: Schema.optionalKey(alarmHour), minute: Schema.optionalKey(alarmMinute), missed: Schema.optionalKey(Schema.Boolean),
+}), { onExcessProperty: "error" });
+const readAlarmSnooze = Schema.decodeUnknownOption(Schema.Struct({
+  minutes: Schema.optionalKey(snoozeLength), snoozeMinutes: Schema.optionalKey(snoozeLength),
+}), { onExcessProperty: "error" });
+
 function alarmOrNotFound(store: AlphaAppsStore, alarm: ClockAlarmRecord | undefined) {
   return alarm === undefined
     ? { status: 404, body: { error: "alarm_not_found" } }
     : { status: 200, body: { alarm, snapshot: store.getClock() } };
 }
 
-function createdOrConflict<K extends string, T>(store: AlphaAppsStore, key: K, create: () => T) {
+function clockWrite<T>(write: () => T) {
   try {
-    return { status: 201, body: { [key]: create(), snapshot: store.getClock() } };
+    return write();
   } catch (error) {
-    if (error instanceof AlphaStoreCapacityError) return { status: 409, body: { error: error.code, message: error.message } };
+    if (error instanceof AlphaStoreCapacityError || error instanceof ClockIdConflictError || error instanceof ClockWorldConflictError) {
+      return { status: 409, body: { error: error.code, message: error.message } };
+    }
     throw error;
   }
+}
+
+function createdOrConflict<K extends string, T>(store: AlphaAppsStore, key: K, create: () => T) {
+  return clockWrite(() => ({ status: 201, body: { [key]: create(), snapshot: store.getClock() } }));
 }
 
 /** HTTP routes under `/api/alpha/clock` for bidirectional sync between Alpha Clock UI and the resident agent. */
@@ -889,30 +949,16 @@ export function clockRoutes(store: AlphaAppsStore, timeZone: string): AgentRoute
       handler: (input) => {
         const parsed = parseClockSyncPayload(input.body);
         if (parsed === undefined) return { status: 400, body: { error: "invalid_clock_snapshot" } };
-        const snapshot = store.syncClock(parsed);
-        return { status: 200, body: snapshot };
+        return clockWrite(() => ({ status: 200, body: store.syncClock(parsed) }));
       },
     },
     {
       method: "POST",
       path: "/api/alpha/clock/alarms",
       handler: (input) => {
-        const body = asRecord(input.body);
-        const hour = readNumber(body, "hour");
-        const minute = readNumber(body, "minute");
-        if (hour === undefined || minute === undefined) return { status: 400, body: { error: "invalid_alarm_time" } };
-        return createdOrConflict(store, "alarm", () => store.createAlarm({
-          id: readString(body, "id"),
-          hour,
-          minute,
-          daysMask: readNumber(body, "daysMask") ?? 0,
-          label: readRawString(body, "label") ?? "",
-          sound: normalizeSound(body.sound),
-          vibrate: readBoolean(body, "vibrate") ?? true,
-          enabled: readBoolean(body, "enabled") ?? true,
-          snoozeMinutes: readNumber(body, "snoozeMinutes") ?? DEFAULT_SNOOZE_MINUTES,
-          timeZone,
-        }));
+        const parsed = readAlarmCreate(input.body);
+        if (Option.isNone(parsed)) return { status: 400, body: { error: "invalid_alarm_time" } };
+        return createdOrConflict(store, "alarm", () => store.createAlarm({ ...parsed.value, timeZone }));
       },
     },
     {
@@ -920,20 +966,11 @@ export function clockRoutes(store: AlphaAppsStore, timeZone: string): AgentRoute
       path: "/api/alpha/clock/alarms/{id}",
       handler: (input) => {
         const id = input.parameters.get("id") ?? "";
-        const body = asRecord(input.body);
-        const updated = store.updateAlarm(id, {
-          hour: readNumber(body, "hour"),
-          minute: readNumber(body, "minute"),
-          daysMask: readNumber(body, "daysMask"),
-          label: readRawString(body, "label"),
-          sound: parseSound(body.sound),
-          vibrate: readBoolean(body, "vibrate"),
-          enabled: readBoolean(body, "enabled"),
-          snoozeMinutes: readNumber(body, "snoozeMinutes"),
-          missed: readBoolean(body, "missed"),
-          timeZone,
-        });
-        return alarmOrNotFound(store, updated);
+        const parsed = readAlarmPatch(input.body);
+        if (Option.isNone(parsed) || Object.keys(parsed.value).length === 0) {
+          return { status: 400, body: { error: "invalid_alarm_patch" } };
+        }
+        return alarmOrNotFound(store, store.updateAlarm(id, { ...parsed.value, timeZone }));
       },
     },
     {
@@ -945,8 +982,11 @@ export function clockRoutes(store: AlphaAppsStore, timeZone: string): AgentRoute
       method: "POST",
       path: "/api/alpha/clock/alarms/{id}/snooze",
       handler: (input) => {
-        const body = asRecord(input.body);
-        return alarmOrNotFound(store, store.snoozeAlarm(input.parameters.get("id") ?? "", readNumber(body, "minutes") ?? readNumber(body, "snoozeMinutes")));
+        const parsed = readAlarmSnooze(input.body === undefined ? {} : input.body);
+        if (Option.isNone(parsed) || (parsed.value.minutes !== undefined && parsed.value.snoozeMinutes !== undefined)) {
+          return { status: 400, body: { error: "invalid_snooze_minutes" } };
+        }
+        return alarmOrNotFound(store, store.snoozeAlarm(input.parameters.get("id") ?? "", parsed.value.minutes ?? parsed.value.snoozeMinutes));
       },
     },
     {
@@ -958,33 +998,28 @@ export function clockRoutes(store: AlphaAppsStore, timeZone: string): AgentRoute
       method: "POST",
       path: "/api/alpha/clock/timers",
       handler: (input) => {
-        const body = asRecord(input.body);
-        const durationMs = readNumber(body, "durationMs");
-        if (durationMs === undefined || durationMs <= 0) return { status: 400, body: { error: "invalid_timer_duration" } };
-        const timer = store.createTimer({
-          id: readString(body, "id"),
-          label: readRawString(body, "label") ?? "",
-          durationMs,
-          startImmediately: readBoolean(body, "startImmediately") ?? true,
+        const parsed = readTimerCreate(input.body);
+        if (Option.isNone(parsed)) return { status: 400, body: { error: "invalid_timer_duration" } };
+        return clockWrite(() => {
+          const timer = store.createTimer(parsed.value);
+          if (timer === undefined) return { status: 409, body: { error: "timer_limit_reached" } };
+          return { status: 201, body: { timer, snapshot: store.getClock() } };
         });
-        if (timer === undefined) return { status: 409, body: { error: "timer_limit_reached" } };
-        return { status: 201, body: { timer, snapshot: store.getClock() } };
       },
     },
     {
       method: "PATCH",
       path: "/api/alpha/clock/timers/{id}",
       handler: (input) => {
-        const body = asRecord(input.body);
-        const action = readString(body, "action") as "start" | "pause" | "resume" | "reset" | "dismiss" | "add_time" | undefined;
-        const updated = store.updateTimer(input.parameters.get("id") ?? "", {
-          action,
-          addMs: readNumber(body, "addMs"),
-          label: readRawString(body, "label"),
-          status: readString(body, "status") as ClockTimerRecord["status"] | undefined,
-          remainingMs: readNumber(body, "remainingMs"),
-        });
-        if (updated === undefined) return { status: 404, body: { error: "timer_not_found" } };
+        const id = input.parameters.get("id") ?? "";
+        const parsed = readTimerPatch(input.body);
+        if (!id || id !== id.trim() || Option.isNone(parsed)) return { status: 400, body: { error: "invalid_timer_patch" } };
+        const updated = store.updateTimer(id, parsed.value);
+        if (updated === undefined) {
+          return store.getClock().timers.some((timer) => timer.id === id)
+            ? { status: 409, body: { error: "timer_state_conflict" } }
+            : { status: 404, body: { error: "timer_not_found" } };
+        }
         return { status: 200, body: { timer: updated, snapshot: store.getClock() } };
       },
     },

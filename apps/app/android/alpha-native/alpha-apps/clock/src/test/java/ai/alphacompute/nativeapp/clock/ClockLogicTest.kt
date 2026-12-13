@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -221,6 +222,165 @@ class ClockLogicTest {
         assertTrue(persistence.loadAlarms().isEmpty())
     }
 
+    // spec/app/clock/alarms.md, "Creating an alarm assigns the next id and schedules it enabled when under the limit"
+    // spec/app/clock/alarms.md, "Snoozing a ringing alarm schedules it for its snooze duration in the future"
+    // spec/app/clock/alarms.md, "Dismissing disables a one-off alarm and advances a repeating alarm to its next occurrence"
+    @Test
+    fun alarmCommandsRequireOneMatchingOccurrenceAndNeverConsumeAnIdleAlarm() {
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(persistence, RecordingScheduler())
+        val a = requireNotNull(store.createAlarmDirectly(7, 30, "Breakfast"))
+        val b = requireNotNull(store.createAlarmDirectly(8, 30, "Train"))
+        assertFalse(store.dismissAlarm())
+        assertFalse(store.snoozeAlarm())
+        assertFalse(store.snoozeAlarm(a.id))
+        assertTrue(store.triggerAlarmRinging(a.id))
+        assertFalse(store.dismissAlarm(matchHour = 8))
+        assertFalse(store.dismissAlarm(matchLabel = "Train"))
+        store.applyParsedIntent(requireNotNull(ClockIntentParser.parse(
+            ClockIntentParser.ACTION_SNOOZE_ALARM, message = "Train", snoozeMinutes = 5,
+        )))
+        assertTrue(store.triggerAlarmRinging(b.id))
+        assertFalse(store.dismissAlarm())
+        assertFalse(store.snoozeAlarm())
+        assertTrue(store.dismissAlarm(matchHour = 8, matchLabel = "TRAIN"))
+        assertFalse(store.triggerAlarmRinging(b.id))
+        assertFalse(store.snoozeAlarm(a.id, 61))
+        assertTrue(store.snoozeAlarm(a.id, 5))
+        assertFalse(store.snoozeAlarm(a.id))
+        assertTrue(store.dismissAlarm(matchLabel = "breakfast"))
+        assertTrue(persistence.loadMeta(snoozeKey(a.id)).isNullOrEmpty())
+        assertFalse(store.dismissAlarm(a.id))
+    }
+
+    // spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+    @Test
+    fun editingAnAlarmRetiresItsSnooze() {
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(persistence, RecordingScheduler())
+        val alarm = requireNotNull(store.createAlarmDirectly(6, 30))
+        assertTrue(store.triggerAlarmRinging(alarm.id))
+        assertTrue(store.snoozeAlarm(alarm.id))
+        val edit = requireNotNull(store.openEditAlarmDraft(alarm.id))
+        assertTrue(store.updateAlarmDraftTime(edit, 8, 45))
+        assertNotNull(store.saveAlarmDraft(edit))
+        assertTrue(persistence.loadMeta(snoozeKey(alarm.id)).isNullOrEmpty())
+        assertFalse(store.dismissAlarm(alarm.id))
+    }
+
+    // spec/app/clock/timers.md, "Creating a timer adds a ready or running countdown under the limit"
+    @Test
+    fun fullClockKeepsDraftsAndSchedulesAndAllowsEditingAnExistingAlarm() {
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(persistence, scheduler, onSyncEvent = { events += it })
+        assertNull(store.createAlarmDirectly(24, 0))
+        assertNull(store.createAlarmDirectly(8, 60))
+        assertNull(store.createAlarmDirectly(8, 0, daysMask = 128))
+        assertNull(ClockIntentParser.parse(ClockIntentParser.ACTION_SET_ALARM, hour = 8, minute = 70))
+        assertNull(ClockIntentParser.parse(ClockIntentParser.ACTION_DISMISS_ALARM, hour = 25))
+        assertNull(ClockIntentParser.parse(ClockIntentParser.ACTION_SET_TIMER, lengthSeconds = 86_401))
+        for (ms in listOf(0L, 999L, 86_400_001L, Long.MAX_VALUE)) assertNull(store.createAndStartTimer(ms))
+        repeat(64) { requireNotNull(store.createAlarmDirectly(7, it % 60)) }
+        repeat(16) { requireNotNull(store.createAndStartTimer(86_400_000L)) }
+        val alarms = persistence.loadAlarms()
+        val timers = persistence.loadTimers()
+        val visit = store.openNewAlarmDraft()
+        assertTrue(store.updateAlarmDraftLabel(visit, "Keep"))
+        val draft = store.uiState.value.alarmDraft
+        assertNull(store.saveAlarmDraft(visit))
+        assertEquals(draft, store.uiState.value.alarmDraft)
+        assertTrue(store.uiState.value.statusBanner.orEmpty().contains("64"))
+        val alarm = requireNotNull(ClockIntentParser.parse(ClockIntentParser.ACTION_SET_ALARM, hour = 7, skipUi = true))
+        assertFalse(store.applyParsedIntent(alarm))
+        assertTrue(store.closeAlarmDraft(visit))
+        store.selectTab(ClockTab.TIMER)
+        val creator = store.openTimerCreator()
+        store.updateTimerCreator(label = "Tea")
+        assertNull(store.startTimerFromCreator())
+        val timer = requireNotNull(ClockIntentParser.parse(ClockIntentParser.ACTION_SET_TIMER, lengthSeconds = 30, skipUi = true))
+        assertFalse(store.applyParsedIntent(timer))
+        assertEquals(creator, store.uiState.value.timerCreatorVisit)
+        assertEquals("Tea", store.uiState.value.timerCreatorLabel)
+        assertTrue(store.uiState.value.statusBanner.orEmpty().contains("16"))
+        assertEquals(alarms, persistence.loadAlarms())
+        assertEquals(timers, persistence.loadTimers())
+        assertEquals(alarms, scheduler.scheduledAlarms)
+        assertEquals(timers, scheduler.scheduledTimers)
+        assertEquals(80, events.size)
+        store.closeTimerCreator()
+        store.selectTab(ClockTab.ALARMS)
+        val edit = requireNotNull(store.openEditAlarmDraft(alarms.first().id))
+        assertTrue(store.updateAlarmDraftLabel(edit, "Edited"))
+        assertEquals("Edited", store.saveAlarmDraft(edit)?.label)
+        assertEquals(64, persistence.loadAlarms().size)
+    }
+
+    // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
+    @Test
+    fun timerExtensionKeepsTheResetDurationAndRefusesUnrepresentableDeadlines() {
+        val now = 1_765_000_000_000L
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(persistence, scheduler, wallClockMs = { now }, onSyncEvent = { events += it })
+        val timer = requireNotNull(store.createAndStartTimer(86_400_000L))
+        assertTrue(store.addMinuteToTimer(timer.id))
+        assertEquals(now + 86_460_000L, scheduler.scheduledTimers.last().endEpochMs)
+        assertTrue(store.pauseTimer(timer.id))
+        assertTrue(store.addMinuteToTimer(timer.id))
+        store.reloadFromPersistence()
+        val paused = store.uiState.value.timers.single()
+        assertEquals(86_400_000L, paused.durationMs)
+        assertEquals(86_520_000L, paused.remainingMs)
+        assertTrue(store.resumeTimer(timer.id))
+        assertEquals(ClockSyncEvent.UpdateTimer(timer.id, "resume"), events.last())
+        assertTrue(store.resetTimer(timer.id))
+        val dispatched = events.size
+        assertFalse(store.addMinuteToTimer(timer.id))
+        assertFalse(store.resetTimer(timer.id))
+        assertEquals(dispatched, events.size)
+        assertEquals(86_400_000L, persistence.loadTimers().single().remainingMs)
+        assertTrue(store.resumeTimer(timer.id))
+        assertEquals(ClockSyncEvent.UpdateTimer(timer.id, "start"), events.last())
+        val overflow = paused.copy(remainingMs = MAX_CLOCK_WIRE_MS - now + 1L)
+        persistence.upsertTimer(overflow)
+        store.reloadFromPersistence()
+        assertFalse(store.resumeTimer(timer.id))
+        assertFalse(store.addMinuteToTimer(timer.id))
+        assertEquals(overflow, persistence.loadTimers().single())
+        assertEquals(4, scheduler.scheduledTimers.size)
+    }
+
+    // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
+    @Test
+    fun addingTimeAfterAClockRollbackExtendsTheDeadlineWithoutRestoringElapsedTime() {
+        var now = 1_765_000_000_000L
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(persistence, scheduler, wallClockMs = { now }, onSyncEvent = { events += it })
+        val timer = requireNotNull(store.createAndStartTimer(90_000L))
+        now += 30_000L
+        store.tick()
+        assertEquals(60_000L, store.uiState.value.timers.single().remainingMs)
+        now -= 30_000L
+        assertTrue(store.addMinuteToTimer(timer.id))
+        store.reloadFromPersistence()
+        val extended = store.uiState.value.timers.single()
+        assertEquals(120_000L, extended.remainingMs)
+        assertEquals(timer.endEpochMs + 60_000L, extended.endEpochMs)
+        assertEquals(extended, scheduler.scheduledTimers.last())
+        val unsafe = extended.copy(endEpochMs = MAX_CLOCK_WIRE_MS - 59_999L)
+        persistence.upsertTimer(unsafe)
+        store.reloadFromPersistence()
+        assertFalse(store.addMinuteToTimer(timer.id))
+        assertEquals(unsafe, persistence.loadTimers().single())
+        assertEquals(2, scheduler.scheduledTimers.size)
+        assertEquals(2, events.size)
+    }
+
     @Test
     fun countdownTimerTicksPausesResumesAddsMinuteAndCompletes() {
         var nowMs = 1_765_000_000_000L
@@ -356,6 +516,7 @@ class ClockLogicTest {
     @Test
     fun cityOverflowPreservesBothListsAndSyncsAlarmsUntilThereIsRoom() = runTest {
         var remoteCount = MAX_WORLD_CITIES + 1
+        var alarms = """{"id":"remote","hour":6,"minute":0,"enabled":false}"""
         val pushed = mutableListOf<String>()
         val probe = object : BinderBrokerProbe {
             override val isConnected = true
@@ -366,11 +527,14 @@ class ClockLogicTest {
                     """{"id":"remote-$n","city":"City $n","timeZone":"UTC"}"""
                 }
                 val body = when (frame.method) {
-                    "GET" -> """{"version":1,"alarms":[{"id":"remote","hour":6,"minute":0,"enabled":false}],"timers":[],"world":[$cities]}"""
+                    "GET" -> """{"version":${1 + pushed.size},"alarms":[$alarms],"timers":[],"world":[$cities]}"""
                     "PUT" -> {
                         val patch = requireNotNull(frame.bodyJson)
                         pushed += patch
-                        if ("\"world\"" in patch) patch else patch.dropLast(1) + ""","world":[$cities]}"""
+                        val added = patch.substringAfter(""""alarms":[""").substringBefore("""],"timers":""")
+                        if (added.isNotEmpty()) alarms += ",$added"
+                        val merged = patch.replace(""""alarms":[$added]""", """"alarms":[$alarms]""")
+                        if ("\"world\"" in merged) merged else merged.dropLast(1) + ""","world":[$cities]}"""
                     }
                     else -> error(frame.method)
                 }
@@ -401,6 +565,7 @@ class ClockLogicTest {
         val merged = persistence.loadWorldCities()
         assertEquals((1..remoteCount).map { "remote-$it" } + local.id, merged.map { it.id })
         assertEquals(merged, store.uiState.value.worldCities)
+        assertEquals(setOf(alarm.id, "remote"), persistence.loadAlarms().map { it.id }.toSet())
         assertEquals(2, pushed.size)
         assertEquals(merged.map { it.id }, requireNotNull(ClockJsonCodec.parseSnapshot(pushed.last())).world.map { it.id })
     }
@@ -1035,6 +1200,64 @@ class ClockLogicTest {
         assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://notes/timer"))
     }
 
+    // spec/app/clock/index.md, "Switching tabs happens when no sheet is open"
+    @Test
+    fun signedTabHandoffLeavesTheDeviceEditorInPlaceUntilItsOwnerClosesIt() {
+        val device = ClockStore(persistence = InMemoryClockPersistence())
+        val account = ClockStore(persistence = InMemoryClockPersistence())
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        fun openTimers(route: String = "timers", target: () -> ClockStore?): Boolean {
+            val ticket = replies.size + 1
+            val request = VerifiedAgentOpen(
+                uri = "alpha://clock/$route",
+                claimId = "clock-$ticket",
+                ticket = ticket,
+                nonce = "n-$ticket",
+                payload = null,
+                replySink = AgentOpenReplySink { _, switched, _, error -> replies += switched to error },
+            )
+            return ClockAgentOpenHandler.apply(device, request, target)
+        }
+        fun expectRefusal() {
+            val before = device.uiState.value
+            val count = replies.size
+            assertFalse(openTimers { error("An open editor must block the storage switch") })
+            assertEquals(listOf(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED), replies.drop(count))
+            assertEquals(before, device.uiState.value)
+        }
+
+        val alarm = device.openNewAlarmDraft()
+        assertTrue(device.updateAlarmDraftLabel(alarm, "Local"))
+        expectRefusal()
+        assertTrue(device.closeAlarmDraft(alarm))
+        device.selectTab(ClockTab.TIMER)
+        device.openTimerCreator()
+        device.updateTimerCreator(minutes = 12, label = "Tea")
+        expectRefusal()
+        device.closeTimerCreator()
+        device.selectTab(ClockTab.WORLD)
+        device.openAddCitySheet()
+        device.updateCitySearch("Mumbai")
+        expectRefusal()
+        device.closeAddCitySheet()
+
+        for (route in listOf(
+            "unknown", "new_alarm?hour=24", "set_alarm?hour=7&minute=60", "set_alarm?minute=1",
+            "timers?seconds=-1", "timers?seconds=1.5", "timer?length=86401", "stopwatch?action=unknown",
+            "world?city=", "world?city=Atlantis", "world?q=India", "world?city=Asia%2FKolkata", "world?city=Tok",
+        )) {
+            assertFalse(openTimers(route) { error("Invalid route selected account storage: $route") })
+            assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last())
+        }
+        assertFalse(openTimers { null })
+        assertEquals(false to AlphaAgentOpenContract.FAIL_NOT_READY, replies.last())
+        assertTrue(openTimers { account })
+        assertEquals(true to null, replies.last())
+        assertEquals(ClockTab.TIMER, account.uiState.value.selectedTab)
+        assertEquals("", account.uiState.value.timerCreatorLabel)
+        assertEquals(ClockTab.WORLD, device.uiState.value.selectedTab)
+    }
+
     @Test
     fun agentOpenClockTimersPersistsTimerTabAcrossReloadAndSecondaryLaunch() {
         val persistence = InMemoryClockPersistence()
@@ -1116,6 +1339,47 @@ class ClockLogicTest {
         )
     }
 
+    // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
+    @Test
+    fun signedCityRequestsNeedOneMatchingCityAndRoomToPinIt() {
+        val store = ClockStore()
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        fun open(query: String, payload: String? = null): Boolean {
+            val ticket = replies.size + 1
+            val request = VerifiedAgentOpen(
+                uri = "alpha://clock/world$query",
+                claimId = "world-$ticket",
+                ticket = ticket,
+                nonce = "n-$ticket",
+                payload = payload,
+                replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+            )
+            val opened = ClockAgentOpenHandler.apply(store, request)
+            assertEquals(ticket, replies.size)
+            val expectedError = if (opened) null else AlphaAgentOpenContract.FAIL_ROUTE_REFUSED
+            assertEquals(opened to expectedError, replies.last())
+            return opened
+        }
+
+        assertTrue(open("?city=tokyo"))
+        assertTrue(open("?q=Lond"))
+        assertTrue(open("", """{"city":"Europe/Paris"}"""))
+        assertEquals(listOf("Tokyo", "London", "Paris"), store.uiState.value.worldCities.map { it.city })
+        store.selectTab(ClockTab.TIMER)
+        val before = store.uiState.value
+        assertFalse(open("?city=Tokyo"))
+        assertFalse(open("?city=Chicago", """{"city":"Dublin"}"""))
+        assertFalse(open("", """{"city":false}"""))
+        assertEquals(before, store.uiState.value)
+        repeat(MAX_WORLD_CITIES - before.worldCities.size) {
+            requireNotNull(store.addWorldCity("Local $it", "", "UTC"))
+        }
+        val full = store.uiState.value
+        assertFalse(open("?city=Mumbai"))
+        assertEquals(full, store.uiState.value)
+    }
+
+    // spec/app/clock/stopwatch.md, "Start, pause, resume, lap, reset, and reopen keep elapsed time and laps consistent"
     @Test
     fun agentOpenClockStopwatchExecutesStartLapStopAndResetActions() {
         var monoMs = 1_000L
@@ -1153,7 +1417,13 @@ class ClockLogicTest {
         assertFalse(store.uiState.value.stopwatch.isRunning)
         assertEquals(4_000L, store.uiState.value.stopwatch.currentElapsedMs)
 
-        assertTrue(open("alpha://clock/stopwatch?action=reset", "sw-4", 4))
+        store.selectTab(ClockTab.TIMER)
+        val paused = store.uiState.value
+        assertNull(store.recordStopwatchLap())
+        assertFalse(open("alpha://clock/stopwatch?action=lap", "sw-4", 4))
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, replies.last())
+        assertEquals(paused, store.uiState.value)
+        assertTrue(open("alpha://clock/stopwatch?action=reset", "sw-5", 5))
         assertFalse(store.uiState.value.stopwatch.isRunning)
         assertEquals(0L, store.uiState.value.stopwatch.currentElapsedMs)
         assertTrue(store.uiState.value.stopwatch.laps.isEmpty())
@@ -1374,12 +1644,12 @@ class ClockLogicTest {
             zoneProvider = { ZoneOffset.UTC },
         )
 
-        val repeating = store.createAlarmDirectly(
+        val repeating = requireNotNull(store.createAlarmDirectly(
             hour = 8,
             minute = 30,
             label = "Standup",
             daysMask = 0b1111111,
-        )
+        ))
         assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating, nowMs))
         assertTrue(ClockAlarmReceiver.shouldFireAlarm(repeating, repeating.nextTriggerEpochMs))
         assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating.copy(enabled = false), repeating.nextTriggerEpochMs))

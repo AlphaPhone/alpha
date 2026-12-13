@@ -1517,15 +1517,19 @@ async function localScreenRead(
     || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
   const answer = (text = "The current screen description is unavailable."): LocalGenerateResult =>
     ({ text: `[answer] ${text}`, toolCalls: [], finishReason: "stop" });
+  const turn = deviceTurnFor(runtime, message);
   if (read === "menu" || read === "screen" || read === "more") {
     recordExactScreenTurn(tracker, message.id, request);
-    if (screen === undefined) return answer();
+    const startedAt = turn?.startedAt ?? message.createdAt;
+    if (screen === undefined || observation?.sensitive !== false) return answer();
+    if (startedAt !== undefined && (!Number.isSafeInteger(startedAt) || localTimeLeft(Date.now() - startedAt) === 0)) return answer();
+    if (turn && (turn.ownerText !== request || turn.message.entityId !== message.entityId || turn.message.roomId !== message.roomId
+      || JSON.stringify(readTurnContext(turn.message).screen) !== JSON.stringify(screen))) return answer();
     const summary = sharedScreenText(screen, read === "menu");
     return answer(read === "more" ? noScroll + " " + summary : summary);
   }
   if (browserPage !== undefined || reviewedEmail !== undefined || useSelectedVoiceNoteTranscript === true
     || message.content.inReplyTo !== undefined || params.attachments?.length) return undefined;
-  const turn = deviceTurnFor(runtime, message);
   if (turn === undefined || turn.ownerText !== request || screen === undefined || observation?.sensitive !== false) return answer();
   if (params.maxTokens !== undefined && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) return answer();
   const snapshot = JSON.stringify(screen);

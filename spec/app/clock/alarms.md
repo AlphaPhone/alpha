@@ -240,6 +240,12 @@ pure def stepTriggerOnlyAtOrAfterDue(before: Alarms, via: str, after: Alarms): b
 
 ### Snoozing a ringing alarm schedules it for its snooze duration in the future
 
+An Android request to snooze or dismiss must identify one eligible
+occurrence. The label and time, when supplied, must both match. A
+different alarm ringing does not substitute for the requested one.
+Only a ringing alarm can be snoozed. Dismiss also works while snoozed.
+Neither action consumes a future idle alarm.
+
 ```quint
 pure val weight_snooze = 3
 

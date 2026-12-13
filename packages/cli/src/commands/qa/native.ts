@@ -1214,6 +1214,13 @@ async function confirmWindow(phone: NativePhone, app: LiveApp, matches: Matches,
 const empty = (ui: LiveWindow | undefined) => ui?.field && ui.field.description === "Message Alpha"
   && ["", "Message Alpha"].includes(ui.field.text) && ui.has("Ask Alpha sheet") && ui.has("Talk") && !ui.has("Send");
 
+export function liveDraft(ui: LiveWindow | undefined, prompt: string, text: string) {
+  if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
+    || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
+  if (text === "") return empty(ui) ? ui : undefined;
+  return ui.field.text === text && ui.button("Send") ? ui : undefined;
+}
+
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
 export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
@@ -1290,13 +1297,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
     if (!await waitFor(keyboardFrame, phone.replyMs)) {
       return fail("No on-screen keyboard. Enable the software keyboard with hardware input on the disposable emulator.");
     }
-    const focusedDraft = async (text: string) => {
-      const ui = await readCore();
-      if (!ui?.field?.attrs.includes('focused="true"') || ui.field.description !== "Message Alpha"
-        || !ui.has("Ask Alpha sheet") || ui.has(prompt)) return undefined;
-      if (text === "") return empty(ui) ? ui : undefined;
-      return ui.field.text === text && ui.button("Send") ? ui : undefined;
-    };
+    const focusedDraft = async (text: string) => liveDraft(await readCore(), prompt, text);
     let prefix = "";
     for (const word of prompt.split(" ")) {
       const part = prefix ? " " + word : word;
@@ -1308,6 +1309,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       prefix += part;
     }
     const draft = await waitFor(() => focusedDraft(prompt), phone.replyMs);
+    if (!draft) return fail("Could not verify the exact focused draft and Send. Check for keyboard corrections. No Send tap was attempted for this turn.");
     const visibleSend = async (ui: LiveWindow | undefined) => {
       const send = ui?.button("Send");
       const keyboard = await keyboardFrame();
@@ -1688,7 +1690,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     steps: [
       { prompt: "Press Runtime status", reply: /^Done\.$/, after: runtimeStatus },
       { prompt: "Which panel is open", reply: /^The Assistant app is showing Runtime status\. Visible controls include Close runtime status\.$/u, after: runtimeStatus },
-      { prompt: "Press Close runtime status", reply: /^Done\.$/, after: assistantChat },
+      { prompt: "Press Close Runtime status", reply: /^Done\.$/, after: assistantChat },
       { prompt: "Fill Message Alpha in the Assistant app with Morning", privateDraft: "Morning", reply: /^Filled Message Alpha in the Assistant app\.$/u,
         after: ({ has, field }) => has("Threads") && has("Runtime status") && has("Send") && !has("Talk") && field?.text === "Morning" },
     ],

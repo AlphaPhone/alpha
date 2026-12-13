@@ -3492,7 +3492,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void localRecognitionKeepsOnlyAnOwnedFinalAfterConfirmedClose() throws Exception {
         for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "barge", "resume",
-            "empty-then-speech", "empty-on-finish")) {
+            "empty-then-speech", "empty-on-finish", "released-locally", "wrong-close-id", "zero-duration", "bad-duration")) {
             var channel = voiceChannel();
             assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
             var session = new AtomicReference<>(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture"));
@@ -3592,7 +3592,14 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertTrue(listener.transcripts.isEmpty());
                 assertEquals(1, java.util.Collections.frequency(events, "stopLiveCapture"));
                 assertEquals(Set.of("cancel", "stale", "replaced", "barge").contains(test), discard.get());
-                finish.get().accept(new JSONObject().put("captureId", id).put("serverClosed", !test.equals("failed-close")));
+                boolean closed = !Set.of("failed-close", "released-locally", "wrong-close-id", "zero-duration", "bad-duration").contains(test);
+                var stopped = new JSONObject().put("captureId", test.equals("wrong-close-id") ? "other" : id)
+                    .put("serverClosed", closed);
+                if (test.equals("released-locally") || test.equals("wrong-close-id")) stopped.put("durationMs", 6500L);
+                if (test.equals("zero-duration")) stopped.put("durationMs", 0);
+                if (test.equals("bad-duration")) stopped.put("durationMs", "6500");
+                finish.get().accept(stopped);
+                assertEquals(test, closed || test.equals("released-locally"), client.recorderReleased());
                 client.handleSpeechEvent("liveCaptureTranscript", answer, 8);
                 boolean sent = Set.of("manual", "auto", "resume", "empty-then-speech").contains(test);
                 assertEquals(test, sent ? List.of("final words") : List.of(), listener.transcripts);

@@ -4131,8 +4131,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Consumer<JSONObject> ended = reply -> onVoiceThread(() -> {
             if (drainingCapture != capture) return;
             if (watchdog[0] != null) voiceHandler.removeCallbacks(watchdog[0]);
-            boolean closedCleanly = reply != null && id.equals(reply.opt("captureId"))
-                && Boolean.TRUE.equals(reply.opt("serverClosed"));
+            boolean matched = reply != null && id.equals(reply.opt("captureId"));
+            boolean closedCleanly = matched && Boolean.TRUE.equals(reply.opt("serverClosed"));
+            // spec/app/voice/index.md, "A stop that could not be confirmed keeps voice closed until the microphone and speech are confirmed off"
+            if (matched && Boolean.FALSE.equals(reply.opt("serverClosed"))) {
+                Object duration = reply.opt("durationMs");
+                if ((duration instanceof Long || duration instanceof Integer) && ((Number) duration).longValue() > 0) {
+                    recordingReleased(id);
+                }
+            }
             recorderDrained(capture, closedCleanly);
             if (!currentVoiceCapture(capture)) return;
             String words = !discard && closedCleanly && voiceOwnerCurrent(capture) ? capture.liveFinal : null;
