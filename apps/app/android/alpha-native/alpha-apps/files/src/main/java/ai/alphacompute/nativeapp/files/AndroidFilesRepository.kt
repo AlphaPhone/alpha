@@ -42,12 +42,6 @@ data class TextPreviewLoaded(
     val truncated: Boolean,
 )
 
-sealed interface DeleteOutcome {
-    data object Deleted : DeleteOutcome
-    data class NeedsSystemConsent(val uri: Uri) : DeleteOutcome
-    data class Failed(val message: String) : DeleteOutcome
-}
-
 object AndroidFilesRepository {
     private const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
 
@@ -184,6 +178,20 @@ object AndroidFilesRepository {
         return runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }.getOrNull()
+    }
+
+    internal fun matchesTransferMedia(context: Context, entry: FileEntry): Boolean {
+        val uri = entry.uriString?.let(Uri::parse) ?: return false
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != MediaStore.AUTHORITY ||
+            entry.id != "ms:$uri" || entry.path == null
+        ) return false
+        val columns = arrayOf(
+            MediaStore.MediaColumns.DATA, OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED,
+        )
+        return context.contentResolver.query(uri, columns, null, null, null)?.use { row ->
+            row.moveToFirst() && row.count == 1 && row.getString(0) == entry.path && row.getString(1) == entry.name &&
+                row.getLong(2) == entry.sizeBytes && row.getLong(3) * 1000L == entry.lastModifiedMs
+        } == true
     }
 
     internal suspend fun checkedShareUri(context: Context, entry: FileEntry): Uri? = withContext(Dispatchers.IO) {
@@ -337,32 +345,6 @@ object AndroidFilesRepository {
         }
         Result.failure(IllegalStateException("Unable to rename ${entry.name}"))
     }
-
-    suspend fun deleteEntry(context: Context, entry: FileEntry): DeleteOutcome =
-        withContext(Dispatchers.IO) {
-            val filePath = entry.path?.takeIf { it.isNotBlank() }
-            if (filePath != null) {
-                val file = File(filePath)
-                if (file.exists()) {
-                    val deleted = runCatching {
-                        if (file.isDirectory) file.deleteRecursively() else file.delete()
-                    }.getOrDefault(false)
-                    if (deleted) return@withContext DeleteOutcome.Deleted
-                }
-            }
-            val uriStr = entry.uriString
-            if (!uriStr.isNullOrBlank() && uriStr.startsWith("content://", ignoreCase = true)) {
-                val uri = Uri.parse(uriStr)
-                val outcome = runCatching {
-                    val rows = context.contentResolver.delete(uri, null, null)
-                    if (rows > 0) DeleteOutcome.Deleted else DeleteOutcome.NeedsSystemConsent(uri)
-                }.getOrElse {
-                    DeleteOutcome.NeedsSystemConsent(uri)
-                }
-                return@withContext outcome
-            }
-            DeleteOutcome.Failed("Unable to delete ${entry.name}")
-        }
 
     suspend fun createFolder(parentPath: String, folderName: String, authorized: (() -> Boolean)? = null): Result<FileEntry> =
         withContext(Dispatchers.IO) {
@@ -542,7 +524,7 @@ object AndroidFilesRepository {
             .map(::fileToEntry)
     }
 
-    private fun fileToEntry(file: File): FileEntry {
+    internal fun fileToEntry(file: File): FileEntry {
         val isDir = file.isDirectory
         val mime = if (isDir) "inode/directory" else FilesOrganizer.inferMimeType(file.name)
         val count = if (isDir) runCatching { file.list()?.size }.getOrNull() else null

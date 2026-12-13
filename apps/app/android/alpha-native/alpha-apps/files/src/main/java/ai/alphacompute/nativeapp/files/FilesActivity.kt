@@ -63,6 +63,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private val actions = FilesActionSource(this)
     private var requestedAction: Job? = null
     private var shareJob: Job? = null
+    private var pendingTrash: FilesTrashReview? = null
+    private var operationBusy by mutableStateOf(false)
+    private var trashReview by mutableStateOf<FilesTrashReview?>(null)
     private lateinit var thumbnailLoader: FilesThumbnailLoader
     private val store = FilesStore { previewBitmap = null }
 
@@ -142,6 +145,35 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }
     }
 
+    private val trashConsent = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val review = pendingTrash ?: return@registerForActivityResult
+        if (review.matches(store.uiState.value)) {
+            if (result.resultCode == Activity.RESULT_OK) {
+                store.dismissTrash(review.shown)
+                store.leaveSelection()
+                if (store.uiState.value.previewState != null) closePreview()
+            } else store.dismissTrash(review.shown)
+        }
+        if (result.resultCode != Activity.RESULT_OK) {
+            pendingTrash = null
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val confirmed = FilesTrash.verified(applicationContext, review)
+            if (pendingTrash !== review) return@launch
+            pendingTrash = null
+            val state = store.uiState.value
+            if (isActivityResumed && state.selection == null && !state.hasOwnerDialog &&
+                state.previewState == null && state.currentDirectoryPath == review.shown.currentDirectoryPath &&
+                state.section == review.shown.section && state.selectedInfoEntry == null && state.menu == null
+            ) {
+                store.setStatusMessage(if (confirmed) "Moved to Trash" else "Check Trash to confirm")
+            }
+        }
+    }
+
     private val deleteConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -196,6 +228,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     }
                 }
 
+                LaunchedEffect(uiState, top, isActivityResumed) {
+                    trashReview = null
+                    if (!uiState.reviewingTrash || top == null || !isActivityResumed || pendingTrash != null) return@LaunchedEffect
+                    val review = FilesTrash.prepare(applicationContext, uiState)
+                    if (store.uiState.value !== uiState || top !== visit.value) return@LaunchedEffect
+                    if (review == null) store.dismissTrash(uiState, "Can’t move these items to Trash")
+                    else trashReview = review
+                }
+
                 BackHandler(
                     enabled = uiState.selection != null || uiState.previewState != null ||
                         uiState.selectedInfoEntry != null ||
@@ -247,6 +288,24 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                             if (uiState === store.uiState.value && isActivityResumed) store.toggleSelection(entry)
                         },
                         onShareSelection = { shareFiles(uiState) },
+                        onSelectionAction = { beginOperation(uiState, it) },
+                        selectionBusy = operationBusy,
+                        trashReady = trashReview?.matches(uiState) == true,
+                        onCancelOperation = {
+                            if (!operationBusy) {
+                                trashReview = null
+                                store.closeSelectionOperation(uiState)
+                            }
+                        },
+                        onConfirmOperation = { confirmOperation(uiState, it) },
+                        onCreateDestination = { parent, name ->
+                            val active = visit.value
+                            if (active == null || uiState !== store.uiState.value || !storageGranted()) null
+                            else AndroidFilesRepository.createFolder(parent.path, name) {
+                                parent.current() && visit.value === active && uiState === store.uiState.value &&
+                                    AlphaCrossAppIntents.isUnlocked(this) && storageGranted()
+                            }.getOrNull()?.path
+                        },
                         onOpenInfo = { entry ->
                             if (uiState === store.uiState.value && isActivityResumed) store.openInfo(entry)
                         },
@@ -261,7 +320,12 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onConfirmRename = { entry, newName -> performRename(entry, newName) },
                         onDismissRename = store::closeRenameDialog,
                         onRequestDelete = store::openDeleteDialog,
-                        onConfirmDelete = { entry -> performDelete(entry) },
+                        onConfirmDelete = { entry ->
+                            if (uiState.deleteTarget === entry && uiState === store.uiState.value) {
+                                if (uiState.reviewingTrash) confirmOperation(uiState, null)
+                                else requestPermanentDelete(uiState, entry)
+                            }
+                        },
                         onDismissDelete = store::closeDeleteDialog,
                         onOpenNewFolder = handlers.newFolder,
                         onFolderNameChange = store::updateFolderName,
@@ -321,6 +385,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onStop() {
         store.leaveSelection()
+        trashReview = null
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
@@ -640,6 +705,83 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         return started
     }
 
+    private fun beginOperation(shown: FilesUiState, operation: FilesSelectionOperation) {
+        val active = visit.value ?: return
+        if (!isActivityResumed || operationBusy || pendingTrash != null || !storageGranted() ||
+            !AlphaCrossAppIntents.isUnlocked(this) || !store.startSelectionOperation(shown, operation)
+        ) return
+    }
+
+    private fun confirmOperation(shown: FilesUiState, destination: FilesDestination?) {
+        val operation = if (shown.reviewingTrash) FilesSelectionOperation.DELETE else shown.selectionOperation ?: return
+        val active = visit.value ?: return
+        val selected = if (shown.deleteTarget != null) listOf(shown.deleteTarget) else shown.selection?.toList()?.takeIf { it.isNotEmpty() } ?: return
+        fun current() = shown === store.uiState.value && active === visit.value
+        if (!current() || operationBusy || !isActivityResumed || pendingTrash != null ||
+            !storageGranted() || !AlphaCrossAppIntents.isUnlocked(this)
+        ) return
+        operationBusy = true
+        lifecycleScope.launch {
+            try {
+                if (operation == FilesSelectionOperation.DELETE) {
+                    val review = trashReview?.takeIf { it.matches(shown) } ?: return@launch
+                    fun authorized() = current() && storageGranted() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity)
+                    val result = FilesTrash.submit(applicationContext, review, ::authorized)
+                    if (!authorized()) return@launch
+                    when (result) {
+                        is FilesTrash.Submission.Consent -> {
+                            pendingTrash = review
+                            trashReview = null
+                            trashConsent.launch(IntentSenderRequest.Builder(result.prompt.intentSender).build())
+                        }
+                        FilesTrash.Submission.CheckTrash -> {
+                            val confirmed = FilesTrash.verified(applicationContext, review)
+                            if (!authorized()) return@launch
+                            store.dismissTrash(shown)
+                            store.leaveSelection()
+                            if (store.uiState.value.previewState != null) closePreview()
+                            refreshHomeOverview()
+                            refreshActiveListing()
+                            store.setStatusMessage(if (confirmed) "Moved to Trash" else "Check Trash to confirm")
+                        }
+                        null -> store.dismissTrash(shown, "Couldn’t confirm the change. Check Trash.")
+                    }
+                    return@launch
+                }
+                if (destination == null) return@launch
+                val result = FilesTransfer.transfer(
+                    applicationContext, shown.rootPath, selected, destination,
+                    move = operation == FilesSelectionOperation.MOVE, current = ::current,
+                )
+                if (!current()) return@launch
+                if (result.succeeded.isEmpty() && result.uncertain.isEmpty()) {
+                    store.closeSelectionOperation(shown, result.failed.values.firstOrNull() ?: "Choose another folder")
+                    return@launch
+                }
+                store.leaveSelection()
+                refreshHomeOverview()
+                refreshActiveListing()
+                val action = if (operation == FilesSelectionOperation.MOVE) "Moved" else "Copied"
+                store.setStatusMessage(when {
+                    result.uncertain.isNotEmpty() -> "Check the destination before retrying"
+                    result.failed.isNotEmpty() -> "$action ${result.succeeded.size} of ${selected.size}. ${result.failed.values.first()}"
+                    result.pendingIndex.isNotEmpty() -> "Copied. Categories may take a moment to update."
+                    else -> "$action ${selected.size} " + if (selected.size == 1) "item" else "items"
+                })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingTrash = null
+                if (current()) {
+                    if (shown.reviewingTrash) store.dismissTrash(shown, "Check Trash to confirm")
+                    else store.closeSelectionOperation(shown, "Couldn’t confirm the change. Check Files.")
+                }
+            } finally {
+                operationBusy = false
+            }
+        }
+    }
+
     private fun shareFiles(shown: FilesUiState, one: FileEntry? = null) {
         if (shown !== store.uiState.value || !isActivityResumed || shareJob?.isActive == true) return
         val picked = if (one == null) {
@@ -695,35 +837,35 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }
     }
 
-    private fun performDelete(entry: FileEntry) {
-        store.closeDeleteDialog()
+    private fun requestPermanentDelete(shown: FilesUiState, entry: FileEntry) {
+        val active = visit.value ?: return
+        if (Build.VERSION.SDK_INT < 30 || operationBusy || shown.section != FilesSection.TRASH ||
+            shown.deleteTarget !== entry || shown.entries.none { it === entry } || pendingDeleteEntryId != null
+        ) return
+        operationBusy = true
         lifecycleScope.launch {
-            when (val outcome = AndroidFilesRepository.deleteEntry(applicationContext, entry)) {
-                DeleteOutcome.Deleted -> {
-                    store.removeEntry(entry.id)
-                    refreshHomeOverview()
-                    refreshActiveListing()
+            try {
+                val trash = AndroidFilesRepository.loadSection(applicationContext, FilesSection.TRASH, shown.rootPath)
+                if (visit.value !== active || store.uiState.value !== shown || !isActivityResumed ||
+                    !AlphaCrossAppIntents.isUnlocked(this@FilesActivity) || !storageGranted()
+                ) return@launch
+                val uri = requireNotNull(entry.uriString)
+                require(entry.isMediaStore && !entry.isDirectory && entry.id == "ms-trash:$uri" &&
+                    uri.matches(Regex("content://media/external/file/[1-9][0-9]*")) && trash.singleOrNull { it.id == entry.id } == entry)
+                val request = MediaStore.createDeleteRequest(contentResolver, listOf(Uri.parse(uri)))
+                pendingDeleteEntryId = entry.id
+                store.closeDeleteDialog()
+                deleteConsentLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingDeleteEntryId = null
+                if (store.uiState.value === shown) {
+                    store.closeDeleteDialog()
+                    store.setStatusMessage("Can’t delete this item")
                 }
-                is DeleteOutcome.NeedsSystemConsent -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val launched = runCatching {
-                            val pendingIntent = MediaStore.createDeleteRequest(contentResolver, listOf(outcome.uri))
-                            pendingDeleteEntryId = entry.id
-                            deleteConsentLauncher.launch(
-                                IntentSenderRequest.Builder(pendingIntent.intentSender).build(),
-                            )
-                            true
-                        }.getOrDefault(false)
-                        if (!launched) {
-                            store.setStatusMessage("Permission needed to delete ${entry.name}")
-                        }
-                    } else {
-                        store.setStatusMessage("Unable to delete ${entry.name}")
-                    }
-                }
-                is DeleteOutcome.Failed -> {
-                    store.setStatusMessage(outcome.message)
-                }
+            } finally {
+                operationBusy = false
             }
         }
     }

@@ -121,7 +121,7 @@ internal fun FilesStore.filesScreenSurface(
     confirm: suspend ((FilesScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.renameTarget != null || state.deleteTarget != null) return null
+    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.renameTarget != null || state.deleteTarget != null || state.selectionOperation != null) return null
     if (state.isLoading && state.previewState == null && state.selectedInfoEntry == null) return null
 
     val controls = mutableListOf<ScreenControl>()
