@@ -86,6 +86,7 @@ internal sealed interface ClockScreenPage {
         val stopwatch: StopwatchState?,
         val cities: List<WorldCityRecord>,
         val alarms: List<AlarmRecord>,
+        val timers: List<TimerRecord>,
     ) : ClockScreenPage {
         override val layer: String = "clock-${tab.name.lowercase()}"
     }
@@ -126,6 +127,29 @@ internal data class AlarmRow(override val page: ClockScreenPage.Overview, val in
     override val label: String get() = if (page.alarms.size == 1) "Edit alarm" else "Edit alarm in row ${index + 1}"
 }
 
+internal val TimerStatus.buttonLabel: String
+    get() = when (this) {
+        TimerStatus.RUNNING -> "Pause"
+        TimerStatus.PAUSED -> "Resume"
+        TimerStatus.IDLE -> "Start"
+        TimerStatus.RINGING -> "Stop"
+    }
+
+internal data class TimerRow(override val page: ClockScreenPage.Overview, val index: Int) : ClockRow {
+    val timer: TimerRecord get() = page.timers[index]
+    val cardKey: String get() = "timer-card:$index"
+    override val label: String get() {
+        val verb = timer.status.buttonLabel
+        return if (page.timers.count { it.status == timer.status } == 1) verb else "$verb timer in row ${index + 1}"
+    }
+}
+
+internal fun ClockScreenPage.Overview.timerRow(index: Int): TimerRow? =
+    when (timers.getOrNull(index)?.status) {
+        TimerStatus.RUNNING, TimerStatus.PAUSED -> TimerRow(this, index)
+        TimerStatus.IDLE, TimerStatus.RINGING, null -> null
+    }
+
 // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
 internal data class CityResult(override val page: ClockScreenPage.CityPicker, val position: Int, val city: WorldClockCatalog.CitySpec) : ClockRow {
     override val label: String get() = "Add city in result position $position"
@@ -154,6 +178,7 @@ internal val ClockUiState.overview: ClockScreenPage.Overview
         stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let { if (it.isRunning) it.copy(currentElapsedMs = 0) else it },
         if (selectedTab == ClockTab.WORLD) worldCities else emptyList(),
         if (selectedTab == ClockTab.ALARMS) alarms else emptyList(),
+        if (selectedTab == ClockTab.TIMER) timers.map { it.stable } else emptyList(),
     )
 
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
@@ -178,7 +203,10 @@ data class ClockScreenFrame internal constructor(
     internal val foreground: Any,
 )
 
-internal class ClockScreenFrames(private val visible: (ClockScreenPage) -> Map<String, Any>) {
+internal class ClockScreenFrames(
+    private val now: () -> Long = System::currentTimeMillis,
+    private val visible: (ClockScreenPage) -> Map<String, Any>,
+) {
     private val drawn = MutableStateFlow<ClockScreenFrame?>(null)
     private var foreground = Any()
 
@@ -191,22 +219,35 @@ internal class ClockScreenFrames(private val visible: (ClockScreenPage) -> Map<S
         drawn.value = null
     }
 
-    fun current(state: ClockUiState): ClockScreenFrame? = drawn.value?.takeIf {
-        it.revision == state.screenRevision && it.page == state.screenPage() && it.mounts == visible(it.page)
+    fun current(state: ClockUiState): ClockScreenFrame? {
+        val frame = drawn.value ?: return null
+        if (frame.revision != state.screenRevision || frame.page != state.screenPage()) return null
+        if (frame.page is ClockScreenPage.Overview && frame.page.tab == ClockTab.TIMER) {
+            val at = now()
+            if (state.timers.any { it.status == TimerStatus.RUNNING && (it.remainingMs <= 0L || it.endEpochMs <= at) }) return null
+        }
+        return frame.takeIf { it.mounts == visible(it.page) }
     }
 
-    suspend fun confirm(before: ClockScreenFrame, expected: ClockUiState, label: String, latest: () -> ClockUiState): Boolean? {
+    suspend fun confirm(
+        before: ClockScreenFrame,
+        expected: ClockUiState,
+        label: String,
+        card: String? = null,
+        latest: () -> ClockUiState,
+    ): Boolean? {
         if (expected.screenRevision != before.revision + 1) return null
-        val page = expected.screenPage() ?: return null
+        val expectedPage = expected.screenPage() ?: return null
+        fun ClockScreenFrame.matches() = revision == expected.screenRevision && page == expectedPage &&
+            label in mounts && (card == null || card in mounts)
         val settled = drawn.first { next ->
             next == null || next.foreground !== before.foreground ||
                 (next.revision != before.revision && next.revision != expected.screenRevision) ||
-                (next.page != before.page && next.page != page) ||
-                (next.revision == expected.screenRevision && next.page == page && label in next.mounts)
+                (next.page != before.page && next.page != expectedPage) ||
+                next.matches()
         }
         return true.takeIf {
-            settled != null && settled.foreground === before.foreground && settled.revision == expected.screenRevision &&
-                settled.page == page && label in settled.mounts && current(latest()) === settled
+            settled != null && settled.foreground === before.foreground && settled.matches() && current(latest()) === settled
         }
     }
 }
@@ -352,6 +393,18 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
             entry?.let(::add)
+            for (index in page.timers.indices) {
+                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_TIMERS) break
+                val row = page.timerRow(index) ?: continue
+                if (row.cardKey !in frame.mounts) continue
+                button(row.label) {
+                    if (frames.current(uiState.value) !== frame || !changeTimer(row)) return@button false
+                    val after = uiState.value
+                    val updated = after.overview.timerRow(index) ?: return@button null
+                    if (updated.timer.id != row.timer.id || updated.timer.status == row.timer.status) return@button null
+                    frames.confirm(frame, after, updated.label, updated.cardKey) { uiState.value }
+                }?.let(::add)
+            }
             for (index in page.alarms.indices) {
                 if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break
                 val row = AlarmRow(page, index)

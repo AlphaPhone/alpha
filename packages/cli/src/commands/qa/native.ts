@@ -1100,6 +1100,15 @@ const savedAlarms: Matches = ({ has, fields, labels }) => !fields.length && has(
 const secondAlarm = (name: string): Matches => ({ has, field }) => has("Edit alarm") && has("Cancel") && has("This alarm will stay off.")
   && has("9") && has("45") && has("AM") && field?.description === "Alarm label" && field.text === name;
 const emptyTimers: Matches = ({ has, fields }) => fields.length === 0 && has("No timers") && has("New timer") && !has("Start timer");
+const pairedTimers = (second: "Pause" | "Resume"): Matches => ({ labels, has, fields }) =>
+  !fields.length && has("New timer") && has("World") && !has("Start")
+  && labels.filter((text) => ["Maple", "Birch", "Pause", "Resume", "Delete timer"].includes(text)).join(",")
+    === "Maple,Delete timer,Resume,Birch,Delete timer," + second;
+const stopwatch = (action: "Start" | "Pause" | "Resume", lap: boolean): Matches => ({ labels, has, fields }) =>
+  !fields.length && has("Stopwatch") && has("Alarms") && has(action)
+  && labels.filter((text) => /^(?:Start|Pause|Resume)$/u.test(text)).length === 1
+  && labels.filter((text) => /^Lap \d+(?: · (?:Fastest|Slowest))?$/u.test(text)).join(",").replace(/ · (?:Fastest|Slowest)$/u, "") === (lap ? "Lap 1" : "")
+  && (action === "Start" ? has("00:00.00") : labels.some((text) => /^[0-9]{2}:\d{2}\.\d{2}$/u.test(text) && text !== "00:00.00"));
 const timerDraft = (minutes: "05" | "06"): Matches => ({ has, labels, field }) =>
   field?.description === "Timer label" && !field.text && has("New timer") && has("Back to timers") && has("Start timer")
   && ["Hours", "Minutes", "Seconds"].every((unit) => has("Increase " + unit) && has("Decrease " + unit))
@@ -1928,6 +1937,29 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Increase Minutes", reply: /^Done\.$/u, after: timerDraft("06") },
       { prompt: "Press Decrease Minutes", reply: /^Done\.$/u, after: timerDraft("05") },
       { prompt: "Press Back to timers", reply: /^Done\.$/u, after: emptyTimers },
+    ],
+  },
+  {
+    id: "live-clock-countdowns", app: "Clock", initial: pairedTimers("Resume"),
+    criterion: "Ask Alpha resumes the second of two paused test timers by row and pauses that same timer without changing the first",
+    steps: [
+      { prompt: "What controls are visible", after: pairedTimers("Resume"),
+        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume timer in row 1, Resume timer in row 2\.$/u },
+      { prompt: "Press Resume timer in row 2", reply: /^Done\.$/u, after: pairedTimers("Pause") },
+      { prompt: "What controls are available", after: pairedTimers("Pause"),
+        reply: /^Timers\s+Visible controls include Alarms, (?:Timers, )?Stopwatch, World, New timer, Resume, Pause\.$/u },
+      { prompt: "Press Pause", reply: /^Done\.$/u, after: pairedTimers("Resume") },
+    ],
+  },
+  {
+    id: "live-clock-stopwatch", app: "Clock", initial: stopwatch("Start", false),
+    criterion: "Ask Alpha starts a reset stopwatch, records a lap and keeps the same lap through pause and resume",
+    steps: [
+      { prompt: "Press Start", reply: /^Done\.$/u, after: stopwatch("Pause", false) },
+      { prompt: "Press Lap", reply: /^Done\.$/u, after: stopwatch("Pause", true) },
+      { prompt: "Press Pause", reply: /^Done\.$/u, after: stopwatch("Resume", true) },
+      { prompt: "Press Resume", reply: /^Done\.$/u, after: stopwatch("Pause", true) },
+      { prompt: "Tap Pause", reply: /^Done\.$/u, after: stopwatch("Resume", true) },
     ],
   },
   {

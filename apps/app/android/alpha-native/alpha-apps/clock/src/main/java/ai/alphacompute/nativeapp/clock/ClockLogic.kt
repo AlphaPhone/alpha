@@ -144,6 +144,9 @@ data class TimerRecord(
     val progress: Float
         get() = if (durationMs <= 0L) 0f else (remainingMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
+    internal val stable: TimerRecord
+        get() = if (status == TimerStatus.RUNNING) copy(remainingMs = 0L) else this
+
     internal fun at(now: Long): TimerRecord {
         if (status == TimerStatus.RINGING && endEpochMs <= 0L) {
             val legacyEnd = createdAtMs + durationMs
@@ -742,10 +745,10 @@ internal fun ClockPersistence.loadAlarmsInZone(
         ) return@mapNotNull alarm
         val next = AlarmScheduleCalculator.computeNextTriggerEpochMs(alarm.hour, alarm.minute, alarm.daysMask, at, zone)
         val moved = alarm.copy(nextTriggerEpochMs = next)
-        val written = commitAlarm(alarm.id) {
+        val written = commitRecord(alarm.id, RingingAlert.Kind.ALARM) {
             if (loadAlarms().firstOrNull { it.id == alarm.id } != alarm ||
                 loadMeta(snoozeKey(alarm.id))?.toLongOrNull() == alarm.nextTriggerEpochMs
-            ) return@commitAlarm false
+            ) return@commitRecord false
             upsertAlarm(moved)
             true
         }
@@ -768,7 +771,7 @@ interface ClockPersistence {
     fun loadAlarms(): List<AlarmRecord>
     fun upsertAlarm(alarm: AlarmRecord)
     fun deleteAlarm(alarmId: String)
-    fun commitAlarm(id: String, edit: ClockPersistence.() -> Boolean): Boolean = edit()
+    fun commitRecord(id: String, kind: RingingAlert.Kind, edit: ClockPersistence.() -> Boolean): Boolean = edit()
 
     fun loadTimers(): List<TimerRecord>
     fun upsertTimer(timer: TimerRecord)
@@ -985,7 +988,8 @@ class ClockStore(
             val changed = when (before.selectedTab) {
                 ClockTab.ALARMS -> before.alarms != after.alarms
                 ClockTab.WORLD -> before.worldCities != after.worldCities
-                ClockTab.STOPWATCH, ClockTab.TIMER -> false
+                ClockTab.TIMER -> before.timers.map { it.stable } != after.timers.map { it.stable }
+                ClockTab.STOPWATCH -> false
             }
             if (changed) after.copy(screenRevision = before.screenRevision + 1) else after
         }
@@ -1424,8 +1428,8 @@ class ClockStore(
     private fun changeAlarm(original: AlarmRecord?, replacement: AlarmRecord?): Boolean {
         val id = original?.id ?: replacement?.id ?: return false
         val current = _uiState.value.alarms.firstOrNull { it.id == id }
-        val committed = current == original && persistence.commitAlarm(id) {
-            if (loadAlarms().firstOrNull { it.id == id } != original) return@commitAlarm false
+        val committed = current == original && persistence.commitRecord(id, RingingAlert.Kind.ALARM) {
+            if (loadAlarms().firstOrNull { it.id == id } != original) return@commitRecord false
             if (replacement == null) this.deleteAlarm(id) else saveUnsnoozedAlarm(replacement, this)
             loadAlarms().firstOrNull { it.id == id } == replacement
         }
@@ -1544,7 +1548,7 @@ class ClockStore(
         scheduler.scheduleTimer(record)
         markTimerDirty(record.id)
         persistSelectedTab(ClockTab.TIMER)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 selectedTab = ClockTab.TIMER,
                 timers = listOf(record) + state.timers,
@@ -1558,43 +1562,60 @@ class ClockStore(
     }
 
     fun pauseTimer(timerId: String): Boolean {
-        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
-        if (current.status != TimerStatus.RUNNING) return false
-        val remaining = current.at(wallClockMs()).remainingMs
-        if (remaining <= 0L) return false
-        val paused = current.copy(
-            remainingMs = remaining,
-            endEpochMs = 0L,
-            status = TimerStatus.PAUSED,
-        )
-        scheduler.cancelTimer(timerId)
-        persistence.upsertTimer(paused)
-        markTimerDirty(timerId)
-        _uiState.update { state ->
-            state.copy(timers = state.timers.map { if (it.id == timerId) paused else it })
-        }
-        queueEdit(ClockSyncEvent.UpdateTimer(timerId, "pause"))
-        return true
+        val current = _uiState.value.timers.singleOrNull { it.id == timerId } ?: return false
+        return current.status == TimerStatus.RUNNING && changeTimer(current)
     }
 
     fun resumeTimer(timerId: String): Boolean {
-        val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
-        if (current.status != TimerStatus.PAUSED && current.status != TimerStatus.IDLE) return false
-        val remaining = if (current.status == TimerStatus.IDLE) current.durationMs else current.remainingMs
+        val current = _uiState.value.timers.singleOrNull { it.id == timerId } ?: return false
+        return (current.status == TimerStatus.PAUSED || current.status == TimerStatus.IDLE) && changeTimer(current)
+    }
+
+    internal fun changeTimer(row: TimerRow): Boolean {
+        val state = _uiState.value
+        if (state.screenPage() != row.page || row.page.timerRow(row.index) != row) return false
+        return changeTimer(state.timers[row.index])
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    private fun changeTimer(current: TimerRecord): Boolean {
+        val timerId = current.id
         val now = wallClockMs()
-        if (now !in 0L..MAX_CLOCK_WIRE_MS || remaining !in 1L..(MAX_CLOCK_WIRE_MS - now)) return timerTimeUnavailable()
-        val running = current.copy(
-            remainingMs = remaining,
-            endEpochMs = now + remaining,
-            status = TimerStatus.RUNNING,
-        )
-        persistence.upsertTimer(running)
-        scheduler.scheduleTimer(running)
-        markTimerDirty(timerId)
-        _uiState.update { state ->
-            state.copy(timers = state.timers.map { if (it.id == timerId) running else it })
+        val next = when (current.status) {
+            TimerStatus.RUNNING -> {
+                val remaining = current.at(now).remainingMs
+                if (now < 0L || now >= current.endEpochMs || remaining <= 0L) return false
+                current.copy(remainingMs = remaining, endEpochMs = 0L, status = TimerStatus.PAUSED)
+            }
+            TimerStatus.PAUSED, TimerStatus.IDLE -> {
+                val remaining = if (current.status == TimerStatus.IDLE) current.durationMs else current.remainingMs
+                if (now !in 0L..MAX_CLOCK_WIRE_MS || remaining !in 1L..(MAX_CLOCK_WIRE_MS - now)) return timerTimeUnavailable()
+                current.copy(remainingMs = remaining, endEpochMs = now + remaining, status = TimerStatus.RUNNING)
+            }
+            TimerStatus.RINGING -> return false
         }
-        val action = if (current.status == TimerStatus.IDLE) "start" else "resume"
+        if (current.status == TimerStatus.IDLE) {
+            persistence.upsertTimer(next)
+        } else {
+            val saved = persistence.commitRecord(timerId, RingingAlert.Kind.TIMER) {
+                val stored = loadTimers().singleOrNull { it.id == timerId } ?: return@commitRecord false
+                if (stored.stable != current.stable || stored.remainingMs < next.remainingMs) return@commitRecord false
+                if (stored.status == TimerStatus.RUNNING && stored.endEpochMs <= wallClockMs()) return@commitRecord false
+                upsertTimer(next)
+                loadTimers().singleOrNull { it.id == timerId } == next
+            }
+            if (!saved) return false
+        }
+        if (next.status == TimerStatus.RUNNING) scheduler.scheduleTimer(next) else scheduler.cancelTimer(timerId)
+        markTimerDirty(timerId)
+        changeRows { state ->
+            state.copy(timers = state.timers.map { if (it.id == timerId) next else it })
+        }
+        val action = when {
+            current.status == TimerStatus.IDLE -> "start"
+            next.status == TimerStatus.PAUSED -> "pause"
+            else -> "resume"
+        }
         queueEdit(ClockSyncEvent.UpdateTimer(timerId, action))
         return true
     }
@@ -1610,7 +1631,7 @@ class ClockStore(
         )
         persistence.upsertTimer(reset)
         markTimerDirty(timerId)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(timers = state.timers.map { if (it.id == timerId) reset else it })
         }
         queueEdit(ClockSyncEvent.UpdateTimer(timerId, "reset"))
@@ -1647,7 +1668,7 @@ class ClockStore(
         if (current.status == TimerStatus.RINGING) scheduler.cancelTimer(timerId)
         if (updated.status == TimerStatus.RUNNING) scheduler.scheduleTimer(updated)
         markTimerDirty(timerId)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(timers = state.timers.map { if (it.id == timerId) updated else it })
         }
         queueEdit(ClockSyncEvent.UpdateTimer(timerId, "add_time", extra))
@@ -1665,7 +1686,7 @@ class ClockStore(
         )
         persistence.upsertTimer(reset)
         markTimerDirty(timerId)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(timers = state.timers.map { if (it.id == timerId) reset else it })
         }
         queueEdit(ClockSyncEvent.UpdateTimer(timerId, "dismiss"))
@@ -1677,7 +1698,7 @@ class ClockStore(
         scheduler.cancelTimer(timerId)
         persistence.deleteTimer(timerId)
         val shouldSync = markTimerDeleted(timerId)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(timers = state.timers.filterNot { it.id == timerId })
         }
         queueEdit(if (shouldSync) ClockSyncEvent.DeleteTimer(timerId) else null)
@@ -1839,7 +1860,7 @@ class ClockStore(
         }
         val mono = monotonicClockMs()
         var newlyFinishedTimers: List<TimerRecord> = emptyList()
-        _uiState.update { state ->
+        changeRows { state ->
             val updatedTimers = state.timers.map { it.at(now) }
             newlyFinishedTimers = updatedTimers.filterIndexed { index, timer ->
                 timer.status == TimerStatus.RINGING && state.timers[index].status == TimerStatus.RUNNING
@@ -2439,7 +2460,7 @@ class ClockStore(
             val resolved = if (local != null && remoteTimer.id in dirtyTimers) {
                 local
             } else {
-                fromRemoteTimer(remoteTimer, now)
+                fromRemoteTimer(remoteTimer, local, now)
             }
             mergedTimers[resolved.id] = resolved
             persistence.upsertTimer(resolved)
@@ -2606,7 +2627,9 @@ class ClockStore(
         )
     }
 
-    private fun fromRemoteTimer(remote: ClockRemoteTimer, now: Long): TimerRecord {
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    private fun fromRemoteTimer(remote: ClockRemoteTimer, existingLocal: TimerRecord?, now: Long): TimerRecord {
+        val createdAtMs = existingLocal?.createdAtMs ?: remote.updatedAtMs.takeIf { it > 0L } ?: now
         val status = when (remote.status) {
             "running" -> TimerStatus.RUNNING
             "paused" -> TimerStatus.PAUSED
@@ -2623,7 +2646,7 @@ class ClockStore(
                     remainingMs = remote.remainingMs,
                     endEpochMs = endAt,
                     status = TimerStatus.RUNNING,
-                    createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                    createdAtMs = createdAtMs,
                 ).at(now)
             }
             TimerStatus.PAUSED -> TimerRecord(
@@ -2633,7 +2656,7 @@ class ClockStore(
                 remainingMs = remote.remainingMs,
                 endEpochMs = 0L,
                 status = TimerStatus.PAUSED,
-                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                createdAtMs = createdAtMs,
             )
             TimerStatus.RINGING -> TimerRecord(
                 id = remote.id,
@@ -2645,7 +2668,7 @@ class ClockStore(
                     ?: remote.updatedAtMs.takeIf { it > 0L }
                     ?: now,
                 status = TimerStatus.RINGING,
-                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                createdAtMs = createdAtMs,
             )
             TimerStatus.IDLE -> TimerRecord(
                 id = remote.id,
@@ -2654,7 +2677,7 @@ class ClockStore(
                 remainingMs = remote.durationMs,
                 endEpochMs = 0L,
                 status = TimerStatus.IDLE,
-                createdAtMs = remote.updatedAtMs.takeIf { it > 0L } ?: now,
+                createdAtMs = createdAtMs,
             )
         }
     }

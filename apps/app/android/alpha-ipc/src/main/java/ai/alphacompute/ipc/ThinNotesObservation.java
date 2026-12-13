@@ -1628,6 +1628,11 @@ public final class ThinNotesObservation {
             return "Edit alarm".equals(label) ? add(label, 0) : addNumbered(label, false);
         }
 
+        public boolean addTimer(String label) {
+            if ("Pause".equals(label) || "Resume".equals(label)) return add(label + " timer", 0);
+            return addNumbered(label, true);
+        }
+
         private boolean addNumbered(String label, boolean timers) {
             var row = CLOCK_ROW_LABEL.matcher(label);
             if (!row.matches()) return false;
@@ -1653,10 +1658,9 @@ public final class ThinNotesObservation {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
             case "New timer" -> timers && button;
             case "Add alarm" -> !timers && button;
-            case "Pause", "Resume" -> timers && action && rows.add(label + " timer", 0);
             default -> false;
         }) return true;
-        return action && (timers ? rows.addNumbered(label, true) : rows.addAlarm(label));
+        return action && (timers ? rows.addTimer(label) : rows.addAlarm(label));
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {

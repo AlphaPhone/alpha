@@ -331,8 +331,31 @@ function renderWorldTab(clk) {
   </div>`;
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function clockRows(clk) {
+  if (!P.nativeSuite || clk.alarmMenuId || clk.alarmEditor || clk.newTimerPage || ringingAlert(clk)) return [];
+  if (clk.tab === "Alarms") return clk.alarms.slice(0, 64).map((item, index) => ({
+    item, index, action: "clk-alarm-edit", label: clk.alarms.length === 1 ? "Edit alarm" : "Edit alarm in row " + (index + 1),
+  }));
+  if (clk.tab !== "Timers") return [];
+  const running = clk.timers.filter(t => t.status === "Running").length;
+  const paused = clk.timers.filter(t => t.status === "Paused").length;
+  return clk.timers.slice(0, 16).map((item, index) => {
+    const pause = item.status === "Running";
+    if ((!pause && item.status !== "Paused") || item.remainSec <= 0) return { item, index };
+    const verb = pause ? "Pause" : "Resume";
+    return {
+      item, index, action: pause ? "clk-timer-pause" : "clk-timer-start",
+      label: (pause ? running : paused) === 1 ? verb : verb + " timer in row " + (index + 1),
+      endpoint: pause ? clk.nowSec + item.remainSec : item.remainSec,
+    };
+  });
+}
+P.clockRows = clockRows;
+
 function renderAlarmsTab(clk) {
   const next = clk.alarms.find((a) => a.enabled && a.status !== "Ringing");
+  const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-alarms-tab">
     <div class="prod-row-between">
       ${next ? `<span class="prod-pill alpha" data-proto-id="clk-next-alarm-pill">${esc(fmtAlarmTime(next))} · ${esc(alarmCountdown(next, clk.nowSec))}</span>` : `<span class="prod-meta">No upcoming alarms</span>`}
@@ -358,7 +381,7 @@ function renderAlarmsTab(clk) {
         <div class="list-row" style="align-items:center">
           <button type="button" class="list-row-body" style="text-align:left" data-act="clk-alarm-edit" data-id="${esc(a.id)}" data-proto-id="clk-alarm-open-${esc(a.id)}"
             data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
-            ${P.nativeSuite && !clk.alarmMenuId && !clk.alarmEditor && index < 64 ? `data-native-control="Edit alarm${clk.alarms.length === 1 ? "" : " in row " + (index + 1)}"` : ""}>
+            ${rows[index] ? `data-native-control="${rows[index].label}" data-clock-row="${index}"` : ""}>
             <span class="clk-alarm-time">${esc(fmtAlarmTime(a))}</span>
             <span class="list-row-sub">${esc(a.label || "Alarm")} · ${esc(fmtAlarmDays(a.days))}</span>
             ${a.status === "Ringing" ? `<span style="margin-top:0.25rem">${ui.statusDot({ status: "error", label: "Ringing" })}</span>` : ""}
@@ -383,6 +406,7 @@ function renderAlarmsTab(clk) {
 }
 
 function renderTimersTab(clk) {
+  const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-timers-tab">
     <div class="prod-row-between">
       <div class="prod-wrap" style="flex:1" data-proto-id="clk-timer-presets">
@@ -402,8 +426,12 @@ function renderTimersTab(clk) {
       title: "No timers",
       detail: "Pick a quick preset or create a custom countdown.",
       action: P.nativeSuite ? "" : ui.button({ label: "New timer", size: "sm", icon: "plus", act: "clk-timer-new-open", id: "clk-timers-empty-add" }),
-    }) : clk.timers.map((t) => {
+    }) : clk.timers.map((t, index) => {
       const dot = t.status === "Ringing" ? "error" : t.status === "Running" ? "busy" : t.status === "Paused" ? "warn" : "idle";
+      const toggle = {
+        "data-id": t.id, "data-clock-row": rows[index]?.index, ...ui.native(rows[index]?.label),
+        "data-story": 'spec/app/clock/timers.md, "Story: Run multiple countdown timers"', "data-quint": t.status === "Running" ? "pause" : "resume",
+      };
       return `<div class="clk-timer-card" data-proto-id="clk-timer-${esc(t.id)}">
         <div class="prod-row-between">
           <div class="prod-row" style="gap:0.75rem">
@@ -419,12 +447,12 @@ function renderTimersTab(clk) {
         <div class="prod-row">
           ${t.status === "Ready" ? ui.button({ label: "Start", size: "sm", icon: "play", act: "clk-timer-start", attrs: { "data-id": t.id }, id: `clk-tm-start-${t.id}`, full: true }) : ""}
           ${t.status === "Running" ? [
-            ui.button({ label: "Pause", size: "sm", variant: "secondary", icon: "pause", act: "clk-timer-pause", attrs: { "data-id": t.id }, id: `clk-tm-pause-${t.id}`, full: true }),
+            ui.button({ label: "Pause", size: "sm", variant: "secondary", icon: "pause", act: "clk-timer-pause", attrs: toggle, id: `clk-tm-pause-${t.id}`, full: true }),
             ui.button({ label: "+1:00", size: "sm", variant: "secondary", act: "clk-timer-plus1", attrs: { "data-id": t.id }, id: `clk-tm-p1-${t.id}` }),
             ui.button({ label: "Reset", size: "sm", variant: "ghost", act: "clk-timer-reset", attrs: { "data-id": t.id }, id: `clk-tm-rst-${t.id}` }),
           ].join("") : ""}
           ${t.status === "Paused" ? [
-            ui.button({ label: "Resume", size: "sm", icon: "play", act: "clk-timer-start", attrs: { "data-id": t.id }, id: `clk-tm-resume-${t.id}`, full: true }),
+            ui.button({ label: "Resume", size: "sm", icon: "play", act: "clk-timer-start", attrs: toggle, id: `clk-tm-resume-${t.id}`, full: true }),
             ui.button({ label: "+1:00", size: "sm", variant: "secondary", act: "clk-timer-plus1", attrs: { "data-id": t.id }, id: `clk-tm-p1-${t.id}` }),
             ui.button({ label: "Reset", size: "sm", variant: "ghost", act: "clk-timer-reset", attrs: { "data-id": t.id }, id: `clk-tm-rst-${t.id}` }),
           ].join("") : ""}
