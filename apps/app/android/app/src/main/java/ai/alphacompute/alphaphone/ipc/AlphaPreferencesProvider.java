@@ -156,6 +156,12 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         return readValueInternal(context, store, key);
     }
 
+    public static boolean hasUnconfirmedChoices() {
+        synchronized (WRITE_LOCK) {
+            return unconfirmedWrites.containsKey(AlphaIpcContract.KEY_PREFERENCES);
+        }
+    }
+
     /** In-process write helper for AlphaCore's overlay surface. */
     public static boolean writeForCore(Context context, String key, String value) {
         if (context == null || !AlphaIpcContract.isSharedPreferenceKey(key) || value == null) return false;

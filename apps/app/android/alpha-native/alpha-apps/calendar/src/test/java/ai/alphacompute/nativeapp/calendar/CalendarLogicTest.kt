@@ -258,7 +258,7 @@ class CalendarLogicTest {
             "alpha://calendar/edit", "edit", 1, "nonce", operation.toString(),
             AgentOpenReplySink { _, ok, result, error -> replies += Triple(ok, result, error) },
         )
-        val handled = CalendarAgentOpenHandler.apply(store, request, utc, confirmDraft = confirm, isCurrent = current)
+        val handled = CalendarAgentOpenHandler.apply(store, request, store.currentZone(), confirmDraft = confirm, isCurrent = current)
         val (ok, json, error) = replies.single()
         assertEquals(handled, ok)
         assertEquals(ok, error == null)
@@ -304,6 +304,47 @@ class CalendarLogicTest {
         assertEquals(2, rows.size)
         assertEquals(50L, provider.nextId)
         assertTrue(provider.deletedIds.isEmpty())
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditRequiresUnambiguousLocalStartAndEndTimes() = runTest {
+        val zone = ZoneId.of("America/Los_Angeles")
+        val rows = mutableListOf(standup())
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), zoneProvider = { zone }, todayProvider = { fixedToday })
+        suspend fun move(date: String, time: String, minutes: Int) = requestEdit(
+            store, JSONObject().put("date", date).put("time", time).put("durationMinutes", minutes),
+        )
+        assertNull(move("2027-03-14", "02:15", 15))
+        assertNull(move("2027-11-07", "01:30", 15))
+        assertNull(move("2027-11-07", "00:50", 20))
+        assertNull(store.uiState.value.draft)
+        val shown = requireNotNull(move("2027-03-14", "01:50", 20)).getJSONObject("shown")
+        assertEquals("2027-03-14T09:50:00.000Z", shown.getString("start"))
+        assertEquals("2027-03-14T10:10:00.000Z", shown.getString("end"))
+        assertEquals(listOf(standup()), rows)
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditRechecksTheOriginalMatchWhenTheEditorAppears() = runTest {
+        val rows = mutableListOf(standup())
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), zoneProvider = { utc }, todayProvider = { fixedToday })
+        val late = standup("2").copy(editable = false)
+        assertNull(requestEdit(store, confirm = {
+            rows += late
+            store.refreshLocalCalendar()
+            true
+        }))
+        assertNull(store.uiState.value.draft)
+        rows.remove(late)
+        val receipt = requestEdit(store, confirm = {
+            rows += late.copy(title = "Standup notes")
+            store.refreshLocalCalendar()
+            true
+        })
+        assertEquals("opened", receipt?.getString("status"))
+        assertEquals(rows.first(), store.uiState.value.draft?.editingEvent)
     }
 
     @Test
