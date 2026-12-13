@@ -1258,6 +1258,12 @@ An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.
 These local sheet requests send no chat turn and read no app behind the sheet.
+An owner can start a local fill with **Please**. The sheet and the
+standalone Assistant keep the literal after the first separating space,
+including further spaces. A missing or invalid separator cannot send
+the draft to chat. In the native Browser, a fill addressed to a local
+field that fails the single-line command format stays on the phone.
+Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
 composer on Android 12 or later. The sheet accepts **Fill Message Alpha
 with** followed by a literal from an owner edit in its current unlocked,

@@ -1232,18 +1232,26 @@ export function liveDraft(ui: LiveWindow | undefined, prompt: string, text: stri
 }
 
 /** Wait for the exact owner review, then two consecutive idle observations of this turn's answer. */
-export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep) {
+export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }: LiveStep, privateValues = new Set<string>()) {
+  if (privateDraft) privateValues.add(privateDraft);
+  const checked = (ui: LiveWindow | undefined) => {
+    for (const value of privateValues) {
+      if (ui?.exposes(value)) throw new Error("Core echoed the private draft.");
+    }
+    return ui;
+  };
   let phase: "required" | "waiting" | "closed" | undefined = review ? "required" : undefined;
   let previous: string | undefined;
   let clipped = false;
   return {
+    checked,
     get waiting() { return phase === "waiting"; },
     get needsSpace() { return clipped; },
     observe(ui: LiveWindow | undefined, status: OverlayState | undefined) {
       clipped = false;
       const last = previous;
       previous = undefined;
-      if (privateDraft && ui?.exposes(privateDraft)) throw new Error("Core echoed the private draft.");
+      checked(ui);
       if (ui?.review) {
         if (!review || phase === "closed" || !ui.has("Ask Alpha sheet") || !ui.has("Stop")) {
           throw new Error("Unexpected review outside the current turn.");
@@ -1281,7 +1289,7 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
   const { adb } = phone;
   const stage = (step: LiveStep) => step.shownPrompt ?? (step.privateDraft || step.review ? "the draft request" : step.prompt);
   let recordTyping = !(app in unlinked) && app !== "HUD";
-  const readCore = () => liveWindow(adb, ALPHA_PACKAGE);
+  const privateValues = new Set<string>();
   const keyboardFrame = async () => visibleKeyboardFrame(await adb.shell("dumpsys window displays"));
   const gestures = async () => (await adb.shell("cmd overlay lookup --user current android android:integer/config_navBarInteractionMode")).trim() === "2";
   let before = initial;
@@ -1296,6 +1304,8 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       : "before " + stage(instruction), instruction === steps[0]);
     const step = typeof instruction === "function" ? instruction(visible) : instruction;
     const { prompt, privateDraft } = step;
+    const answer = stableReply(step, privateValues);
+    const readCore = async () => answer.checked(await liveWindow(adb, ALPHA_PACKAGE));
     await adb.shell("input keyevent KEYCODE_ASSIST");
     const open = await waitFor(async () => {
       const ui = await readCore();
@@ -1344,7 +1354,6 @@ async function walkLive(phone: NativePhone, { id, app, steps, initial, criterion
       typingScreenshots.push(file);
     }
     await tap(adb, send);
-    const answer = stableReply(step);
     let expanded = false;
     const minimize = await waitFor(async () => {
       if (!await inFront(adb, app)) throw new Error(app + " lost the foreground during the turn.");

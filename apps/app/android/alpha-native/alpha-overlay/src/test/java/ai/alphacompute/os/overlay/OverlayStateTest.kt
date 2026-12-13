@@ -789,6 +789,11 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
         assertEquals(retained, visit.submit(edited) { true })
 
+        val polite = visit.edit(base, "  Please fill Message Alpha with $literal")
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
+        val unrelated = visit.edit(base, "Please fill Message Alpha without sending anything")
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(unrelated) { error("No fill delimiter") })
+
         for (invalid in listOf("Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator")) {
             val invalidEdit = visit.edit(base, invalid)
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })

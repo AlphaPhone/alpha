@@ -2526,6 +2526,11 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals(fallback, fill.layer());
         assertEquals(privateDraft, fill.value());
         assertTrue(fill.valid());
+        var polite = (AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
+            " Please fill Voice prompt in the Assistant app with " + privateDraft);
+        assertEquals(fill, polite);
+        assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
+            "Please fill Message Alpha in the Assistant app with\tprivate")).valid());
         assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
             "Fill Voice prompt in the Assistant app with")).valid());
         assertEquals("assistant-chat", AlphaNativeScreen.AssistantCommand.parse("Fill Message Alpha in the Assistant app with draft").layer());
@@ -3041,14 +3046,26 @@ public final class AlphaFloatingOverlayControllerTest {
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             LinearLayout messages = getField(overlay, "messagesList");
-            for (String label : List.of("Message Alpha", "Voice prompt")) {
+            for (String command : List.of("Fill Message Alpha", "Fill Voice prompt", "Please fill Message Alpha", "please FILL Voice prompt")) {
                 int before = messages.getChildCount();
-                composer.setText("  Fill " + label + " in the Assistant app with private fixture ");
+                composer.setText("  " + command + " in the Assistant app with private fixture ");
                 assertTrue(send.performClick());
                 assertEquals("", composer.getText().toString());
                 assertEquals(before + 1, messages.getChildCount());
                 assertEquals("Open the Assistant app and ask from there to fill its draft.",
                     messageText(messages.getChildAt(before)));
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            }
+            overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                AlphaIpcContract.NATIVE_BROWSER_PACKAGE, "Browser", null, false, false, "", 1));
+            for (String command : List.of("Fill Address with  orchid.invalid", "Please fill Find in page with key\nwords",
+                    "Fill Search Google or type a URL with\tprivate")) {
+                int before = messages.getChildCount();
+                composer.setText(command);
+                assertTrue(send.performClick());
+                assertEquals(command, composer.getText().toString());
+                assertEquals(before + 1, messages.getChildCount());
+                assertEquals("Ask for the Browser control on its own from an available page.", messageText(messages.getChildAt(before)));
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }
