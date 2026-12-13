@@ -372,6 +372,12 @@ screen, editing while disconnected or losing the visit discards the
 waiting text. Recovery never starts a send, reopens a pending edit or
 restores a quote, attachment or microphone session.
 
+While the floating chat is visible, a failed connection to Core gets
+up to three retries with increasing delays. When Core reconnects or the
+sheet stops, it cancels the remaining attempts. A working connection can
+stay open during a picker or voice handoff. Reconnecting alone never
+sends a message or repeats a reviewed action.
+
 ```quint
 pure def canSwitchOwner(c: Composer, owner: int): bool = owner != c.binding.owner
 

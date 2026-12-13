@@ -524,6 +524,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        agentClient.pauseRecovery()
         voiceEntry.retire()
         topResumed = false
         ownerComposer.leaveForeground(isCurrentOwner())
@@ -797,11 +798,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         sheetState = forked.copy(hasOriginal = true)
         val persistable = forked.turns.filter { !it.isPending && !it.isError && !it.isLocal }
         historyForFreshConversation = persistable
-        if (persistable.isNotEmpty()) {
-            receiptStore?.saveTurns(persistable, original = originalChat)
-        } else {
-            receiptStore?.clear()
-        }
+        receiptStore?.saveFresh(persistable, originalChat)
     }
 
     private fun handleReadAloudToggle(turnId: Int) {
@@ -1022,11 +1019,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             agentClient.resetConversation()
             val rewoundPersistable = pendingState.turns.filter { !it.isPending && !it.isError && !it.isLocal }
             historyForFreshConversation = rewoundPersistable
-            if (rewoundPersistable.isEmpty()) {
-                receiptStore?.clear()
-            } else {
-                receiptStore?.saveTurns(rewoundPersistable, original = originalChat)
-            }
+            receiptStore?.saveFresh(rewoundPersistable, originalChat)
         }
         val seededHistory = historyForFreshConversation
         val resolvedPrompt = seededHistory
@@ -1070,8 +1063,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     agentClient.conversationId.takeIf { historyForFreshConversation == null },
                     originalChat,
                 )
-            } else if (wasEditing) {
-                receiptStore?.clear()
             }
         }
     }

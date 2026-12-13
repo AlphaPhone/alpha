@@ -236,6 +236,13 @@ another is asked for. Messages are numbered again after a restart, so
 which map cards opened Maps and which questions were answered are
 forgotten.
 
+In the floating chat, resending an edit starts a separate conversation.
+When editing the first turn leaves no earlier messages, the phone still
+remembers the choice of a new conversation and any way back to the
+original for that owner. If Core restarts or the send fails, the phone
+does not save the failed text or retry it. The owner's next manual send
+starts a new chat instead of going to the most recently active chat.
+
 ```quint
 pure def restart(c: Chats): Moved =
   val rest = { ...c, list: R::drop(c.list), page: R::drop(c.page), forkAt: 0,

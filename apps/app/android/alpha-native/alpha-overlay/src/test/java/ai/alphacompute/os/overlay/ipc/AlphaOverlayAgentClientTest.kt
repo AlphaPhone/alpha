@@ -2,6 +2,8 @@ package ai.alphacompute.os.overlay.ipc
 
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
+import ai.alphacompute.os.overlay.storage.InMemoryOverlayStore
+import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import android.content.ServiceConnection
 import android.os.DeadObjectException
 import android.os.IBinder
@@ -15,11 +17,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -285,6 +289,44 @@ class AlphaOverlayAgentClientTest {
         client.resetConversation()
         assertTrue(client.sendChat("new prompt") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable)
         assertEquals(listOf("POST /api/conversations/selected/messages", "POST /api/conversations"), paths)
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun blankEditRestoresFreshAfterCoreRebindWithoutListingOrSendingToRecentChat() = runBlocking {
+        val backing = InMemoryOverlayStore()
+        val paths = mutableListOf<String>()
+        lateinit var connection: ServiceConnection
+        val transport = FakeTransport(
+            onBind = { bound, _ ->
+                connection = bound
+                bound.onServiceConnected(null, FakeBinder())
+                true
+            },
+            onRequest = { _, frame, respond ->
+                paths.add(frame.method + " " + frame.path)
+                val reply = when {
+                    frame.method == "GET" -> """{"conversations":[{"id":"unrelated"}]}"""
+                    frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS -> """{"conversation":{"id":"new"}}"""
+                    else -> """{"text":"Received"}"""
+                }
+                respond(AlphaOverlayAgentClient.BinderHttpResponse(200, reply))
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(null, transport)
+        assertTrue(client.bind())
+        client.restoreConversation(null, "old", false)
+        client.resetConversation()
+        OverlayReceiptStore(backing).saveFresh(emptyList(), null)
+        connection.onBindingDied(null)
+        val saved = OverlayReceiptStore(backing).loadConversation()
+        client.restoreConversation(null, saved?.id, saved != null && saved.id == null)
+        assertTrue(paths.isEmpty())
+        assertTrue(client.sendChat("New message") is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
+        assertEquals(listOf("POST /api/conversations", "POST /api/conversations/new/messages"), paths)
+        assertEquals("new", client.conversationId)
+        client.unbind()
     }
 
     @Test
@@ -806,6 +848,100 @@ class AlphaOverlayAgentClientTest {
         assertTrue(firstAttemptDone.await(2, TimeUnit.SECONDS))
         job.cancelAndJoin()
         assertEquals(1, messageAttempts.get())
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun temporaryUpdateFailuresRetryOnlyBindingAndStopAfterConnecting() = runBlocking {
+        lateinit var connection: ServiceConnection
+        val waits = mutableListOf<Long>()
+        val transport = FakeTransport(
+            onBind = { bound, attempt ->
+                connection = bound
+                when (attempt) {
+                    1, 5 -> bound.onServiceConnected(null, FakeBinder())
+                    2 -> Unit
+                    3 -> bound.onNullBinding(null)
+                    4 -> bound.onServiceConnected(null, null)
+                    else -> error("Unexpected bind after recovery")
+                }
+                attempt != 2
+            },
+            onRequest = { _, _, _ -> error("Rebinding must not issue a request") },
+        )
+        val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { waits.add(it) })
+        assertTrue(client.bind())
+        val old = connection
+        old.onBindingDied(null)
+        assertFalse(client.connected.value)
+        repeat(5) { yield() }
+        assertTrue(client.connected.value)
+        assertEquals(listOf(500L, 1_500L, 4_500L), waits)
+        old.onNullBinding(null)
+        connection.onServiceDisconnected(null)
+        connection.onServiceConnected(null, FakeBinder())
+        yield()
+        assertTrue(client.connected.value)
+        assertEquals(5, transport.bindCalls.get())
+        client.unbind()
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun rejectedBindingHasABoundedBudgetAndAStoppedSheetCannotReconnect() = runBlocking {
+        lateinit var connection: ServiceConnection
+        val waits = mutableListOf<Long>()
+        val transport = FakeTransport(
+            onBind = { bound, attempt ->
+                connection = bound
+                if (attempt == 5) bound.onServiceConnected(null, FakeBinder())
+                attempt == 5
+            },
+            onRequest = { _, _, _ -> error("Rebinding must not issue a request") },
+        )
+        val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = { waits.add(it) })
+        assertFalse(client.bind())
+        repeat(5) { yield() }
+        assertEquals(4, transport.bindCalls.get())
+        assertEquals(listOf(500L, 1_500L, 4_500L), waits)
+        client.pauseRecovery()
+        assertTrue(client.bind())
+        client.pauseRecovery()
+        assertTrue(client.connected.value)
+        connection.onServiceDisconnected(null)
+        connection.onBindingDied(null)
+        connection.onServiceConnected(null, FakeBinder())
+        yield()
+        assertFalse(client.connected.value)
+        assertEquals(5, transport.bindCalls.get())
+        client.unbind()
+    }
+
+    // spec/app/assistant/chats.md, "The conversation showing, and the one a fork came from, are remembered through a restart and read again"
+    @Test
+    fun stopOrUnbindCancelsPendingRetryEvenIfAnOldCallbackArrives() = runBlocking {
+        for (stop in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val waiting = CompletableDeferred<Unit>()
+            lateinit var connection: ServiceConnection
+            val transport = FakeTransport(
+                onBind = { bound, _ -> connection = bound; false },
+                onRequest = { _, _, _ -> error("No request while disconnected") },
+            )
+            val client = AlphaOverlayAgentClient(null, transport, recoveryScope = this, waitForRebind = {
+                waiting.complete(Unit)
+                gate.await()
+            })
+            assertFalse(client.bind())
+            yield()
+            assertTrue(waiting.isCompleted)
+            if (stop) client.pauseRecovery() else client.unbind()
+            gate.complete(Unit)
+            connection.onServiceConnected(null, FakeBinder())
+            yield()
+            assertFalse(client.connected.value)
+            assertEquals(1, transport.bindCalls.get())
+        }
     }
 
     @Test
