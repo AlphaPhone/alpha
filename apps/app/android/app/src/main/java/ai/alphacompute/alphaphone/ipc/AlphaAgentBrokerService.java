@@ -6,6 +6,7 @@ import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -158,7 +159,15 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
-    private enum Kind { CALL, FEED, STATUS }
+    private enum Kind { CALL, FEED, STATUS, READ_REPLY }
+
+    private static final String ASSISTANT = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE;
+    private static final Pattern READ_SUB = Pattern.compile("assistant-read-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}");
+
+    static boolean admitsReadSubscription(String pkg, String sub, String call) {
+        return ASSISTANT.equals(pkg) && sub != null && READ_SUB.matcher(sub).matches()
+            && call != null && call.matches("msg-[a-f0-9]{8}");
+    }
 
     private final class ActiveHandle implements IBinder.DeathRecipient {
         final String owner;
@@ -171,6 +180,8 @@ public final class AlphaAgentBrokerService extends Service {
         final AlphaAgentService.Session session;
         final Runnable canceled;
         private volatile boolean ended;
+        private IAlphaEventCallback readCallback;
+        private String readCall;
         private AutoCloseable cleanup;
 
         ActiveHandle(String owner, String id, Kind kind, IBinder binder, ParcelFileDescriptor bodyFd, Runnable canceled) {
@@ -243,7 +254,7 @@ public final class AlphaAgentBrokerService extends Service {
             unlink();
             closeQuietly(bodyFd);
             closeResource(cleanup);
-            if (abort && kind != Kind.STATUS) channel.abort(owner, id);
+            if (abort && (kind == Kind.CALL || kind == Kind.FEED)) channel.abort(owner, id);
             active.remove(key, this);
             return true;
         }
@@ -462,6 +473,26 @@ public final class AlphaAgentBrokerService extends Service {
                 subscribeStatus(owner, subId, cb, callingPkg);
                 return;
             }
+            // One private response to the same signed Assistant process. No agent feed is opened.
+            if ("assistant-read".equals(topic)) {
+                if (!admitsReadSubscription(callingPkg, subId, clientId)) {
+                    notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_ROUTE_REFUSED);
+                    return;
+                }
+                var sub = new ActiveHandle(owner, subId, Kind.READ_REPLY, cb.asBinder(), null,
+                    () -> notifyEventEnd(cb, subId, "aborted", ""));
+                sub.readCallback = cb;
+                sub.readCall = clientId;
+                if (!sub.current() || sub.register() != null) {
+                    notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_NOT_READY);
+                    return;
+                }
+                var timer = new android.os.Handler(android.os.Looper.getMainLooper());
+                Runnable retire = () -> { if (sub.finish(false)) sub.canceled.run(); };
+                timer.postDelayed(retire, 15 * 60_000L);
+                sub.attach(() -> timer.removeCallbacks(retire));
+                return;
+            }
             Topic channelTopic = switch (topic) {
                 case "view" -> Topic.VIEW;
                 case "voice" -> Topic.VOICE;
@@ -647,6 +678,35 @@ public final class AlphaAgentBrokerService extends Service {
         return AlphaMapsNavigationRelay.open(this, policy, handle.viewOrigin(), convId, headers);
     }
 
+    private void bindReadReply(ActiveHandle handle, AlphaBrokerTurnBridge.PreparedTurn turn, String chat, byte[] body) {
+        if (body == null) return;
+        String request;
+        try {
+            var value = new JSONObject(new String(body, java.nio.charset.StandardCharsets.UTF_8)).opt("clientMessageId");
+            if (!(value instanceof String id)) return;
+            request = id;
+        } catch (JSONException invalid) {
+            return;
+        }
+        String subscription = "assistant-read-" + request;
+        if (!READ_SUB.matcher(subscription).matches()) return;
+        var sub = active.get(scopedKey(handle.owner, subscription));
+        BooleanSupplier current = () -> sub != null && sub.kind == Kind.READ_REPLY && !sub.ended
+            && sub.current() && sub.session.equals(handle.session) && sub.channel == handle.channel
+            && handle.id.equals(sub.readCall) && sub.binder.isBinderAlive()
+            && ASSISTANT.equals(AlphaContextRegistryService.currentForegroundRegisteredPackage())
+            && AlphaIpcContract.isInteractiveAndUnlocked(this);
+        turn.bindReadReply(request, chat, handle.session.epoch(), current, text -> {
+            if (!current.getAsBoolean() || !sub.finish(false) || !sub.current()) return;
+            try {
+                sub.readCallback.onEvent(subscription, 1L, new JSONObject().put("conversationId", chat)
+                    .put("text", text).toString());
+            } catch (RemoteException | JSONException lost) {
+                notifyEventEnd(sub.readCallback, subscription, "failed", AlphaIpcContract.FAIL_BROKEN);
+            }
+        });
+    }
+
     private boolean cancel(String owner, String id, boolean call) {
         ActiveHandle handle = active.get(scopedKey(owner, id));
         if (handle == null || call != (handle.kind == Kind.CALL) || !handle.finish(true)) return false;
@@ -756,6 +816,10 @@ public final class AlphaAgentBrokerService extends Service {
         byte[] outgoingBody = brokerTurn != null ? brokerTurn.body() : turn.body();
         Map<String, Object> outgoingHeaders = brokerTurn != null ? brokerTurn.headers() : requestHeaders;
         if (brokerTurn != null && !handle.attach(brokerTurn)) return FailCode.BROKEN;
+        if (brokerTurn != null && unary != null && handle.owner.startsWith("ipc-" + ASSISTANT + "-")) {
+            String chat = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
+            if (chat != null && !chat.isBlank()) bindReadReply(handle, brokerTurn, chat, outgoingBody);
+        }
         if (!handle.attach(openMapsNavigationRelay(handle, method, path, outgoingHeaders))) return FailCode.BROKEN;
         String turnPrompt = brokerTurn != null && brokerTurn.turnPrompt() != null
             ? brokerTurn.turnPrompt()

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.common.ipc
 import ai.alphacompute.nativeapp.common.ui.computeMonogramInitials
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -73,9 +74,12 @@ class AlphaAgentTransportTest {
         val status = """{"ownerScope":"${"a".repeat(64)}","epoch":1,"state":"running"}"""
         val first = requireNotNull(ResidentSession.read(status, null))
         val session = MutableStateFlow<ResidentSession?>(first)
+        val read = CompletableDeferred<String?>()
         val source = FakeBinderProbe(true) { frame ->
             if (frame.callId == "late") session.value = ResidentSession.read(status, null)
-            BrokerResponseFrame(frame.callId, 200, "{}")
+            BrokerResponseFrame(frame.callId, 200, "{}").apply {
+                if (frame.callId == "late") reviewedRead = read
+            }
         }
         val probe = object : BinderBrokerProbe by source {
             override val ownerSession = session
@@ -88,6 +92,7 @@ class AlphaAgentTransportTest {
         assertEquals(first.ownerScope, headers.getString("X-Alpha-Owner-Scope"))
         assertEquals("1", headers.getString("X-Alpha-Owner-Epoch"))
         assertNull(probe.request(frame.copy(callId = "late")))
+        assertFalse(read.complete("late answer"))
         assertFalse(probe.isConnected)
         assertNull(probe.request(frame))
         session.value = null
@@ -193,6 +198,24 @@ class AlphaAgentTransportTest {
         assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
         transport.disconnect()
         assertEquals(1, probe.unbindCalls)
+    }
+
+    @Test
+    fun rejectedMessageReplyRetiresTheReadWithoutRetrying() = runTest {
+        val read = CompletableDeferred<String?>()
+        val probe = FakeBinderProbe(true, """{"ready":true}""") { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"reply":"On it."}""").apply { reviewedRead = read }
+        }
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+        val failure = runCatching {
+            transport.sendAssistantPromptFor(
+                null, "Check my calendar", "local", emptyList(), route = ConversationRoute.Existing("conv-1"),
+            )
+        }
+        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        assertEquals(listOf("/api/conversations/conv-1/messages"), probe.capturedRequests.map { it.path })
+        assertFalse(read.complete("late answer"))
     }
 
     @Test

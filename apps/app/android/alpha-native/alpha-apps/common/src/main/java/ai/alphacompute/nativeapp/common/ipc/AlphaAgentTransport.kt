@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.common.ipc
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaRequestCallback
+import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.PfdStreams
 import android.content.ComponentName
 import android.content.Context
@@ -122,6 +123,7 @@ data class AssistantAgentReply(
     val receipts: List<ToolCallReceipt> = emptyList(),
     val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
     val conversationId: String? = null,
+    val reviewedRead: CompletableDeferred<String?>? = null,
 )
 
 data class CallAgentInsight(
@@ -240,6 +242,8 @@ data class BrokerResponseFrame(
     val errorMessage: String? = null,
     val bodyBytes: ByteArray? = null,
 ) {
+    internal var reviewedRead: CompletableDeferred<String?>? = null
+
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
 
@@ -824,8 +828,10 @@ class ResilientAlphaAgentTransport(
             }
             throw IllegalStateException(detail)
         }
-        return parseLiveAssistantReply(callId, response)
-            ?: throw IllegalStateException("Alpha Core returned an empty response.")
+        return parseLiveAssistantReply(callId, response) ?: run {
+            response.reviewedRead?.complete(null)
+            throw IllegalStateException("Alpha Core returned an empty response.")
+        }
     }
 
     private suspend fun resolveConversationId(
@@ -904,6 +910,7 @@ class ResilientAlphaAgentTransport(
             text = replyText,
             receipts = receipts,
             modelLabel = _connectionState.value.modelLabel,
+            reviewedRead = response.reviewedRead,
         )
     }
 
@@ -1215,7 +1222,64 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         timeoutMs: Long,
     ): BrokerResponseFrame? {
         val binder = remoteBinder ?: return null
-        return executeTransact(binder, frame, timeoutMs, session)
+        val chat = if (context.packageName == "ai.alphacompute.native.assistant" && frame.method == "POST" &&
+            frame.callId.startsWith("msg-")) {
+            Regex("/api/conversations/([a-zA-Z0-9._:-]{1,256})/messages").matchEntire(frame.path)?.groupValues?.get(1)
+        } else null
+        if (chat == null || frame.bodyJson == null) return executeTransact(binder, frame, timeoutMs, session)
+
+        // Only this exact message request can receive the late result. Leave the unary callback single-use.
+        val request = UUID.randomUUID().toString()
+        val sub = "assistant-read-$request"
+        val scoped = frame.copy(bodyJson = org.json.JSONObject(frame.bodyJson).put("clientMessageId", request).toString())
+        val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return null
+        val result = CompletableDeferred<String?>()
+        val callback = object : IAlphaEventCallback.Stub() {
+            override fun onEvent(subId: String, index: Long, eventJson: String?) {
+                if (subId != sub || index != 1L || result.isCompleted) return
+                result.complete(if (remoteBinder === binder && session === ownerSession.value &&
+                    AlphaCrossAppIntents.isUnlocked(context)) {
+                    val data = runCatching { org.json.JSONObject(eventJson ?: "") }.getOrNull()
+                    if (data?.opt("conversationId") == chat) (data.opt("text") as? String)?.takeIf { it.isNotBlank() } else null
+                } else null)
+            }
+
+            override fun onEnd(subId: String, kind: String?, failCode: String?) {
+                if (subId == sub) result.complete(null)
+            }
+        }
+        var retained = false
+        try {
+            // Cancellation can win the return dispatch after Core has registered the callback.
+            result.invokeOnCompletion {
+                Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+                    runCatching { broker.unsubscribeEvents(sub) }
+                })
+            }
+            try {
+                withContext(Dispatchers.IO) { broker.subscribeEvents(sub, "assistant-read", frame.callId, callback) }
+            } catch (_: DeadObjectException) {
+                recoverDeadBinder(binder)
+                return null
+            } catch (_: RemoteException) {
+                return null
+            } catch (_: SecurityException) {
+                return null
+            }
+            val response = executeTransact(binder, scoped, timeoutMs, session)
+            if (response?.isSuccess == true && runCatching {
+                    val actions = org.json.JSONObject(response.bodyJson).optJSONArray("actionResults")
+                    actions != null && (0 until actions.length()).any {
+                        actions.optJSONObject(it)?.opt("action") == "PROPOSE_DEVICE_ACTION"
+                    }
+                }.getOrDefault(false)) {
+                response.reviewedRead = result
+                retained = true
+            }
+            return response
+        } finally {
+            if (!retained) result.complete(null)
+        }
     }
 
     private suspend fun executeTransact(

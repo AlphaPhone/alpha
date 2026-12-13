@@ -367,6 +367,12 @@ public final class AlphaBrokerTurnBridge {
         private boolean sseLineOverflow;
         private volatile JSONObject terminalEvent;
         private volatile boolean completed;
+        private record BoundRead(String request, String chat, long epoch, BooleanSupplier current, Consumer<String> publish) {}
+        private BoundRead read;
+
+        public void bindReadReply(String request, String chat, long epoch, BooleanSupplier current, Consumer<String> publish) {
+            if (!streamed && !completed && read == null) read = new BoundRead(request, chat, epoch, current, publish);
+        }
 
         private PreparedTurn(
             AlphaBrokerTurnBridge owner,
@@ -522,6 +528,11 @@ public final class AlphaBrokerTurnBridge {
 
             if (hasDeviceHeaders && owner.deviceActionClient != null) {
                 AlphaFilesReply terminal = AlphaFilesReply.from(root);
+                var bound = read;
+                var reads = bound == null ? null : new AlphaHeadlessDeviceActionClient.ReadTurn(bound.epoch(),
+                    new AlphaHeadlessDeviceActionClient.ReadOrigin(bound.request(), bound.chat(), terminal.messageId()),
+                    () -> filesCurrent.getAsBoolean() && bound.current().getAsBoolean() && terminal.actions().size() == 1,
+                    bound.publish());
                 AlphaHeadlessDeviceActionClient.FilesTurn filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(
                     terminal,
                     sensitiveTurn ? AlphaFilesReply.Mode.NONE : AlphaFilesReply.Mode.TYPED,
@@ -529,7 +540,7 @@ public final class AlphaBrokerTurnBridge {
                     liveDirectSource,
                     null,
                     owner.reviewPresenter != null ? owner.reviewPresenter::dismissReview : ignored -> {},
-                    !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt)
+                    !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt), reads
                 );
                 owner.deviceActionClient.pollAndReviewPendingProposalsAsync(
                     channel,
