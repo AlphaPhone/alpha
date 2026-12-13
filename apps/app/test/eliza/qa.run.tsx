@@ -568,6 +568,11 @@ async function expectedReading(chat: Chat, one: Planned, reviewWaits: boolean) {
   const captured = screenShown(one.startView.toLowerCase(), context.revision, context.sensitive, observing, reviewWaits, one.prompt);
   if (captured?.place?.kind !== "dom" || !captured.description.controls.length) throw new Error("No mounted screen controls before Send");
   const { description, place } = captured;
+  if (one.id === "screen.see-calendar-search") {
+    const enabled = description.controls.filter(({ disabled }) => !disabled);
+    expect(enabled.filter(({ label }) => label === "Search events").map(({ role }) => role).sort()).toEqual(["button", "field"]);
+    expect(enabled.some(({ label, role }) => label === "Close search" && role === "button")).toBe(true);
+  }
   if (one.id === "screen.see-drive" && !description.controls.some((control) => control.label === "Search in Drive" && control.disabled)) {
     throw new Error("Drive search must be unavailable without read access");
   }
@@ -600,6 +605,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let sentRead = false;
   let ownerDiscarded = false;
   let refreshedList = false;
+  let calendarResults: number | undefined;
+  let calendarToday = false;
   let sameTiles = false;
   let reading: Awaited<ReturnType<typeof expectedReading>> | undefined;
   let transfer: Element | undefined;
@@ -760,6 +767,23 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
     if (one.replySource === "phone" || one.replySource === "withheld") expect(stream()).toBeUndefined();
+    // spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
+    if (one.startView === "Calendar" && one.draft) {
+      const titles = one.draft.expected === "" ? ["Standup", "test event"] : [one.draft.expected];
+      calendarResults = await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const results = [...document.querySelectorAll('[data-alpha-view="Calendar"] [role="region"][aria-label="Search results"] button')].filter(shown);
+        expect(results).toHaveLength(titles.length);
+        expect(titles.every((title) => results.some((row) => named(row).endsWith(", " + title)))).toBe(true);
+        return results.length;
+      });
+    }
+    if (one.id === "screen.close-calendar-search") {
+      const day = await calendar.runtime(alpha).runPromise(Effect.flatMap(Calendar, (machine) => machine.get()));
+      calendarToday = day.front && day.overlay === "NoOverlay" && day.anchor === day.today
+        && control('[data-alpha-thin-layer="calendar-day"]', "Search events") !== undefined
+        && !document.querySelector('[data-alpha-view="Calendar"] [role="search"]');
+    }
     if (!leaveReview) unapproved = outward(world).slice(before.outward);
     if (inboxReview || privacyBefore) expect(await cardsOf(chat)).toHaveLength(0);
     if (privacyBefore) await checkAskFirst(alpha, privacyBefore, cards);
@@ -933,6 +957,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
     unapproved,
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow,
+        ...(calendarResults === undefined ? {} : { calendarResults }),
+        ...(calendarToday ? { calendarToday } : {}),
         ...(driveDrawer ? { driveDrawer: true } : {}),
         ...(described ? { described } : {}),
         ...(expected ? { publicControls: expected.controls.length, truncated: expected.truncated, delivered: delivered === true } : {}),
