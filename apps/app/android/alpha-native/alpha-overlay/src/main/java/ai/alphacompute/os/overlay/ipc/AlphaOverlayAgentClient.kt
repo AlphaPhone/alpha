@@ -33,7 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Transport seam for live Ask Alpha chat requests (unified conversations + legacy chat) to Alpha Core. */
+/** Transport seam for live Ask Alpha conversation requests to Alpha Core. */
 interface OverlayChatTransport {
     suspend fun sendChat(
         prompt: String,
@@ -85,7 +85,7 @@ interface OverlayHudTransport {
  * Live Binder IPC client for `ai.alphacompute.ipc.ACTION_AGENT_BROKER` (`IAlphaAgentBroker`).
  *
  * Implements wire-exact `IAlphaAgentBroker.request(...)` + `IAlphaRequestCallback` Binder
- * transaction framing for `/api/chat`, `/api/alpha/control/{state,lease,stop}`,
+ * transaction framing for `/api/conversations`, `/api/alpha/control/{state,lease,stop}`,
  * and read-only `/api/notifications`.
  */
 class AlphaOverlayAgentClient internal constructor(
@@ -423,6 +423,7 @@ class AlphaOverlayAgentClient internal constructor(
         }
         val askBeforeActing = askBeforeActingProvider()
         val target = resolveDestination(session, selected, minOf(timeoutMs, DEFAULT_TIMEOUT_MS))
+        val id = target?.id
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable("Could not open this chat. Check the conversation.")
         fun current() = broker === remoteBroker && session === ownerSession.value && target === destination.get()
         val canDispatch = {
@@ -430,16 +431,9 @@ class AlphaOverlayAgentClient internal constructor(
                 (appContext == null || SeeScreenPreferenceSync.readSeeScreenEnabled(appContext)) && contextCurrent())
         }
         suspend fun post(): BinderHttpResponse? {
-            val id = target.id
-            val frame = if (id == null) {
-                AlphaOverlayBrokerProtocol.buildChatRequest(
-                    nextCallId("chat"), prompt, activeContext, sharedAttachments, images, askBeforeActing,
-                )
-            } else {
-                AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
-                    nextCallId("msg"), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
-                )
-            }
+            val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+                nextCallId("msg"), id, prompt, activeContext, images, sharedAttachments, askBeforeActing,
+            )
             return executeRequest(frame, timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = canDispatch)
         }
 
@@ -463,7 +457,7 @@ class AlphaOverlayAgentClient internal constructor(
     ): Destination? {
         fun current() = selected === destination.get() && session === ownerSession.value
         if (!current() || (selected.session != null && selected.session !== session)) return null
-        if (selected.id != null) return selected.takeIf { selected.id.isNotBlank() && selected.id == selected.id.trim() }
+        if (selected.id != null) return selected.takeIf { AlphaIpcContract.isConversationId(selected.id) }
 
         fun pin(id: String): Destination? {
             val resolved = Destination(session, id)
@@ -474,9 +468,7 @@ class AlphaOverlayAgentClient internal constructor(
                 AlphaOverlayBrokerProtocol.buildConversationListRequest(nextCallId("conv-list")),
                 timeoutMs, allowDeadRebindRetry = false, session = session, canDispatch = ::current,
             ) ?: return null
-            if (!current() || list.errorCode != null) return null
-            if (list.status == 404 || list.status == 405) return selected
-            if (list.status !in 200..299) return null
+            if (!current() || list.errorCode != null || list.status !in 200..299) return null
             val entries = runCatching { org.json.JSONObject(list.bodyUtf8).getJSONArray("conversations") }.getOrNull()
                 ?: return null
             if (entries.length() > 0) {
