@@ -1272,6 +1272,16 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const query = liveStep("maps-style", -2);
   expect(query.after(map("Light map", "Orchid"))).toBe(false);
   expect(query.after(map("Light map", "Orchid", { clearable: true }))).toBe(true);
+  const mapView = (body: string) => liveUi("ai.alphacompute.native.maps", body);
+  const nameDialog = liveNode("Rename place") + liveNode("Cancel") + liveNode("Apply");
+  const fillPin = liveStep("maps-name", 2);
+  expect(fillPin.after(mapView(nameDialog + nestedField(fieldCaption("Place name"), "Orchard")))).toBe(true);
+  expect(fillPin.after(mapView(nameDialog + liveField("Place name", "Dropped Pin")))).toBe(false);
+  expect(fillPin.after(mapView(nameDialog + liveField("Search", "Orchard")))).toBe(false);
+  const cancelName = liveStep("maps-name", 3);
+  const pin = liveNode("Rename") + liveNode("Close place detail") + liveNode("Dropped Pin");
+  expect(cancelName.after(mapView(pin + liveNode("Save")))).toBe(true);
+  expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
 
   const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
     liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")

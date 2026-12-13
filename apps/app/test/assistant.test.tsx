@@ -59,6 +59,19 @@ const mounts: Mount[] = [
   { at: "settings/activity", load: () => import("../src/assistant/settingsActivity.tsx") },
 ];
 
+// spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
+it("takes the owner to Manage plan even if an exhausted allowance also suggests retry", async () => {
+  const world = scene();
+  world.ask.refusal = { failureKind: "insufficient_credits", cloudCode: "allowance_exhausted", planAction: "retry" };
+  const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home", "overlay")]);
+  write("Check my afternoon");
+  await press("Send");
+  await until(alpha, runtime, Reply, (s) => s.status === "Interrupted");
+  expect(button("Try again")).toBeUndefined();
+  await press("Manage plan");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Settings") && s.assistant === "Bar");
+});
+
 it.each([false, true])('Manage plan takes the owner from the refused reply to offers without checkout on phone %s (spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"; spec/app/account/outside.md, "Story: Keep the agent out of my account")', async (phone) => {
   const world = { ...scene(), phone };
   const checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: false };

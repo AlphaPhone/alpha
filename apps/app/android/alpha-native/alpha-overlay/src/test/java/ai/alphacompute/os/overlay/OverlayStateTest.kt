@@ -818,6 +818,24 @@ class OverlayStateTest {
 
     // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
     @Test
+    fun aScreenCommandInAChoiceCannotSpendTheQuestionOrConsumeALocalTurn() {
+        val questions = SheetQuestions()
+        val session = draftSession()
+        val window = Any()
+        for (command in listOf("Describe the screen", "What do you see?", "Please click Next", "Fill Message Alpha with text")) {
+            val turn = choiceTurn.copy(answer = choiceTurn.answer.replace("Yes share=Yes", "$command=Skip"))
+            val state = AssistSheetState(turns = listOf(turn), brokerConnected = true)
+            val offer = requireNotNull(questions.offer(session, "room", window, state))
+            assertNull(offer.take(session, "room", window, state, turn, "maps-share/g1", 0))
+            assertTrue(offer.available("maps-share/g1"))
+        }
+        val state = AssistSheetState(turns = listOf(choiceTurn), brokerConnected = true)
+        val offer = requireNotNull(questions.offer(session, "room", window, state))
+        assertEquals("Yes share", offer.take(session, "room", window, state, choiceTurn, "maps-share/g1", 0)?.value)
+    }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
     fun choicesCannotConsumeDraftsAttachmentsReviewsOrVoiceEvenAfterTheButtonWasDrawn() {
         val questions = SheetQuestions()
         val session = draftSession()

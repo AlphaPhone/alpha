@@ -96,6 +96,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -164,7 +165,7 @@ internal fun MessagesScreen(
             visible = visible && uiState.newChatDraft == null && uiState.dataSource == MessagesDataSource.SYSTEM_TELEPHONY,
             onShown = onShown,
             noticeAnchor = uiState.noticeAnchor,
-            hasEarlier = uiState.earlierMessages,
+            pageState = uiState,
             onEarlier = onEarlier,
             status = { MessageReadStatus(uiState, onRetry) },
             readVisit = uiState.readConversationVisit,
@@ -232,6 +233,12 @@ private fun ConversationListScreen(
     val view = LocalView.current
     val list = rememberLazyListState()
     val layout = remember(view, list) { MessageListLayout(view, list) }
+    val page = remember(uiState, layout) {
+        DrawnMessagePage(EarlierPage.CONVERSATIONS, list, uiState) {
+            layout.attached && view.isAttachedToWindow && view.isShown &&
+                layout.viewport?.takeIf { it.isAttached }?.boundsInWindow()?.isEmpty == false
+        }
+    }
     fun report() {
         if (layout.attached) mounts.list(DrawnMessageList(layout.mount, uiState.searchQuery))
     }
@@ -306,6 +313,8 @@ private fun ConversationListScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
+                .messagePage(page, mounts)
                 .onGloballyPositioned { layout.viewport = it },
             contentPadding = PaddingValues(top = 6.dp, bottom = 168.dp),
         ) {
@@ -403,8 +412,10 @@ private fun ConversationListScreen(
                 )
             }
             if (uiState.moreThreads) {
-                item(key = "earlier-threads") {
-                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier conversations") }
+                item(key = page.pane.key) {
+                    EarlierButton(page, mounts, onEarlier) { row, bottom ->
+                        layout.showsRow(page.pane.key, row, bottom)
+                    }
                 }
             }
         }
@@ -525,7 +536,7 @@ private fun ConversationThreadScreen(
     visible: Boolean,
     onShown: suspend (Set<String>) -> Unit,
     noticeAnchor: MessageNotice?,
-    hasEarlier: Boolean,
+    pageState: MessagesUiState,
     onEarlier: () -> Unit,
     status: @Composable () -> Unit,
     readVisit: ReadConversationVisit?,
@@ -553,6 +564,12 @@ private fun ConversationThreadScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val listState = rememberLazyListState()
+    val hasEarlier = pageState.earlierMessages
+    val page = remember(pageState, listState, view) {
+        DrawnMessagePage(EarlierPage.MESSAGES, listState, pageState) {
+            view.isAttachedToWindow && view.isShown && listState.layoutInfo.visibleItemsInfo.isNotEmpty()
+        }
+    }
     val carrier = rememberCarrierComposer(
         thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange, handoff,
     )
@@ -795,6 +812,7 @@ private fun ConversationThreadScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .messagePage(page, mounts)
                 .then(if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
                     readLayout.body.coordinates = it
                     reportReadThread()
@@ -802,8 +820,10 @@ private fun ConversationThreadScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
             if (hasEarlier) {
-                item(key = "earlier-messages") {
-                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier messages") }
+                item(key = page.pane.key) {
+                    EarlierButton(page, mounts, onEarlier) { row, bottom ->
+                        listState.showsItem(page.pane.key, 0) && row.boundsInWindow().bottom <= bottom
+                    }
                 }
             }
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
@@ -902,6 +922,46 @@ private fun ConversationThreadScreen(
             }
         }
     }
+}
+
+@Composable
+private fun Modifier.messagePage(page: DrawnMessagePage, mounts: MessagesScreenMounts): Modifier {
+    DisposableEffect(page, mounts) {
+        onDispose { mounts.page(page, false) }
+    }
+    return drawWithContent {
+        drawContent()
+        mounts.page(page, true)
+    }
+}
+
+@Composable
+private fun EarlierButton(
+    page: DrawnMessagePage,
+    mounts: MessagesScreenMounts,
+    onEarlier: () -> Unit,
+    visible: (LayoutCoordinates, Float) -> Boolean,
+) {
+    val view = LocalView.current
+    val layout = remember(page, view) { MessageControlLayout(view, { it.fullyVisibleIn(view) }, page.stillDrawn) }
+    val button = remember(layout) {
+        MountedEarlier(page) { bottom ->
+            layout.mount.stillDrawn() && layout.coordinates?.let { visible(it, bottom) } == true
+        }
+    }
+    DisposableEffect(button, mounts) {
+        onDispose {
+            layout.coordinates = null
+            mounts.earlier(button, false)
+        }
+    }
+    TextButton(
+        onClick = onEarlier,
+        modifier = Modifier.fillMaxWidth().onGloballyPositioned { layout.coordinates = it }.drawWithContent {
+            drawContent()
+            mounts.earlier(button, true)
+        },
+    ) { Text(page.pane.label) }
 }
 
 private fun LayoutCoordinates.fullyVisible(): Boolean {

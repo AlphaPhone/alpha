@@ -134,14 +134,10 @@ public final class AlphaNavigationService extends Service {
   }
   NotificationManager manager = context.getSystemService(NotificationManager.class);
   ensureChannel(context, manager);
-  Notification notice = new Notification.Builder(context, CHANNEL)
-   .setSmallIcon(R.drawable.ic_navigation)
+  Notification notice = navigationNotice(context)
    .setContentTitle(bounded(title).isEmpty() ? "Arrived" : bounded(title))
    .setContentText(bounded(text))
-   .setContentIntent(showMaps(context))
    .setAutoCancel(true)
-   .setCategory(Notification.CATEGORY_NAVIGATION)
-   .setVisibility(Notification.VISIBILITY_PUBLIC)
    .build();
   manager.notify(ARRIVAL_NOTIFICATION_ID, notice);
   return true;
@@ -269,7 +265,7 @@ public final class AlphaNavigationService extends Service {
   NotificationChannel channel = new NotificationChannel(CHANNEL, "Maps navigation", NotificationManager.IMPORTANCE_LOW);
   channel.setDescription("Shows the next turn while Maps navigation is running");
   channel.setShowBadge(false);
-  channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+  channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
   AlphaNotificationChannels.create(context, manager, channel);
  }
 
@@ -279,18 +275,29 @@ public final class AlphaNavigationService extends Service {
   return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
  }
 
+ private static Notification.Builder navigationNotice(Context context) {
+  Notification redacted = new Notification.Builder(context, CHANNEL)
+   .setSmallIcon(R.drawable.ic_navigation)
+   .setContentTitle("Maps navigation")
+   .setCategory(Notification.CATEGORY_NAVIGATION)
+   .setShowWhen(false)
+   .build();
+  return new Notification.Builder(context, CHANNEL)
+   .setSmallIcon(R.drawable.ic_navigation)
+   .setCategory(Notification.CATEGORY_NAVIGATION)
+   .setVisibility(Notification.VISIBILITY_PRIVATE)
+   .setPublicVersion(redacted)
+   .setContentIntent(showMaps(context));
+ }
+
  private Notification notification(Session session) {
   ensureChannel(this, getSystemService(NotificationManager.class));
-  Notification.Builder notification = new Notification.Builder(this, CHANNEL)
-   .setSmallIcon(R.drawable.ic_navigation)
+  Notification.Builder notification = navigationNotice(this)
    .setContentTitle(session == null || session.title.isEmpty() ? "Navigation" : session.title)
    .setContentText(session == null ? "" : session.text)
-   .setContentIntent(showMaps(this))
    .setOngoing(true)
    .setOnlyAlertOnce(true)
-   .setShowWhen(false)
-   .setCategory(Notification.CATEGORY_NAVIGATION)
-   .setVisibility(Notification.VISIBILITY_PUBLIC);
+   .setShowWhen(false);
   if (session != null) {
    // Extras do not distinguish PendingIntents. Keep an older notification's Stop
    // tied to its own admission even if another renderer reuses a public session id.

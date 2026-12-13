@@ -565,6 +565,11 @@ pure def stepMarkedReadOnlyWhenShown(before: Messages, via: str, after: Messages
 
 ### A conversation can show a failed message, messages Alpha cannot show, earlier messages, and new ones being read
 
+In native Messages, Ask Alpha can request an earlier page from the
+visible list or an already-read ordinary conversation. A request that
+loses its visit or permission cannot confirm. Loading history through
+Ask Alpha must leave unread messages unread.
+
 ```quint
 pure def sometimesFailedMessage(s: Messages): bool = s.shown.failed > 0 and s.earlier
 pure def sometimesPartialMessages(s: Messages): bool = s.shown.partial > 0 and content(s)
