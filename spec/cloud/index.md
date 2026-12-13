@@ -249,8 +249,10 @@ pure def pageRoute(listing: Listing, underSignIn: bool): bool =
 Path parameters are written `{name}`. The Gmail and inbox routes, with
 their keys, are the ones eliza's managed Gmail client
 (`@elizaos/plugin-inbox`) builds. The Drive browser sends the owner side,
-the selected grant and the expected Google account on each read. Files
-checks those fields before dispatching any Drive request.
+the selected grant and the expected Google account on each read.
+Settings manages connections. Only the native Files broker can submit
+reviewed folder creation and metadata changes with the owner's session
+and a write grant. The shared web table includes only reads for Drive.
 
 ```quint
 type TableRoute = { verb: Verb, path: str, query: List[str] }
@@ -298,6 +300,11 @@ pure val cloudTable: List[TableRoute] = List(
   { verb: Get, path: "/api/v1/eliza/google/calendar/calendars", query: List("grantId", "side") },
   { verb: Get, path: "/api/v1/eliza/google/calendar/feed", query: List("grantId", "side", "calendarId", "timeMin", "timeMax", "timeZone") },
   { verb: Get, path: "/api/v1/eliza/google/calendar/events/{eventId}", query: List("grantId", "calendarId") }
+)
+
+pure val nativeDriveEdits: List[TableRoute] = List(
+  { verb: Post, path: "/api/v1/eliza/google/drive/files", query: List() },
+  { verb: Patch, path: "/api/v1/eliza/google/drive/files/{fileId}", query: List() }
 )
 ```
 

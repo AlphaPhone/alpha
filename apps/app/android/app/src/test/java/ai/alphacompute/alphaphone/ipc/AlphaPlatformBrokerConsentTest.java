@@ -50,6 +50,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -359,6 +360,43 @@ public final class AlphaPlatformBrokerConsentTest {
         assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, null));
         assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.MAIL, id));
         assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("GET", CloudRequestPolicy.Auth.PUBLIC, id));
+    }
+
+    @Test
+    public void nativeDriveEditsNeedASessionAndNeverReachTheWebPolicy() throws Exception {
+        String drive = "/api/v1/eliza/google/drive";
+        String files = drive + "/files";
+        JSONArray shared = new JSONArray().put(new JSONObject()
+            .put("prefixes", new JSONArray().put(drive)).put("id", "[A-Za-z0-9_-]{1,256}")
+            .put("routes", new JSONArray().put(new JSONObject().put("method", "GET").put("path", files))));
+        String original = shared.toString();
+        JSONObject create = new JSONObject().put("method", "POST").put("path", files);
+        JSONObject patch = new JSONObject().put("method", "PATCH").put("path", files + "/{fileId}");
+        JSONObject edits = new JSONObject().put("changes", new JSONArray().put(create).put(patch));
+        var web = new CloudRequestPolicy(original);
+        var broker = new CloudRequestPolicy(DriveCloudRequest.brokerRoutes(shared, edits));
+        assertTrue(web.loaded() && broker.loaded());
+        assertEquals(original, shared.toString());
+        var origin = CloudRequestPolicy.originOf("https://cloud.example.test");
+        var owner = new CloudRequestPolicy.Holding(1, true, true, true, true);
+        var readOnly = new CloudRequestPolicy.Holding(1, false, false, true, true);
+        var headers = java.util.Map.of("content-type", "application/json");
+        byte[] body = "{\"name\":\"sample\"}".getBytes(StandardCharsets.UTF_8);
+        for (String method : new String[]{"POST", "PATCH"}) {
+            String path = method.equals("POST") ? files : files + "/-file";
+            assertTrue(web.plan(owner, origin, method, path, headers, body).plan() instanceof CloudRequestPolicy.Refuse);
+            assertTrue(broker.plan(readOnly, origin, method, path, headers, body).plan() instanceof CloudRequestPolicy.Refuse);
+            var request = broker.plan(owner, origin, method, path, headers, body);
+            assertEquals(CloudRequestPolicy.Auth.SESSION, request.route().auth());
+            assertTrue(request.plan() instanceof CloudRequestPolicy.Send);
+        }
+        assertTrue(broker.plan(owner, origin, "DELETE", files + "/one", java.util.Map.of(), null).plan()
+            instanceof CloudRequestPolicy.Refuse);
+        assertEquals(original, DriveCloudRequest.brokerRoutes(shared, null));
+        patch.put("method", "DELETE");
+        assertEquals(original, DriveCloudRequest.brokerRoutes(shared, edits));
+        patch.put("method", "PATCH").put("query", new JSONArray());
+        assertEquals(original, DriveCloudRequest.brokerRoutes(shared, edits));
     }
 
     @Test

@@ -461,6 +461,10 @@ describe("Reach the phone's native capabilities", () => {
     const shipped = elizaCloudRoutes.flatMap((group) => group.routes).filter((route) => route.path.startsWith(base));
     expect(shipped).toEqual(drive?.routes);
     expect(shipped).toHaveLength(6);
+    expect(capacitorConfig.plugins?.AlphaDriveBroker?.changes).toEqual([
+      { method: "POST", path: base + "files" },
+      { method: "PATCH", path: base + "files/{fileId}" },
+    ]);
     expect(shipped).toEqual(expect.arrayContaining([
       read("about", scope),
       read("drives", page),

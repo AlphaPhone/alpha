@@ -880,7 +880,7 @@ public final class AlphaPlatformBrokerService extends Service {
             JSONObject plugins = root.optJSONObject("plugins");
             JSONObject cloud = plugins == null ? null : plugins.optJSONObject("ElizaCloud");
             JSONArray routes = cloud == null ? null : cloud.optJSONArray("routes");
-            return routes == null ? null : routes.toString();
+            return routes == null ? null : DriveCloudRequest.brokerRoutes(routes, plugins.optJSONObject("AlphaDriveBroker"));
         } catch (IOException | JSONException unavailable) {
             return null;
         }

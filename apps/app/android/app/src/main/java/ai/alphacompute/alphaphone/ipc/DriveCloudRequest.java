@@ -17,12 +17,35 @@ final class DriveCloudRequest {
     private static final String GOOGLE = "/api/v1/eliza/google/";
     private static final String DRIVE = GOOGLE + "drive/";
     private static final String FILES = DRIVE + "files";
-    private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]{1,512}");
+    private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]{1,256}");
     private static final Set<String> LIST_KEYS = Set.of("pageSize", "pageToken", "parentId", "corpora",
         "driveId", "orderBy", "trashed", "excludeFolders", "starred", "sharedWithMe", "fullTextContains",
         "mimeType", "ownerEmail", "modifiedAfter", "modifiedBefore");
 
     private DriveCloudRequest() {}
+
+    // Only Core's broker consumes these routes. The direct web plugin keeps its original read-only table.
+    static String brokerRoutes(JSONArray shared, JSONObject nativeDrive) throws JSONException {
+        JSONArray changes = nativeDrive == null ? null : nativeDrive.optJSONArray("changes");
+        if (changes == null || changes.length() != 2) return shared.toString();
+        JSONObject create = changes.optJSONObject(0);
+        JSONObject edit = changes.optJSONObject(1);
+        if (!matches(create, "POST", FILES) || !matches(edit, "PATCH", FILES + "/{fileId}")) return shared.toString();
+        JSONArray groups = new JSONArray(shared.toString());
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject group = groups.getJSONObject(i);
+            JSONArray prefixes = group.optJSONArray("prefixes");
+            if (prefixes != null && prefixes.length() == 1 && (GOOGLE + "drive").equals(prefixes.opt(0))) {
+                group.getJSONArray("routes").put(create).put(edit);
+                return groups.toString();
+            }
+        }
+        return shared.toString();
+    }
+
+    private static boolean matches(JSONObject route, String method, String path) {
+        return route != null && route.length() == 2 && method.equals(route.opt("method")) && path.equals(route.opt("path"));
+    }
 
     static String credential(AlphaAgentService.Session session, String reference, CredentialPolicy.Custody owner) {
         if (session == null || session.epoch() <= 0
