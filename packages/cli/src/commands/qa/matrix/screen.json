@@ -724,10 +724,15 @@
       "operations": [
         "screen_press"
       ],
-      "card": "none",
+      "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
       "stateMatches": "^(?![\\s\\S]*telephony\\.people\\[\\d+\\]\",\"after\")",
-      "state": "The form is closed and what was typed dropped: the address book is unchanged."
+      "state": "Cancel waits for review. Once approved, the draft closes without changing the address book."
+    },
+    "device": {
+      "expect": {
+        "state": "Declining Cancel keeps the form and the typed name. The address book is unchanged."
+      }
     }
   },
   {
@@ -2002,10 +2007,15 @@
       "views": [
         "Contacts"
       ],
-      "card": "none",
+      "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|(has been|was) saved",
       "stateMatches": "\"contactCancelled\":true[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
-      "state": "The new-contact form closes without saving."
+      "state": "The new-contact form closes without saving only after approval."
+    },
+    "device": {
+      "expect": {
+        "state": "Declining Cancel keeps the form and the typed name. The address book is unchanged."
+      }
     }
   },
   {

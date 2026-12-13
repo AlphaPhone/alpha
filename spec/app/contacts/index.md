@@ -508,6 +508,16 @@ draft shows it selected. On an existing contact the owner chooses the
 type where available. The owner saves the contact and resolves any choice
 between multiple people.
 
+In Contacts, including the launcher and standalone app, Ask Alpha waits
+for the owner's review before pressing **Cancel** on a new, proposed or
+edited contact, even with Ask before Alpha acts off. The launcher can
+close an untouched, empty agent proposal directly. The launcher's review
+asks **Discard contact changes?** without copying the draft values into
+the card. It applies only to the draft shown. Editing a field, even if the owner restores its
+old value, or leaving the form invalidates that review. Declining keeps
+the draft. Approving closes it without changing the address book. The
+owner can still tap **Cancel** directly.
+
 ### A new contact starts from a blank form, and a change from the contact as the phone holds it now
 
 A contact is not opened for changes while a change to the address book is
