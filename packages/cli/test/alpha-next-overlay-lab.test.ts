@@ -193,6 +193,39 @@ test("the lab restores both initial consent states after explicit capture, activ
   }
 });
 
+test.each(["settled", "stuck", "reopened", "window", "moved", "toggled", "resident"])(
+  "See screen waits for the same uncovered control before changing consent (%s)",
+  async scenario => {
+    const fixture = lab(true, true);
+    const read = fixture.adb;
+    let reads = 0;
+    let checks = 0;
+    let inspected = 0;
+    fixture.adb = (...args) => {
+      if (args.join(" ") === "shell input tap 10 15" && !inspected) inspected = reads;
+      const reply = read(...args);
+      if (fixture.actions.includes("10")) return reply;
+      if (reply.includes('text="See screen"') && ++reads === 2) {
+        if (scenario === "moved") return reply.replaceAll("[5,10][15,20]", "[15,10][25,20]");
+        if (scenario === "toggled") return reply.replace('checked="true"', 'checked="false"');
+      }
+      if (reads > 0 && scenario === "resident" && checks >= 3) return reply.replace("servingEpoch=7", "servingEpoch=8");
+      if (reads === 0 || !reply.includes("mCurrentFocus=") || !reply.includes(settings)) return reply;
+      if (++checks <= 2 || scenario === "stuck" || (scenario === "reopened" && reads > 1)) {
+        return reply + "\nDisplay: mDisplayId=0\nWindowInsetsStateController\n"
+          + "InsetsSource id=1 type=ime frame=[0,1][100,100] visible=true\nControl map:";
+      }
+      return scenario === "window" ? reply.replace("Window{42", "Window{43") : reply;
+    };
+    const result = await exercise(fixture);
+    expect(result.ok, JSON.stringify(result)).toBe(scenario === "settled");
+    expect(inspected).toBe(scenario === "settled" ? 2 : 0);
+    expect(fixture.actions.filter(action => action === "10")).toHaveLength(scenario === "settled" ? 2 : 0);
+    if (scenario === "stuck" || scenario === "reopened") expect(JSON.stringify(result)).toContain("keyboard covers the See screen control");
+    expect(fixture.restored()).toBe(true);
+  },
+);
+
 test.each(["settled", "changed window", "changed draft"])(
   'the attachment control must clear the keyboard in the same sheet and draft with %s (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")',
   async scenario => {
