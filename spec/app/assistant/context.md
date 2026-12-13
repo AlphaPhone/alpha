@@ -1052,7 +1052,9 @@ Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
 Camera can switch lenses or zoom on the live preview without publishing
-a scan or media path. In the Photo and Video previews the visible timer
+a scan or media path. The live image stays inside the viewfinder so it
+cannot cover the timer, lens switch or flash when the camera and screen
+have different aspect ratios. In the Photo and Video previews the visible timer
 button cycles from Off to 3s, then 10s and back to Off. A press confirms
 the new timer on the same preview without taking a picture or starting
 a recording. Photos can search, switch tabs, open a visible

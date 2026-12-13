@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.camera
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import android.graphics.Bitmap
+import android.view.ViewOutlineProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -207,6 +208,8 @@ fun CameraScreen(
                 AndroidView(
                     factory = { ctx ->
                         PreviewView(ctx).apply {
+                            outlineProvider = ViewOutlineProvider.BOUNDS
+                            clipToOutline = true
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                             onPreviewViewReady(this)
