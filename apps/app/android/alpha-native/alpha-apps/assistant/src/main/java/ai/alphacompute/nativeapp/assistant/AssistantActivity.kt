@@ -21,6 +21,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
 import android.os.SystemClock
 import android.Manifest
+import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -34,6 +35,7 @@ import android.view.PixelCopy
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,15 +96,42 @@ internal class AssistantScreenVisit(
     }
 }
 
+// spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+internal class AssistantTask(application: Application) : AndroidViewModel(application) {
+    val broker = AndroidBinderBrokerProbe(application)
+    val transport: AlphaAgentTransport = ResilientAlphaAgentTransport(
+        probe = broker,
+        askBeforeActingProvider = { AlphaShareChoices.readAskBeforeActing(application) },
+    )
+    var local = InMemoryAssistantPersistence()
+    private var draft: AssistantStore.PlainDraft? = null
+
+    fun retainDraft(store: AssistantStore, rotating: Boolean) {
+        draft = if (rotating) store.rotationDraft() else null
+    }
+
+    fun restoreDraft(store: AssistantStore, unlocked: Boolean) {
+        val pending = draft ?: return
+        draft = null
+        if (unlocked) store.restoreRotationDraft(pending)
+    }
+
+    override fun onCleared() {
+        draft = null
+        transport.disconnect()
+    }
+}
+
 class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<AssistantTask>()
+    private val transport get() = task.transport
     private lateinit var contextPublisher: AlphaContextPublisher
     private var database: AlphaAssistantDatabase? = null
     private var owner by mutableStateOf<ResidentSession?>(null)
     private var requestingMic = false
     private var pendingAgentOpen: Intent? = null
     private var opening: Job? = null
-    private val broker by lazy { AndroidBinderBrokerProbe(applicationContext) }
+    private val broker get() = task.broker
     private var screenOff: AutoCloseable? = null
     private lateinit var voiceAccess: NativeVoiceAccess
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
@@ -216,10 +246,6 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         camera.restore(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = ResilientAlphaAgentTransport(
-            probe = broker,
-            askBeforeActingProvider = { AlphaShareChoices.readAskBeforeActing(applicationContext) },
-        )
         contextPublisher = AlphaContextPublisher.create(applicationContext, "assistant")
         voiceBridge = AndroidSpeechVoiceBridge(applicationContext)
         voiceAccess = NativeVoiceAccess(this, { !isDestroyed && !isFinishing && isCurrentOwner() }) {
@@ -230,25 +256,29 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         speechOutput = AndroidTextToSpeechOutput(applicationContext, voiceAccess::allowed)
         store = AssistantStore(
             transport = transport,
+            persistence = task.local,
             voiceBridge = voiceBridge,
             speechOutput = speechOutput,
             voiceAllowed = voiceAccess::allowed,
         )
+        switchOwner(transport.ownerSession.value)
+        task.restoreDraft(store, AlphaCrossAppIntents.isUnlocked(this))
         lifecycleScope.launch { transport.ownerSession.collect(::switchOwner) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            store.discardShare()
             discardAgentOpen()
             cancelAttachmentRead()
             picker.begin(null)
             camera.finish(false)
             screenVisit.foreground(false)
         }
-        if (savedInstanceState == null) {
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
             AssistantOnboardingGate.launchWelcomeIfUnconfigured(
                 context = this,
                 intent = intent,
                 hasExistingThreads = store.uiState.value.threads.isNotEmpty(),
             )
-            handleIncomingIntent(intent)
+            handleIncomingIntent(intent, coldStart = true)
         }
 
         setContent {
@@ -343,13 +373,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private fun isCurrentOwner() = owner != null && owner === transport.ownerSession.value
 
     private fun switchOwner(next: ResidentSession?) {
-        if (owner === next) return
+        if (next !== transport.ownerSession.value || (owner === next && store.currentScreenState() != null)) return
         navigation.retire()
-        val firstConnection = owner == null
-        if (!firstConnection) {
+        if (owner != null) {
             discardAgentOpen()
             activeSendJob?.cancel()
-            cancelAttachmentRead()
             camera.finish(false)
             voiceEntry.retire()
             requestingMic = false
@@ -358,13 +386,15 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         owner = next
         database?.close()
         database = next?.let { AlphaAssistantDatabase(applicationContext, it) }
+        task.local = InMemoryAssistantPersistence()
         store.replaceOwner(
-            database?.let { SqliteAssistantPersistence(it) } ?: InMemoryAssistantPersistence(),
+            database?.let { SqliteAssistantPersistence(it) } ?: task.local,
             next,
-            keepDraft = firstConnection,
             visible = screenVisit.token != null && AlphaCrossAppIntents.isUnlocked(this),
         )
+        cancelAttachmentRead()
         if (!picker.ownerChanged(next)) camera.finish(false)
+        takeShare()
         takeAgentOpen()
         takeVoiceEntry()
     }
@@ -377,6 +407,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!shouldConsumeLaunch(intent.flags)) return
         voiceEntry.retire()
         requestingMic = false
         setIntent(intent)
@@ -392,7 +423,10 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
         screenVisit.foreground(topResumed)
-        if (topResumed) takeAgentOpen()
+        if (topResumed) {
+            takeShare()
+            takeAgentOpen()
+        }
     }
 
     private fun leaveScreen() {
@@ -406,15 +440,18 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     override fun onResume() {
         super.onResume()
         screenVisit.resume()
+        takeShare()
         takeAgentOpen()
     }
 
     override fun onPause() {
+        store.discardShare()
         screenVisit.pause()
         super.onPause()
     }
 
     override fun onStop() {
+        task.retainDraft(store, isChangingConfigurations && !isFinishing && AlphaCrossAppIntents.isUnlocked(this))
         discardAgentOpen()
         voiceEntry.retire()
         cancelAttachmentRead()
@@ -483,8 +520,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         activeSendJob?.cancel()
         activeSendJob = null
         contextPublisher.close()
+        owner = null
         store.release()
-        transport.disconnect()
         database?.close()
         super.onDestroy()
     }
@@ -711,7 +748,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
     }
 
-    private fun decodeAndAttachPickedUris(uris: List<Uri>, suggestedDisplayName: String? = null) {
+    private fun decodeAndAttachPickedUris(uris: List<Uri>, suggestedDisplayName: String? = null, shareVisit: Any? = null) {
         if (uris.isEmpty()) return
         val remaining = store.uiState.value.remainingAttachmentSlots
         if (remaining <= 0) {
@@ -733,6 +770,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     )
                 }
             }
+            if (shareVisit != null &&
+                (!screenVisit.current(shareVisit) || !isCurrentOwner() || !AlphaCrossAppIntents.isUnlocked(this))
+            ) return@readAttachments
             val notice = when {
                 decoded.size < capped.size -> "Some files could not be attached (duplicate, unsupported or over limit)."
                 uris.size > remaining -> "Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached."
@@ -785,7 +825,18 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun takeShare() {
+        val visit = screenVisit.token ?: return
+        if (!store.waitingForShare) return
+        val share = store.takeShare(SystemClock.elapsedRealtime(), AlphaCrossAppIntents.isUnlocked(this)) ?: return
+        val files = share.imageUris + share.nonImageUris
+        if (!share.blockedSelfCapture && files.isNotEmpty()) {
+            decodeAndAttachPickedUris(files.map { Uri.parse(it) }, share.suggestedDisplayName, visit)
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?, coldStart: Boolean = false) {
+        store.discardShare()
         discardAgentOpen()
         if (intent == null) return
         if (intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
@@ -798,7 +849,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             ?: intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY)
         val streamUris = extractStreamUris(intent)
         val isShare = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
-            intent.action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT || streamUris.isNotEmpty()
+            intent.action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT
+        if (!isShare && streamUris.isNotEmpty()) {
+            store.setAttachmentNotice("This attachment could not be opened.")
+            return
+        }
         val startVoice = !isShare && AlphaCrossAppIntents.isTrustedAsk(this, intent) &&
             (intent.getBooleanExtra(EXTRA_START_VOICE, false) || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false))
         if ((isShare || !explicitPrompt.isNullOrBlank() || startVoice) &&
@@ -807,42 +862,33 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             store.setAttachmentNotice("Finish the current message before starting another.")
             return
         }
-        val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-        val sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
-            ?: intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
-        val sharePayload = AssistantShareIntentParser.extractSharePayload(
-            action = intent.action,
-            mimeType = intent.type,
-            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = sharedText,
-            streamUris = streamUris,
-            explicitPrompt = explicitPrompt,
-            sourcePackage = sourcePackage,
-        )
-        if (sharePayload != null && (sharePayload.isScreenshotAction || streamUris.isNotEmpty())) {
-            store.applySharedDraft(sharePayload.draftText)
-            val files = sharePayload.imageUris + sharePayload.nonImageUris
-            if (!sharePayload.blockedSelfCapture && files.isNotEmpty()) {
-                decodeAndAttachPickedUris(files.map { Uri.parse(it) }, sharePayload.suggestedDisplayName)
-            } else if (!sharePayload.blockedSelfCapture) {
+        if (isShare) {
+            val share = AssistantShareIntentParser.extractSharePayload(
+                action = intent.action,
+                mimeType = intent.type,
+                subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+                text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                streamUris = streamUris,
+                sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE),
+                legacySourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE),
+            )
+            if (share == null || share.blockedSelfCapture ||
+                (streamUris.isNotEmpty() && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
+            ) {
                 store.setAttachmentNotice("This attachment could not be opened.")
+                return
+            }
+            if (store.stageShare(share, SystemClock.elapsedRealtime(), coldStart)) {
+                takeShare()
+                if (store.waitingForShare) lifecycleScope.launch {
+                    delay(ASSISTANT_SHARE_WAIT_MS)
+                    store.expireShare(SystemClock.elapsedRealtime())
+                }
             }
             return
         }
-        if (streamUris.isNotEmpty()) {
-            store.setAttachmentNotice("This attachment could not be opened.")
-            return
-        }
-        val draft = AssistantShareIntentParser.extractDraft(
-            action = intent.action,
-            mimeType = intent.type,
-            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = sharedText,
-            streamUris = streamUris,
-            explicitPrompt = explicitPrompt,
-        )
-        if (!draft.isNullOrBlank()) {
-            store.applySharedDraft(draft)
+        if (!explicitPrompt.isNullOrBlank()) {
+            if (requireOwner()) store.applySharedDraft(explicitPrompt)
             return
         }
         if (startVoice) {
@@ -897,6 +943,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         const val EXTRA_HANDOFF_HEARD: String = "handoff_heard"
         const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
         const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
 
         internal fun shouldHandoffVoiceOnStop(
             isVoiceSheetOpen: Boolean,

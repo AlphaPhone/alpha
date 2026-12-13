@@ -243,17 +243,17 @@ describe("Alpha product plugin: Clock reads the model's arguments, never the own
   });
 });
 
-describe("Alpha product plugin: Clock acts only on what the model named", () => {
-  const clockOf = (start = Date.UTC(2026, 10, 24, 5, 59)) => {
-    let nowMs = start;
-    const store = new AlphaAppsStore({ now: () => nowMs });
-    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
-    const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>, message = emptyMessage("")) =>
-      plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
-    const noteOf = (name: string) => turnNotes.get(plugin.actions!.find((action) => action.name === name)!)?.(makeFakeRuntime().runtime, emptyMessage(""));
-    return { store, run, noteOf, at: (ms: number) => { nowMs = ms; } };
-  };
+const clockOf = (start = Date.UTC(2026, 10, 24, 5, 59)) => {
+  let nowMs = start;
+  const store = new AlphaAppsStore({ now: () => nowMs });
+  const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
+  const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[] | undefined>, message = emptyMessage("")) =>
+    plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
+  const noteOf = (name: string) => turnNotes.get(plugin.actions!.find((action) => action.name === name)!)?.(makeFakeRuntime().runtime, emptyMessage(""));
+  return { store, run, noteOf, at: (ms: number) => { nowMs = ms; } };
+};
 
+describe("Alpha product plugin: Clock acts only on what the model named", () => {
   it("reads repeat days in any case or short form, and refuses a day it cannot read without setting or changing anything", async () => {
     const { store, run } = clockOf();
     const capital = await run("CLOCK_ALARM", { action: "set", hour: 6, minute: 0, days: ["Monday", "wed"] });
@@ -267,6 +267,72 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     expect({ told: grouped?.text, kept: store.getClock().alarms.map(({ hour, daysMask, label }) => ({ hour, daysMask, label })) }).toEqual({
       told: "Alarm set for 4:00 PM (jog), every weekday, next rings Tue, Nov 24, 4:00 PM UTC.", kept: [{ hour: 16, daysMask: 62, label: "jog" }],
     });
+  });
+
+  it('refuses malformed alarm settings and changes only the requested wall fields (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    const { store, run } = clockOf();
+    const first = await run("CLOCK_ALARM", { op: "create", hour: 6, minute: 25, label: "Gym", days: ["weekdays"], daysMask: 62, sound: "chime", vibrate: false });
+    expect(first?.success).toBe(true);
+    const before = store.getClock();
+    const { id } = before.alarms[0];
+    for (const params of [
+      { hour: 7 }, { action: false, hour: 7 }, { action: "unknown", hour: 7 }, { action: "set", op: "delete", hour: 7 },
+      { action: "set", minute: 30 }, { action: "set", hour: -1 }, { action: "set", hour: 24 }, { action: "set", hour: 7.5 },
+      { action: "set", hour: 7, minute: "15" }, { action: "set", hour: 7, minute: 60 }, { action: "set", hour: 7, snoozeMinutes: 0 },
+      { action: "set", hour: 7, enabled: 1 }, { action: "set", hour: 7, sound: "unknown" }, { action: "set", hour: 7, label: 9 },
+      { action: "update", id }, { action: "update", id, hour: 6, label: " Gym " }, { action: "update", id, minute: 0.5 },
+      { action: "update", id, hour: 8, minute: -1 }, { action: "update", id, hour: "8", enabled: false },
+      { action: "update", id, daysMask: 128 }, { action: "update", id, daysMask: 1.5 }, { action: "update", id, days: ["mon"], daysMask: 4 },
+      { action: "update", id, snoozeMinutes: 61 }, { action: "update", id, vibrate: "false" }, { action: "update", id, phase: "ringing" },
+      { action: "toggle", id, enabled: true }, { action: "toggle", id, enabled: "false" }, { action: "delete_all", id },
+      { action: "list", day: "2026-02-30" },
+    ] as const) expect((await run("CLOCK_ALARM", params))?.success, JSON.stringify(params)).toBe(false);
+    expect(store.getClock()).toEqual(before);
+    const moved = await run("CLOCK_ALARM", { action: "update", id, hour: 8 });
+    const later = await run("CLOCK_ALARM", { action: "update", id, minute: 45 });
+    expect(moved?.data).toMatchObject({ alarm: { id, hour: 8, minute: 25 } });
+    expect(later?.data).toMatchObject({ alarm: { id, hour: 8, minute: 45, label: "Gym", daysMask: 62, sound: "chime", vibrate: false } });
+  });
+
+  it('never falls back to a ringing alarm after a bad selector or snooze length (spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms")', async () => {
+    const { store, run } = clockOf();
+    const { id } = store.createAlarm({ hour: 6, minute: 0, label: "Gym", timeZone: "UTC" });
+    store.updateAlarm(id, { phase: "ringing", timeZone: "UTC" });
+    const ringing = store.getClock();
+    for (const params of [
+      { action: "snooze", id: " " }, { action: "dismiss", id: 1 }, { action: "dismiss", alarmId: "wrong" },
+      { action: "dismiss", label: " " }, { action: "snooze", label: false }, { action: "dismiss", label: "Other" },
+      { action: "dismiss", id, hour: 7 }, { action: "snooze", hour: 7 }, { action: "snooze", minute: 0 },
+      { action: "snooze", minutes: 0 }, { action: "snooze", minutes: 61 }, { action: "snooze", minutes: "5" },
+      { action: "snooze", snoozeMinutes: 1.5 }, { action: "snooze", snoozeMinutes: 10, minutes: 5 },
+    ] as const) expect((await run("CLOCK_ALARM", params))?.success, JSON.stringify(params)).toBe(false);
+    expect(store.getClock()).toEqual(ringing);
+    store.createAlarm({ hour: 7, minute: 0, label: "Work", timeZone: "UTC" });
+    expect((await run("CLOCK_ALARM", { action: "dismiss", label: "Gym", hour: 7 }))?.success).toBe(false);
+    const snoozed = await run("CLOCK_ALARM", { action: "snooze", minutes: 5 });
+    expect(snoozed?.data).toMatchObject({ alarm: { id, phase: "snoozed", snoozeUntilMs: store.now() + 300_000 } });
+    expect((await run("CLOCK_ALARM", { action: "dismiss", id: "Gym" }))?.success).toBe(true);
+  });
+
+  it('restores a deleted batch once after enough room is available (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    const { store, run } = clockOf();
+    store.createAlarm({ hour: 6, minute: 30, label: "Gym", timeZone: "UTC" });
+    store.createAlarm({ hour: 8, minute: 0, label: "Work", enabled: false, timeZone: "UTC" });
+    expect((await run("CLOCK_ALARM", { action: "delete_all" }))?.success).toBe(true);
+    const extra = store.createAlarms(Array.from({ length: 63 }, () => ({ hour: 1, minute: 0, enabled: false, timeZone: "UTC" })));
+    const before = store.getClock();
+    const restore = () => run("CLOCK_ALARM", { action: "restore" });
+    expect((await restore())?.success).toBe(false);
+    expect((await restore())?.success).toBe(false);
+    expect(store.getClock()).toEqual(before);
+    store.deleteAlarm(extra[0].id);
+    expect((await restore())?.success).toBe(true);
+    const restored = store.getClock();
+    expect(restored.alarms).toHaveLength(64);
+    expect(restored.alarms.slice(-2)).toMatchObject([{ label: "Gym", hour: 6, minute: 30 }, { label: "Work", enabled: false }]);
+    store.deleteAlarm(extra[1].id);
+    expect((await restore())?.success).toBe(false);
+    expect(store.getClock().alarms).toHaveLength(63);
   });
 
   it("confirms one-time alarms and schedules weekday alarms in the phone's time zone", async () => {
@@ -469,6 +535,189 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     expect(store.getClock().world).toHaveLength(0);
     await alarmAction.handler(runtime, emptyMessage("Delete alarm"), emptyState, { parameters: { action: "delete", id: alarmId } });
     expect(store.getClock().alarms).toHaveLength(0);
+  });
+
+  it("refuses a stale or incomplete city replacement and keeps the whole snapshot on conflict", async () => {
+    const { store } = clockOf();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
+    const version = store.getClock().version;
+    const city = store.addWorldCity({ city: "Tokyo", timeZone: "Asia/Tokyo" });
+    const snapshot = store.getClock();
+    for (const replacement of [
+      { world: [], worldBaseVersion: version },
+      { world: [city], worldBaseVersion: version },
+      { world: [], version: version + 1 },
+      { world: [{ ...city, city: "Kyoto" }] },
+    ]) {
+      const stale = await put({ ...replacement, deletedTimerIds: ["gone"] });
+      expect(stale).toMatchObject({ status: 409, body: { error: "clock_world_conflict" } });
+      expect(store.getClock()).toEqual(snapshot);
+    }
+    for (const body of [
+      { worldBaseVersion: 0 }, { worldBaseVersion: "1", world: [] },
+      { worldBaseVersion: snapshot.version, world: [null] }, { world: [city, city] },
+    ]) expect((await put(body)).status).toBe(400);
+    expect(store.getClock()).toEqual(snapshot);
+    expect((await put({ world: [city], deletedTimerIds: ["old"] })).status).toBe(200);
+    expect(store.getClock()).toMatchObject({ world: [city], deletedTimerIds: ["old"] });
+    expect((await put({ world: [], worldBaseVersion: store.getClock().version })).status).toBe(200);
+    expect(store.getClock().world).toEqual([]);
+  });
+
+  it("clears a snooze when the owner edits its alarm and never restores part of a conflicting batch", async () => {
+    const { store } = clockOf();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const input = { hour: 7, minute: 15, timeZone: "UTC" };
+    const { id } = store.createAlarm(input);
+    store.updateAlarm(id, { phase: "ringing", timeZone: "UTC" });
+    const snoozed = store.snoozeAlarm(id, 5);
+    const updated = await callRoute(routes, "PATCH", "/api/alpha/clock/alarms/{id}", { params: { id }, body: { hour: 8 } });
+    expect(updated.status).toBe(200);
+    const after = store.getClock();
+    expect(after.alarms[0]).toMatchObject({ hour: 8, minute: 15, enabled: true, phase: "idle", snoozeUntilMs: null, missed: false });
+    expect(after.alarms[0].fireAtMs).not.toEqual(snoozed?.snoozeUntilMs);
+    expect(() => store.createAlarms([input, { ...input, id }])).toThrow();
+    expect(store.getClock()).toEqual(after);
+  });
+
+  it("keeps added time through sync and restart without changing the reset duration", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-extend-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let now = 10_000;
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => now });
+    const store = open();
+    const { id } = store.createTimer({ durationMs: 86_400_000 })!;
+    now += 1000;
+    expect(store.updateTimer(id, { action: "add_time", addMs: 60_000 })).toMatchObject({
+      durationMs: 86_400_000, remainingMs: 86_459_000, startedAtMs: 10_000, endAtMs: 86_470_000,
+    });
+    store.updateTimer(id, { action: "pause" });
+    store.updateTimer(id, { action: "add_time", addMs: 1 });
+    store.syncClock(store.getClock());
+    const reopened = open();
+    expect(reopened.getClock().timers[0]).toMatchObject({ status: "paused", remainingMs: 86_459_001, endAtMs: null });
+    expect(reopened.updateTimer(id, { action: "resume" })?.endAtMs).toBe(86_470_001);
+    now = 86_470_000;
+    expect(reopened.updateTimer(id, { action: "pause" })?.remainingMs).toBe(1);
+    reopened.updateTimer(id, { action: "resume" });
+    now += 1;
+    expect(reopened.updateTimer(id, { action: "pause" })).toBeUndefined();
+    expect(reopened.getClock().timers[0]?.status).toBe("ringing");
+    expect(reopened.updateTimer(id, { action: "add_time", addMs: 2000 })).toMatchObject({
+      status: "running", remainingMs: 2000, endAtMs: now + 2000, startedAtMs: now, ringStartedAtMs: null,
+    });
+    expect(reopened.updateTimer(id, { action: "reset" })).toMatchObject({ status: "ready", remainingMs: 86_400_000 });
+  });
+
+  it("rejects malformed and out-of-order timer actions without changing the countdown", async () => {
+    const { store, run } = clockOf(1000);
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
+    const routes = plugin.routes!;
+    const { id } = store.createTimer({ durationMs: 30_000, startImmediately: false })!;
+    const change = (body: Record<string, unknown>, key = id) =>
+      callRoute(routes, "PATCH", "/api/alpha/clock/timers/{id}", { params: { id: key }, body });
+    const ready = store.getClock();
+    for (const action of ["pause", "resume", "dismiss", "reset"]) expect((await change({ action })).status).toBe(409);
+    expect((await change({ action: "add_time", addMs: 1 })).status).toBe(409);
+    for (const body of [{}, { action: "unknown" }, { action: "pause", addMs: 1 }, { status: "running" }, { action: "add_time" }]) {
+      expect((await change(body)).status).toBe(400);
+    }
+    expect((await change({ action: "pause" }, "missing")).status).toBe(404);
+    for (const durationMs of [1, 1000.5, 86_400_001]) {
+      expect((await callRoute(routes, "POST", "/api/alpha/clock/timers", { body: { durationMs } })).status).toBe(400);
+    }
+    expect(store.getClock()).toEqual(ready);
+    expect((await change({ action: "start" })).status).toBe(200);
+    const before = store.getClock();
+    for (const addMs of [-1, 0, 1.5, "bad"]) expect((await change({ action: "add_time", addMs })).status).toBe(400);
+    expect((await change({ action: "add_time", addMs: Number.MAX_SAFE_INTEGER })).status).toBe(409);
+    expect((await run("CLOCK_TIMER", { id, action: "add_time", addMs: "bad", seconds: 10 }))?.success).toBe(false);
+    expect((await run("CLOCK_TIMER", { id, action: "add_time", hours: -1, minutes: 90 }))?.success).toBe(false);
+    expect(store.getClock()).toEqual(before);
+  });
+
+  // spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases"
+  it("defaults omitted alarm fields on sync and restart without treating malformed records as enabled", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-alarms-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => 10_000 });
+    const store = open();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const put = (body: Record<string, unknown>) => callRoute(routes, "PUT", "/api/alpha/clock", { body });
+    const legacy = { id: "legacy", hour: 6, minute: 0, revision: 1, updatedAtMs: 1000 };
+    const alarms = [
+      legacy,
+      { ...legacy, id: "off", enabled: false, snoozeMinutes: 9 },
+      { ...legacy, id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+    ];
+    expect((await put({ alarms })).status).toBe(200);
+    const before = store.getClock();
+    expect(before.alarms).toMatchObject([
+      { ...legacy, enabled: true, vibrate: true, missed: false, daysMask: 0, phase: "idle", snoozeMinutes: 10 },
+      { id: "off", enabled: false, snoozeMinutes: 9 },
+      { id: "later", phase: "snoozed", fireAtMs: 9000, snoozeUntilMs: 12_345 },
+    ]);
+    for (const invalid of [
+      { enabled: "false" }, { enabled: null }, { vibrate: 1 }, { missed: "false" }, { phase: "bad" }, { phase: null },
+      { enabled: false, phase: "ringing" }, { phase: "snoozed" }, { phase: "snoozed", snoozeUntilMs: 0 },
+      { fireAtMs: -1 }, { snoozeUntilMs: 1.5 }, { updatedAtMs: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect((await put({ alarms: [{ ...legacy, revision: 2, ...invalid }], deletedAlarmIds: ["off"] })).status).toBe(400);
+    }
+    const timer = { id: "bad", status: "running", durationMs: 1000, remainingMs: 1, revision: 1, updatedAtMs: 1000, startedAtMs: 1000 };
+    for (const value of [timer, { ...timer, endAtMs: null }, { ...timer, endAtMs: 1000 }]) {
+      expect((await put({ timers: [value] })).status).toBe(400);
+    }
+    expect(store.getClock()).toEqual(before);
+    const damaged = { ...before, alarms: [...alarms, { ...legacy, id: "bad", enabled: "false" }] };
+    fs.writeFileSync(path.join(dir, "alpha-apps", "clock.json"), JSON.stringify(damaged));
+    expect(open().getClock()).toEqual(before);
+  });
+
+  it("keeps valid records, respects deletions on restart and publishes changes only after a successful write", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-clock-read-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const open = () => new AlphaAppsStore({ stateDirectory: dir, now: () => 10_000 });
+    const store = open();
+    const alarm = store.createAlarm({ hour: 7, minute: 0, timeZone: "UTC" });
+    const timer = store.createTimer({ durationMs: 5000 })!;
+    const file = path.join(dir, "alpha-apps", "clock.json");
+    const raw = { ...store.getClock(), alarms: [alarm, null], deletedAlarmIds: [alarm.id], timers: [
+      timer, null, { ...timer, id: "bad", status: "paused", remainingMs: 0 },
+    ] };
+    fs.writeFileSync(file, JSON.stringify(raw));
+    expect(open().getClock()).toMatchObject({ alarms: [], deletedAlarmIds: [alarm.id], timers: [timer] });
+    fs.writeFileSync(file, JSON.stringify({ alarms: [] }));
+    expect(open().getClock()).toMatchObject({ version: 0, alarms: [], timers: [] });
+    fs.rmSync(file, { force: true });
+    fs.mkdirSync(file);
+    const before = store.getClock();
+    expect(() => store.updateTimer(timer.id, { action: "pause" })).toThrow();
+    expect(store.getClock()).toEqual(before);
+  });
+
+  it("refuses duplicate creates and over-capacity merges without reviving deletions or losing peers", async () => {
+    const { store } = clockOf();
+    const routes = createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin.routes!;
+    const create = (id: string) => callRoute(routes, "POST", "/api/alpha/clock/timers", { body: { id, durationMs: 10_000 } });
+    const alarm = store.createAlarm({ id: "test", hour: 7, minute: 0, timeZone: "UTC" });
+    const repeat = () => callRoute(routes, "POST", "/api/alpha/clock/alarms", { body: { id: alarm.id, hour: 8, minute: 30 } });
+    expect((await repeat()).status).toBe(409);
+    store.deleteAlarm(alarm.id);
+    expect((await repeat()).status).toBe(409);
+    const timer = store.createTimer({ durationMs: 30_000 })!;
+    expect((await create(timer.id)).status).toBe(409);
+    store.deleteTimer(timer.id);
+    expect((await create(timer.id)).status).toBe(409);
+    for (let index = 0; index < 16; index++) store.createTimer({ durationMs: 5000 });
+    const before = store.getClock();
+    const timers = [{ ...timer, id: "new" }];
+    const put = (deletedTimerIds: string[]) => callRoute(routes, "PUT", "/api/alpha/clock", { body: { timers, deletedTimerIds } });
+    expect((await put([])).status).toBe(409);
+    expect(store.getClock()).toEqual(before);
+    expect((await put([before.timers[0].id])).status).toBe(200);
+    expect(store.getClock().timers.map(({ id }) => id)).toContain("new");
   });
 
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
@@ -963,7 +1212,12 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const createdAlarm = await callRoute(routes, "POST", "/api/alpha/clock/alarms", { body: { hour: 7, minute: 0, sound: "chime" } });
     const alarmId = (createdAlarm.body.alarm as { id: string }).id;
     const patchedBadSound = await callRoute(routes, "PATCH", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId }, body: { sound: "invalid_sound" } });
-    expect((patchedBadSound.body.alarm as { sound: string }).sound).toBe("chime");
+    expect(patchedBadSound.status).toBe(400);
+    for (const body of [{ hour: 24 }, { minute: -1 }, { minute: 1.5 }, { daysMask: 128 }, { snoozeMinutes: 61 }]) {
+      expect((await callRoute(routes, "PATCH", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId }, body })).status).toBe(400);
+    }
+    const clock = await callRoute(routes, "GET", "/api/alpha/clock");
+    expect((clock.body as unknown as ClockSnapshot).alarms.find(({ id }) => id === alarmId)).toEqual(createdAlarm.body.alarm);
 
     const clockAction = plugin.actions!.find((a) => a.name === "CLOCK_ALARM")!;
     const badDaysOptions = { parameters: { action: "create", hour: 7, minute: 0, days: [undefined] } } as unknown as Parameters<typeof clockAction.handler>[3];
@@ -1974,6 +2228,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly reading?: { readonly layer: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
+            readonly staleReadback?: boolean;
             readonly smsCompose?: boolean;
             readonly asReply?: boolean;
             readonly secretSwapSession?: SecretSwapSession;
@@ -2000,6 +2255,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           } };
           stored.set(id, options.reading === undefined && !options.withoutScreen ? { ...message, content: { text } } : {
             ...message, content: { ...message.content, source: options.readingSource ?? "device",
+              ...(options.staleReadback && metadata.screen ? { metadata: {
+                ...metadata, observation: { ...observation, revision: next - 1 }, screen: { ...metadata.screen, revision: next - 1 },
+              } } : {}),
               ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
           });
           const capabilities = options.smsCompose ? "screen.control.v1,sms.compose.v1,sms.compose.v2" : "screen.control.v1";
@@ -2344,14 +2602,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const sharedPrivacy = { ...privacy, rendererMetadata: { askBeforeActing: true },
           hostScreen: 'view: settings\n- button "Back to Settings"\n- button "Permissions"\nvisible text: Press Unlisted' } as const;
         expect(await ask(more, sharedPrivacy)).toMatchObject({
-          text: expect.stringMatching(/haven’t scrolled.*Privacy.*Settings.*Back to Settings.*Permissions/u), toolCalls: [],
+          text: "[answer] I haven’t scrolled. Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [],
         });
         const followUp = await ask(more, { ...sharedPrivacy, hosted: true });
         expect(followUp).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(followUp)).toMatch(/Privacy.*Back to Settings.*Permissions/u);
         expect(JSON.stringify(followUp)).not.toContain("Unlisted");
         expect(await ask("What else is on this screen?", sharedPrivacy)).toEqual(await ask("What is on this screen?", sharedPrivacy));
-        expect(await ask(more, { ...sharedPrivacy, hosted: true, sensitive: true })).toHaveProperty("messages.0.content", expect.stringContaining("unavailable"));
+        for (const change of [{ expired: true }, { expired: true, signed: false }, { staleReadback: true }]) {
+          expect(await ask(more, { ...sharedPrivacy, ...change })).toEqual({
+            ...unavailable, text: "[answer] I haven’t scrolled. The current screen description is unavailable.",
+          });
+          expect(await ask("What else is on this screen?", { ...sharedPrivacy, ...change })).toEqual(unavailable);
+        }
+        expect(await ask(question, { ...menu, expired: true })).toEqual(unavailable);
+        for (const change of [{ expired: true }, { sensitive: true }]) {
+          const refusal = await ask(more, { ...sharedPrivacy, hosted: true, ...change });
+          expect(refusal).toHaveProperty("messages.0.content", expect.stringContaining("I haven’t scrolled. The current screen description is unavailable."));
+          expect(refusal).toMatchObject({ toolChoice: "none", tools: [] });
+        }
         expect(await ask(more + " Then press Permissions", { ...sharedPrivacy, hosted: true })).toMatchObject({ toolChoice: "auto" });
         expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "Privacy" }),

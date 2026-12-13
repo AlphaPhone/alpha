@@ -187,6 +187,15 @@ internal class OwnerComposerVisit {
         if (!connected) draft = null
     }
 
+    // spec/app/assistant/composer.md, "Text another area hands to Ask Alpha goes only into an empty composer, as a draft the owner sends"
+    fun beginShare(share: ScreenshotIntentPayload?, hasStreams: Boolean): Boolean {
+        if (draft != null || unverifiedEdit || share == null || share.blockedSelfCapture ||
+            (hasStreams && share.imageUris.isEmpty() && share.nonImageUris.isEmpty())
+        ) return false
+        retire()
+        return true
+    }
+
     fun discardDraft() {
         retire()
         draft = null
@@ -226,12 +235,8 @@ internal class OwnerComposerVisit {
         val request = state.composerText
         val editedHere = editedText == request
         retire()
-        if (!request.startsWith(FILL_PREFIX, ignoreCase = true)) return Submission.Send
-
-        val suffix = request.substring(FILL_PREFIX.length)
-        if (suffix.isNotEmpty() && !suffix.first().isWhitespace()) return Submission.Send
-        val literal = suffix.drop(1)
-        if (!editedHere || !suffix.startsWith(' ') || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
+        val literal = AlphaIpcContract.localDraft(request, "Message Alpha") ?: return Submission.Send
+        if (!editedHere || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
             literal.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ||
             state.isSending || state.isVoiceListening || !foreground()
         ) return Submission.KeepDraft(state)
@@ -240,7 +245,6 @@ internal class OwnerComposerVisit {
     }
 
     private companion object {
-        const val FILL_PREFIX = "Fill Message Alpha with"
         const val MAX_DRAFT_LENGTH = 4_000
     }
 }
@@ -590,7 +594,7 @@ object AssistSheetReducer {
                 id = localNextId,
                 userPrompt = trimmed,
                 receipts = emptyList(),
-                answer = "I couldn’t see the active app screen from this Ask Alpha sheet.",
+                answer = AlphaIpcContract.screenRead(rawPrompt).reply("I couldn’t see the active app screen from this Ask Alpha sheet."),
                 isLocal = true,
             )
             val fromOwner = origin == SubmissionOrigin.Owner

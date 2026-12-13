@@ -28,6 +28,7 @@ import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
+import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
 import ai.alphacompute.os.overlay.model.TakeoverTrigger
 import ai.alphacompute.os.overlay.storage.InMemoryOverlayStore
@@ -708,6 +709,9 @@ class OverlayStateTest {
         val spoken = AssistSheetReducer.executeChatTurn(restarted, liveTransport, "What do you see?")
         assertEquals(listOf("Please describe the screen!", "What do you see?"), spoken.turns.filter { it.isLocal }.map { it.userPrompt })
         assertTrue(spoken.turns.filter { it.isLocal }.all { !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        val followUp = AssistSheetReducer.executeChatTurn(spoken, liveTransport, "Scroll down — what else is on this screen?")
+        assertTrue(followUp.turns.last().let { it.isLocal && !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        assertTrue(followUp.turns.last().answer.startsWith("I haven’t scrolled. "))
         assertEquals(1, sentPrompts.size)
 
         val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)
@@ -787,7 +791,15 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
         assertEquals(retained, visit.submit(edited) { true })
 
-        for (invalid in listOf("Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator")) {
+        val polite = visit.edit(base, "  Please fill Message Alpha with $literal")
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
+        val unrelated = visit.edit(base, "Please fill Message Alpha without sending anything")
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(unrelated) { error("No fill delimiter") })
+
+        for (invalid in listOf(
+            "Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator",
+            "Please fill Message Alpha with: private draft", "Fill Message Alpha with—private", "Fill Message Alpha with\u00A0private",
+        )) {
             val invalidEdit = visit.edit(base, invalid)
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })
         }
@@ -816,6 +828,70 @@ class OverlayStateTest {
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(restored), visit.submit(restored) { true })
         visit.disconnect(restored, idle = true)
         assertEquals(restored, visit.reconnect(empty, draftSession(epoch = 3), "room"))
+    }
+
+    @Test
+    fun restoredAndHistoricalLaunchesCannotReplaySharesOrPrompts() {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
+        assertTrue(AlphaAssistSheetActivity.shouldConsumeLaunch(flags))
+        assertFalse(AlphaAssistSheetActivity.shouldConsumeLaunch(flags, restored = true))
+        val history = flags or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY
+        assertFalse(AlphaAssistSheetActivity.shouldConsumeLaunch(history))
+        assertFalse(AlphaAssistSheetActivity.shouldConsumeLaunch(history, restored = true))
+    }
+
+    @Test
+    fun selfSharesCannotReplaceAnOwnerDraftWaitingForReconnection() {
+        val empty = AssistSheetState()
+        val visit = OwnerComposerVisit()
+        val edited = visit.edit(empty, "Private draft", draftSession(), "room")
+        visit.disconnect(edited, idle = true)
+        val other = "com.android.settings"
+        val aliases = listOf(
+            Triple("ai.alphacompute.native.assistant", other, other),
+            Triple(other, " ai.alphacompute.os.overlay ", other),
+            Triple(other, other, "ai.alphacompute.native.assistant"),
+        )
+        val actions = listOf(
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT,
+            Intent.ACTION_ASSIST, AlphaAssistSheetActivity.ACTION_ASK_ALPHA, AlphaAssistSheetActivity.ACTION_TEXT_ASK,
+        )
+        val streams = listOf("content://media/external/images/media/99")
+        for (action in actions) {
+            for ((source, legacy, assist) in aliases) {
+                val blocked = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
+                    action, "image/png", "Private title", "Private caption", streams,
+                    sourcePackage = source, legacySourcePackage = legacy, assistPackage = assist,
+                    trustedPrompt = "Private prompt",
+                ))
+                assertTrue(blocked.blockedSelfCapture)
+                assertTrue(blocked.allAttachmentUris.isEmpty())
+                assertEquals("", blocked.draftText)
+                assertNull(blocked.suggestedDisplayName)
+                assertFalse(OwnerComposerVisit().beginShare(blocked, hasStreams = true))
+                assertFalse(visit.beginShare(blocked, hasStreams = true))
+            }
+        }
+        val textOnly = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "text/plain", null, "Caption", emptyList(), assistPackage = "ai.alphacompute.os.overlay",
+        ))
+        val fresh = OwnerComposerVisit()
+        assertFalse(fresh.beginShare(textOnly, hasStreams = false))
+        assertFalse(fresh.beginShare(null, hasStreams = true))
+        val invalid = ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "image/png", null, "Caption", listOf("file:///missing.png"),
+        )
+        assertFalse(fresh.beginShare(invalid, hasStreams = true))
+        val allowed = requireNotNull(ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "text/plain", null, "Review", emptyList(), assistPackage = other,
+        ))
+        assertTrue(fresh.beginShare(allowed, hasStreams = false))
+        val image = ScreenshotAttachmentCodec.parseIncomingIntent(
+            Intent.ACTION_SEND, "image/png", null, "Review", streams, sourcePackage = other,
+        )
+        assertTrue(fresh.beginShare(image, hasStreams = true))
+        assertFalse(visit.beginShare(allowed, hasStreams = false))
+        assertEquals(edited, visit.reconnect(empty, draftSession(epoch = 2), "room"))
     }
 
     @Test

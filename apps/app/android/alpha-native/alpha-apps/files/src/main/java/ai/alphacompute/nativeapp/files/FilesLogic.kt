@@ -454,6 +454,27 @@ internal fun pdfPreviewSize(width: Int, height: Int, maxWidth: Int): Pair<Int, I
     return (width * scale).toInt().coerceAtLeast(1) to (height * scale).toInt().coerceAtLeast(1)
 }
 
+// spec/app/files/index.md, "Arriving at a place reads it afresh with nothing selected, and the filter on is asked again there, only while Files is open and allowed"
+internal fun FilesUiState.browsingPlace(): FilesUiState? {
+    if (needsPermissionGate || isOpenDocumentMode) return null
+    return FilesUiState(
+        section = section,
+        rootPath = rootPath,
+        currentDirectoryPath = currentDirectoryPath,
+        searchQuery = searchQuery,
+        filterOpen = filterOpen,
+        kindFilter = kindFilter,
+        sortField = sortField,
+        sortDirection = sortDirection,
+        newFolderDraft = newFolderDraft?.let { NewFolderDraft(it.name) },
+        hasAllFilesAccess = hasAllFilesAccess,
+        mediaSections = mediaSections,
+        isHomeScreen = isHomeScreen,
+        layoutMode = layoutMode,
+        listing = FilesListing.LOADING,
+    )
+}
+
 class FilesStore(
     initialState: FilesUiState = FilesUiState(),
     private val clearPreviewBitmap: () -> Unit = {},

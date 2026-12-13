@@ -773,7 +773,33 @@ When the phone sends its Clock, an incoming alarm or timer replaces the
 agent's copy if its revision is higher, or if the revisions tie and its
 timestamp is at least as recent. A deletion either side supplies overrides
 the record on this sync. The kit keeps the newest 128 distinct deletion
-IDs for later syncs (`spec/kit/merge.md`).
+IDs for later syncs (`spec/kit/merge.md`). Creating an alarm or timer
+cannot reuse a live or remembered deleted ID. A sync that would exceed
+64 alarms or 16 timers after applying deletions refuses the whole write.
+A direct request to start another timer can make room by retiring the
+oldest ready timer. It never removes a running, paused or ringing timer.
+On restart the agent checks each saved record and applies remembered
+deletions before showing the remaining records. A failed disk write
+leaves the last saved snapshot in use.
+
+Older records that omit a snooze length use ten minutes. An explicit
+length, including nine minutes, survives a restart. A disabled alarm must
+be idle. A snoozed alarm needs a positive deadline and a running timer
+must end after it starts. Older snapshots can contain nulls or empty
+objects as placeholders for absent alarms or timers. The agent ignores
+these placeholders and refuses a sync containing a malformed alarm
+or timer before applying any accompanying deletions. On disk it
+skips malformed records and keeps the valid ones.
+
+A Clock sync may send just changed alarms and timers. The response
+contains the merged snapshot. An omitted World Clock list keeps all
+cities. A phone replacing the list sends the version it read in
+`worldBaseVersion`. An older phone can echo the same ordered cities
+without this field while syncing timers or alarms. If that older list
+contains an unreadable city, the agent treats the list as omitted.
+If a valid list differs and has no base version, or if the supplied
+version is stale, the agent returns 409 with `clock_world_conflict`.
+It writes nothing, even when the requested list is empty.
 
 ```quint
 import merge as Merge from "../kit/merge"
