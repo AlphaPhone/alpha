@@ -35,6 +35,11 @@ then `check`).
 > when the agent needs me to sign in, when it is connected and when
 > it has verified my session. Losing that session clears the old status.
 
+Core can split a large reply fragment across several Binder calls. It
+checks the account and agent launch before each call. If the session
+disappears or changes, Core ends the stream as unavailable and withholds
+the remaining bytes.
+
 ### An unreadable credential store pauses startup and preserves the current account
 
 If the phone cannot read the credential journal or its active key, it
