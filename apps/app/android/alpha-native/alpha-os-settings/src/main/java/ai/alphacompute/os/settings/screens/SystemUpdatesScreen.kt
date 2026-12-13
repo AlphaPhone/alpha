@@ -419,14 +419,10 @@ fun SystemUpdatesScreen(
                         },
                     )
                 }
-                item {
+                if (state.showAndroidUpdater) item {
                     SettingsActionRow(
                         title = "Android System Update",
-                        summary = if (state.coreDiagnostics.systemUpdaterAvailable) {
-                            "Check for Android OS and security updates"
-                        } else {
-                            "Open Android device update & build settings"
-                        },
+                        summary = "Check for Android OS and security updates",
                         leadingIcon = Icons.Rounded.SystemUpdate,
                         showChevron = true,
                         enabled = !anyBusy,
