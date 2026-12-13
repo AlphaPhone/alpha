@@ -386,6 +386,78 @@ it('Phone asks once, keeps denied history hidden, retries failed reads and respe
   await history.waitFor();
 });
 
+it('Preserves the original due time through snooze, completion and a reviewed no-alert reopen (spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo")', async () => {
+  const { page, phone } = await preview("index");
+  await page.clock.install({ time: new Date("2026-12-09T17:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-09T17:01:00Z"));
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await control("cal-block-r-1").click();
+  const detail = control("view-calendar-reminder");
+  const act = (name: string) => detail.locator(`[data-story][data-quint="${name}"]`);
+  await act("snoozeFromCalendar").click();
+  expect(await control("cal-rem-until").innerText()).toContain("9:58 AM");
+  expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+  await act("toggleComplete").click();
+  const history = await control("cal-rem-hist-0").innerText();
+  expect(history).toMatch(/9:48 AM[\s\S]*9:00 AM/);
+  const review = control("cal-rem-review-sheet");
+  await act("offer").click();
+  expect(await review.innerText()).toMatch(/9:50 AM[\s\S]*No alert/);
+  expect(await review.locator("input").count()).toBe(0);
+  expect(await detail.locator("[data-native-control]").count()).toBe(0);
+  await act("cancel").click();
+  expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+  await act("offer").click();
+  await page.clock.runFor(120_000);
+  await act("confirm").click();
+  expect(await act("toggleComplete").count()).toBe(0);
+  await act("offer").click();
+  expect(await review.innerText()).toContain("9:52 AM");
+  await act("confirm").click();
+  expect(await control("cal-rem-due").innerText()).toContain("9:52 AM");
+  expect(await control("cal-rem-source").innerText()).toContain("No alert");
+  expect(await act("snoozeFromCalendar").count()).toBe(0);
+  expect(await act("toggleComplete").isEnabled()).toBe(true);
+  expect(await control("cal-rem-history").locator('[data-proto-id^="cal-rem-hist-"]').allInnerTexts()).toEqual([history]);
+});
+
+it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+  const { page, phone, ask, submit, scenario } = await preview("index");
+  await page.locator('[data-proto-id="proto-build"]').click();
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  await jump.selectOption("Calendar");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await control("cal-wday-2026-12-08").click();
+  expect(await control("cal-block-r-5").getAttribute("aria-label")).toContain("Completed");
+  await control("cal-search-btn").click();
+  await control("cal-search-input").fill("battery");
+  await control("cal-sr-rem-r-1").click();
+  expect(await control("cal-rem-header").innerText()).toContain("Send EVT2 battery report");
+  expect((await ask("What controls are visible")).trim()).toMatch(/^Reminder\s+Back to calendar$/);
+  await submit("Press Back to calendar");
+  await control("cal-block-r-5").waitFor();
+  expect(await control("view-calendar-reminder").count()).toBe(0);
+  await scenario("offline");
+  await jump.selectOption("Calendar");
+  expect(await control("cal-block-r-1").count()).toBe(0);
+  expect(await control("cal-rem-unavailable").isVisible()).toBe(true);
+});
+
+it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+  const { phone, page } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await control("cal-block-cal-rem-1").click();
+  await control("cal-rem-done").click();
+  await control("cal-rem-reopen").click();
+  await control("cal-rem-reopen-noalert").click();
+  expect(await control("cal-rem-source").innerText()).toContain("No alert");
+  expect(await control("cal-rem-done").isEnabled()).toBe(true);
+  expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+});
+
 it('Opens only a matching unsaved Calendar draft in the native prototype (spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async () => {
   const { page, phone, submit } = await preview("index");
   await page.locator('[data-proto-id="proto-build"]').click();

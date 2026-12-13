@@ -87,7 +87,7 @@ function initialClockState() {
 }
 
 function initialRemindersState() {
-  return {
+  const rem = {
     view: "Overview", // "Overview" | "Smart:Today" | "Smart:Scheduled" | "Smart:All" | "Smart:Overdue" | "Smart:Flagged" | "Smart:Completed" | "List:<id>"
     searchQuery: "",
     sortBy: "due", // "due" | "priority" | "title" | "created"
@@ -124,7 +124,104 @@ function initialRemindersState() {
       { id: "r-5", title: "Submit expense report", notes: "Tokyo travel receipts", listId: "work", dueDate: "2026-12-08", dueTime: "17:00", overdue: false, repeat: "Monthly", alert: "At due time", priority: "Medium", flagged: false, done: true, snoozed: false, createdOrder: 5 },
     ],
   };
+  if (P.nativeSuite) {
+    rem.owner = "alex@alphacompute.ai";
+    rem.items.forEach(item => { item.revision = 1; });
+    const expense = rem.items.find(r => r.id === "r-5");
+    expense.repeat = "None";
+    expense.history = [{ due: "2026-12-08T17:00", completed: "2026-12-08T17:11", skipped: 0 }];
+  }
+  return rem;
 }
+
+// spec/app/calendar/index.md, "Story: See reminders among my events"
+function confirmedReminders(S) {
+  return S.account.signedIn && S.account.email === S.rem.owner && S.account.profileStatus === "ready"
+    && S.account.signIn.step === "Closed" && S.account.records.agentState === "Ready"
+    && !["loading", "offline", "signed-out"].includes(S.scenario) && !S.rem.syncError;
+}
+
+function nextRevision(S, item) {
+  return confirmedReminders(S) && (!item || item.revision) ? (item?.revision || 0) + 1 : 0;
+}
+
+function reminderNow(S) {
+  return Date.UTC(2026, 11, 9) + S.clk.nowSec * 1000;
+}
+
+function stamp(ms) {
+  return new Date(ms).toISOString().slice(0, 16);
+}
+
+function dueStamp(item) {
+  return item.dueDate && item.dueDate + "T" + (item.dueTime || "09:00");
+}
+
+function updateReminder(S, item, changes) {
+  Object.assign(item, changes, { revision: nextRevision(S, item) });
+  if (S.cal?.selectedReminderId === item.id && S.cal.selectedReminderOwner === S.account.records) {
+    S.cal.selectedReminderRevision = item.revision;
+  }
+}
+
+// spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+function nextOccurrence(due, repeat) {
+  const date = new Date(due + "Z");
+  const months = { Monthly: 1, "Every 3 months": 3, "Every 6 months": 6, Yearly: 12 }[repeat];
+  if (months) {
+    const day = date.getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() + months + 1, 0);
+    date.setUTCDate(Math.min(day, date.getUTCDate()));
+  } else {
+    date.setUTCDate(date.getUTCDate() + (repeat === "Weekly" ? 7 : repeat === "Biweekly" ? 14 : 1));
+    if (repeat === "Weekdays" || repeat === "Weekends") {
+      while ([0, 6].includes(date.getUTCDay()) !== (repeat === "Weekends")) date.setUTCDate(date.getUTCDate() + 1);
+    }
+  }
+  return stamp(date);
+}
+
+function toggleReminder(S, item, ctx) {
+  if (item.done) {
+    updateReminder(S, item, { done: false, snoozed: false, snoozedUntil: null });
+    ctx.showToast("Reminder reopened");
+    return;
+  }
+  const original = { ...item, history: item.history || [], snoozedUntil: item.snoozedUntil || null };
+  const now = reminderNow(S);
+  const due = dueStamp(item);
+  const next = { done: true, overdue: false, snoozed: false, snoozedUntil: null, history: [...original.history] };
+  if (due) {
+    let skipped = 0;
+    if (item.repeat !== "None") {
+      const lead = item.alert === "1 hour before" ? 60 : parseInt(item.alert, 10) || 0;
+      let following = nextOccurrence(due, item.repeat);
+      while (Date.parse(following + "Z") - lead * 60000 <= now) {
+        following = nextOccurrence(following, item.repeat);
+        skipped++;
+      }
+      next.dueDate = following.slice(0, 10);
+      next.done = false;
+    }
+    next.history = [...original.history, { due, completed: stamp(now), skipped }].slice(-32);
+  }
+  updateReminder(S, item, next);
+  const revision = item.revision;
+  const account = S.account.records;
+  ctx.showToast(`Completed "${item.title}"`, "Undo", () => {
+    if (account === S.account.records && S.rem.items.includes(item) && item.revision === revision && item.history === next.history) {
+      updateReminder(S, item, original);
+    }
+  });
+}
+
+function snoozeReminder(S, item, duration) {
+  const now = reminderNow(S);
+  const until = duration === "Tomorrow" ? Date.UTC(2026, 11, 10, 9) : now + (duration === "1h" ? 60 : 10) * 60000;
+  updateReminder(S, item, { snoozed: true, snoozedUntil: stamp(until), overdue: false });
+}
+
+if (P.nativeSuite) P.datedReminders = { confirmedReminders, reminderNow, stamp, dueStamp, toggleReminder, snoozeReminder, updateReminder };
 
 function fmtClockHms(totalSec) {
   const s = ((totalSec % 86400) + 86400) % 86400;
@@ -1447,6 +1544,7 @@ P.registerDomain("clock-reminders", {
       const listId = S.rem.view.startsWith("List:") ? S.rem.view.slice(5) : "default";
       const dueDate = S.rem.quickDay === "today" ? "2026-12-09" : S.rem.quickDay === "tomorrow" ? "2026-12-10" : "";
       S.rem.items = [{
+        ...(P.nativeSuite && { revision: nextRevision(S) }),
         id: `r-${Date.now()}`, title, notes: "", listId, dueDate, dueTime: "", overdue: false,
         repeat: "None", alert: dueDate ? "At due time" : "No alert", priority: "None",
         flagged: S.rem.view === "Smart:Flagged", done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
@@ -1457,6 +1555,7 @@ P.registerDomain("clock-reminders", {
     "rem-toggle-done": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
       if (!item) return;
+      if (P.nativeSuite) return toggleReminder(S, item, ctx);
       const prev = { ...item };
       if (!item.done && item.repeat !== "None") {
         item.dueDate = "2026-12-16";
@@ -1536,6 +1635,7 @@ P.registerDomain("clock-reminders", {
       const ed = S.rem.editor;
       if (!ed || !ed.title.trim()) return;
       const rec = {
+        ...(P.nativeSuite && { revision: nextRevision(S, S.rem.items.find(i => i.id === ed.id)), snoozedUntil: null }),
         id: ed.id || `r-${Date.now()}`, title: ed.title.trim(), notes: ed.notes.trim(), listId: ed.listId,
         dueDate: ed.hasDate ? ed.date : "", dueTime: ed.hasDate && ed.hasTime ? ed.time : "",
         overdue: false, repeat: ed.repeat, alert: ed.alert, priority: ed.priority, flagged: ed.flagged,
@@ -1591,6 +1691,7 @@ P.registerDomain("clock-reminders", {
       const p = S.rem.agentProposal;
       p.status = "Accepted";
       S.rem.items = [{
+        ...(P.nativeSuite && { revision: nextRevision(S) }),
         id: `r-ag-${Date.now()}`, title: p.title, notes: "Proposed by Alpha", listId: "personal",
         dueDate: "2026-12-11", dueTime: "09:00", overdue: false, repeat: "None", alert: "At due time",
         priority: p.priority, flagged: false, done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
@@ -1601,13 +1702,19 @@ P.registerDomain("clock-reminders", {
     "rem-alert-dismiss": (S) => { S.rem.dueAlertId = null; },
     "rem-alert-done": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
+      if (P.nativeSuite) {
+        S.rem.dueAlertId = null;
+        if (item && !item.done) toggleReminder(S, item, ctx);
+        return;
+      }
       if (item) { item.done = true; item.overdue = false; }
       S.rem.dueAlertId = null;
       ctx.showToast("Reminder completed", "Undo", () => { if (item) { item.done = false; item.overdue = true; } });
     },
     "rem-alert-snooze": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
-      if (item) { item.snoozed = true; item.overdue = false; }
+      if (P.nativeSuite && item) snoozeReminder(S, item, el.dataset.dur);
+      else if (item) { item.snoozed = true; item.overdue = false; }
       S.rem.dueAlertId = null;
       ctx.showToast(`Snoozed ${el.dataset.dur}`);
     },
