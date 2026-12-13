@@ -752,6 +752,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         val verified = AlphaNativeAgentOpenActivity.consumeHandoff(pending, session) ?: return
         opening = lifecycleScope.launch {
             try {
+                AssistantAgentOpenHandler.awaitNoticeComposer(store, verified)
                 AssistantAgentOpenHandler.open(store, verified, broker, session) {
                     screenVisit.current(visit) && session === owner && isCurrentOwner() &&
                         AlphaCrossAppIntents.isUnlocked(this@AssistantActivity) && canStartScreenThread()

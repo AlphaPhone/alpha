@@ -635,6 +635,113 @@ class AssistantStateTest {
 
     // spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun onlyTheLatestNoticeOpensAfterClearingAnotherChatsDraftAndQuote() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        val db = InMemoryAssistantPersistence()
+        db.saveThreadHeader(AssistantThread("dinner", "Dinner", "Now", emptyList(), "other"), 1L)
+        db.appendTurn("dinner", AssistantTurn("local", TurnAuthor.USER, "Dinner plans?", "Now"), 0)
+        val store = createStore(persistence = db, probe = broker)
+        store.startReplyToTurn("local")
+        store.updateComposer("Keep")
+        fun receive(tap: VerifiedAgentOpen) = async(start = CoroutineStart.UNDISPATCHED) {
+            AssistantAgentOpenHandler.awaitNoticeComposer(store, tap)
+            AssistantAgentOpenHandler.open(store, tap, broker, owner) { true }
+        }
+        val earlier = receive(broker.tap(broker.uri.substringBefore('?')))
+        assertFalse(earlier.isCompleted)
+        earlier.cancel()
+        val latest = receive(broker.tap())
+        assertFalse(latest.isCompleted)
+        assertEquals("Keep", store.uiState.value.composerText)
+        store.updateComposer("")
+        runCurrent()
+        assertFalse(latest.isCompleted)
+        assertEquals("local", store.uiState.value.replyingToTurn?.id)
+        assertEquals("dinner", store.uiState.value.activeThreadId)
+        assertTrue(broker.calls.isEmpty())
+        store.clearReplyQuote()
+        assertTrue(latest.await())
+        assertTrue(earlier.isCancelled)
+        assertEquals(1, store.uiState.value.noticePage?.anchor)
+        assertEquals(listOf("/api/conversations", "/api/conversations/${broker.conversation}/messages?around=${broker.message}"), broker.calls.map { it.path })
+        assertTrue(broker.calls.all { it.method == "GET" })
+    }
+
+    // spec/app/assistant/chats.md, "A page of the conversation showing is taken only from the newest asking"
+    @Test
+    fun noticeStorageFailureLeavesTheCurrentChatAndRefusesTheOpen() = runTest {
+        for (known in listOf(false, true)) for (failure in listOf("throw", "refused", "owner")) {
+            val owner = session('a', 1)
+            val broker = NoticeBroker(owner)
+            val saved = InMemoryAssistantPersistence()
+            if (known) saved.saveThreadHeader(AssistantThread("prior", "Prior", "", emptyList(), broker.conversation), 1L)
+            var attempted = false
+            val db = object : AssistantPersistence by saved {
+                override fun selectNoticeThread(thread: AssistantThread, insertAt: Long?, current: () -> Boolean): Boolean {
+                    attempted = true
+                    assertEquals(known, insertAt == null)
+                    assertTrue(current())
+                    if (failure == "throw") error("Storage unavailable")
+                    if (failure == "refused") return false
+                    broker.ownerSession.value = session('b', 2)
+                    assertFalse(current())
+                    return saved.selectNoticeThread(thread, insertAt, current)
+                }
+            }
+            val store = createStore(persistence = db, probe = broker)
+            store.startNewThread()
+            val before = store.uiState.value
+            assertFalse(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+            assertTrue(attempted)
+            assertTrue(store.uiState.value === before)
+            assertEquals(before.activeThreadId, saved.selectedThreadId)
+            assertEquals(before.threads.map { it.id }.toSet(), saved.loadThreads().map { it.id }.toSet())
+            assertTrue(broker.calls.all { it.method == "GET" })
+        }
+    }
+
+    @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+    @org.robolectric.annotation.Config(sdk = [34])
+    class NoticeSelectionDatabaseTest {
+        @Test
+        fun failedFinalWriteOrLostOwnerRollsBackTheWholeNoticeImport() {
+            val context = org.robolectric.RuntimeEnvironment.getApplication()
+            val scope = "a".repeat(64)
+            val session = requireNotNull(ResidentSession.read("""{"state":"running","ownerScope":"$scope","epoch":1}"""))
+            AlphaAssistantDatabase(context, session).use { helper ->
+                val db = SqliteAssistantPersistence(helper)
+                val before = AssistantThread("prior", "Prior", "", emptyList(), "original")
+                db.saveThreadHeader(before, 1L)
+                db.selectedThreadId = before.id
+                val row = AssistantTurn("reply", TurnAuthor.ASSISTANT, "Scheduled", "")
+                val page = AssistantThread("next", "Next", "", listOf(row), "incoming")
+                val sql = helper.writableDatabase
+                fun unchanged() {
+                    assertEquals(before.id, db.selectedThreadId)
+                    assertEquals(listOf(before), db.loadThreads())
+                    sql.rawQuery("SELECT COUNT(*) FROM turns", null).use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(0, it.getInt(0))
+                    }
+                }
+                sql.execSQL("CREATE TRIGGER refuse BEFORE INSERT ON meta BEGIN SELECT RAISE(IGNORE); END")
+                assertFalse(db.selectNoticeThread(page, 2L) { true })
+                unchanged()
+                sql.execSQL("DROP TRIGGER refuse")
+                var checks = 0
+                assertFalse(db.selectNoticeThread(page, 2L) { ++checks == 1 })
+                unchanged()
+                assertTrue(db.selectNoticeThread(page, 2L) { true })
+                assertEquals(page.id, db.selectedThreadId)
+                assertEquals(listOf(page, before), db.loadThreads())
+            }
+        }
+    }
+
+    // spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
+    @Test
     fun scheduledChatOpensAtTheNamedMessageWithoutSendingOrOverwritingLocalHistory() = runTest {
         val session = session('a', 1)
         for (known in listOf(false, true)) {
@@ -704,6 +811,52 @@ class AssistantStateTest {
         store.startEditingTurn(state.visibleTurns.single { it.text == "Correction" }.id)
         assertNull(store.uiState.value.editingTurn)
         assertEquals("Daily check", store.uiState.value.composerText)
+    }
+
+    // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
+    @Test
+    fun anUnseenStoppedReplyNeverReachesTheNoticeCacheOrAFork() = runTest {
+        for (cause in listOf("stop", "client_left", "runtime", "restart")) {
+            val owner = session('a', 1)
+            val broker = NoticeBroker(owner)
+            broker.history = """{"messages":[{"id":"${broker.message}","role":"assistant",
+                "failureKind":"aborted","abortCause":"$cause","text":"Partial response"}]}"""
+            val db = InMemoryAssistantPersistence()
+            val store = createStore(persistence = db, probe = broker)
+            assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+            val state = store.uiState.value
+            val turn = state.visibleTurns.single()
+            val keep = cause == "runtime" || cause == "restart"
+            assertEquals(keep, turn.text.contains("Partial response"))
+            assertTrue(turn.text.isNotBlank())
+            assertFalse(turn.text == "Partial response")
+            assertEquals(0, state.noticePage?.anchor)
+            assertEquals(turn, db.loadThreads().single { it.id == state.activeThreadId }.turns.single())
+            if (!keep) {
+                assertTrue(store.forkConversationFromTurn(turn.id) != null)
+                store.submitPrompt(explicitPrompt = "Continue")
+                assertTrue(broker.calls.any { it.method == "POST" })
+                assertFalse(broker.calls.any { it.bodyJson.orEmpty().contains("Partial response") })
+            }
+        }
+    }
+
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    fun failedHistoryRowsKeepTheirMessageTargetWithoutExposingRawProviderDetails() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        broker.history = """{"messages":[{"id":"${broker.message}","role":"assistant",
+            "failureKind":"rate_limited","text":"raw provider error"}]}"""
+        val store = createStore(probe = broker)
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        val shown = store.uiState.value
+        assertEquals(0, shown.noticePage?.anchor)
+        assertTrue(shown.visibleTurns.single().text.isNotBlank())
+        assertFalse(shown.visibleTurns.single().text.contains("raw provider error"))
+        broker.history = broker.history.replace("\"rate_limited\"", "false")
+        assertFalse(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        assertTrue(shown === store.uiState.value)
     }
 
     @Test
