@@ -34,6 +34,9 @@ public final class AlphaIpcContract {
     public static final String ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER";
     public static final String ACTION_CONTEXT_REGISTRY = "ai.alphacompute.ipc.ACTION_CONTEXT_REGISTRY";
 
+    public static final String CREDENTIAL_RETIRED = "alpha-credential-retired";
+    public static final String CREDENTIAL_RETIRED_SCRIPT = "window.dispatchEvent(new Event('" + CREDENTIAL_RETIRED + "'))";
+
     public static final String ACTION_AGENT_OPEN = "ai.alphacompute.action.AGENT_OPEN";
     public static final String ACTION_STAGE_ATTACHMENT = "ai.alphacompute.action.STAGE_ATTACHMENT";
     public static final String ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS";
