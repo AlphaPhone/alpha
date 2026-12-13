@@ -54,12 +54,13 @@ class FilesDialogAccessibilityTest {
     }
 
     @Composable
-    private fun dialogs(state: FilesUiState) {
+    private fun dialogs(state: FilesUiState, deleteReady: Boolean = true) {
         RenderFilesDialogs(
             palette = rememberFilesPalette(), uiState = state,
             onCloseInfo = {}, onPreviewEntry = {}, onOpenExternal = {}, onShare = {},
             onRequestRename = {}, onConfirmRename = { _, name -> actions.add(name) },
             onDismissRename = { actions.add("Cancel") }, onRequestDelete = {},
+            onRequestRestore = { actions.add("Restore") }, deleteReady = deleteReady,
             onConfirmDelete = { actions.add(it.id) }, onDismissDelete = { actions.add("Cancel") },
             onFolderNameChange = {}, onConfirmNewFolder = { actions.add(it) },
             onDismissNewFolder = { actions.add("Cancel") },
@@ -159,12 +160,30 @@ class FilesDialogAccessibilityTest {
         val file = FileEntry("original", name, storage.rootPath + "/" + name, null, false, 1L, 0L, "application/pdf")
         dialog({ dialogs(storage.copy(entries = listOf(file), deleteTarget = file)) }) { root ->
             val nodes = root.semanticsOwner.unmergedRootSemanticsNode.walk()
-            assertTrue(nodes.any { it.label() == "Delete “" + name + "”?" })
+            assertTrue(nodes.any { it.label() == "Move to Trash?" })
+            assertTrue(nodes.any { it.label() == name })
             root.scrollToActions(requireScroll = true)
             assertEquals(setOf(FILES_DELETE_LABEL), placements.visible(FilesControlGroup.OWNER))
-            val (_, delete) = root.checkButtons(FILES_CANCEL_LABEL, "Delete")
+            val (_, delete) = root.checkButtons(FILES_CANCEL_LABEL, FILES_DELETE_LABEL)
             delete.press()
             assertEquals(listOf("original"), actions)
+        }
+    }
+
+    // spec/app/files/index.md, "Story: Change my files"
+    @Test
+    fun restoreAndEraseHaveDistinctActionsAndCannotRunWhileBusy() {
+        val entry = FileEntry("trashed", "receipt.pdf", storage.rootPath + "/receipt.pdf", null, false, 1L, 0L, "application/pdf")
+        for ((action, label) in listOf(FilesTrashAction.RESTORE to "Restore", FilesTrashAction.ERASE to "Delete forever")) {
+            val state = storage.copy(deleteTarget = entry, trashAction = action)
+            dialog({ dialogs(state, deleteReady = false) }) { root ->
+                root.scrollToActions()
+                val (cancel, confirm) = root.checkButtons(FILES_CANCEL_LABEL, label)
+                assertTrue(confirm.config.contains(SemanticsProperties.Disabled))
+                assertFalse(cancel.config.contains(SemanticsProperties.Disabled))
+                assertEquals(setOf(label), placements.visible(FilesControlGroup.OWNER))
+                assertTrue(actions.isEmpty())
+            }
         }
     }
 
