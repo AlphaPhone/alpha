@@ -3376,6 +3376,125 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    @Test
+    public void retireRacingStartLiveCaptureStopsOrphanedStreamWithoutLeakingMic() throws Exception {
+        var channel = voiceChannel();
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-orphan-fixture.sock")));
+        var session = new AtomicReference<>(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture"));
+        var listener = new RecordingListener();
+        var startCallbacks = new ArrayList<Consumer<JSONObject>>();
+        var startedIds = new ArrayList<String>();
+        var stoppedIds = new ArrayList<String>();
+        var stoppedDiscards = new ArrayList<Boolean>();
+        var rejectFirstStop = new AtomicBoolean(true);
+
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, request, options, resolve, reject) -> {
+            switch (method) {
+                case "liveCaptureStatus" -> resolve.accept(new JSONObject(java.util.Map.of(
+                    "available", true, "nativeTransport", true, "permission", true)));
+                case "startLiveCapture" -> {
+                    startedIds.add(options.optString("captureId"));
+                    startCallbacks.add(resolve);
+                }
+                case "stopLiveCapture" -> {
+                    stoppedIds.add(options.optString("captureId"));
+                    stoppedDiscards.add(options.optBoolean("discard"));
+                    if (rejectFirstStop.compareAndSet(true, false)) {
+                        reject.accept("UNAVAILABLE", "Capture not started yet");
+                    } else {
+                        resolve.accept(new JSONObject(java.util.Map.of(
+                            "captureId", options.optString("captureId"), "serverClosed", true)));
+                    }
+                }
+                case "cancel", "stopPlayback" -> {}
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        }, null, null, session::get)) {
+            client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(1, startedIds.size());
+            String orphanedId = startedIds.get(0);
+
+            client.stopActiveVoiceSession();
+            assertEquals(List.of(orphanedId), stoppedIds);
+            assertEquals(List.of(Boolean.TRUE), stoppedDiscards);
+
+            startCallbacks.get(0).accept(new JSONObject(java.util.Map.of("captureId", orphanedId, "nativeAsr", true)));
+            assertEquals(List.of(orphanedId, orphanedId), stoppedIds);
+            assertEquals(List.of(Boolean.TRUE, Boolean.TRUE), stoppedDiscards);
+            assertFalse(client.recorderStarted());
+            assertFalse(client.isVoiceActivityActive());
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(2, startedIds.size());
+            String freshId = startedIds.get(1);
+            assertFalse(orphanedId.equals(freshId));
+            startCallbacks.get(1).accept(new JSONObject(java.util.Map.of("captureId", freshId, "nativeAsr", true)));
+            assertTrue(client.recorderStarted());
+            client.stopActiveVoiceSession();
+            assertFalse(client.isVoiceActivityActive());
+        } finally {
+            channel.retire(1L);
+        }
+    }
+
+    @Test
+    public void stalledStopLiveCaptureClearsDrainingCaptureAtWatchdogTimeout() throws Exception {
+        var channel = voiceChannel();
+        assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-watchdog-fixture.sock")));
+        var session = new AtomicReference<>(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture"));
+        var listener = new RecordingListener();
+        var startedIds = new ArrayList<String>();
+        var stopCount = new AtomicInteger();
+
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, request, options, resolve, reject) -> {
+            switch (method) {
+                case "liveCaptureStatus" -> resolve.accept(new JSONObject(java.util.Map.of(
+                    "available", true, "nativeTransport", true, "permission", true)));
+                case "startLiveCapture" -> {
+                    String id = options.optString("captureId");
+                    startedIds.add(id);
+                    resolve.accept(new JSONObject(java.util.Map.of("captureId", id, "nativeAsr", true)));
+                }
+                case "stopLiveCapture" -> {
+                    if (stopCount.incrementAndGet() > 1) {
+                        resolve.accept(new JSONObject(java.util.Map.of(
+                            "captureId", options.optString("captureId"), "serverClosed", true)));
+                    }
+                }
+                case "cancel", "stopPlayback" -> {}
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        }, null, null, session::get)) {
+            client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(1, startedIds.size());
+            assertTrue(client.recorderStarted());
+
+            assertTrue(client.finishCurrentRecording());
+            assertEquals(1, stopCount.get());
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(1, startedIds.size());
+
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(AlphaOverlayChatClient.LIVE_STOP_TIMEOUT_MS));
+            assertTrue(listener.statusTexts.contains("Voice unavailable"));
+            assertTrue(listener.transcripts.isEmpty());
+            assertFalse(client.isVoiceActivityActive());
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(2, startedIds.size());
+            assertTrue(client.recorderStarted());
+            client.stopActiveVoiceSession();
+            assertEquals(2, stopCount.get());
+            assertFalse(client.isVoiceActivityActive());
+        } finally {
+            channel.retire(1L);
+        }
+    }
+
     private static Set<String> pluginMethodNames(Class<?> pluginClass) {
         Set<String> names = new HashSet<>();
         for (Class<?> cursor = pluginClass; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {

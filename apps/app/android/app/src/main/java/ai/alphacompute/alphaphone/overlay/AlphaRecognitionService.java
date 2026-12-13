@@ -116,7 +116,9 @@ public final class AlphaRecognitionService extends RecognitionService {
             }
         }
         executor.shutdownNow();
-        partialWorker.shutdown();
+        for (Runnable dropped : partialWorker.shutdownNow()) {
+            dropped.run();
+        }
         super.onDestroy();
     }
 

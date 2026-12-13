@@ -3991,6 +3991,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (capture.checkingLive) voiceHandler.postDelayed(() -> ready.accept(null), 2000L);
     }
 
+    /** The voice bridge itself permits 12 seconds to close after the recorder has stopped. */
+    static final long LIVE_STOP_TIMEOUT_MS = 16_000L;
+
     private void startLocalStream(VoiceCapture capture, SpeechDispatch dispatcher) {
         String id = UUID.randomUUID().toString();
         capture.liveId = id;
@@ -3998,7 +4001,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             "ownerId", Long.toString(capture.owner.epoch())));
         boolean accepted = dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "startLiveCapture", id, options,
             reply -> onVoiceThread(() -> {
-                if (!currentVoiceCapture(capture) || !id.equals(capture.liveId) || !capture.recording) return;
+                if (!currentVoiceCapture(capture) || !id.equals(capture.liveId) || !capture.recording) {
+                    if (reply != null && id.equals(reply.opt("captureId")) && drainingCapture != capture) {
+                        discardOrphanedLiveStream(dispatcher, id);
+                    }
+                    return;
+                }
                 if (!voiceOwnerCurrent(capture) || reply == null || !id.equals(reply.opt("captureId"))
                     || !Boolean.TRUE.equals(reply.opt("nativeAsr"))) {
                     retireVoiceCapture();
@@ -4088,14 +4096,28 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
+    private void discardOrphanedLiveStream(SpeechDispatch dispatcher, String captureId) {
+        if (dispatcher == null || captureId == null || captureId.isEmpty()) return;
+        dispatcher.dispatch(
+            VOICE_CAPTURE_PLUGIN,
+            "stopLiveCapture",
+            "overlay-orphan-end-" + captureId,
+            new JSONObject(Map.of("captureId", captureId, "discard", true)),
+            ignored -> {},
+            (code, message) -> {}
+        );
+    }
+
     private void stopLocalStream(VoiceCapture capture, boolean discard) {
         if (!capture.recording) return;
         capture.recording = false;
         drainingCapture = capture;
         String id = capture.liveId;
         if (!discard) listener.onVoiceState(false, "Transcribing...");
+        Runnable[] watchdog = new Runnable[1];
         Consumer<JSONObject> ended = reply -> onVoiceThread(() -> {
             if (drainingCapture != capture) return;
+            if (watchdog[0] != null) voiceHandler.removeCallbacks(watchdog[0]);
             boolean closedCleanly = reply != null && id.equals(reply.opt("captureId"))
                 && Boolean.TRUE.equals(reply.opt("serverClosed"));
             recorderDrained(capture, closedCleanly);
@@ -4105,9 +4127,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 words == null ? null : new JSONObject(Map.of("text", words)));
         });
         var dispatcher = existingSpeechDispatch();
-        if (dispatcher == null || !dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "stopLiveCapture",
+        boolean dispatched = dispatcher != null && dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "stopLiveCapture",
             "overlay-end-" + id, new JSONObject(Map.of("captureId", id, "discard", discard)), ended,
-            (code, message) -> ended.accept(null))) ended.accept(null);
+            (code, message) -> ended.accept(null));
+        if (!dispatched) {
+            ended.accept(null);
+            return;
+        }
+        if (drainingCapture == capture) {
+            watchdog[0] = () -> ended.accept(null);
+            voiceHandler.postDelayed(watchdog[0], LIVE_STOP_TIMEOUT_MS);
+        }
     }
 
     private void stopVoiceCapture(VoiceCapture capture) {

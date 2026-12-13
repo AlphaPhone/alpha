@@ -1932,10 +1932,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    private static VolumeRail findVolumeRail(List<AccessibilityWindowInfo> windows, int width, int height) {
+    static VolumeRail findVolumeRail(List<AccessibilityWindowInfo> windows, int width, int height) {
         if (windows == null) return null;
         for (var window : windows) {
-            if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM || window.isFocused()
+            if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM
                 || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.getDisplayId() != Display.DEFAULT_DISPLAY)) continue;
             Rect bounds = new Rect();
             window.getBoundsInScreen(bounds);
