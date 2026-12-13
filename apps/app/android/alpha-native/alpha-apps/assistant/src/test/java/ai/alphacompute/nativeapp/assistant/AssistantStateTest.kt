@@ -422,6 +422,7 @@ class AssistantStateTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun localNavigationWaitsForTheActualDestinationAndKeepsTheSameDraft() = runTest {
         val voice = FakeVoiceBridge().apply { recognitionAvailable = false }
@@ -470,7 +471,9 @@ class AssistantStateTest {
         }
         fun commit() {
             val drawn = search
-            navigation.committed(store.uiState.value, { panel.takeIf { search === drawn } }, drawn, { search = it }, navigate)
+            val state = store.uiState.value
+            val matches = assistantSearchMatches(state.visibleTurns, drawn?.query.orEmpty())
+            navigation.committed(state, { panel.takeIf { search === drawn } }, drawn, { search = it }, matches, navigate)
         }
         navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
         navigation.placed(AssistantNavigationControl.OPEN_RUNTIME) { true }
@@ -636,6 +639,77 @@ class AssistantStateTest {
         assertFalse(store.updateVoiceTranscript(recognized.voiceVisit, "unavailable edit", recognized))
         assertEquals("Retain actual recognition", store.uiState.value.voiceInput?.transcript)
         assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
+
+        val history = InMemoryAssistantPersistence().apply {
+            saveThreadHeader(AssistantThread("local", "Private", "Earlier", emptyList()), 1)
+            appendTurn("local", AssistantTurn("a", TurnAuthor.USER, "First ORCHID", "Earlier"), 1)
+            appendTurn("local", AssistantTurn("b", TurnAuthor.ASSISTANT, "Other answer", "Earlier"), 2)
+            appendTurn("local", AssistantTurn("c", TurnAuthor.USER, "Second orchid", "Earlier"), 3)
+        }
+        store.replaceOwner(history)
+        store.updateComposer(literal)
+        val unchanged = store.uiState.value
+        navigation.removed(AssistantVoicePromptControl)
+        panel = AssistantPanel.SEARCH
+        search = AssistantSearch("absent")
+        navigation.placed(AssistantSearchControl) { true }
+        navigation.placed(AssistantNavigationControl.CLOSE_SEARCH) { true }
+        navigation.placed(AssistantSearchStep.PREVIOUS) { true }
+        var nextVisible = true
+        navigation.placed(AssistantSearchStep.NEXT) { nextVisible }
+        commit()
+        val empty = requireNotNull(offer())
+        assertEquals(2, empty.targets.size)
+        nextVisible = false
+        val fillSearch = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), empty.targets.first().id, ScreenInput.Fill("  Orchid"))
+        }
+        commit()
+        assertTrue(fillSearch.await() == true)
+        assertEquals(2, requireNotNull(offer()).targets.size)
+        nextVisible = true
+        fun stepId(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
+        val stale = stepId("Next match")
+        navigation.removed(AssistantSearchControl)
+        assertEquals(listOf("Close search"), requireNotNull(offer()).targets.map { it.label })
+        navigation.placed(AssistantSearchControl) { true }
+        navigation.removed(AssistantNavigationControl.CLOSE_SEARCH)
+        assertEquals(listOf("Search messages"), requireNotNull(offer()).targets.map { it.label })
+        navigation.placed(AssistantNavigationControl.CLOSE_SEARCH) { true }
+        assertFalse(press(stale) == true)
+        assertEquals(setOf("Previous match", "Next match", "Search messages", "Close search"),
+            requireNotNull(offer()).targets.map { it.label }.toSet())
+        for ((label, turn) in listOf("Next match" to 2, "Next match" to 0, "Previous match" to 2)) {
+            val before = requireNotNull(search)
+            val receipt = async(start = CoroutineStart.UNDISPATCHED) { press(stepId(label)) }
+            commit()
+            val moved = requireNotNull(search)
+            assertTrue(moved !== before)
+            assertEquals("  Orchid", moved.query)
+            navigation.matchDrawn(before, turn)
+            navigation.matchDrawn(moved, 1)
+            runCurrent()
+            assertFalse(receipt.isCompleted)
+            navigation.matchDrawn(moved, turn)
+            assertTrue(receipt.await() == true)
+        }
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) { press(stepId("Previous match")) }
+        val retired = requireNotNull(search)
+        search = AssistantSearch("Other")
+        commit()
+        navigation.matchDrawn(retired, 0)
+        assertNull(interrupted.await())
+        val previous = requireNotNull(search)
+        val single = async(start = CoroutineStart.UNDISPATCHED) { press(stepId("Next match")) }
+        commit()
+        assertTrue(search !== previous)
+        navigation.matchDrawn(requireNotNull(search), 1)
+        assertTrue(single.await() == true)
+        val departed = async(start = CoroutineStart.UNDISPATCHED) { press(stepId("Next match")) }
+        navigation.retire()
+        assertNull(departed.await())
+        assertTrue(store.uiState.value === unchanged)
+        assertEquals(unchanged.visibleTurns, history.loadThreads().single().turns)
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

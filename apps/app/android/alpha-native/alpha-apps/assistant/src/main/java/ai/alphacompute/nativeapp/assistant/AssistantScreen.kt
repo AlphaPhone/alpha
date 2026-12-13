@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
@@ -121,7 +122,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -129,6 +129,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -226,13 +227,16 @@ internal fun AssistantScreen(
     val page = uiState.noticePage
     val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
     var search by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableStateOf<AssistantSearch?>(null) }
-    var searchMatchIndex by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableIntStateOf(0) }
     val drawnSearch = search
     val searchOpen = drawnSearch != null
     val searchQuery = drawnSearch?.query.orEmpty()
+    val searchMatchTurnIndices = remember(activeTurns, searchQuery) { assistantSearchMatches(activeTurns, searchQuery) }
+    val searchMatchIndex = drawnSearch?.indexIn(searchMatchTurnIndices) ?: 0
     fun changeSearch(next: AssistantSearch?) {
         search = next
-        searchMatchIndex = 0
+    }
+    fun moveSearch(step: AssistantSearchStep) {
+        if (search === drawnSearch) drawnSearch?.move(step, searchMatchTurnIndices)?.let(::changeSearch)
     }
     fun openSearch() {
         if (!searchOpen) changeSearch(AssistantSearch(""))
@@ -278,7 +282,7 @@ internal fun AssistantScreen(
                 chatDrawn -> AssistantPanel.CHAT
                 else -> null
             }
-        }, drawnSearch, ::changeSearch) { control ->
+        }, drawnSearch, ::changeSearch, searchMatchTurnIndices) { control ->
             withContext(scope.coroutineContext.minusKey(Job)) { navigate(control) }
         }
     }
@@ -290,27 +294,12 @@ internal fun AssistantScreen(
         uiState.isSending ||
         (uiState.lastError != null && !uiState.isSending)
 
-    val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
-        val needle = searchQuery.trim()
-        if (needle.isEmpty()) {
-            emptyList()
-        } else {
-            activeTurns.mapIndexedNotNull { idx, turn ->
-                if (turn.text.contains(needle, ignoreCase = true)) idx else null
-            }
-        }
-    }
-    LaunchedEffect(searchMatchTurnIndices) {
-        if (searchMatchTurnIndices.isEmpty()) {
-            searchMatchIndex = 0
-        } else if (searchMatchIndex >= searchMatchTurnIndices.size) {
-            searchMatchIndex = 0
-        }
-    }
     val activeSearchTurnIndex = searchMatchTurnIndices.getOrNull(searchMatchIndex)
-    LaunchedEffect(searchOpen, activeSearchTurnIndex) {
-        if (searchOpen && activeSearchTurnIndex != null) {
+    var matchSettled by remember(drawnSearch, activeSearchTurnIndex) { mutableStateOf(false) }
+    LaunchedEffect(drawnSearch, activeSearchTurnIndex) {
+        if (drawnSearch != null && activeSearchTurnIndex != null) {
             listState.animateScrollToItem(activeSearchTurnIndex)
+            matchSettled = true
         }
     }
 
@@ -559,30 +548,14 @@ internal fun AssistantScreen(
                     .padding(innerPadding),
             ) {
                 if (searchOpen) {
-                    val close = AssistantNavigationControl.CLOSE_SEARCH
-                    DisposableEffect(navigation) {
-                        onDispose {
-                            navigation.removed(AssistantSearchControl)
-                            navigation.removed(close)
-                        }
-                    }
                     AssistantInlineSearchBar(
+                        navigation = navigation,
                         query = searchQuery,
-                        fieldModifier = Modifier.assistantControl(navigation, AssistantSearchControl),
-                        closeModifier = Modifier.assistantControl(navigation, close),
                         matchCount = searchMatchTurnIndices.size,
                         activeIndex = searchMatchIndex,
                         onQueryChange = { changeSearch(AssistantSearch(it)) },
-                        onPrevious = {
-                            if (searchMatchTurnIndices.isNotEmpty()) {
-                                searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
-                            }
-                        },
-                        onNext = {
-                            if (searchMatchTurnIndices.isNotEmpty()) {
-                                searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
-                            }
-                        },
+                        onPrevious = { moveSearch(AssistantSearchStep.PREVIOUS) },
+                        onNext = { moveSearch(AssistantSearchStep.NEXT) },
                         onClose = { changeSearch(null) },
                     )
                 }
@@ -638,7 +611,13 @@ internal fun AssistantScreen(
                                 .padding(6.dp)
                             else -> Modifier.fillMaxWidth()
                         }
-                        Box(modifier = highlightModifier) {
+                        val result = if (isActiveSearchMatch && drawnSearch != null && matchSettled) {
+                            highlightModifier.drawWithContent {
+                                drawContent()
+                                if (listState.showsGroup(turn.id, idx)) navigation.matchDrawn(drawnSearch, idx)
+                            }
+                        } else highlightModifier
+                        Box(modifier = result) {
                             when (turn.author) {
                                 TurnAuthor.USER -> UserTurnBubble(
                                     turn = turn,
@@ -1972,6 +1951,7 @@ private fun AssistantFieldTarget(field: @Composable () -> Unit) {
 
 @Composable
 internal fun AssistantInlineSearchBar(
+    navigation: AssistantScreenNavigation,
     query: String,
     matchCount: Int,
     activeIndex: Int,
@@ -1979,9 +1959,15 @@ internal fun AssistantInlineSearchBar(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
-    fieldModifier: Modifier = Modifier,
-    closeModifier: Modifier = Modifier,
 ) {
+    val close = AssistantNavigationControl.CLOSE_SEARCH
+    DisposableEffect(navigation) {
+        onDispose {
+            navigation.removed(AssistantSearchControl)
+            navigation.removed(close)
+            AssistantSearchStep.entries.forEach(navigation::removed)
+        }
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2024,7 +2010,7 @@ internal fun AssistantInlineSearchBar(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { if (matchCount > 0) onNext() }),
                         decorationBox = { field -> AssistantFieldTarget(field) },
-                        modifier = fieldModifier.fillMaxWidth().ownerTextField(AssistantSearchControl.label),
+                        modifier = Modifier.assistantControl(navigation, AssistantSearchControl).fillMaxWidth().ownerTextField(AssistantSearchControl.label),
                     )
                 }
                 if (query.isNotBlank()) {
@@ -2039,28 +2025,28 @@ internal fun AssistantInlineSearchBar(
             IconButton(
                 onClick = onPrevious,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(48.dp).assistantControl(navigation, AssistantSearchStep.PREVIOUS),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Previous match",
+                    contentDescription = AssistantSearchStep.PREVIOUS.label,
                     modifier = Modifier.size(18.dp),
                 )
             }
             IconButton(
                 onClick = onNext,
                 enabled = matchCount > 0,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(48.dp).assistantControl(navigation, AssistantSearchStep.NEXT),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Next match",
+                    contentDescription = AssistantSearchStep.NEXT.label,
                     modifier = Modifier.size(18.dp),
                 )
             }
             IconButton(
                 onClick = onClose,
-                modifier = closeModifier.size(48.dp),
+                modifier = Modifier.assistantControl(navigation, close).size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -2264,7 +2250,7 @@ private fun RuntimeInfoBottomSheet(
 private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantScreenControl): Modifier =
     onGloballyPositioned { coordinates ->
         navigation.placed(control) {
-            coordinates.isAttached && coordinates.boundsInRoot().let {
+            coordinates.isAttached && coordinates.size.width > 0 && coordinates.size.height > 0 && coordinates.boundsInRoot().let {
                 it.width >= coordinates.size.width && it.height >= coordinates.size.height
             }
         }
