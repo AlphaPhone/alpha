@@ -80,7 +80,13 @@ internal enum class AlarmDraftUnit(val label: String) {
 internal sealed interface ClockScreenPage {
     val layer: String
 
-    data class Overview(val tab: ClockTab, val stopwatch: StopwatchState?, val cities: List<WorldCityRecord>) : ClockScreenPage {
+    data class Overview(
+        val tab: ClockTab,
+        val revision: Long,
+        val stopwatch: StopwatchState?,
+        val cities: List<WorldCityRecord>,
+        val alarms: List<AlarmRecord>,
+    ) : ClockScreenPage {
         override val layer: String = "clock-${tab.name.lowercase()}"
     }
 
@@ -110,18 +116,28 @@ internal sealed interface ClockScreenPage {
     }
 }
 
+internal sealed interface ClockRow {
+    val page: ClockScreenPage
+    val label: String
+}
+
+internal data class AlarmRow(override val page: ClockScreenPage.Overview, val index: Int) : ClockRow {
+    val alarm: AlarmRecord get() = page.alarms[index]
+    override val label: String get() = if (page.alarms.size == 1) "Edit alarm" else "Edit alarm in row ${index + 1}"
+}
+
 // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
-internal data class CityResult(val picker: ClockScreenPage.CityPicker, val position: Int, val city: WorldClockCatalog.CitySpec) {
-    val label: String get() = "Add city in result position $position"
-    val pinned: Boolean get() = picker.pinned.containsCity(city.city, city.timeZoneId)
-    val enabled: Boolean get() = !pinned && picker.pinned.size < MAX_WORLD_CITIES
+internal data class CityResult(override val page: ClockScreenPage.CityPicker, val position: Int, val city: WorldClockCatalog.CitySpec) : ClockRow {
+    override val label: String get() = "Add city in result position $position"
+    val pinned: Boolean get() = page.pinned.containsCity(city.city, city.timeZoneId)
+    val enabled: Boolean get() = !pinned && page.pinned.size < MAX_WORLD_CITIES
 }
 
 internal val WorldCityRecord.cardKey: String get() = "world-card:$id"
 
 internal fun ClockStore.selectCity(result: CityResult): WorldCityRecord? {
-    if (uiState.value.screenPage() != result.picker || !result.enabled) return null
-    val city = WorldClockCatalog.search(result.picker.query).getOrNull(result.position - 1) ?: return null
+    if (uiState.value.screenPage() != result.page || !result.enabled) return null
+    val city = WorldClockCatalog.search(result.page.query).getOrNull(result.position - 1) ?: return null
     if (city != result.city) return null
     return addWorldCity(city.city, city.region, city.timeZoneId)
 }
@@ -130,6 +146,15 @@ internal val ClockUiState.cityPicker: ClockScreenPage.CityPicker?
     get() = cityPickerVisit?.takeIf { selectedTab == ClockTab.WORLD }?.let {
         ClockScreenPage.CityPicker(it, screenRevision, citySearchQuery, worldCities)
     }
+
+internal val ClockUiState.overview: ClockScreenPage.Overview
+    get() = ClockScreenPage.Overview(
+        selectedTab,
+        screenRevision,
+        stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let { if (it.isRunning) it.copy(currentElapsedMs = 0) else it },
+        if (selectedTab == ClockTab.WORLD) worldCities else emptyList(),
+        if (selectedTab == ClockTab.ALARMS) alarms else emptyList(),
+    )
 
 internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     ringingAlert != null -> null
@@ -142,11 +167,7 @@ internal fun ClockUiState.screenPage(): ClockScreenPage? = when {
     selectedTab == ClockTab.TIMER && timerCreatorVisit != null -> ClockScreenPage.TimerDraft(
         timerCreatorVisit, timerCreatorHours, timerCreatorMinutes, timerCreatorSeconds, timerCreatorLabel,
     )
-    else -> ClockScreenPage.Overview(
-        selectedTab,
-        stopwatch.takeIf { selectedTab == ClockTab.STOPWATCH }?.let { if (it.isRunning) it.copy(currentElapsedMs = 0) else it },
-        if (selectedTab == ClockTab.WORLD) worldCities else emptyList(),
-    )
+    else -> overview
 }
 
 @ConsistentCopyVisibility
@@ -331,6 +352,17 @@ internal fun ClockStore.clockScreenSurface(frame: ClockScreenFrame, frames: Cloc
                 }
             }
             entry?.let(::add)
+            for (index in page.alarms.indices) {
+                if (size >= CLOCK_CONTROL_LIMIT || index >= MAX_ALARMS) break
+                val row = AlarmRow(page, index)
+                button(row.label) {
+                    if (frames.current(uiState.value) !== frame) return@button false
+                    val visit = openEditAlarmDraft(row.alarm.id, page) ?: return@button false
+                    val after = uiState.value
+                    if (after.alarmDraft?.visit != visit || after.alarmDraft.original != row.alarm) return@button null
+                    frames.confirm(frame, after, CANCEL_ALARM_LABEL) { uiState.value }
+                }?.let(::add)
+            }
         }
     }
     return ScreenSurface("clock", frame.page.layer, controls).takeIf { controls.isNotEmpty() }

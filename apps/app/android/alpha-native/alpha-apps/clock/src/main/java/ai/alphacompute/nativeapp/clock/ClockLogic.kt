@@ -979,8 +979,17 @@ class ClockStore(
         }
     }
 
-    private fun ClockUiState.revisionWithCities(cities: List<WorldCityRecord>): Long =
-        if (selectedTab == ClockTab.WORLD && worldCities != cities) screenRevision + 1 else screenRevision
+    private inline fun changeRows(change: (ClockUiState) -> ClockUiState) {
+        _uiState.update { before ->
+            val after = change(before)
+            val changed = when (before.selectedTab) {
+                ClockTab.ALARMS -> before.alarms != after.alarms
+                ClockTab.WORLD -> before.worldCities != after.worldCities
+                ClockTab.STOPWATCH, ClockTab.TIMER -> false
+            }
+            if (changed) after.copy(screenRevision = before.screenRevision + 1) else after
+        }
+    }
 
     internal fun noteNotificationEdit() {
         val edit = UUID.randomUUID().toString()
@@ -1005,7 +1014,7 @@ class ClockStore(
         dirtyTimerIds += timers.keys
         notificationEdit = edit
         pendingEdit.set(PendingEdit())
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 alarms = state.alarms.map { alarms[it.id] ?: it },
                 timers = state.timers.map { timers[it.id] ?: it },
@@ -1016,12 +1025,11 @@ class ClockStore(
     fun reloadFromPersistence() {
         mergeNotificationEdits()
         val fresh = loadInitialState()
-        _uiState.update { current ->
+        changeRows { current ->
             current.copy(
                 alarms = fresh.alarms,
                 timers = fresh.timers,
                 worldCities = fresh.worldCities,
-                screenRevision = current.revisionWithCities(fresh.worldCities),
                 canScheduleExactAlarms = fresh.canScheduleExactAlarms,
                 nowEpochMs = fresh.nowEpochMs,
             )
@@ -1152,11 +1160,12 @@ class ClockStore(
         return visit
     }
 
-    fun openEditAlarmDraft(alarmId: String): Long? {
-        val alarm = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return null
+    internal fun openEditAlarmDraft(alarmId: String, page: ClockScreenPage.Overview = _uiState.value.overview): Long? {
+        val alarm = page.alarms.singleOrNull { it.id == alarmId } ?: return null
         val visit = nextDraftVisit++
-        changeScreen {
-            it.copy(
+        changeScreen { state ->
+            if (state.screenPage() != page) return null
+            state.copy(
                 alarmDraft = AlarmDraft(
                     visit = visit,
                     editingAlarmId = alarm.id,
@@ -1319,7 +1328,7 @@ class ClockStore(
         val cleared = reviewed.copy(missed = false)
         persistence.upsertAlarm(cleared)
         markAlarmDirty(reviewed.id)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(alarms = state.alarms.map { if (it == reviewed) cleared else it })
         }
         queueEdit()
@@ -1351,7 +1360,7 @@ class ClockStore(
         if (current.isRinging || !updated.enabled) scheduler.cancelAlarm(updated.id)
         if (updated.enabled) scheduler.scheduleAlarm(updated)
         markAlarmDirty(updated.id)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 alarms = state.alarms.map { if (it.id == alarmId) updated else it },
                 statusBanner = if (updated.enabled) {
@@ -1379,7 +1388,7 @@ class ClockStore(
         val alarmId = request.original.id
         scheduler.cancelAlarm(alarmId)
         val shouldSync = markAlarmDeleted(alarmId)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 alarms = state.alarms.filterNot { it.id == alarmId },
                 alarmDraft = if (state.alarmDraft?.editingAlarmId == alarmId) null else state.alarmDraft,
@@ -1396,7 +1405,7 @@ class ClockStore(
         saveUnsnoozedAlarm(ringing)
         val tab = if (_uiState.value.hasOpenEditor) _uiState.value.selectedTab else ClockTab.ALARMS
         persistSelectedTab(tab)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 selectedTab = tab,
                 alarms = state.alarms.map { if (it.id == alarmId) ringing else it },
@@ -1456,7 +1465,7 @@ class ClockStore(
         scheduler.cancelAlarm(snoozed.id)
         scheduler.scheduleAlarm(snoozed)
         markAlarmDirty(snoozed.id)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 alarms = state.alarms.map { if (it.id == target.id) snoozed else it },
                 statusBanner = "Snoozed for $snoozeMins min",
@@ -1474,7 +1483,7 @@ class ClockStore(
         if (target.isRinging || !updated.enabled) scheduler.cancelAlarm(updated.id)
         if (updated.enabled) scheduler.scheduleAlarm(updated)
         markAlarmDirty(updated.id)
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 alarms = state.alarms.map { if (it.id == target.id) updated else it },
                 statusBanner = "Alarm dismissed",
@@ -1826,7 +1835,7 @@ class ClockStore(
         if (_uiState.value.alarms.any { it.timedOutAt(now) }) {
             val zone = zoneProvider()
             val alarms = persistence.loadAlarms().map { settleStaleLoadedAlarm(it, now, zone) }
-            _uiState.update { it.copy(alarms = alarms) }
+            changeRows { it.copy(alarms = alarms) }
         }
         val mono = monotonicClockMs()
         var newlyFinishedTimers: List<TimerRecord> = emptyList()
@@ -1926,7 +1935,7 @@ class ClockStore(
         if (!changeAlarm(original, record)) return null
         if (enabled) scheduler.scheduleAlarm(record) else scheduler.cancelAlarm(record.id)
         markAlarmDirty(record.id)
-        _uiState.update { state ->
+        changeRows { state ->
             val exists = state.alarms.any { it.id == id }
             val nextList = if (exists) {
                 state.alarms.map { if (it.id == id) record else it }
@@ -2540,13 +2549,12 @@ class ClockStore(
             if (changed || clearLocalDirty || deletionsChanged) persistSyncMetaLocked()
         }
 
-        _uiState.update { state ->
+        changeRows { state ->
             state.copy(
                 alarms = sortedAlarms,
                 timers = sortedTimers,
                 stopwatch = mergedStopwatch,
                 worldCities = mergedCities ?: state.worldCities,
-                screenRevision = state.revisionWithCities(mergedCities ?: state.worldCities),
                 statusBanner = if (reportConflict) {
                     "World Clock couldn't sync. Check for duplicate cities, invalid time zones or more than $MAX_WORLD_CITIES cities."
                 } else state.statusBanner,
@@ -2942,7 +2950,6 @@ object ClockContextBuilder {
         val ringing = state.ringingAlert
         val activeAlarmCount = state.alarms.count { it.enabled }
         val runningTimerCount = state.timers.count { it.status == TimerStatus.RUNNING }
-        val nextAlarm = state.nextScheduledAlarm
         return when {
             ringing != null -> ForegroundContextSnapshot(
                 view = "clock",
@@ -2963,9 +2970,6 @@ object ClockContextBuilder {
                 screen = state.selectedTab.name.lowercase(Locale.ROOT),
                 summary = buildString {
                     append(if (activeAlarmCount == 1) "1 active alarm" else "$activeAlarmCount active alarms")
-                    if (nextAlarm != null) {
-                        append(", next ${AlarmScheduleCalculator.formatAlarmTime(nextAlarm.hour, nextAlarm.minute)}")
-                    }
                     if (runningTimerCount > 0) {
                         append(if (runningTimerCount == 1) ", 1 running timer" else ", $runningTimerCount running timers")
                     }

@@ -1619,14 +1619,29 @@ public final class ThinNotesObservation {
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
     }
 
-    private static final class ClockRows {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    public static final class ClockRows {
         private final Map<String, Boolean> numberedFamilies = new HashMap<>();
         private final Set<Integer> positions = new HashSet<>();
 
-        boolean add(String family, int position) {
+        public boolean addAlarm(String label) {
+            return "Edit alarm".equals(label) ? add(label, 0) : addNumbered(label, false);
+        }
+
+        private boolean addNumbered(String label, boolean timers) {
+            var row = CLOCK_ROW_LABEL.matcher(label);
+            if (!row.matches()) return false;
+            String family = row.group(1);
+            int position = Integer.parseInt(row.group(2));
+            return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
+                : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && add(family, position);
+        }
+
+        private boolean add(String family, int position) {
             boolean numbered = position > 0;
             Boolean prior = numberedFamilies.putIfAbsent(family, numbered);
-            return (prior == null || prior == numbered) && (!numbered || positions.add(position));
+            if (!numbered) return prior == null;
+            return !Boolean.FALSE.equals(prior) && positions.add(position);
         }
     }
 
@@ -1639,15 +1654,9 @@ public final class ThinNotesObservation {
             case "New timer" -> timers && button;
             case "Add alarm" -> !timers && button;
             case "Pause", "Resume" -> timers && action && rows.add(label + " timer", 0);
-            case "Edit alarm" -> !timers && action && rows.add(label, 0);
             default -> false;
         }) return true;
-        var row = CLOCK_ROW_LABEL.matcher(label);
-        if (!action || !row.matches()) return false;
-        String family = row.group(1);
-        int position = Integer.parseInt(row.group(2));
-        return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
-            : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && rows.add(family, position);
+        return action && (timers ? rows.addNumbered(label, true) : rows.addAlarm(label));
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {

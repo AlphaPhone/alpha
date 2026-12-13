@@ -1543,6 +1543,15 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:00:06"))).toBe(false);
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
+  const editor = (time: string, label: string) => liveUi("ai.alphacompute.native.clock",
+    ["Edit alarm", "Cancel", ...time.split(":"), "AM"].map((text) => liveNode(text)).join("") + liveField("Alarm label", label));
+  const openAlarm = liveStep("clock-edit", 1);
+  expect(openAlarm.after(editor("8:30", "Orchard"))).toBe(false);
+  expect(openAlarm.after(editor("9:45", "Meadow"))).toBe(true);
+  const changeLabel = liveStep("clock-edit", 2);
+  expect(changeLabel.after(editor("8:30", "Brook"))).toBe(false);
+  expect(changeLabel.after(editor("9:45", "Brook"))).toBe(true);
+  expect(changeLabel.after(editor("9:45", "Meadow"))).toBe(false);
   const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
