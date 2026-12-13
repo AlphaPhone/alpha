@@ -901,6 +901,14 @@ The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
 In the launcher, a Reminders list is offered under its name. Its count
 is a separate value, so a change in count does not rename the control.
+On the native overview, typing in Ask Alpha leaves an idle **Search
+reminders** field unfocused. Minimizing chat keeps the default list
+visible for **Press Reminders**. If the owner was searching, the field
+keeps its focus and the keyboard still limits which rows are available.
+When a request names the title of the native screen, only a visible
+control of that name may answer the press. If the keyboard covers
+**Reminders**, Core reports that the control is unavailable without
+asking the agent to press **New reminder**.
 In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection
@@ -1052,7 +1060,9 @@ Maps can edit Search, zoom, change map style,
 open a visible result by position and close results, directions, saved
 places or place details. The offer omits queries, places and coordinates.
 Camera can switch lenses or zoom on the live preview without publishing
-a scan or media path. In the Photo and Video previews the visible timer
+a scan or media path. The live image stays inside the viewfinder so it
+cannot cover the timer, lens switch or flash when the camera and screen
+have different aspect ratios. In the Photo and Video previews the visible timer
 button cycles from Off to 3s, then 10s and back to Off. A press confirms
 the new timer on the same preview without taking a picture or starting
 a recording. Photos can search, switch tabs, open a visible

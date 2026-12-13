@@ -91,6 +91,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -98,6 +100,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -1033,6 +1036,8 @@ private fun OgSearchBar(
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val window = LocalWindowInfo.current
+    var focused by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -1079,6 +1084,8 @@ private fun OgSearchBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
                     modifier = Modifier.fillMaxWidth()
+                        .focusProperties { canFocus = focused || window.isWindowFocused }
+                        .onFocusChanged { focused = it.isFocused }
                         .semantics {
                             contentDescription = REMINDERS_SEARCH_LABEL
                             testTagsAsResourceId = true

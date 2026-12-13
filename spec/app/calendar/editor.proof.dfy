@@ -60,7 +60,7 @@ lemma ReceiptsRulesUnaware(s: Editor, ticket: int, found: bool)
 
 lemma ReceiptsFoundSaving(s: Editor, ticket: int, found: bool)
   requires s.unknownCreate && found && receiptClosesForm(s)
-  ensures receiptsChecked(s, ticket, found) == withoutForm(s.write, s.(receipts := kit__read_answer(s.receipts, true), unknownCreate := false))
+  ensures receiptsChecked(s, ticket, found) == withoutForm(s.write, settledCreation(true, s.(receipts := kit__read_answer(s.receipts, true))))
 {
   hide *;
   reveal receiptsChecked, receiptClosesForm, waitingForCreation;
@@ -76,7 +76,7 @@ lemma ReceiptsRulesFoundSaving(s: Editor, ticket: int, found: bool)
 {
   hide *;
   ReceiptsFoundSaving(s, ticket, found);
-  reveal receiptClosesForm, waitingForCreation, inv, inFlight, kit__attempt_canConclude, withoutForm, kit__draft_blank, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
+  reveal settledCreation, receiptClosesForm, waitingForCreation, inv, inFlight, kit__attempt_canConclude, withoutForm, kit__draft_blank, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
     alwaysAnEventEndsAfterItStarts, alwaysASaveInFlightIsTheShownForm, alwaysARepeatingChangeSaysWhichOccurrences,
     alwaysEditsBuildOnTheEventAsRead, alwaysNothingWithPeopleOrVideoIsWritten, alwaysSeparateOnlyWhileACreateIsInDoubt,
     alwaysNoBlindDuplicate, alwaysASaveInDoubtHoldsItsForm, alwaysNothingIsSentOverAChangeInDoubt,
@@ -87,7 +87,7 @@ lemma ReceiptsRulesFoundSaving(s: Editor, ticket: int, found: bool)
 
 lemma ReceiptsFoundIdle(s: Editor, ticket: int, found: bool)
   requires s.unknownCreate && found && !(receiptClosesForm(s))
-  ensures receiptsChecked(s, ticket, found) == s.(receipts := kit__read_answer(s.receipts, true), unknownCreate := false, separate := false)
+  ensures receiptsChecked(s, ticket, found) == settledCreation(true, s.(receipts := kit__read_answer(s.receipts, true)))
 {
   hide *;
   reveal receiptsChecked, receiptClosesForm, waitingForCreation;
@@ -103,7 +103,7 @@ lemma ReceiptsRulesFoundIdle(s: Editor, ticket: int, found: bool)
 {
   hide *;
   ReceiptsFoundIdle(s, ticket, found);
-  reveal receiptClosesForm, waitingForCreation, inv, inFlight, kit__attempt_canConclude, withoutForm, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
+  reveal settledCreation, receiptClosesForm, waitingForCreation, inv, inFlight, kit__attempt_canConclude, withoutForm, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
     alwaysAnEventEndsAfterItStarts, alwaysASaveInFlightIsTheShownForm, alwaysARepeatingChangeSaysWhichOccurrences,
     alwaysEditsBuildOnTheEventAsRead, alwaysNothingWithPeopleOrVideoIsWritten, alwaysSeparateOnlyWhileACreateIsInDoubt,
     alwaysNoBlindDuplicate, alwaysASaveInDoubtHoldsItsForm, alwaysNothingIsSentOverAChangeInDoubt,

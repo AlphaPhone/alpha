@@ -411,7 +411,7 @@ interface KeptRecord {
   readonly kept?: readonly string[];
   readonly memoryOnly?: readonly string[];
   readonly beside?: Readonly<Record<string, unknown>>;
-  readonly earlier?: readonly { readonly from: string; readonly until: string; readonly state: Readonly<Record<string, unknown>>; readonly reads?: Readonly<Record<string, unknown>> }[];
+  readonly earlier?: readonly { readonly from: string; readonly until: string; readonly state: Readonly<Record<string, unknown>>; readonly beside?: Readonly<Record<string, unknown>>; readonly reads?: Readonly<Record<string, unknown>> }[];
 }
 /** A runtime of Alpha's, as far as reading a machine needs it. */
 interface Running {
@@ -573,8 +573,8 @@ it("Keep my phone's state across restarts: every shape a durable record was ever
   for (let round = 0; round < rounds; round++) {
     const earlier = keptRecords.flatMap(({ key, state, kept = [], earlier: shapes = [] }) => (shapes[round] ? [{ key, today: state, kept, ...shapes[round] }] : []));
     const restarted = await keptOver(new Map(keptRecords.flatMap(({ key, state, beside = {}, earlier: shapes = [] }) => {
-      const kept = shapes[round]?.state;
-      return kept === undefined ? [[key, state] as const, ...Object.entries(beside)] : [[key, kept] as const];
+      const record = shapes[round] ?? { state, beside };
+      return [[key, record.state] as const, ...Object.entries(record.beside ?? {})];
     })));
     for (const one of earlier) {
       const shape = `${one.key} as kept from ${one.from} until ${one.until}`;
