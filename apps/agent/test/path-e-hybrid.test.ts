@@ -50,6 +50,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("mode=typed");
     expect(character.system).toContain("tool_search");
     expect(character.system).toContain("run_action");
+    expect(character.system).toContain("Slack/Slackbot history: `SLACK_READ_MESSAGES`, never phone texts.");
     expect(character.system).toContain("get_live_context");
     expect(character.system).toContain("CLOCK_ALARM");
     expect(character.system).toContain("CLOCK_TIMER");
