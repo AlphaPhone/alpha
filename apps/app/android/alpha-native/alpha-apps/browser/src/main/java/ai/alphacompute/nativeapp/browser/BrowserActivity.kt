@@ -110,6 +110,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         )
         webViewPool = BrowserWebViewPool(
             context = this,
+            releaseBackgroundPage = store::releaseBackgroundPage,
             onPageStarted = store::onWebPageStarted,
             onProgressChanged = store::onWebProgressChanged,
             onTitleChanged = store::onWebTitleChanged,
@@ -146,7 +147,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
                 val tabIds = uiState.tabs.map { it.id }.toSet()
                 LaunchedEffect(tabIds) {
-                    webViewPool.pruneClosedTabs(tabIds)
+                    webViewPool.pruneClosedTabs(tabIds, uiState.tabs.any { it.isPrivate })
                 }
 
                 BackHandler(
@@ -263,7 +264,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         store.cancelLibraryRead()
         dismissBrowserReview()
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, existingWindow = true)
     }
 
     override fun onStart() {
@@ -335,6 +336,13 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         overlayBridge.disconnect()
         transport.disconnect()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ::webViewPool.isInitialized) {
+            webViewPool.trimMemory(store.uiState.value.activeTabId)
+        }
     }
 
     override fun onDestroy() {
@@ -569,12 +577,12 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         const val ROUTE_PASSWORDS = "passwords"
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, existingWindow: Boolean = false) {
         pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             if (verified.parseTarget()?.isBrowserSearch() != true) {
-                BrowserAgentOpenHandler.apply(store, verified)
+                BrowserAgentOpenHandler.apply(store, verified, existingWindow = existingWindow)
                 return
             }
             pendingSearch = lifecycleScope.launch {

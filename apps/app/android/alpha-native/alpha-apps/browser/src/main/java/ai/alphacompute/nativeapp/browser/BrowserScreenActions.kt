@@ -293,14 +293,14 @@ internal fun BrowserStore.browserScreenSurface(
             val section = frame.state.librarySection
             val layer = if (section == BrowserSheet.HISTORY) BrowserScreenLayer.HISTORY else BrowserScreenLayer.BOOKMARKS
             add(sheetButton(BROWSER_LIBRARY, layer, section))
-            if (frame.state.tabs.size < MAX_BROWSER_TABS) add(newTabButton())
+            add(newTabButton())
             if (frame.visit.committed != null) {
                 add(layerButton(BROWSER_FIND, BrowserScreenLayer.FIND) { openFindInPage() })
             }
         }
         BrowserScreenLayer.TABS -> buildList {
             add(sheetButton(BROWSER_BACK_TO_PAGE, uncovered, BrowserSheet.NONE))
-            if (frame.state.tabs.size < MAX_BROWSER_TABS) add(newTabButton())
+            add(newTabButton())
             for (card in frame.cards) {
                 add(ScreenControl.Button(openTabLabel(card.position)) {
                     if (!current()) return@Button false

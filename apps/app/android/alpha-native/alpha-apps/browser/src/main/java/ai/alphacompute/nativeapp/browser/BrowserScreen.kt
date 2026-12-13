@@ -598,7 +598,7 @@ private fun BrowserTopBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(width = if (tabCount > 99) 29.dp else 22.dp, height = 22.dp)
                     .border(
                         width = 1.6.dp,
                         color = palette.foreground,
@@ -607,7 +607,7 @@ private fun BrowserTopBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = tabCount.coerceAtMost(99).toString(),
+                    text = if (tabCount > 99) "99+" else tabCount.toString(),
                     color = palette.foreground,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -1415,7 +1415,9 @@ private fun BrowserTabsOverlay(
             }
         }
 
-        val grid = rememberLazyGridState()
+        val grid = rememberLazyGridState(
+            initialFirstVisibleItemIndex = uiState.tabs.indexOfFirst { it.id == uiState.activeTabId }.coerceAtLeast(0),
+        )
         LazyVerticalGrid(
             state = grid,
             columns = GridCells.Fixed(2),
@@ -1437,139 +1439,62 @@ private fun BrowserTabsOverlay(
                 val title = tab.title.ifBlank { if (tab.isPrivate) "Private tab" else "New tab" }
                 val where = tab.displayHost.ifBlank { if (tab.isPrivate) "Private" else "Start page" }
 
-                Box(
+                Column(
                     modifier = Modifier
                         .screenPlacement(tabCards, Unit, tab.id) { grid.showsItem(tab.id, index) }
-                        .semantics { contentDescription = openTabLabel(index + 1) }
-                        .clip(RoundedCornerShape(22.dp))
+                        .semantics {
+                            contentDescription = openTabLabel(index + 1)
+                            selected = isCurrent
+                        }
+                        .clip(RoundedCornerShape(18.dp))
                         .background(palette.secondary)
                         .border(
                             width = if (isCurrent) 2.dp else 0.5.dp,
                             color = if (isCurrent) palette.alpha else palette.border,
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(18.dp),
                         )
-                        .clickable { onSelectTab(tab.id) }
-                        .padding(6.dp),
+                        .clickable { onSelectTab(tab.id) },
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(152.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (tab.isPrivate) {
-                                        if (palette.isDark) Color(0xFF0D0D0D) else Color(0xFF1F1F1F)
-                                    } else {
-                                        palette.background
-                                    },
-                                )
-                                .border(0.5.dp, palette.border, RoundedCornerShape(16.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            when {
-                                tab.isPrivate -> {
-                                    Icon(
-                                        imageVector = BrowserOgIcons.PrivateMask,
-                                        contentDescription = null,
-                                        tint = Color(0xFFFFFFFF).copy(alpha = 0.72f),
-                                        modifier = Modifier.size(28.dp),
-                                    )
-                                }
-                                tab.isBlank -> {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                    ) {
-                                        GoogleWordmark(
-                                            monochrome = false,
-                                            foreground = palette.foreground,
-                                            alphaBlue = palette.alpha,
-                                            width = 58.dp,
-                                            height = 20.dp,
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(22.dp)
-                                                .clip(CircleShape)
-                                                .background(palette.secondary)
-                                                .border(0.5.dp, palette.border, CircleShape),
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    Icon(BrowserOgIcons.Globe, null, tint = palette.mutedForeground, modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                when {
-                                    tab.isPrivate -> {
-                                        Icon(
-                                            imageVector = BrowserOgIcons.PrivateMask,
-                                            contentDescription = null,
-                                            tint = palette.mutedForeground,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    tab.isBlank -> {
-                                        Icon(
-                                            imageVector = BrowserOgIcons.Search,
-                                            contentDescription = null,
-                                            tint = palette.mutedForeground,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    else -> {
-                                        Icon(BrowserOgIcons.Globe, null, tint = palette.mutedForeground, modifier = Modifier.size(14.dp))
-                                    }
-                                }
-                                Text(
-                                    text = title,
-                                    color = palette.foreground,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = where,
-                                color = palette.mutedForeground,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                tab.isPrivate -> BrowserOgIcons.PrivateMask
+                                tab.isBlank -> BrowserOgIcons.Search
+                                else -> BrowserOgIcons.Globe
+                            },
+                            contentDescription = null,
+                            tint = palette.mutedForeground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { onCloseTab(tab.id) }) {
+                            Icon(
+                                imageVector = BrowserOgIcons.Close,
+                                contentDescription = "Close tab",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(palette.background.copy(alpha = 0.82f))
-                            .border(0.5.dp, palette.border, CircleShape)
-                            .clickable { onCloseTab(tab.id) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = BrowserOgIcons.Close,
-                            contentDescription = "Close tab",
-                            tint = palette.foreground,
-                            modifier = Modifier.size(14.dp),
+                    Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
+                        Text(
+                            text = title,
+                            color = palette.foreground,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = where,
+                            color = palette.mutedForeground,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

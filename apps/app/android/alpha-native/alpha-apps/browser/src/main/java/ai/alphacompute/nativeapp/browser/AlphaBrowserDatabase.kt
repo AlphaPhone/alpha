@@ -32,11 +32,12 @@ data class PersistedTabEntry(
     val isDesktopMode: Boolean,
     val position: Int,
     val updatedEpochMs: Long,
+    val selected: Boolean = false,
 )
 
 object BrowserDbSchema {
     const val DB_NAME = "alpha_browser.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
     const val MAX_HISTORY_ENTRIES = 100
     const val MAX_BOOKMARKS = 100
 
@@ -51,6 +52,7 @@ object BrowserDbSchema {
     const val COL_VISITED_MS = "visited_epoch_ms"
     const val COL_IS_DESKTOP = "is_desktop_mode"
     const val COL_POSITION = "position"
+    const val COL_SELECTED = "is_selected"
     const val COL_UPDATED_MS = "updated_epoch_ms"
 
     val CREATE_BOOKMARKS_TABLE_SQL = """
@@ -78,6 +80,7 @@ object BrowserDbSchema {
             $COL_TITLE TEXT NOT NULL,
             $COL_IS_DESKTOP INTEGER NOT NULL DEFAULT 0,
             $COL_POSITION INTEGER NOT NULL DEFAULT 0,
+            $COL_SELECTED INTEGER NOT NULL DEFAULT 0,
             $COL_UPDATED_MS INTEGER NOT NULL
         )
     """.trimIndent()
@@ -125,6 +128,7 @@ interface BrowserPersistence {
 
     fun loadTabs(): List<PersistedTabEntry>
     fun replaceTabs(tabs: List<PersistedTabEntry>)
+    fun updateTabs(previous: List<PersistedTabEntry>, tabs: List<PersistedTabEntry>) = replaceTabs(tabs)
 }
 
 class InMemoryBrowserPersistence : BrowserPersistence {
@@ -191,7 +195,9 @@ class AlphaBrowserDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE ${BrowserDbSchema.TABLE_TABS} ADD COLUMN ${BrowserDbSchema.COL_SELECTED} INTEGER NOT NULL DEFAULT 0")
+        }
     }
 }
 
@@ -417,13 +423,13 @@ class SqliteBrowserPersistence(
                 BrowserDbSchema.COL_IS_DESKTOP,
                 BrowserDbSchema.COL_POSITION,
                 BrowserDbSchema.COL_UPDATED_MS,
+                BrowserDbSchema.COL_SELECTED,
             ),
             null,
             null,
             null,
             null,
             "${BrowserDbSchema.COL_POSITION} ASC",
-            MAX_BROWSER_TABS.toString(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 out += PersistedTabEntry(
@@ -433,18 +439,26 @@ class SqliteBrowserPersistence(
                     isDesktopMode = cursor.getInt(3) == 1,
                     position = cursor.getInt(4),
                     updatedEpochMs = cursor.getLong(5),
+                    selected = cursor.getInt(6) == 1,
                 )
             }
         }
         return out
     }
 
-    override fun replaceTabs(tabs: List<PersistedTabEntry>) {
+    override fun replaceTabs(tabs: List<PersistedTabEntry>) = updateTabs(loadTabs(), tabs)
+
+    override fun updateTabs(previous: List<PersistedTabEntry>, tabs: List<PersistedTabEntry>) {
+        val old = previous.associateBy { it.id }
+        val retained = tabs.mapTo(mutableSetOf()) { it.id }
         val db = dbHelper.writableDatabase
         db.beginTransaction()
         try {
-            db.delete(BrowserDbSchema.TABLE_TABS, null, null)
-            tabs.forEach { tab ->
+            for (id in old.keys) {
+                if (id !in retained) db.delete(BrowserDbSchema.TABLE_TABS, "${BrowserDbSchema.COL_ID}=?", arrayOf(id))
+            }
+            for (tab in tabs) {
+                if (old[tab.id] == tab) continue
                 val values = ContentValues().apply {
                     put(BrowserDbSchema.COL_ID, tab.id)
                     put(BrowserDbSchema.COL_URL, tab.url)
@@ -452,13 +466,9 @@ class SqliteBrowserPersistence(
                     put(BrowserDbSchema.COL_IS_DESKTOP, if (tab.isDesktopMode) 1 else 0)
                     put(BrowserDbSchema.COL_POSITION, tab.position)
                     put(BrowserDbSchema.COL_UPDATED_MS, tab.updatedEpochMs)
+                    put(BrowserDbSchema.COL_SELECTED, if (tab.selected) 1 else 0)
                 }
-                db.insertWithOnConflict(
-                    BrowserDbSchema.TABLE_TABS,
-                    null,
-                    values,
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                )
+                check(db.replaceOrThrow(BrowserDbSchema.TABLE_TABS, null, values) != -1L)
             }
             db.setTransactionSuccessful()
         } finally {
