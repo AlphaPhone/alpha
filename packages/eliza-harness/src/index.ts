@@ -92,8 +92,36 @@ export { type LatLng, type MapsSeed, type SeededPlace, qaHere, qaMaps } from "./
 export type { AgentAsked } from "./qa.ts";
 export { eliza } from "./serve.ts";
 export {
+  type AuditMode,
+  type AuditProbeOptions,
+  type AuditProbeReport,
+  type DecisionProviderOption,
+  type DeviceLogBody,
+  type DeviceLogRecord,
+  analyzeDeviceLogRecords,
+  formatAuditProbeMarkdown,
+  parseAuditProbeArgs,
+  readDeviceLogRecordsFromJsonl,
+  runAuditProbes,
+} from "./audit-probes.ts";
+export {
+  DEV_TRAJECTORY_PLUGIN_ID,
+  DevTrajectoryStore,
+  type DevTrajectoryCall,
+  type DevTrajectoryRecord,
+  type DevTrajectoryUsage,
+  type TrajectoryPhase,
+  extractTrajectoryUsage,
+  handleTrajectoryRoute,
+  inferTrajectoryPhase,
+  isDevTrajectoriesEnabled,
+  sha256Hex,
+  withDevTrajectoryPolicy,
+} from "./dev-trajectories.ts";
+export {
   type Agent,
   type Cloud,
+  type DevAgentOptions,
   type DeviceKey,
   type EmulatedSpeech,
   type RealSpeech,

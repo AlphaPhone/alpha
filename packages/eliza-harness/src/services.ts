@@ -15,6 +15,7 @@ import {
   tunnelUpgradeToUpstream,
 } from "./alpha-voice-gateway.ts";
 import { prepared } from "./checkout.ts";
+import { DevTrajectoryStore, isDevTrajectoriesEnabled, withDevTrajectoryPolicy } from "./dev-trajectories.ts";
 import { builtPack } from "./pack.ts";
 import {
   DEFAULT_CARTESIA_VOICE_ID,
@@ -483,11 +484,16 @@ export async function startCloud(
   const providerKey = base64url(randomBytes(24));
   const mapsKey = base64url(randomBytes(24));
   const googleSecret = base64url(randomBytes(24));
+  const trajectories = isDevTrajectoriesEnabled(process.env)
+    ? new DevTrajectoryStore({ persistPath: path.join(home, "trajectories.jsonl") })
+    : undefined;
   const provider = await startProvider(
     providerKey,
     real,
     maps === undefined ? undefined : googleMapsFake(maps, mapsKey),
     gmail === undefined ? undefined : googleGmailFake(gmail, googleSecret),
+    undefined,
+    trajectories,
   );
   let voiceEmulator: RunningCartesiaVoiceProvider | undefined;
   try {
@@ -632,22 +638,33 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
  * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
  */
+export interface DevAgentOptions {
+  readonly trajectories?: boolean;
+  readonly decisionProvider?: string;
+}
+
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
-  persist: boolean, browserNotesSpeech?: string, timeZone?: string, network?: string,
+  persist: boolean, browserNotesSpeech?: string, timeZone?: string, network?: string, devOptions?: DevAgentOptions,
 ): Promise<Agent> {
   const pack = await builtPack();
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
     home: owned(path.join(state, "agent")), launch: path.join(state, "launch.json"), storageKey: base64url(randomBytes(32)),
   };
+  const enableTrajectories = devOptions?.trajectories ?? isDevTrajectoriesEnabled(process.env);
+  const effectivePolicy = withDevTrajectoryPolicy(pack.policy as Record<string, unknown>, enableTrajectories);
+  const envAdditions: Record<string, string> = {
+    ...(browserNotesSpeech === undefined ? {} : { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech }),
+    ...(devOptions?.decisionProvider === undefined ? {} : { ALPHA_DECISION_PROVIDER: devOptions.decisionProvider }),
+  };
   fs.writeFileSync(launch, JSON.stringify({
     schema: 1,
     character,
-    policy: pack.policy,
+    policy: effectivePolicy,
     workflowWorker: pack.workflowWorker,
     model: { backend: "cloud", cloudBaseUrl: cloud.api, smallModel: cloud.model, largeModel: cloud.model, imageModel: cloud.model },
     account: { userId: key.accountId, organizationId: key.organizationId },
     embeddings: "none", persistMemory: persist, callerRole: "owner",
-    ...(browserNotesSpeech === undefined ? {} : { environment: { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech } }),
+    ...(Object.keys(envAdditions).length === 0 ? {} : { environment: envAdditions }),
     ...(timeZone === undefined ? {} : { timeZone }),
     ...(pack.hostContextRevision === undefined ? {} : { hostContextRevision: pack.hostContextRevision }),
     ...(pack.views === undefined ? {} : { views: pack.views }),
@@ -706,7 +723,14 @@ export async function startEliza(keep?: string, real?: RealModel, speech?: Speec
     const browserNotesSpeech = socket === undefined || !path.isAbsolute(socket) ? undefined : socket;
     const agent = await startAgent(keep ?? state, cloud, key, character, keep !== undefined, browserNotesSpeech, Intl.DateTimeFormat().resolvedOptions().timeZone);
     const activeCloud = cloud;
-    return { cloud: activeCloud, agent, key, stop: async () => { await agent.stop(); await activeCloud.stop(); if (keep === undefined) fs.rmSync(state, { recursive: true, force: true }); } };
+    const trajectoriesEnabled = isDevTrajectoriesEnabled(process.env);
+    return {
+      cloud: activeCloud,
+      agent,
+      key,
+      ...(trajectoriesEnabled ? { trajectories: `${activeCloud.provider}/api/trajectories` } : {}),
+      stop: async () => { await agent.stop(); await activeCloud.stop(); if (keep === undefined) fs.rmSync(state, { recursive: true, force: true }); },
+    };
   } catch (cause) {
     await cloud?.stop();
     if (keep === undefined) fs.rmSync(state, { recursive: true, force: true });
