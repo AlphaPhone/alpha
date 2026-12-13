@@ -79,6 +79,11 @@ public final class AlphaHeadlessReviewCoordinatorTest {
     private static final class RecordingPresenter implements AlphaHeadlessReviewCoordinator.ReviewPresenter {
         final List<PresentedCard> shown = new ArrayList<>();
         final List<String> dismissed = new ArrayList<>();
+        boolean current = true;
+
+        @Override public boolean isCurrent() {
+            return current;
+        }
 
         @Override public void showReview(
             String reviewId,
@@ -459,6 +464,36 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         long postCount = rpc.calls.stream().filter(c -> "POST".equals(c.method())).count();
         assertEquals(0L, postCount);
         assertTrue(coordinator.captureSnapshot(false).isEmpty());
+        coordinator.close();
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void aRetiredPresenterCannotResolveOrReplaceTheNextOwnersReview() throws Exception {
+        var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        var oldOwner = new RecordingPresenter();
+        var nextOwner = new RecordingPresenter();
+        var rpc = new FakeRpc();
+        var proposal = new JSONObject().put("id", 77).put("chat", "chat-77").put("title", "Dana")
+            .put("text", "Hello").put("revision", 1);
+        var pending = new JSONObject().put("pending", proposal);
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS, 200, pending.toString());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, oldOwner, Set.of(), FIXED_NOW));
+        var before = coordinator.captureSnapshot(false);
+        String id = oldOwner.shown.get(0).reviewId();
+        var decision = new AlphaHeadlessReviewCoordinator.PendingReviewDecision(id, "approve");
+        oldOwner.current = false;
+        assertTrue(coordinator.applyDecisions(before, List.of(decision), nextOwner).isEmpty());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, nextOwner, Set.of(), FIXED_NOW));
+        var after = coordinator.captureSnapshot(false);
+        proposal.put("text", "Late").put("revision", 2);
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS, 200, pending.toString());
+        assertEquals(0, coordinator.pollAndReviewPending(rpc, oldOwner, Set.of(), FIXED_NOW));
+        oldOwner.shown.get(0).choose().accept(true);
+        assertTrue(coordinator.applyDecisions(after, List.of(decision), oldOwner).isEmpty());
+        assertTrue(rpc.calls.stream().noneMatch(call -> "POST".equals(call.method())));
+        assertEquals(Set.of(id), coordinator.applyDecisions(after, List.of(decision), nextOwner));
+        assertEquals(1L, rpc.calls.stream().filter(call -> "POST".equals(call.method())).count());
         coordinator.close();
     }
 

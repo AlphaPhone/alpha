@@ -7,6 +7,42 @@ import org.junit.Test;
 
 public final class AlphaAccessibilityServiceWindowChangeWaitersTest {
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void screenshotCannotSurviveAnExcursionBetweenTheTwoObservationsOfTheSameWindow() {
+        var window = new AlphaAccessibilityService.ScreenshotWindow();
+        int focus = AccessibilityEvent.WINDOWS_CHANGE_FOCUSED;
+        int active = AccessibilityEvent.WINDOWS_CHANGE_ACTIVE;
+        int removed = AccessibilityEvent.WINDOWS_CHANGE_REMOVED;
+        for (int change : new int[] { focus, active, focus | active }) {
+            var first = window.select(31, new Object());
+            window.onWindow(31, change, () -> false);
+            window.onWindow(45, removed, () -> false);
+            window.onWindow(45, AccessibilityEvent.WINDOWS_CHANGE_BOUNDS, () -> false);
+            window.onWindow(45, change, () -> true);
+            Assert.assertTrue(first.getAsBoolean());
+            window.onWindow(49, change, () -> false);
+            window.onWindow(31, change, () -> false);
+            Assert.assertFalse(first.getAsBoolean());
+        }
+
+        var second = window.select(31, new Object());
+        window.onWindow(31, removed | active, () -> true);
+        window.onWindow(31, focus, () -> false);
+        Assert.assertFalse(second.getAsBoolean());
+
+        var oldRequest = new Object();
+        var third = window.select(31, oldRequest);
+        window.retire();
+        var request = new Object();
+        var fresh = window.select(31, request);
+        window.finish(oldRequest);
+        Assert.assertFalse(third.getAsBoolean());
+        Assert.assertTrue(fresh.getAsBoolean());
+        window.finish(request);
+        Assert.assertFalse(fresh.getAsBoolean());
+    }
+
     @Test
     public void samePackageAndActivityWindowStateChangedDoesNotTripWaiter() {
         AlphaAccessibilityService.WindowChangeWaiters waiters = new AlphaAccessibilityService.WindowChangeWaiters();

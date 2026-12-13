@@ -1484,8 +1484,9 @@ public final class AlphaFloatingOverlayController implements
                 String cancelLabel,
                 Consumer<Boolean> choose
             ) {
+                long generation = interactionGeneration.get();
                 mainHandler.post(() -> {
-                    if (isDeviceLocked() || isSensitiveHidden()) {
+                    if (generation != interactionGeneration.get() || isDeviceLocked() || isSensitiveHidden()) {
                         if (choose != null) choose.accept(null);
                         return;
                     }
@@ -3325,7 +3326,7 @@ public final class AlphaFloatingOverlayController implements
         String detail = request.detail();
         String approveLabel = request.approveLabel();
         String cancelLabel = request.cancelLabel();
-        if (mode != Mode.SHEET || messagesList == null
+        if (mode != Mode.SHEET || messagesList == null || !AlphaBrokerTurnBridge.reviewCurrent(request.choose())
             || (request.requireCoreVisit() && (coreAssistVisit == null || !seeScreenEnabled))) {
             request.choose().accept(null);
             return;
@@ -3530,7 +3531,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void presentStandaloneReviewCard(ReviewRequest request) {
-        if (request == null || isDeviceLocked() || isSensitiveHidden()) {
+        if (request == null || isDeviceLocked() || isSensitiveHidden() || !AlphaBrokerTurnBridge.reviewCurrent(request.choose())) {
             if (request != null) request.choose().accept(null);
             return;
         }
@@ -3717,7 +3718,11 @@ public final class AlphaFloatingOverlayController implements
         if (window != standaloneReviewWindow) return;
         Consumer<Boolean> choose = clearStandaloneReviewWindow();
         if (choose != null) choose.accept(approved);
-        if (!queuedStandaloneReviews.isEmpty()) {
+        presentNextStandaloneReview();
+    }
+
+    private void presentNextStandaloneReview() {
+        while (pendingStandaloneReview == null && !queuedStandaloneReviews.isEmpty()) {
             presentStandaloneReviewCard(queuedStandaloneReviews.poll());
         }
     }
@@ -3728,9 +3733,7 @@ public final class AlphaFloatingOverlayController implements
             if (reviewId.equals(pendingStandaloneReviewId)) {
                 Consumer<Boolean> choose = clearStandaloneReviewWindow();
                 if (choose != null) choose.accept(null);
-                if (!queuedStandaloneReviews.isEmpty()) {
-                    presentStandaloneReviewCard(queuedStandaloneReviews.poll());
-                }
+                presentNextStandaloneReview();
                 return;
             }
             if (queuedStandaloneReviews.removeIf(request -> reviewId.equals(request.reviewId()))) {
@@ -4413,7 +4416,7 @@ public final class AlphaFloatingOverlayController implements
         readingAloudMessageId = "";
         editingMessageId = "";
         mode = Mode.HIDDEN;
-        screenshotRequest = null;
+        retireScreenshot();
         sheetPresentation = null;
     }
 
@@ -7851,7 +7854,7 @@ public final class AlphaFloatingOverlayController implements
     private void showScreenCaptureAccessibilityNotice() {
         if (messagesList == null) return;
         if (AlphaAccessibilityService.live() != null) {
-            appendMessageEntry(false, "I couldn’t capture this screen. Try again with one app visible.", false, null, null);
+            appendMessageEntry(false, "I couldn’t capture this screen. Close any pop-ups and try again with one app visible.", false, null, null);
             scrollToLatestMessage();
             return;
         }
@@ -7911,8 +7914,9 @@ public final class AlphaFloatingOverlayController implements
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         long generation = interactionGeneration.get();
         long turn = uiTurnEpoch.get();
+        BooleanSupplier sameWindow = AlphaAccessibilityService.watchScreenshotWindow(source.primaryWindowId, request);
         boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
-        BooleanSupplier current = () -> request == screenshotRequest && mode == Mode.SHEET
+        BooleanSupplier current = () -> request == screenshotRequest && mode == Mode.SHEET && sameWindow.getAsBoolean()
             && generation == interactionGeneration.get() && turn == uiTurnEpoch.get()
             && currentLeaseSource(visit.presentation(), source) && java.util.Objects.equals(binding, currentDraftBinding());
         Runnable capture = () -> {
@@ -7943,6 +7947,7 @@ public final class AlphaFloatingOverlayController implements
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     private void retireScreenshot() {
         if (screenshotRequest == null) return;
+        AlphaAccessibilityService.finishScreenshotWindow(screenshotRequest);
         screenshotRequest = null;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) pickerHidden = false;
     }
