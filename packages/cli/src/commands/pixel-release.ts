@@ -789,6 +789,7 @@ async function build(
     repoRoot: guest.root,
     stagedDir: staged,
     suiteApksDir: nativeSuiteDir,
+    purpose: guest.purpose,
     aospRoot,
     aapt: "aapt",
     apksigner: "apksigner",

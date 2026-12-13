@@ -855,6 +855,39 @@ describe("pixel-native-suite", () => {
     expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
   });
 
+  // spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing"
+  it.each([coreId, "ai.alphacompute.native.browser"])("rejects an old %s when the release used the default version", (slot) => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-default-version-", {
+      manifest: (id) => badging(id, id === slot ? 41 : 42),
+    });
+    writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
+    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, purpose: "release", ...tools })).toThrow(/versionCode 41/);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+  });
+
+  // spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing"
+  it("requires a valid resolved suite version for release before replacing the launcher", () => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-signed-version-", {
+      manifest: (id) => badging(id, 42),
+    });
+    const manifest = path.join(suiteDir, "build-manifest.json");
+    const stage = () => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, purpose: "release", ...tools });
+    expect(stage).toThrow(/Missing suite build manifest/);
+    for (const resolvedVersion of [undefined, "", "042", "2100000001", 42]) {
+      writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "", resolvedVersion }));
+      expect(stage).toThrow(/Invalid resolvedVersion/);
+    }
+    for (const requestedVersionCode of [undefined, null, "41"]) {
+      writeFileSync(manifest, JSON.stringify({ requestedVersionCode, resolvedVersion: "42" }));
+      expect(stage).toThrow(/versions disagree/);
+    }
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+    writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
+    expect(stage().nativeApkCount).toBe(21);
+  });
+
   // spec/app/image/index.md, "Story: Stage Alpha into an image"
   it("validates the requested version on the resolved native filename and keeps the original digest", () => {
     const { stagedDir, suiteDir, tools, digests } = prepareStageFixture("alpha-native-version-", {
