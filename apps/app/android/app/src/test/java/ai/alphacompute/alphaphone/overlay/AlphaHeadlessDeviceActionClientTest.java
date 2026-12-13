@@ -9,6 +9,8 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt;
 import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.PhoneOpen;
 import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.ChannelPolicy.FailCode;
+import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -78,6 +80,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
         boolean contactWrites = true;
         boolean calendarReads = true;
+        ai.alphacompute.alphaphone.AlphaAgentService.Session calendarSession;
         Instant fixedNow = Instant.parse("2026-12-09T18:00:00Z");
         ZoneId fixedZone = ZoneId.of("America/Los_Angeles");
 
@@ -130,6 +133,10 @@ public final class AlphaHeadlessDeviceActionClientTest {
 
         @Override public boolean supportsCalendarReads() {
             return calendarReads;
+        }
+
+        @Override public boolean currentCalendarSession(ai.alphacompute.alphaphone.AlphaAgentService.Session session) {
+            return session.equals(calendarSession);
         }
 
         @Override public Instant now() {
@@ -3251,6 +3258,132 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 assertEquals("attempt-1", body.getString("attemptId"));
             }
             assertEquals(scenario, applied ? List.of(key + ":chat-a:owner-message") : List.of(), finished);
+        }
+    }
+
+    @Test public void competingCalendarReadsCannotRaceForTheSameRoutedAnswer() throws Exception {
+        var exec = new FakeDeviceActionExecutor();
+        var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+        String key = "00000000-1234-4abc-9000-000000000001";
+        var day = proposalJson("day", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T18:09:00Z",
+            new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-10"));
+        var next = proposalJson("next", "c".repeat(64), TEST_ENROLLMENT_ID, "pending", "2026-12-09T18:09:00Z",
+            new JSONObject().put("type", "calendar_read_next"));
+        attachCalendarOrigin(day).put("requestId", key);
+        var other = attachCalendarOrigin(next).put("requestId", key);
+        var calls = new ArrayList<RecordedRpc>();
+        var delegate = fullCapabilitiesApproveRpc(calls, day);
+        var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "a".repeat(64));
+        var offered = client.calendarRequest(key, "chat-a", 1L, client.ensureEnrolled(delegate, 1L).headers())
+            .addressedTo(session, "ai.alphacompute.os.overlay", false, null);
+        var reply = new AlphaFilesReply("owner-message", Map.of("day", AlphaFilesReply.Authority.REVIEW,
+            "next", AlphaFilesReply.Authority.REVIEW));
+        var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED, () -> true, () -> false,
+            null, ignored -> {}, false, offered, new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> true));
+        var list = new JSONObject().put("proposals", new JSONArray().put(day).put(next));
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) ->
+            path.equals(AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS) ? okJson(list) : delegate.request(method, path, body, headers);
+        var prompted = new ArrayList<String>();
+        AlphaHeadlessDeviceActionClient.TrackedProposalReviewer reviewer = (id, kind, title, detail, approve, cancel, choose) -> {
+            prompted.add(id);
+            choose.accept(null);
+        };
+        assertTrue(client.pollAndReviewPendingProposals(rpc, 1L, reviewer, turn).isEmpty());
+        assertTrue(prompted.isEmpty());
+        other.put("requestId", "different");
+        assertEquals(1, client.pollAndReviewPendingProposals(rpc, 1L, reviewer, turn).size());
+        assertEquals(List.of("device-proposal:day"), prompted);
+        assertTrue(exec.events.isEmpty());
+        assertFalse(calls.stream().anyMatch(c -> c.method().equals("POST")));
+    }
+
+    @Test public void onlyTransportLossCanRecoverOneIdenticalCompletionFromAnUnchangedSettledRead() throws Exception {
+        for (String scenario : List.of("received", "lost-twice", "refused", "http", "restart", "owner", "enrollment", "locked",
+            "expired", "deadline", "missing", "duplicate", "changed-attempt", "changed-receipt", "changed-operation", "retired")) {
+            var exec = new FakeDeviceActionExecutor();
+            exec.calendarDayResult = new AlphaHeadlessDeviceActionClient.CalendarDayReadResult("read", "UTC", true, List.of());
+            var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "a".repeat(64));
+            exec.calendarSession = session;
+            var delivered = new ArrayList<String>();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, () -> true,
+                (destination, origin, reply) -> delivered.add(new String(reply.body(), StandardCharsets.UTF_8)));
+            String key = "00000000-1234-4abc-9000-000000000001";
+            String expiry = scenario.equals("deadline") ? "2026-12-09T18:20:00Z" : "2026-12-09T18:09:00Z";
+            var proposal = proposalJson("day", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", expiry,
+                new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-10"));
+            var origin = attachCalendarOrigin(proposal).put("requestId", key);
+            var answer = new JSONObject().put("reply", new JSONObject(origin.toString()).put("messageId", "reply-id").put("text", "No events"));
+            var calls = new ArrayList<RecordedRpc>();
+            var delegate = fullCapabilitiesApproveRpc(calls, proposal);
+            var request = client.calendarRequest(key, "chat-a", 1L, client.ensureEnrolled(delegate, 1L).headers())
+                .addressedTo(session, "ai.alphacompute.native.assistant", false, null);
+            var live = new AtomicBoolean(true);
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(
+                new AlphaFilesReply("owner-message", Map.of("day", AlphaFilesReply.Authority.REVIEW)),
+                AlphaFilesReply.Mode.TYPED, live::get, () -> false, null, ignored -> {}, false, request,
+                new AlphaHeadlessDeviceActionClient.CalendarReadSource(live::get, () -> false));
+            var saved = new AtomicReference<JSONObject>();
+            var lost = new AtomicBoolean();
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+                var response = delegate.request(method, path, body, headers);
+                try {
+                    if (path.endsWith("/receipt")) {
+                        var result = new JSONObject(new String(response.join().body(), StandardCharsets.UTF_8));
+                        var row = result.getJSONObject("proposal").put("createdAt", "2026-12-09T17:59:00Z");
+                        row.getJSONObject("execution").put("dispatchStartedAt", "2026-12-09T18:00:00Z");
+                        var applied = okJson(result);
+                        saved.set(row.put("digest", TEST_DIGEST));
+                        return applied;
+                    }
+                    if (path.endsWith("/read-completion")) {
+                        if (scenario.equals("http")) return statusJson(503, new JSONObject());
+                        if (lost.getAndSet(true) && !scenario.equals("lost-twice")) return okJson(answer);
+                        if (scenario.equals("expired")) exec.fixedNow = Instant.parse("2026-12-09T18:09:00Z");
+                        var code = switch (scenario) {
+                            case "restart" -> FailCode.RESTARTED;
+                            case "refused" -> FailCode.ROUTE_REFUSED;
+                            default -> FailCode.BROKEN;
+                        };
+                        return CompletableFuture.failedFuture(new AgentChannel.Unanswered(Outcome.failed(code)));
+                    }
+                    if (lost.get() && path.equals(AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT) && scenario.equals("enrollment")) {
+                        return okJson(contextJson().put("enrollmentId", "new"));
+                    }
+                    if (lost.get() && path.equals(AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS)) {
+                        var row = saved.get();
+                        var rows = new JSONArray().put(row);
+                        switch (scenario) {
+                            case "missing" -> rows = new JSONArray();
+                            case "duplicate" -> rows.put(row);
+                            case "owner" -> exec.calendarSession = new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "b".repeat(64));
+                            case "locked" -> exec.calendarSession = null;
+                            case "retired" -> live.set(false);
+                            case "deadline" -> exec.fixedNow = Instant.parse("2026-12-09T18:10:00Z");
+                            case "changed-attempt" -> row.getJSONObject("execution").put("attemptId", "other");
+                            case "changed-receipt" -> row.getJSONObject("execution").getJSONObject("providerReceipt")
+                                .getJSONObject("result").put("complete", false);
+                            case "changed-operation" -> row.getJSONObject("payload").getJSONObject("operation").put("date", "2026-12-11");
+                        }
+                        return okJson(new JSONObject().put("proposals", rows));
+                    }
+                    return response;
+                } catch (Exception invalid) {
+                    throw new AssertionError(invalid);
+                }
+            };
+            var batch = client.pollAndReviewPendingProposals(rpc, 1L, (id, kind, title, detail, approve, cancel, choose) -> choose.accept(true), turn);
+            assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, batch.get(0).get(5, TimeUnit.SECONDS));
+            testExecutor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            testExecutor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(scenario, List.of("calendar-day:2026-12-10:1"), exec.events);
+            for (String path : List.of("/decision", "/claim", "/receipt")) {
+                assertEquals(scenario, 1, calls.stream().filter(c -> c.path().endsWith(path)).count());
+            }
+            var replies = calls.stream().filter(c -> c.path().endsWith("/read-completion")).toList();
+            boolean retried = scenario.equals("received") || scenario.equals("lost-twice");
+            assertEquals(scenario, retried ? 2 : 1, replies.size());
+            if (retried) assertEquals(replies.get(0), replies.get(1));
+            assertEquals(scenario, scenario.equals("received") ? List.of(answer.toString()) : List.of(), delivered);
         }
     }
 
