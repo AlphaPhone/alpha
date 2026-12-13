@@ -1662,8 +1662,12 @@ as followed; any other navigation, the owner's arriving at the requested
 destination by hand included, releases a claim still waiting, so that spoken
 move can no longer open anything.
 
-Across native activities only a live, unmuted Talk session may pass the
-selected conversation and interim transcript to Core. A denied prompt,
+Across native activities only a live Talk session with its microphone
+unmuted may pass the selected conversation and interim transcript to Core.
+The speaker setting is independent. Once Core accepts the handoff, a muted
+speaker stays muted in either app. A missing setting leaves Core’s speaker
+as it was. A malformed setting rejects the handoff. A stale handoff cannot
+change the volume or start recording. A denied prompt,
 a manually typed draft or a stopped session cannot reopen the microphone.
 The receiving service must still be serving the same owner and launch.
 A delayed recognition callback cannot send another turn after Stop.
@@ -1675,6 +1679,14 @@ silence before loading recognition. A short quiet ending above that range
 still goes to the recognizer.
 
 ```quint
+pure def speakerMutedAfterHandoff(coreMuted: bool, sourceMuted: bool, accepted: bool): bool =
+  coreMuted or (accepted and sourceMuted)
+
+pure def lawHandoffNeverTurnsTheSpeakerBackOn(coreMuted: bool, sourceMuted: bool, accepted: bool): bool =
+  val muted = speakerMutedAfterHandoff(coreMuted, sourceMuted, accepted)
+  (coreMuted implies muted) and ((accepted and sourceMuted) implies muted) and
+    (not(accepted) implies muted == coreMuted)
+
 pure def canNavigated(v: Voice, place: int, arrivedRoute: int, spoken: bool): bool =
   place > 0 and arrivedRoute > 0
 

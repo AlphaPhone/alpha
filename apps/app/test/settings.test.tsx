@@ -37,7 +37,7 @@ import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
-import { From } from "../src/runtime/index.vibe";
+import { From, storeKey } from "../src/runtime/index.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { sendTyped } from "./review-support.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
@@ -189,6 +189,36 @@ describe("Settings", () => {
       await leave();
       await returnedToAccountRow(alpha);
     }
+  });
+
+  // spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
+  it("uses another tab's session change only as a hint to verify the current browser account", async () => {
+    const world = scene();
+    const { alpha } = await settingsOpen(world);
+    await until(alpha, alpha.runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
+    const key = storeKey(Session.Machine.key, 1);
+    const hint = (changed: string | null) => drawn(() => window.dispatchEvent(new StorageEvent("storage", { key: changed, newValue: "untrusted" })));
+    const active = () => alpha.runtime.runPromise(Session.Machine.use((session) => session.get()));
+    const first = await active();
+    const pending = Promise.withResolvers<void>();
+    world.accountAnswer = pending.promise;
+    const reads = world.accountReads;
+    try {
+      await hint(key);
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(reads));
+    } finally {
+      delete world.accountAnswer;
+      await drawn(() => pending.reject(new Error("offline")));
+    }
+    expect((await active()).store.ticket).toBe(first.store.ticket);
+    world.signedIn = false;
+    await hint("unrelated");
+    expect((await active()).account).toBe(first.account);
+    await hint(key);
+    await until(alpha, alpha.runtime, Session.Machine, (s) => s.known && s.account === 0);
+    world.signedIn = true;
+    await hint(null);
+    await until(alpha, alpha.runtime, Session.Machine, (s) => Session.currentSignIn(s) > first.signIn);
   });
 
   it('Recovers an unavailable browser account only after Try again (spec/app/account/session.md, "A sign-in the phone cannot read is said so and can be read again")', async () => {

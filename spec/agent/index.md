@@ -59,8 +59,10 @@ pure def lawResidentRecoveryRespectsStop(readable: bool, unlockedOwner: bool, st
 
 ### Settings verifies the current resident session
 
-Binding to Core only opens the channel. The Settings hub shows a
-connection for a running session with an owner scope and a positive
+Settings checks Core's signature before binding to the agent or platform
+broker. It checks the package and signature again before accepting a
+connection. A late callback from a retired connection cannot be used.
+The Settings hub shows a connection for a running session with an owner scope and a positive
 epoch. A signed-out cloud account needs sign-in. Local use and a
 personal provider key can work without a cloud account.
 
@@ -904,8 +906,13 @@ software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
 The launch names 46 views, within Eliza’s limit of 48.
 For an explicit request such as “Open Notes” or “Go Home”, the planner
-can match a declared view offered on this turn. Otherwise the model
-can choose a view by name. The phone decides whether to open it.
+can match a declared view offered on this turn. For “Open Notes and
+press New note” the planner requests only the offered Notes view. The
+launcher checks the newly visible list before pressing New note once,
+as described in `spec/app/notes/editor.md`. For a quoted request, a
+pending review or a missing or partial screen, the planner does not
+select Notes automatically. The model can also choose a view by name.
+The phone decides whether to open it.
 An app the phone does not admit, or any app over a sensitive screen,
 stays closed (`spec/app/assistant/index.md`, "Story: Let
 Alpha open what it is talking about").
@@ -1712,8 +1719,9 @@ visible tasks, pages the agent's native notification inbox (`nativeTransport=tru
 with optional UUID `nativeEpoch` and nonnegative decimal `limit`, `afterSequence`
 and `throughSequence`), reads a result page for its
 client, and supplies the exact reviewed revision when removing a trigger.
-Reminders says, when it deletes a custom list, whether the list's reminders
-move to the default list or go with it. Slack names a section of
+Reminders can name a reminder or custom list deletion attempt in the query
+with the app's lowercase version 5 UUID. When deleting a custom list, it
+also says whether the reminders move to the default list or go with it. Slack names a section of
 conversations, a search of them, and the cursor of the next page; a
 conversation's history names its cursor, and a thread's replies the
 thread's timestamp and their cursor; finding people and searching messages
@@ -1739,6 +1747,7 @@ type RequestQuery = { method: Method, path: str, key: str, kind: QueryKind, valu
 
 pure val historyQueryPath = "/api/conversations/{id}/messages"
 pure val historyMessageId = "[A-Za-z0-9_-]{1,128}"
+pure val reminderAttemptPattern = "[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 
 pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/conversations/messages/search", key: "q", kind: AnyQuery, value: "", example: "project notes + plan" },
@@ -1769,6 +1778,8 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
   { method: Delete, path: "/api/triggers/{id}", key: "expectedRevision", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "mode", kind: PatternQuery, value: "reassign|cascade", example: "reassign" },
+  { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
+  { method: Delete, path: "/api/alpha/reminders/items/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "section", kind: PatternQuery, value: "all|unread|mentions|channels|direct", example: "unread" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "query", kind: AnyQuery, value: "", example: "design review" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "cursor", kind: AnyQuery, value: "", example: "dXNlcjpVMDYxTkZUVDI=" },
@@ -1981,7 +1992,10 @@ page a matching tab and heading can name the visible public section,
 without exposing a folder name or the owner's search. The answer can
 identify a selected tab when its label and selected state match the
 current tab in the description. “What am I looking at?” asks for a
-read-only description when the phone shares its screen. The answer can
+read-only description when the phone shares its screen. When the owner
+asks what else is on screen, even with a request to scroll, Alpha lists
+the current shared controls. It says when it has not scrolled and never
+guesses what lies beyond the visible screen. The answer can
 also name **Sound**, **Battery**, and **Notifications** in Settings and
 **Run details** and **Run history** in Workflows. When the observation is
 partial, the answer says so. It leaves draft values and descriptive body

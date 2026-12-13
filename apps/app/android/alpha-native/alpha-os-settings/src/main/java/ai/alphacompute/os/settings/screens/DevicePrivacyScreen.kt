@@ -139,6 +139,7 @@ internal fun DevicePrivacyScreen(
             }
         }
 
+        // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
         item(key = "display_header") {
             SettingsSectionHeader(title = "Display")
         }
@@ -160,16 +161,15 @@ internal fun DevicePrivacyScreen(
                     }
                 }
                 item {
+                    val peak = state.displayPeakHz
                     val smoothSummary = when {
-                        !state.supportsHighRefreshRate ->
-                            "This display reports up to $maxHzInt Hz. On 120 Hz hardware, raises peak refresh rate for smoother motion."
-                        state.smoothDisplayEnabled ->
-                            "Raises peak refresh rate up to $maxHzInt Hz for smoother scrolling"
-                        else ->
-                            "Locked to 60 Hz to save battery"
+                        !state.supportsHighRefreshRate -> "This display reports up to $maxHzInt Hz."
+                        peak == null -> "Peak setting unavailable. This display supports up to $maxHzInt Hz."
+                        else -> "Peak refresh rate set to $peak Hz"
                     }
                     SettingsSwitchRow(
-                        title = "120 Hz smooth display",
+                        title = "Smooth display",
+                        enabled = state.supportsHighRefreshRate,
                         summary = smoothSummary,
                         checked = state.smoothDisplayEnabled,
                         onCheckedChange = onSmoothDisplayToggle,
@@ -390,6 +390,7 @@ internal fun DevicePrivacyScreen(
             }
         }
 
+        // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
         item(key = "autoreboot_header") {
             SettingsSectionHeader(title = "Auto-reboot")
         }
@@ -398,14 +399,14 @@ internal fun DevicePrivacyScreen(
             SettingsCardGroup {
                 item {
                     val statusSummary = when {
+                        !state.autoRebootEnforceable ->
+                            "Preference only. This build does not restart your phone after inactivity."
                         state.autoRebootInterval == AutoRebootInterval.OFF ->
                             "Disabled. Choose an inactivity timeout to return your phone to a locked encrypted state."
-                        state.autoRebootEnforceable && state.isDeviceSecure ->
+                        state.isDeviceSecure ->
                             "Restarts automatically after ${state.autoRebootInterval.label} without unlocking."
-                        state.autoRebootEnforceable ->
-                            "Timer set to ${state.autoRebootInterval.label}. Set a screen lock to protect storage on restart."
                         else ->
-                            "Saved as ${state.autoRebootInterval.label}. System privilege is required for OS firmware enforcement on this build."
+                            "Timer set to ${state.autoRebootInterval.label}. Set a screen lock to protect storage on restart."
                     }
                     val (pillLabel, pillTone) = when {
                         state.autoRebootInterval == AutoRebootInterval.OFF -> "Off" to StatusTone.Neutral
@@ -427,7 +428,7 @@ internal fun DevicePrivacyScreen(
                     item {
                         SettingsActionRow(
                             title = "Screen lock",
-                            summary = "Set a PIN, pattern, or password so auto-reboot protects your encrypted data",
+                            summary = "Protect access to your phone with a PIN, pattern, or password.",
                             leadingIcon = Icons.Rounded.Lock,
                             showChevron = true,
                             onClick = onOpenSecurityLockSettings,
@@ -440,7 +441,7 @@ internal fun DevicePrivacyScreen(
 
                 AutoRebootInterval.entries.forEach { option ->
                     item {
-                        val optionSummary = when (option) {
+                        val optionSummary = if (!state.autoRebootEnforceable) null else when (option) {
                             AutoRebootInterval.OFF -> "Never restart automatically for inactivity"
                             AutoRebootInterval.HOURS_12 -> "Strongest protection for high-risk travel"
                             AutoRebootInterval.HOURS_18 -> "Recommended daily balance"
@@ -461,7 +462,7 @@ internal fun DevicePrivacyScreen(
         item(key = "privacy_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Security,
-                text = "Hardware protections that require firmware privileges always report their true enforcement status on this device.",
+                text = "Open controls marked System in Android settings to check their current status.",
             )
         }
 

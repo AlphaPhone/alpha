@@ -25,6 +25,7 @@ export function textReview(agentId: string, id: string, operation: ReviewOperati
       payload: { installationId: agentId, enrollmentId, operation, requestMessageId },
     },
     cameraLibraryId: false,
+    acceptsWorkflowRegistration: false,
     extraCapabilities: [] as string[],
     attemptId,
     workflow: undefined as { binding: WorkflowDeviceBinding; offered(): boolean; answered?(): void } | undefined,
@@ -157,7 +158,7 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     if (request.method === "GET" && resource === "context") {
       return Response.json({ agentId, installationId: agentId, enrollmentId, subjectUserId });
     }
-    if (request.method === "POST" && resource === "register" && review.workflow !== undefined) {
+    if (request.method === "POST" && resource === "register" && (review.workflow !== undefined || review.acceptsWorkflowRegistration)) {
       return readJsonBody(request).then((body) => typeof body.workflowProtocol === "number" && [1, 2, 3, 5].includes(body.workflowProtocol)
         ? Response.json({ installationId: agentId, enrollmentId }) : reject(409));
     }

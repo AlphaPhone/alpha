@@ -27,6 +27,7 @@ import android.net.Uri;
 import android.os.SystemClock;
 import android.service.voice.VoiceInteractionSession;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import android.os.Bundle;
 import android.os.Looper;
 import android.provider.Settings;
@@ -217,7 +218,6 @@ public final class AlphaFloatingOverlayControllerTest {
 
     // spec/app/shell/index.md, "Story: Move between Home and the apps"
     @Test public void onlyTheProtectedOwnerPresentBroadcastAcceptsSystemUiFromAnotherUid() {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var app = org.robolectric.RuntimeEnvironment.getApplication();
         var context = new android.content.ContextWrapper(app) {
             final Map<String, Integer> flagsByAction = new java.util.HashMap<>();
@@ -1189,7 +1189,7 @@ public final class AlphaFloatingOverlayControllerTest {
         Runnable enterSplit = () -> {
             overlay.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE, "Sheet", false, false);
             handler.idle();
-            overlay.continueVoiceFromHandoff("alpha-overlay", "", "part", false, sameOwner::get);
+            overlay.continueVoiceFromHandoff("alpha-overlay", "", "part", false, null, true, sameOwner::get, sameOwner::get);
         };
         Runnable enterOther = () -> {
             overlay.onForegroundWindowChanged("another.app", "Editor", false, false);
@@ -1198,9 +1198,11 @@ public final class AlphaFloatingOverlayControllerTest {
         try {
             enterSplit.run();
             assertEquals(List.of(), calls);
+            assertFalse(client.isSpeakerMuted());
             enterOther.run();
             enterOther.run();
             assertEquals(List.of("startRecording"), calls);
+            assertTrue(client.isSpeakerMuted());
             client.stopActiveVoiceSession();
             calls.clear();
 
@@ -1210,7 +1212,9 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(List.of(), calls);
             enterOther.run();
             assertEquals(List.of("startRecording"), calls);
+            assertTrue(client.isSpeakerMuted());
             client.stopActiveVoiceSession();
+            assertFalse(client.toggleSpeakerMuted());
             calls.clear();
 
             enterSplit.run();
@@ -1229,6 +1233,7 @@ public final class AlphaFloatingOverlayControllerTest {
             sameOwner.set(false);
             enterOther.run();
             assertEquals(List.of(), calls);
+            assertFalse(client.isSpeakerMuted());
             sameOwner.set(true);
             enterSplit.run();
             handler.idleFor(java.time.Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
@@ -1313,6 +1318,13 @@ public final class AlphaFloatingOverlayControllerTest {
             .putExtra("handoff_epoch", 8L)
             .putExtra("requested_elapsed_ms", 1_000L);
         assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        request.putExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, true);
+        assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        request.putExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, false);
+        assertTrue(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        request.putExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, "false");
+        assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
+        request.removeExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED);
         request.putExtra("handoff_source", "unknown");
         assertFalse(AlphaFloatingOverlayService.acceptsVoiceHandoff(request, serving, 6_000L));
         request.putExtra("handoff_source", "alpha-overlay-draft");

@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.assistant
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AssistantSendFailure
+import ai.alphacompute.nativeapp.common.ipc.AssistantSendProblem
 import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
@@ -169,61 +171,120 @@ class AssistantScreenshotPromptTest {
         store.submitPrompt()
 
         assertNotNull(store.uiState.value.lastError)
-        assertTrue(store.uiState.value.lastError!!.contains("503"))
+        assertEquals(AssistantSendProblem.BUSY.explanation, store.uiState.value.lastError)
         assertEquals(1, store.uiState.value.retryableAttachments.size)
 
-        failMessages = false
         store.retryLastPrompt()
+        assertEquals(listOf(shot), store.uiState.value.attachedScreenshots)
+        assertFalse(store.uiState.value.isSending)
+        failMessages = false
+        store.submitPrompt()
         assertNull(store.uiState.value.lastError)
         assertTrue(store.uiState.value.retryableAttachments.isEmpty())
         assertEquals("Retry succeeded with vision.", store.uiState.value.activeThread!!.turns.last().text)
     }
 
-    @Test
-    fun storeRetryPreservesAttachedScreenshotsAcrossTransportFailure() = runTest {
+    private class VisionTransport : AlphaAgentTransport {
         var shouldFail = true
         val receivedImages = mutableListOf<List<ChatImageAttachment>>()
-        val flakyTransport = object : AlphaAgentTransport {
-            override val connectionState: StateFlow<AgentConnectionState> =
-                MutableStateFlow(AgentConnectionState(modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL))
-            override fun connect() = Unit
-            override fun disconnect() = Unit
-            override suspend fun refreshRuntimeStatus() = Unit
-            override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
-                return AssistantAgentReply(text = "plain")
-            }
-            override suspend fun sendAssistantPrompt(
-                prompt: String,
-                threadId: String?,
-                attachments: List<String>,
-                images: List<ChatImageAttachment>,
-            ): AssistantAgentReply {
-                receivedImages += images
-                if (shouldFail) throw IllegalStateException("Vision timeout")
-                return AssistantAgentReply(text = "Recovered vision answer.")
-            }
-            override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
-            override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis =
-                NoteAgentAnalysis(summary = "ok", actionItems = emptyList())
+        val prompts = mutableListOf<String>()
+        override val connectionState: StateFlow<AgentConnectionState> =
+            MutableStateFlow(AgentConnectionState(modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL))
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override suspend fun refreshRuntimeStatus() = Unit
+        override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+            return AssistantAgentReply(text = "plain")
         }
+        override suspend fun sendAssistantPrompt(
+            prompt: String,
+            threadId: String?,
+            attachments: List<String>,
+            images: List<ChatImageAttachment>,
+        ): AssistantAgentReply {
+            prompts += prompt
+            receivedImages += images
+            if (shouldFail) throw AssistantSendFailure(AssistantSendProblem.BUSY)
+            return AssistantAgentReply(text = "Recovered vision answer.")
+        }
+        override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
+        override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis =
+            NoteAgentAnalysis(summary = "ok", actionItems = emptyList())
+    }
 
-        val store = AssistantStore(flakyTransport, InMemoryAssistantPersistence())
+    @Test
+    fun storeRetryPreservesAttachedScreenshotsAcrossTransportFailure() = runTest {
+        val transport = VisionTransport()
+        val store = AssistantStore(transport, InMemoryAssistantPersistence())
         val shot = sampleShot("shot-retry")
         store.attachScreenshots(listOf(shot), draftText = "Explain this chart")
         store.submitPrompt()
 
-        assertEquals("Vision timeout", store.uiState.value.lastError)
+        assertEquals(AssistantSendProblem.BUSY.explanation, store.uiState.value.lastError)
         assertEquals("Explain this chart", store.uiState.value.retryablePrompt)
         assertEquals(1, store.uiState.value.retryableAttachments.size)
 
-        shouldFail = false
+        transport.shouldFail = false
         store.retryLastPrompt()
+        assertEquals(1, transport.receivedImages.size)
+        assertEquals("Explain this chart", store.uiState.value.composerText)
+        assertEquals(listOf(shot), store.uiState.value.attachedScreenshots)
+        store.submitPrompt()
         assertNull(store.uiState.value.lastError)
         assertTrue(store.uiState.value.retryableAttachments.isEmpty())
-        assertEquals(2, receivedImages.size)
-        assertEquals(1, receivedImages[0].size)
-        assertEquals(1, receivedImages[1].size)
+        assertEquals(2, transport.receivedImages.size)
+        assertEquals(1, transport.receivedImages[0].size)
+        assertEquals(1, transport.receivedImages[1].size)
         assertEquals("Recovered vision answer.", store.uiState.value.activeThread!!.turns.last().text)
+    }
+
+    @Test
+    fun sendWithTheSameWordsAfterAFailurePostsTheNewImageAsANewTurn() = runTest {
+        val transport = VisionTransport()
+        val store = AssistantStore(transport, InMemoryAssistantPersistence())
+        store.attachScreenshots(listOf(sampleShot("first")), draftText = "Check this")
+        store.submitPrompt()
+        transport.shouldFail = false
+        store.attachScreenshots(listOf(sampleShot("second")), draftText = "Check this")
+        store.submitPrompt()
+        val current = store.uiState.value
+        val userTurns = current.visibleTurns.filter { it.author == TurnAuthor.USER }
+        assertEquals(listOf("first", "second"), userTurns.map { it.attachments.single().id })
+        assertEquals("", current.composerText)
+        assertTrue(current.attachedScreenshots.isEmpty())
+        assertNull(current.retryablePrompt)
+    }
+
+    @Test
+    fun retryRepeatsTheFailedQuoteAndImageAndLeavesANewerDraftAlone() = runTest {
+        val transport = VisionTransport().apply { shouldFail = false }
+        val store = AssistantStore(transport, InMemoryAssistantPersistence())
+        store.attachScreenshots(listOf(sampleShot("one")), draftText = "First chart")
+        store.submitPrompt()
+        val original = store.uiState.value.visibleTurns.first()
+        store.startReplyToTurn(original.id)
+        store.attachScreenshots(listOf(sampleShot("two")), draftText = "Compare")
+        transport.shouldFail = true
+        store.submitPrompt()
+        val failed = store.uiState.value.visibleTurns.last()
+        assertEquals(original.text, failed.quotedText)
+        assertTrue(transport.prompts.last().contains(original.text))
+        store.updateComposer("Next message")
+        transport.shouldFail = false
+        store.retryLastPrompt()
+        assertEquals(2, transport.prompts.size)
+        assertEquals("Next message", store.uiState.value.composerText)
+        store.updateComposer("")
+        store.retryLastPrompt()
+        assertEquals(2, transport.prompts.size)
+        assertEquals(original, store.uiState.value.replyingToTurn)
+        assertEquals("Compare", store.uiState.value.composerText)
+        store.submitPrompt()
+        assertEquals(transport.prompts[1], transport.prompts[2])
+        val state = store.uiState.value
+        assertEquals(failed, state.visibleTurns[state.visibleTurns.lastIndex - 1])
+        assertEquals("", state.composerText)
+        assertNull(state.retryablePrompt)
     }
 
     private fun attachmentStore(): AssistantStore = AssistantStore(

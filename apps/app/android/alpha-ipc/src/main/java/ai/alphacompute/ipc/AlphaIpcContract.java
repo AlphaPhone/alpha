@@ -34,6 +34,9 @@ public final class AlphaIpcContract {
     public static final String ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER";
     public static final String ACTION_CONTEXT_REGISTRY = "ai.alphacompute.ipc.ACTION_CONTEXT_REGISTRY";
 
+    public static final String CREDENTIAL_RETIRED = "alpha-credential-retired";
+    public static final String CREDENTIAL_RETIRED_SCRIPT = "window.dispatchEvent(new Event('" + CREDENTIAL_RETIRED + "'))";
+
     public static final String ACTION_AGENT_OPEN = "ai.alphacompute.action.AGENT_OPEN";
     public static final String ACTION_STAGE_ATTACHMENT = "ai.alphacompute.action.STAGE_ATTACHMENT";
     public static final String ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS";
@@ -124,6 +127,12 @@ public final class AlphaIpcContract {
 
     public static final String SECURE_DENIED = "denied";
     public static final String SECURE_UNAVAILABLE = "unavailable";
+
+    private static final Pattern CONVERSATION_ID = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}");
+
+    public static boolean isConversationId(String id) {
+        return id != null && CONVERSATION_ID.matcher(id).matches();
+    }
 
     private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
         "(?i)(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen"

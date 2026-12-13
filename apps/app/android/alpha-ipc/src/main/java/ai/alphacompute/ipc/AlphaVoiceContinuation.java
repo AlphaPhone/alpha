@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 
 public final class AlphaVoiceContinuation {
     public static final String EXTRA = "handoff_final_result";
+    public static final String EXTRA_SPEAKER_MUTED = "handoff_speaker_muted";
     public static final String OVERLAY = "alpha-overlay";
     public static final String OVERLAY_DRAFT = "alpha-overlay-draft";
 

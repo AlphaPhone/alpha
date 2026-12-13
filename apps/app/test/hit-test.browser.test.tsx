@@ -1206,6 +1206,28 @@ describe("Browser hit-test", () => {
     const chooser = page.getByRole("dialog", { name: "Snooze duration", exact: true });
     await expect.element(chooser.getByRole("option", { name: "15m", exact: true })).toHaveAttribute("aria-selected", "true");
     expect(thinBridge()?.perform(oldDraftField, "Old draft")).toBe("refused");
+    await page.viewport(390, 340);
+    const list = chooser.getByRole("listbox").element();
+    const firstOption = chooser.getByRole("option", { name: "1m", exact: true }).element();
+    list.scrollTop = 0;
+    const firstId = () => thinOffer()?.controls.find(({ label }) => label === "1m")?.id;
+    await expect.poll(firstId).toBeDefined();
+    const original = firstId() ?? "";
+    list.scrollTop = firstOption.getBoundingClientRect().height / 2;
+    const edge = list.getBoundingClientRect().top;
+    expect(firstOption.getBoundingClientRect().top).toBeLessThan(edge);
+    expect(firstOption.getBoundingClientRect().bottom).toBeGreaterThan(edge);
+    expect(thinBridge()?.perform(original)).toBe("refused");
+    expect(firstId()).toBeUndefined();
+    list.scrollTop = list.scrollHeight;
+    const visible = seeScreen(document);
+    expect(visible?.controls.map(({ control }) => control.label)).toContain("60m");
+    expect(visible?.controls.map(({ control }) => control.label)).not.toContain("1m");
+    expect(visible?.text).not.toContain("1m");
+    expect(thinOffer()?.controls.find(({ label }) => label === "60m")?.id).toBeDefined();
+    await expect.element(chooser.getByRole("option", { name: "15m", exact: true })).toHaveAttribute("aria-selected", "true");
+    await page.viewport(390, 844);
+    await expect.poll(firstId).toBeDefined();
     const options = thinOffer();
     expect(options).toMatchObject({ view: "clock", layer: "clock-alarm-snooze", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "20m", id: expect.any(String) as unknown }) as unknown,

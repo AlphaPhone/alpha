@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Application;
 import java.lang.reflect.Field;
 import org.json.JSONObject;
@@ -34,6 +35,19 @@ public final class AlphaCoreSignInWireTest {
         assertEquals("signed-in-as", first.getString("verdict"));
         assertEquals("cred-1", first.getString("credentialId"));
         assertEquals("not-requested", first.getString("google"));
+    }
+
+    @Test public void retirementInvalidatesLiveObserversWithoutSettlingAnInteractiveSignIn() throws Exception {
+        var host = AlphaCoreSignInHost.shared(RuntimeEnvironment.getApplication());
+        var seen = new java.util.ArrayList<String>();
+        try (var ignored = host.subscribe((name, payload) -> {
+            assertEquals(0, payload.length());
+            seen.add(name);
+        })) {
+            AlphaCoreSignInHost.credentialRetired();
+        }
+        AlphaCoreSignInHost.credentialRetired();
+        assertEquals(java.util.List.of(AlphaIpcContract.CREDENTIAL_RETIRED), seen);
     }
 
     @Test public void settingsCannotSignOutWithoutTheReviewedCredential() throws Exception {
