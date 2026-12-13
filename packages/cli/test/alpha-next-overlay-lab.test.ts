@@ -25,9 +25,12 @@ function packageDump(pkg: string, granted = true) {
     "      ai.alphacompute.permission.AGENT_IPC",
     "    install permissions:",
     ...(granted ? ["      ai.alphacompute.permission.AGENT_IPC: granted=true, flags=[ SYSTEM_FIXED ]"] : []),
-    "    User 0: installed=true",
+    "    User 0: ceDataInode=42 deDataInode=43 installed=true hidden=false",
     "      runtime permissions:",
-    "        android.permission.RECORD_AUDIO: granted=true",
+    "        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED ]",
+    "    User 10: installed=true",
+    "      runtime permissions:",
+    "        android.permission.RECORD_AUDIO: granted=false",
   ].join("\n");
 }
 
@@ -250,6 +253,25 @@ test("Back dismisses the keyboard, full-height sheet and detent without sending 
   expect(fixture.restored()).toBe(true);
 });
 
+test("a retired sheet can keep window focus briefly without another Back reaching the host", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let lingering = 0;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (args[3] === "KEYCODE_BACK") lingering = 3;
+    if (args.join(" ") === "shell dumpsys window displays" && lingering > 0) {
+      lingering--;
+      return "mCurrentFocus=Window{42 u0 " + sheet + "}";
+    }
+    return result;
+  };
+  const result = await exercise(fixture);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(fixture.actions.filter(action => action === "KEYCODE_BACK")).toHaveLength(7);
+  expect(fixture.restored()).toBe(true);
+});
+
 test("a failed screen assertion survives a separate failure to clean up the sheet", async () => {
   const fixture = lab(true, true, true, 4);
   const stages = await rejectedRun(fixture);
@@ -293,10 +315,89 @@ test.each([
   expect(fixture.restored()).toBe(true);
 });
 
+test.each([
+  ["launch", "com.google.android.gms/com.google.android.gms.auth.uiflows.minutemaid.MinuteMaidActivity"],
+  ["wrapper", "com.google.android.gms/.auth.uiflows.addaccount.WrapperControlledActivity"],
+  ["resumed", "com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity"],
+  ["before Assist", "com.google.android.gms/.auth.uiflows.addaccount.PreAddAccountActivity"],
+  ["warm Calendar", ""],
+])("Google Calendar reports live account setup and preserves the rapid check on %s", async (when, setup) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  const calendar = "com.google.android.calendar";
+  let start = -1;
+  let windows = 0;
+  let launches = 0;
+  fixture.adb = (...args) => {
+    const command = args.join(" ");
+    if (command.startsWith("shell am start")) {
+      if (args.includes(calendar + "/.Activity")) start = fixture.actions.length;
+      if (start >= 0) launches++;
+    }
+    const result = read(...args);
+    if (command.startsWith("shell cmd package query-activities")) return result.replace(stock.calendar, calendar);
+    if (!result.includes(calendar + "/.Activity")) return result;
+    if (command === "shell dumpsys activity activities") {
+      return result.replace(calendar + "/.Activity", when === "resumed" ? setup : calendar + "/.allinone.AllInOneCalendarActivity");
+    }
+    if (command !== "shell dumpsys window displays") return result;
+    windows++;
+    const current = when === "launch" || when === "wrapper" || (when === "before Assist" && windows === 2)
+      ? setup : calendar + "/" + calendar + ".allinone.AllInOneCalendarActivity";
+    return result.replace(calendar + "/.Activity", current)
+      + "\nmLastFocus=Window{43 u0 com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity}";
+  };
+  const result = await exercise(fixture, "all");
+  expect(start).toBeGreaterThan(0);
+  const { entries, stages } = result.data as { entries: { packageName: string }[]; stages: { stage: string; status: string }[] };
+  if (!setup) {
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(entries).toContainEqual(expect.objectContaining({ packageName: calendar, restored: 1 }));
+    return;
+  }
+  expect(result.ok).toBe(false);
+  expect(entries.at(-1)).toMatchObject({ packageName: calendar, restored: 0, openMs: [], failure: "Google Play Services account setup is active. No input was sent to it" });
+  expect(stages.slice(1).map(step => step.status)).toEqual(["blocked", "blocked", "blocked", "blocked", "blocked"]);
+  expect(launches).toBe(1);
+  expect(fixture.actions.slice(start)).toEqual([]);
+  expect(JSON.stringify(result)).not.toContain("auth.uiflows");
+});
+
 test("consent violations restore the original preference and cannot continue to voice", async () => {
   const fixture = lab(true, true, true, 3);
   const stages = await rejectedScreen(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
+});
+
+test.each([
+  { reason: "no serving resident", serving: false, epoch: "7" },
+  { reason: "a zero serving epoch", serving: true, epoch: "0" },
+  { reason: "a disconnected Core", serving: false, epoch: "0" },
+])("an enabled Screen tile with $reason blocks before screenshot input", async ({ serving, epoch }) => {
+  const fixture = lab(false, serving);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("servingEpoch=7", "servingEpoch=" + epoch);
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "passed" }));
+  expect(stages).toContainEqual(expect.objectContaining({
+    stage: "screen-handoff", status: "blocked", detail: "A serving resident agent is required to attach a screenshot",
+  }));
+  expect(fixture.actions.filter(action => action === "20")).toHaveLength(5);
+  expect(fixture.actions).not.toContain("30");
+  expect(fixture.actions).not.toContain("35");
+});
+
+test("losing the resident at Take screenshot blocks the second tap", async () => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    return result.includes("screenshotChoice=[") ? result.replace("residentServing=true", "residentServing=false") : result;
+  };
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
+  expect(fixture.actions).toContain("30");
+  expect(fixture.actions).not.toContain("35");
 });
 
 test("the explicit screenshot choice is used only when the Screen tile needs a second step", async () => {
@@ -422,6 +523,29 @@ test.each([
   expect(fixture.restored()).toBe(true);
 });
 
+const deniedAudio = packageDump(assistant).replace("RECORD_AUDIO: granted=true", "RECORD_AUDIO: granted=false");
+
+test.each([
+  ["no grant", deniedAudio],
+  ["only a secondary user's grant", deniedAudio.replace(/RECORD_AUDIO: granted=false$/, "RECORD_AUDIO: granted=true")],
+  ["only a hidden system grant", deniedAudio + "\n" + packageDump(assistant).replace("Packages:", "Hidden system packages:")],
+  ["a stale grant after uninstall", packageDump(assistant).replace("installed=true", "installed=false")],
+  ["a grant for a hidden app", packageDump(assistant).replace("hidden=false", "hidden=true")],
+  ["an undeclared microphone", packageDump(assistant).replace("      android.permission.RECORD_AUDIO\n", "")],
+  ["a grant outside runtime permissions", packageDump(assistant).replace("runtime permissions:", "other permissions:")],
+])("voice is blocked before Talk with %s", async (_, dump) => {
+  for (const pkg of [assistant, core]) {
+    const fixture = lab(true, true);
+    const read = fixture.adb;
+    fixture.adb = (...args) => args.join(" ") === `shell dumpsys package ${pkg}` ? dump.replaceAll(assistant, pkg) : read(...args);
+    expect(await rejectedRun(fixture)).toContainEqual(expect.objectContaining({
+      stage: "voice-cross-app", status: "blocked", detail: "Microphone permission required for " + pkg,
+    }));
+    expect(fixture.actions).not.toContain("50");
+    expect(fixture.restored()).toBe(true);
+  }
+});
+
 test("a blocked screen stage precludes Talk even when cleanup succeeds", async () => {
   const fixture = lab(false, true);
   const read = fixture.adb;
@@ -482,8 +606,14 @@ test.each([
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
-  const fixture = lab(false, false);
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    return fixture.actions.includes("40") ? result.replace("residentServing=true", "residentServing=false") : result;
+  };
   const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "passed" }));
   expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
@@ -1085,6 +1215,16 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     ["New alarm", "Cancel", "Weekdays", "Every day"].map((name) => liveNode(name)).join("")
     + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
       .map((day) => choice("Repeat on " + day, days.includes(day))).join(""));
+  const timer = (time: string, draft = "") => liveUi("ai.alphacompute.native.clock",
+    ["New timer", "Back to timers", "Start timer", ...time.split(":")].map((text) => liveNode(text)).join("")
+    + ["Hours", "Minutes", "Seconds"].map((unit) => liveNode("Increase " + unit) + liveNode("Decrease " + unit)).join("")
+    + liveField("Timer label", draft));
+  const increment = liveStep("clock-timer", 3);
+  expect(increment.after(timer("00:06:00"))).toBe(true);
+  expect(increment.after(timer("00:05:00"))).toBe(false);
+  expect(increment.after(timer("00:00:06"))).toBe(false);
+  expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
+  expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
   const monday = liveStep("clock-weekday", 2);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
@@ -1242,6 +1382,15 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(reading.observe(whole, idleSheet)).toBeDefined();
   const answer = (suffix: string) => liveAnswer(liveNode(step.prompt) + liveNode("Add city is open in Clock. " + suffix));
   const exact = answer("Field “Search cities”.");
+  const reopened = (bottom: number, later = "") => liveUi(core,
+    liveNode("Ask Alpha messages", "", "ScrollView").replace("[2,4][12,16]", "[22,419][518,841]")
+    + liveNode("Done.").replace("[2,4][12,16]", `[64,${bottom - 28}][485,${bottom}]`) + later
+    + liveNode("Add attachment").replace("[2,4][12,16]", "[30,663][85,718]")
+    + liveField("Message Alpha", "Press Email Work").replace("[2,4][12,16]", "[85,668][444,712]"));
+  const previous = liveStep("contacts-types", 2).reply;
+  expect(reopened(802).showsReplyEnd(previous)).toBe(false);
+  expect(reopened(639).showsReplyEnd(previous)).toBe(true);
+  expect(reopened(639, liveNode("Stopped.")).showsReplyEnd(previous)).toBe(false);
   for (const dump of ["mode=SHEET turnInFlight=true", "mode=SHEET", "mode=SHEET turnInFlight=unknown", "mode=PILL turnInFlight=false"]) {
     expect(clockReply.observe(exact, idleSheet)).toBeUndefined();
     expect(clockReply.observe(exact, overlayState(dump))).toBeUndefined();

@@ -1789,6 +1789,35 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(footer.getPaddingBottom() >= navInsetPx);
             assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
 
+            EditText editor = sheetRoot.findViewById(R.id.alpha_overlay_input);
+            ViewGroup transcript = sheetRoot.findViewById(R.id.alpha_overlay_messages);
+            View list = transcript.getChildAt(0);
+            controller.beginAssistantTurnForTest();
+            String reply = "Clock controls\n".repeat(42);
+            controller.onAssistantDelta(reply);
+            drainFrame();
+            editor.requestFocus();
+            editor.setText("Press World");
+            editor.setSelection(2, 5);
+            sheetRoot.dispatchApplyWindowInsets(imeOpenInsets);
+            sheetRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(imeViewportH, View.MeasureSpec.EXACTLY)
+            );
+            sheetRoot.layout(0, 0, fullViewportW, imeViewportH);
+            assertTrue(transcript.getScrollY() > 0);
+            assertFalse(transcript.canScrollVertically(1));
+            assertTrue(editor.isFocused());
+            assertEquals(2, editor.getSelectionStart());
+            assertEquals(5, editor.getSelectionEnd());
+            int reading = transcript.getScrollY() - Math.round(100 * density);
+            assertTrue(reading > 0);
+            transcript.scrollTo(0, reading);
+            controller.onAssistantDone(reply + "New alarm", false);
+            drainFrame();
+            assertTrue(list.getHeight() > transcript.getHeight());
+            assertEquals(reading, transcript.getScrollY());
+            sheetRoot.dispatchApplyWindowInsets(imeClosedInsets);
             controller.collapseToPill();
             drainPlacementSettle();
             assertFalse(controller.isSheetWindowAttached());

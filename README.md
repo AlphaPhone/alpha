@@ -374,6 +374,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
+| `live-clock-timer` | Alarms with no alarms or timers, a blank timer label and the default five minutes | Opens Timers and New timer, reads the field and all six steppers, changes Minutes to 06 and back to 05 and returns to the empty list without starting a timer |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
@@ -416,7 +417,8 @@ first typed prompt as `<journey>-typing.png` and later prompts with their
 turn number in the report directory. Capture stops before a private draft
 or a review. The driver checks gesture navigation and verifies the focused
 draft and Send are above the visible Android keyboard before and after
-each capture. The editor must focus and the keyboard
+each capture. When the sheet reopens for the next turn, the end of the
+previous reply must still be readable above the composer. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 

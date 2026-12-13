@@ -299,7 +299,7 @@ const autoReconnect = started(effect {
   })
 }, "auto reconnecting resident agent")
 
-// spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows \"All set\" saying so"
+// spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows "All set" saying so"
 const troubling = started(effect {
   const boot = try Startup.Machine
   const access = try Access.Machine
