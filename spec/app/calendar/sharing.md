@@ -61,6 +61,17 @@ Check is the only way from the calendars to a read, the answer is shown
 before Share, and Cancel, Back, Home or leaving Home and Calendar closes the
 sheet with nothing shared.
 
+On the split phone, Calendar shows the exact window in the phone's time
+zone. A visit to another app, loss of focus, a change of owner or a
+different request closes the review. The phone checks the selected local
+calendars again on Share. Only the same answer for the same selection,
+window and visit can go back. A changed source or answer, a failed check
+or an expired request shares nothing. Alpha receives the count of selected
+calendars, the window, the free or busy result, the clipped intervals with
+their all-day and tentative flags and the number of transparent events
+ignored. Names, account labels, titles, places, notes and guests stay on
+the phone.
+
 ```quint
 type Checking = Closed | Choosing | Reading | Answered | Sharing
 type Availability = { checking: Checking, offered: Set[str], ticked: Set[str], answer: Answer }
@@ -75,7 +86,9 @@ pure def canShowCalendars(s: Availability, calendars: Set[str]): bool = s.checki
 pure def showCalendars(s: Availability, calendars: Set[str]): Availability =
   { checking: Choosing, offered: calendars, ticked: Set(), answer: Unknown }
 
-pure def canTick(s: Availability, calendar: str): bool = s.checking == Choosing and s.offered.contains(calendar)
+pure def canTick(s: Availability, calendar: str): bool =
+  s.checking == Choosing and s.offered.contains(calendar)
+    and (s.ticked.contains(calendar) or s.ticked.size() < maxChosen)
 
 pure def tick(s: Availability, calendar: str): Availability =
   { ...s, ticked: if (s.ticked.contains(calendar)) s.ticked.exclude(Set(calendar)) else s.ticked.union(Set(calendar)) }
@@ -97,13 +110,21 @@ pure def canClose(s: Availability): bool = s.checking != Closed
 pure def close(s: Availability): Availability = initial
 
 pure def alwaysOnlyTickedOfferedCalendarsAreRead(s: Availability): bool =
-  s.ticked.subseteq(s.offered)
+  s.ticked.subseteq(s.offered) and s.ticked.size() <= maxChosen
     and ((s.checking == Reading or s.checking == Answered or s.checking == Sharing) implies checkOffered(s.ticked.size()))
 
 pure def alwaysOnlyAFreeOrBusyAnswerIsShown(s: Availability): bool =
   (s.checking == Answered or s.checking == Sharing) iff s.answer != Unknown
 
 pure def sometimesAnAnswerIsShared(s: Availability): bool = s.checking == Sharing
+
+pure def shareReviewed(s: Availability, sameVisit: bool, sameSources: bool, sameAnswer: bool): bool =
+  s.checking == Sharing and s.answer != Unknown and checkOffered(s.ticked.size())
+    and sameVisit and sameSources and sameAnswer
+
+pure def lawChangedReviewSharesNothing(s: Availability, sameVisit: bool, sameSources: bool, sameAnswer: bool): bool =
+  (not(sameVisit) or not(sameSources) or not(sameAnswer)) implies
+    not(shareReviewed(s, sameVisit, sameSources, sameAnswer))
 ```
 
 ## Story: Let a reviewed step read my phone's calendars for the range I approved
@@ -226,8 +247,9 @@ pure def lawADayIsWholeOnlyWhenBothReadsAre(phoneWhole: bool, feed: FeedDay): bo
 
 The agent's change (`calendar_edit_local`) says how the owner pointed at an
 event (its title, its day, its start on the phone's clock) and what to
-change (a new start, day, length, title, place or notes). It runs with no
-card. Calendar reads the day given, or today, again from every source it
+change (a new start, day, length, title, place or notes). When the owner
+asks directly and the phone can confirm that request, the form itself
+can serve as the review. Calendar reads the day given, or today, again from every source it
 may read, and looks among the events it shows: on the day given, else on
 the first day from today that has a match; starting at the time given;
 titled exactly as given where any is, else holding those words. Every
@@ -263,6 +285,71 @@ pure def lawOnlyOneChangeableMatchOpensItsForm(access: bool, draftKept: bool, ma
 
 pure def lawADraftInTheWayIsNeverReplaced(access: bool, matches: int, editable: bool): bool =
   editForm(access, true, matches, editable) != FormOpened
+```
+
+### A late answer belongs to the message that asked for the edit
+
+In the separate Assistant and Ask Alpha sheet, a direct request can skip
+the card only for a single change the owner asked for in that visit. The
+chat must have kept the owner's message and be able to receive the answer.
+If Ask before acting is on, the owner wanted a review, or the chat cannot
+verify direct input, the owner reviews the request first. A new request,
+leaving the chat or changing accounts before the handoff retires the old
+permission. Opening Calendar never grants permission to save.
+
+Opening the editor can itself take focus away from chat. Once Calendar
+has taken the approved request, only its own confirmed result can finish
+that attempt. A form that opened needs no extra answer. Otherwise the
+phone asks once for the answer to that request. It checks the signed-in
+owner, the running agent session, the calling app, the conversation and
+both the submitted and recorded message identifiers. A missing, changed
+or redacted question or answer cannot be used to add an answer.
+
+On return to the same conversation, chat checks the most recent twelve
+eligible exchanges for a waiting answer. It stores the answer as plain
+text under the original exchange, even if the owner has since asked
+something else there. It leaves the current draft, voice, navigation and
+any open review alone. Only the same saved answer can be acknowledged.
+If acknowledgement was interrupted, confirming that saved answer again
+adds no copy. No later answer can authorize another change.
+
+```quint
+type EditAccess = RetiredEdit | ReviewEdit | DirectEdit
+
+pure def editAccess(sameVisit: bool, askedDirectly: bool, askFirst: bool, canReceive: bool): EditAccess =
+  if (not(sameVisit)) RetiredEdit
+  else if (askedDirectly and not(askFirst) and canReceive) DirectEdit
+  else ReviewEdit
+
+pure def lawLeavingRetiresTheEdit(askedDirectly: bool, askFirst: bool, canReceive: bool): bool =
+  editAccess(false, askedDirectly, askFirst, canReceive) == RetiredEdit
+
+pure def lawAskFirstStillNeedsReview(askedDirectly: bool, canReceive: bool): bool =
+  editAccess(true, askedDirectly, true, canReceive) == ReviewEdit
+
+pure def askForEditAnswer(form: EditForm, confirmedAttempt: bool, sameOwner: bool, canReceive: bool): bool =
+  form != FormOpened and confirmedAttempt and sameOwner and canReceive
+
+pure def lawAnOpenFormSpeaksForItself(confirmedAttempt: bool, sameOwner: bool, canReceive: bool): bool =
+  not(askForEditAnswer(FormOpened, confirmedAttempt, sameOwner, canReceive))
+
+pure def lawNoEditAnswerMovesBetweenOwners(form: EditForm, canReceive: bool): bool =
+  not(askForEditAnswer(form, true, false, canReceive))
+
+type EditExchange = UnverifiedExchange | WaitingForAnswer | SavedSameAnswer | DifferentAnswer
+type EditDelivery = LeaveChatAlone | StoreUnderQuestion | AcknowledgeSavedAnswer
+
+pure def deliverEdit(exchange: EditExchange, exactOrigin: bool, readable: bool): EditDelivery =
+  if (not(exactOrigin and readable)) LeaveChatAlone
+  else if (exchange == WaitingForAnswer) StoreUnderQuestion
+  else if (exchange == SavedSameAnswer) AcknowledgeSavedAnswer
+  else LeaveChatAlone
+
+pure def lawOnlyAnExistingExactAnswerIsAcknowledged(exchange: EditExchange, exactOrigin: bool, readable: bool): bool =
+  (deliverEdit(exchange, exactOrigin, readable) == AcknowledgeSavedAnswer) iff (exchange == SavedSameAnswer and exactOrigin and readable)
+
+pure def lawAWaitingQuestionReceivesOneAnswer(exchange: EditExchange, exactOrigin: bool, readable: bool): bool =
+  (deliverEdit(exchange, exactOrigin, readable) == StoreUnderQuestion) iff (exchange == WaitingForAnswer and exactOrigin and readable)
 ```
 
 ## Story: Be told plainly what the agent was shown of an event I named

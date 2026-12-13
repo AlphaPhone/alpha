@@ -878,7 +878,7 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
 
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
-): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit" } | undefined> {
+): Promise<ScreenTarget | UnavailableControl | { readonly type: "home-edit"; readonly instructions: string } | undefined> {
   const blankNote = /^open (notes) and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.exec(request)?.[1];
   const checkUpdates = /^(?:please )?check (?:for (?:alpha )?updates?|(?:if|whether) (?:there(?: is|['’]s) an update|an update is available))(?: for alpha)?[.!?]?$/iu.test(request);
   const filesDestination = /^(?:open|show(?: me)?) (?:my |the )?(downloads|all files|documents|trash)[.!]?$/iu.exec(request)?.[1]?.toLowerCase();
@@ -901,12 +901,16 @@ async function screenTarget(
   if (observation?.sensitive === true && /^fill /iu.test(request) && /^fill /iu.test(turn.ownerText)) return withheldFill;
   if (observation?.sensitive !== false) return undefined;
   if (homeEdit) {
-    if (screen?.view !== "home" || screen.layer !== undefined || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
+    if (!screen || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
+    const launcher = screen.view === "launcher" && !screen.truncated
+      && (screen.layer === "launcher-home-menu" || screen.layer === "launcher-apps")
+      && nativePanelTitles.get("launcher")?.get(screen.layer) === screen.text ? screen.layer : undefined;
+    if (!launcher && (screen.view !== "home" || screen.layer !== undefined)) return undefined;
     const target = homeEdit.toLowerCase();
     const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
       || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
       || serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(target);
-    return tile ? { type: "home-edit" } : undefined;
+    return tile ? { type: "home-edit", instructions: homeTileInstructions(request, launcher) } : undefined;
   }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -1037,7 +1041,7 @@ async function planScreenTurn(runtime: IAgentRuntime, params: Record<string, unk
   if (!target) return;
   if ("type" in target) {
     const content = target.type === "home-edit"
-      ? `Give only these instructions. No action was taken. ${homeTileInstructions(question)}` : unavailableControlPrompt(target);
+      ? `Give only these instructions. No action was taken. ${target.instructions}` : unavailableControlPrompt(target);
     params.messages = [{ role: "user", content }];
     params.tools = [];
     params.toolChoice = "none";
@@ -1694,7 +1698,7 @@ async function exactScreenTool(
   const target = await screenTarget(runtime, request, tools.map((tool) => tool.function), "local", params.signal);
   if (!target) return undefined;
   if ("type" in target) return target.type === "home-edit"
-    ? { text: "[answer] " + homeTileInstructions(request), finishReason: "stop", toolCalls: [] }
+    ? { text: "[answer] " + target.instructions, finishReason: "stop", toolCalls: [] }
     : { text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [] };
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   if (target.name === "INBOX_COMPOSE_EMAIL") {

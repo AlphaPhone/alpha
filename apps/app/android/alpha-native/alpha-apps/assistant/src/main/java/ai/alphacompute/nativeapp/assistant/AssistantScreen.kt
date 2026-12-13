@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
@@ -30,6 +31,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -184,6 +186,8 @@ internal fun AssistantScreen(
     onStopSending: () -> Unit = {},
     onOpenVoice: () -> Unit,
     onCloseVoice: (Long, AssistantUiState?) -> Boolean,
+    onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
     onToggleVoiceMicMuted: () -> Unit = {},
     onToggleSpeakerMuted: () -> Unit = {},
     onVoiceTranscriptChange: (Long, String) -> Unit,
@@ -318,7 +322,7 @@ internal fun AssistantScreen(
     LaunchedEffect(
         searchOpen,
         page,
-        activeTurns.size,
+        activeTurns.lastOrNull()?.id,
         uiState.isSending,
         uiState.lastError,
         uiState.activeThreadId,
@@ -542,7 +546,8 @@ internal fun AssistantScreen(
                     onStartVoice = onOpenVoice,
                     onToggleSpeakerMuted = onToggleSpeakerMuted,
                     onToggleVoiceMicMuted = onToggleVoiceMicMuted,
-                    onStopVoice = { onCloseVoice(uiState.voiceVisit, null) },
+                    onStopVoice = onStopVoice,
+                    onInterruptVoice = onInterruptVoice,
                 )
             },
         ) { innerPadding ->
@@ -903,13 +908,14 @@ private fun AssistantTurnBlock(
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val parsed = remember(turn.text) { AssistantRichTextParser.parse(turn.text, streaming = false) }
+    val parsed = remember(turn.text, turn.calendarText) { turn.replyContent() }
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val codeFg = MaterialTheme.colorScheme.onSurface
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val linkColor = MaterialTheme.colorScheme.primary
-    val formattedText = remember(parsed.displayMarkdown, codeBg, codeFg, mutedColor, linkColor) {
-        AssistantRichTextParser.buildMarkdownAnnotatedString(
+    val formattedText = remember(parsed.displayMarkdown, turn.calendarText, codeBg, codeFg, mutedColor, linkColor) {
+        if (turn.calendarText) androidx.compose.ui.text.AnnotatedString(turn.text)
+        else AssistantRichTextParser.buildMarkdownAnnotatedString(
             markdown = parsed.displayMarkdown,
             codeBgColor = codeBg,
             codeTextColor = codeFg,
@@ -1289,7 +1295,7 @@ private fun InferenceDisclosure(provider: HostedInference?) {
 }
 
 @Composable
-private fun AssistantBottomDock(
+internal fun AssistantBottomDock(
     navigation: AssistantScreenNavigation,
     uiState: AssistantUiState,
     onComposerChange: (String) -> Unit,
@@ -1304,6 +1310,7 @@ private fun AssistantBottomDock(
     onToggleSpeakerMuted: () -> Unit,
     onToggleVoiceMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
 ) {
     DisposableEffect(navigation) {
         onDispose {
@@ -1326,45 +1333,6 @@ private fun AssistantBottomDock(
         ) {
             if (!uiState.isVoiceSheetOpen) {
                 val notice = uiState.attachmentNotice
-                if (!notice.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = notice,
-                                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            IconButton(
-                                onClick = onDismissAttachmentNotice,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss notice",
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (uiState.attachedScreenshots.isNotEmpty()) {
-                    AssistantScreenshotStrip(
-                        attachments = uiState.attachedScreenshots,
-                        onRemove = onRemoveScreenshot,
-                    )
-                }
-
                 val quote = uiState.replyingToTurn?.let { turn ->
                     if (turn.author == TurnAuthor.ASSISTANT) {
                         AssistantRichTextParser.toPlainText(turn.text)
@@ -1373,35 +1341,86 @@ private fun AssistantBottomDock(
                         turn.text
                     }
                 }
-                if (!quote.isNullOrBlank()) {
-                    AssistantComposerContextBar(
-                        label = quote,
-                        removeContentDescription = "Remove quote",
-                        showAccentStripe = true,
-                        onRemove = onClearReplyQuote,
-                    )
-                } else if (uiState.editingTurn != null) {
-                    AssistantComposerContextBar(
-                        label = "Editing to send again",
-                        removeContentDescription = "Stop editing",
-                        showAccentStripe = false,
-                        onRemove = onCancelEditing,
-                    )
+                if (!notice.isNullOrBlank() || uiState.attachedScreenshots.isNotEmpty() ||
+                    !quote.isNullOrBlank() || uiState.editingTurn != null
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!notice.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = notice,
+                                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    IconButton(
+                                        onClick = onDismissAttachmentNotice,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Dismiss notice",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.attachedScreenshots.isNotEmpty()) {
+                            AssistantScreenshotStrip(
+                                attachments = uiState.attachedScreenshots,
+                                onRemove = onRemoveScreenshot,
+                            )
+                        }
+
+                        if (!quote.isNullOrBlank()) {
+                            AssistantComposerContextBar(
+                                label = quote,
+                                removeContentDescription = "Remove quote",
+                                showAccentStripe = true,
+                                onRemove = onClearReplyQuote,
+                            )
+                        } else if (uiState.editingTurn != null) {
+                            AssistantComposerContextBar(
+                                label = "Editing to send again",
+                                removeContentDescription = "Stop editing",
+                                showAccentStripe = false,
+                                onRemove = onCancelEditing,
+                            )
+                        }
+                    }
                 }
 
-                AssistantBottomComposer(
-                    navigation = navigation,
-                    editorVisit = uiState.editorVisit,
-                    value = uiState.composerText,
-                    hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
-                    attachEnabled = uiState.canOpenAttachments,
-                    rightAction = uiState.composerRightAction,
-                    onValueChange = onComposerChange,
-                    onOpenAttachSheet = onOpenAttachSheet,
-                    onSend = onSend,
-                    onStopSending = onStopSending,
-                    onStartVoice = onStartVoice,
-                )
+                BoxWithConstraints {
+                    AssistantBottomComposer(
+                        compact = maxHeight < ExpandedComposerMinHeight,
+                        navigation = navigation,
+                        editorVisit = uiState.editorVisit,
+                        value = uiState.composerText,
+                        hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
+                        attachEnabled = uiState.canOpenAttachments,
+                        rightAction = uiState.composerRightAction,
+                        onValueChange = onComposerChange,
+                        onOpenAttachSheet = onOpenAttachSheet,
+                        onSend = onSend,
+                        onStopSending = onStopSending,
+                        onStartVoice = onStartVoice,
+                    )
+                }
             } else {
                 InlineVoiceStrip(
                     voicePhase = uiState.voicePhase,
@@ -1411,6 +1430,7 @@ private fun AssistantBottomDock(
                     onToggleSpeakerMuted = onToggleSpeakerMuted,
                     onToggleMicMuted = onToggleVoiceMicMuted,
                     onStopVoice = onStopVoice,
+                    onInterruptVoice = onInterruptVoice,
                 )
             }
         }
@@ -1470,6 +1490,7 @@ private fun AssistantComposerContextBar(
 
 @Composable
 internal fun AssistantBottomComposer(
+    compact: Boolean,
     navigation: AssistantScreenNavigation,
     value: String,
     hasAttachments: Boolean,
@@ -1535,7 +1556,8 @@ internal fun AssistantBottomComposer(
                     value = input.value,
                     onValueChange = input.change,
                     decorationBox = { field -> AssistantFieldTarget(field) },
-                    maxLines = 4,
+                    singleLine = compact,
+                    maxLines = if (compact) 1 else 4,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
@@ -1613,6 +1635,8 @@ internal fun AssistantBottomComposer(
     }
 }
 
+// spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InlineVoiceStrip(
     voicePhase: VoiceUiPhase,
@@ -1622,6 +1646,7 @@ internal fun InlineVoiceStrip(
     onToggleSpeakerMuted: () -> Unit,
     onToggleMicMuted: () -> Unit,
     onStopVoice: () -> Unit,
+    onInterruptVoice: () -> Unit,
 ) {
     val micHeld = voicePhase.microphoneHeld
     val effectivePhase = if (isMicMuted && !micHeld) {
@@ -1649,18 +1674,26 @@ internal fun InlineVoiceStrip(
             .semantics {
                 contentDescription = "Voice conversation"
                 stateDescription = accessibilityStatus
+                liveRegion = LiveRegionMode.Polite
             },
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            val interrupt = if (effectivePhase == VoiceUiPhase.SPEAKING) {
+                Modifier
+                    .semantics { contentDescription = "Interrupt and listen" }
+                    .clickable(role = Role.Button, onClick = onInterruptVoice)
+            } else Modifier
             Column(
-                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 48.dp).heightIn(min = 48.dp)
+                    .then(interrupt).padding(end = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     text = when (effectivePhase) {
@@ -1768,8 +1801,10 @@ private fun OgVoiceWaveform(
     )
 
     Canvas(modifier = modifier) {
-        val barCount = VOICE_WAVEFORM_BAR_COUNT
         val barWidthPx = 2.dp.toPx()
+        val minGapPx = 1.dp.toPx()
+        val fit = ((size.width + minGapPx) / (barWidthPx + minGapPx)).toInt()
+        val barCount = minOf(VOICE_WAVEFORM_BAR_COUNT, fit)
         val totalBarWidth = barWidthPx * barCount
         val gapPx = if (barCount > 1) ((size.width - totalBarWidth) / (barCount - 1)).coerceAtLeast(1f) else 0f
         val maxHeightPx = size.height

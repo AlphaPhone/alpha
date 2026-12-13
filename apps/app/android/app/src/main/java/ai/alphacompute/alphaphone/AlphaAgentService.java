@@ -325,6 +325,29 @@ public final class AlphaAgentService extends AgentService {
     };
   }
 
+  private record CalendarChange(Session session, long revision) {}
+  private static final java.util.concurrent.ConcurrentMap<String, CalendarChange> calendarChanges =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Wakes only the matching chat client's transcript reader, without exposing any event or message. */
+  public static void calendarReplyReady(String client, Session session) {
+    calendarChanges.compute(client, (key, previous) -> new CalendarChange(session,
+        previous == null ? 1L : previous.revision() + 1L));
+    AlphaLocalAgentRunner.notifyObservers();
+  }
+
+  static void describeCalendarChange(JSONObject result, Session serving, String client) {
+    result.remove("calendarCompletionRevision");
+    if (client == null || serving == null) return;
+    var change = calendarChanges.get(client);
+    if (change == null || !serving.equals(change.session())) return;
+    try {
+      result.put("calendarCompletionRevision", change.revision());
+    } catch (JSONException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+  }
+
   public static JSONObject suiteStatus(Context context) {
     return suiteStatus(context, null);
   }
@@ -348,6 +371,7 @@ public final class AlphaAgentService extends AgentService {
         && bridge.current().getAsBoolean() ? bridge.session() : null;
     describeSuiteSession(result, serving, loopback, servingProvider(context, serving));
     AlphaAssistantDraftVisit.describe(result, context, serving, verifiedPackage);
+    describeCalendarChange(result, serving, verifiedPackage);
     return result;
   }
 

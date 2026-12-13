@@ -32,7 +32,8 @@ locate waits for Android's answer, whether the location disclosure is
 showing, whether a search waits for a provider, whether another app
 handed the search over, whether the last fix of guidance could not guide,
 whether this build has Phone, and the pin dropped last with the name the
-owner gave it before it is saved.
+owner gave it before it is saved. The card remembers whether its saved
+place belongs to a provider that is unavailable here.
 
 ```quint
 import read as R from "../../kit/read"
@@ -64,7 +65,7 @@ type Maps = {
   following: bool, guideNotice: GuideNotice, copyNotice: CopyNotice,
   typingChars: int, copying: bool, renaming: bool, quiet: bool, quietDone: bool, missedFix: bool,
   owedLocate: bool, waitingProvider: bool, imprecise: bool, dialer: bool, pin: int, pinName: str, explaining: bool,
-  handedOver: bool,
+  handedOver: bool, restricted: bool,
 }
 
 pure val initial: Maps = {
@@ -80,7 +81,7 @@ pure val initial: Maps = {
   following: false, guideNotice: Quiet, copyNotice: Uncopied,
   typingChars: 0, copying: false, renaming: false, quiet: false, quietDone: false, missedFix: false,
   owedLocate: false, waitingProvider: false, imprecise: false, dialer: false, pin: 0, pinName: "", explaining: false,
-  handedOver: false,
+  handedOver: false, restricted: false,
 }
 
 pure def onScreen(m: Maps): bool = not(m.trip.away)
@@ -230,7 +231,7 @@ pure def unnamed(n: SavedNotice): SavedNotice = if (n == PinNamed) NoNotice else
 
 pure def chosen(place: int, m: Maps): Maps =
   if (place == m.place) m
-  else { ...m, place: place, directions: false, sheet: Half, trip: N::forgetRoute(m.trip),
+  else { ...m, place: place, restricted: false, directions: false, sheet: Half, trip: N::forgetRoute(m.trip),
     question: NoQuestion, review: voided(m.review), details: cleared(m.details),
     startPlace: 0, origins: cleared(m.origins), originsFound: 0, copyNotice: Uncopied, guideNotice: Quiet,
     copying: false, renaming: false, missedFix: false, waitingProvider: false, handedOver: false, notice: unnamed(m.notice) }
@@ -265,7 +266,7 @@ pure def goBack(m: Maps): Stepped =
   else if (m.renaming) { state: { ...dropped, renaming: false }, out: List() }
   else if (choosingStart(m)) { state: { ...dropped, origins: cleared(m.origins), originsFound: 0 }, out: List() }
   else if (m.place != 0 and not(m.directions) and m.fromEvent > 0 and not(m.searching) and m.trip.guidance == N::Stopped)
-    { state: { ...dropped, place: 0, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: Peek, review: voided(m.review),
+    { state: { ...dropped, place: 0, restricted: false, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: Peek, review: voided(m.review),
         copyNotice: Uncopied, copying: false, fromEvent: 0, startPlace: 0, origins: cleared(m.origins), originsFound: 0 },
       out: List(OpenEvent({ meeting: m.fromEvent })) }
   else if (m.directions)
@@ -274,7 +275,7 @@ pure def goBack(m: Maps): Stepped =
         origins: cleared(m.origins), originsFound: 0, guideNotice: Quiet, quiet: false },
       out: finderStops(m.link) }
   else if (m.place != 0)
-    { state: { ...dropped, place: 0, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: if (m.searching) Half else Peek,
+    { state: { ...dropped, place: 0, restricted: false, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: if (m.searching) Half else Peek,
         review: voided(m.review), copyNotice: Uncopied, copying: false, startPlace: 0, origins: cleared(m.origins), originsFound: 0 }, out: List() }
   else { state: { ...dropped, searching: false, query: "", search: cleared(m.search), results: 0, sheet: Peek, waitingProvider: false, handedOver: false, pausing: false, fromEvent: 0 },
     out: if (m.fromEvent > 0) List(OpenEvent({ meeting: m.fromEvent })) else List() }
@@ -552,7 +553,7 @@ pure def canHandOver(m: Maps, query: str, chars: int, meeting: int): bool =
 
 pure def handOver(m: Maps, query: str, chars: int, meeting: int): Stepped =
   val rev = if (m.place != 0 or m.trip.route != 0 or m.directions or m.question != NoQuestion or not(m.searching)) voided(m.review) else V::dismiss(m.review)
-  val opened = { ...m, searching: true, query: "", search: cleared(m.search), place: 0, directions: false, sheet: Half, fromEvent: meeting,
+  val opened = { ...m, searching: true, query: "", search: cleared(m.search), place: 0, restricted: false, directions: false, sheet: Half, fromEvent: meeting,
       trip: N::forgetRoute(m.trip), copyNotice: Uncopied, copying: false, renaming: false, startPlace: 0,
       origins: cleared(m.origins), originsFound: 0, question: NoQuestion, review: rev, details: cleared(m.details),
       notice: unnamed(m.notice) }
@@ -617,7 +618,7 @@ Maps treated a pin as a local place (prototype/maps-adapter.ts:378, 489).
 pure def googleShown(m: Maps): bool = m.link.google and m.place > 0 and not(S::isSaved(m.saved, m.place)) and m.place != m.pin
 
 pure def canNamePlace(m: Maps, name: str): bool =
-  m.place > 0 and name != "" and S::hasRoom(m.saved, m.place) and not(googleShown(m)) and m.keepable and onScreen(m)
+  m.place > 0 and not(m.restricted) and name != "" and S::hasRoom(m.saved, m.place) and not(googleShown(m)) and m.keepable and onScreen(m)
 
 pure def namePlace(m: Maps, name: str): Stepped =
   val saved = S::named(m.saved, m.place, name)
@@ -647,12 +648,12 @@ then keeps the pin under that name, as v119's applyName did
 pure def isThePin(m: Maps): bool = m.place > 0 and m.place == m.pin
 
 pure def canStartRenaming(m: Maps): bool =
-  mode(m) == Place and (S::isSaved(m.saved, m.place) or (isThePin(m) and S::hasRoom(m.saved, m.place) and not(googleShown(m)))) and not(m.renaming) and m.keepable and onScreen(m)
+  mode(m) == Place and not(m.restricted) and (S::isSaved(m.saved, m.place) or (isThePin(m) and S::hasRoom(m.saved, m.place) and not(googleShown(m)))) and not(m.renaming) and m.keepable and onScreen(m)
 
 pure def startRenaming(m: Maps): Maps = { ...m, renaming: true }
 
 pure def canNamePin(m: Maps, name: str): bool =
-  m.renaming and isThePin(m) and not(S::isSaved(m.saved, m.place)) and name != "" and onScreen(m)
+  m.renaming and not(m.restricted) and isThePin(m) and not(S::isSaved(m.saved, m.place)) and name != "" and onScreen(m)
 
 pure def namePin(m: Maps, name: str): Maps = { ...m, pinName: name, renaming: false, notice: PinNamed }
 
@@ -668,11 +669,34 @@ pure def sometimesRenaming(m: Maps): bool = m.renaming
 
 ### Saved places open from the map or the search
 
-```quint
-pure def canPickSaved(m: Maps, place: int): bool =
-  (mode(m) == Browse or mode(m) == Search) and S::isSaved(m.saved, place) and not(m.trip.away)
+The shell checks [the saved provider](./places.md) against the current
+coverage before opening a saved card. The owner can still see the name and
+remove a place from another provider. Until its own open-data provider is
+available, the card cannot be renamed, saved again, shared, copied or used
+for directions. Removing it keeps these limits on the open card. A pin the
+owner dropped needs no provider.
 
-pure def pickSaved(m: Maps, place: int): Maps = chosen(place, m)
+When coverage arrives after the card opens, only a match for that same
+saved place under the current coverage ticket lifts these limits. A tap
+from a previous provider cannot open the card under the next one.
+
+```quint
+pure def savedTicket(m: Maps): int = if (C::working(m.link)) m.link.coverage.ticket else 0
+
+pure def canPickSaved(m: Maps, place: int, ticket: int): bool =
+  (mode(m) == Browse or mode(m) == Search) and S::isSaved(m.saved, place) and onScreen(m) and ticket == savedTicket(m)
+
+pure def pickSaved(m: Maps, place: int, ticket: int, restricted: bool): Maps =
+  { ...chosen(place, m), restricted: restricted }
+
+pure def canVerifySaved(m: Maps, place: int, ticket: int): bool =
+  m.restricted and m.place == place and S::isSaved(m.saved, place) and onScreen(m)
+    and C::working(m.link) and not(m.link.google) and ticket == savedTicket(m)
+
+pure def verifySaved(m: Maps, place: int, ticket: int): Maps = { ...m, restricted: false }
+
+pure def lawOnlyTheCurrentSavedCardCanBeVerified(m: Maps, place: int, ticket: int): bool =
+  canVerifySaved(m, place, ticket) implies (m.place == place and ticket == m.link.coverage.ticket and not(m.link.google))
 
 pure def stepASavedPlaceOpensOnlyWhenSaved(before: Maps, via: str, after: Maps): bool =
   via == "pickSaved" implies S::isSaved(after.saved, after.place)
@@ -783,7 +807,7 @@ once one is chosen.
 ```quint
 pure def canHandOn(m: Maps, kind: HandOff): bool =
   m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and (mode(m) == Directions or mode(m) == Navigating)))
-    and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies not(googleShown(m)))
+    and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies (not(googleShown(m)) and not(m.restricted)))
     and (kind == Call implies m.dialer)
     and (kind == CopyNumber implies not(m.copying))
 
@@ -798,6 +822,14 @@ pure def admitDialer(m: Maps, on: bool): Maps = { ...m, dialer: on }
 pure def lawNoCallWithoutPhone(m: Maps): bool = not(m.dialer) implies not(canHandOn(m, Call))
 
 pure def lawGoogleNumbersAreNeverCopied(m: Maps): bool = googleShown(m) implies not(canHandOn(m, CopyNumber))
+
+pure def lawARestrictedCardCannotBeKeptOrShared(m: Maps, name: str): bool =
+  m.restricted implies (not(canNamePlace(m, name)) and not(canStartRenaming(m)) and not(canNamePin(m, name))
+    and not(canHandOn(m, SharePlace)) and not(canHandOn(m, EmailPlace))
+    and not(canHandOn(m, CopyLink)) and not(canHandOn(m, CopyNumber)))
+
+pure def lawARestrictedSavedPlaceCanStillBeRemoved(m: Maps): bool =
+  (m.restricted and S::isSaved(m.saved, m.place) and m.keepable and onScreen(m)) implies canForgetPlace(m)
 
 pure def stepOnlyThePlaceShownIsHandedOn(before: Maps, after: Maps, out: List[Effect]): bool =
   out.every(e => match e {
@@ -827,7 +859,7 @@ only while Maps shows it: leaving Maps or another account forgets them.
 
 ```quint
 pure def canReadDetails(m: Maps, place: int): bool =
-  place > 0 and place == m.place and onScreen(m) and C::working(m.link) and not(C::holding(m.link)) and m.details.status == R::Idle
+  place > 0 and place == m.place and not(m.restricted) and onScreen(m) and C::working(m.link) and not(C::holding(m.link)) and m.details.status == R::Idle
 
 pure def readDetails(m: Maps, place: int): Stepped =
   val asked = R::ask(m.details)
@@ -881,7 +913,7 @@ listed, and a way it does not offer is refused by name.
 
 ```quint
 pure def canOpenDirections(m: Maps): bool =
-  mode(m) == Place and onScreen(m) and C::working(m.link)
+  mode(m) == Place and onScreen(m) and C::working(m.link) and not(m.restricted)
     and m.details.status != R::Loading and m.details.status != R::Failed
 
 pure def openDirections(m: Maps): Stepped =
@@ -943,7 +975,11 @@ pure def chooseTravel(m: Maps, travel: N::Travel): Stepped =
 ### The route's answer is the trip's, and a new route is put to the owner when the agent proposed it
 
 The provider answers one to three routes in its order, the first shown;
-`turns` are the first route's.
+`turns` are the first route's. In classic Maps, each alternative must
+match the start, destination and travel mode sent to Cloud. Each needs a
+line between distinct points, positive distance and duration, and at
+least one real instruction. If any alternative fails, the whole answer
+fails and the previous route stays available.
 
 ```quint
 pure def canAnswerRoute(m: Maps, ticket: int, ok: bool, turns: int, routes: int): bool =
@@ -1047,7 +1083,10 @@ the coordinates of the place the route went to.
 
 ```quint
 pure def canSwapEnds(m: Maps, lat: int, lng: int): bool =
-  m.startPlace > 0 and canPlanFrom(m, N::SomePlace, lat, lng)
+  m.startPlace > 0 and not(m.restricted) and canPlanFrom(m, N::SomePlace, lat, lng)
+
+pure def lawARestrictedDestinationNeverBecomesTheStart(m: Maps, lat: int, lng: int): bool =
+  m.restricted implies (not(canOpenDirections(m)) and not(canSwapEnds(m, lat, lng)))
 
 pure def swapEnds(m: Maps, lat: int, lng: int): Stepped =
   val turned = { ...m, place: m.startPlace, details: cleared(m.details), question: NoQuestion, review: voided(m.review),
@@ -1471,7 +1510,7 @@ pure def changeAccount(m: Maps, account: int): Stepped =
   val handed = handedUnanswered(m)
   val changed = m.place != 0 or m.trip.route != 0 or m.directions or m.question != NoQuestion or (m.searching and not(handed) and not(m.trip.away))
   { state: { ...m, link: link, trip: N::retireTrip(m.trip), searching: handed, query: if (handed) m.query else "",
-      search: cleared(m.search), results: 0, recent: List(), place: 0, details: cleared(m.details), directions: false,
+      search: cleared(m.search), results: 0, recent: List(), place: 0, restricted: false, details: cleared(m.details), directions: false,
       sheet: if (handed) m.sheet else Peek, handedOver: handed,
       copyNotice: Uncopied, startPlace: 0, origins: cleared(m.origins), originsFound: 0, typing: "", pausing: false,
       following: false, guideNotice: if (guided) AccountChanged else Quiet, waitingProvider: handed, copying: false,

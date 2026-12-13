@@ -22,6 +22,38 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaAgentBrokerHeadersTest {
+    @Test public void calendarReplyOptInIsOwnerBoundAndNeverForwarded() throws Exception {
+        var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "b".repeat(64));
+        var headers = new JSONObject().put("X-Alpha-Owner-Scope", session.ownerScope()).put("X-Alpha-Owner-Epoch", "7");
+        String assistant = "ai.alphacompute.native.assistant", overlay = "ai.alphacompute.os.overlay";
+        var original = AlphaAgentBrokerService.parseRequestHeaders(headers.toString(), session, false);
+        assertEquals(null, original.calendarPackage(assistant));
+        String optIn = "X-Alpha-Calendar-Completion";
+        var parsed = AlphaAgentBrokerService.parseRequestHeaders(headers.put(optIn, "1").toString(), session, false);
+        assertEquals(assistant, parsed.calendarPackage(assistant));
+        assertEquals(overlay, parsed.calendarPackage(overlay));
+        assertEquals(null, parsed.calendarPackage("ai.alphacompute.native.calendar"));
+        assertTrue(parsed.headers().isEmpty());
+        assertFalse(parsed.calendarOwner(assistant));
+        assertFalse(parsed.calendarOwner(overlay));
+        var direct = new JSONObject(headers.toString()).put("X-Alpha-Calendar-Owner", "1");
+        var owned = AlphaAgentBrokerService.parseRequestHeaders(direct.toString(), session, false);
+        assertTrue(owned.calendarOwner(overlay));
+        assertTrue(owned.calendarOwner(assistant));
+        assertFalse(owned.calendarOwner("ai.alphacompute.native.calendar"));
+        assertTrue(owned.headers().isEmpty());
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(direct.put("x-alpha-calendar-owner", "1").toString(), session));
+        direct.remove("x-alpha-calendar-owner");
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(direct.put("X-Alpha-Calendar-Owner", true).toString(), session));
+        direct.remove(optIn);
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(direct.put("X-Alpha-Calendar-Owner", "1").toString(), session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.put("x-alpha-calendar-completion", "1").toString(), session));
+        headers.remove("x-alpha-calendar-completion");
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.put(optIn, 1).toString(), session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.put(optIn, "1").put("X-Alpha-Owner-Epoch", "6").toString(), session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(new JSONObject().put(optIn, "1").toString(), session));
+    }
+
     private static final String VALID_ENROLLMENT_KEY =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

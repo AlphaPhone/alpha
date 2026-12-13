@@ -26,6 +26,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -190,7 +191,10 @@ data class MapPlace(
     val source: MapsDataSource = MapsDataSource.OPENSTREETMAP,
     val google: Boolean = providerId.isGoogleProvider(),
     val unverifiedReference: Boolean = false,
+    val savedId: String? = null,
+    val localPin: Boolean = false,
 ) {
+    internal val canRequestDirections get() = !google && !unverifiedReference
     internal val canKeepOrShare get() = !google && !unverifiedReference && providerId != "eliza-cloud"
 }
 
@@ -211,11 +215,14 @@ data class RoutePlan(
     val source: MapsDataSource,
     val google: Boolean = attribution.contains("Google Maps", ignoreCase = true),
 ) {
-    val supportsGuidance = source != MapsDataSource.DIRECT_GEODESIC &&
-        (source != MapsDataSource.OPENSTREETMAP || mode != TravelMode.TRANSIT) &&
-        distanceMeters.isFinite() && distanceMeters > 0 && durationSeconds.isFinite() && durationSeconds > 0 &&
-        geometry.size >= 2 && geometry.all { it.valid() } && steps.isNotEmpty() &&
+    internal val validPreview = distanceMeters.isFinite() && distanceMeters >= 0 &&
+        durationSeconds.isFinite() && durationSeconds >= 0 && geometry.size >= 2 && geometry.all { it.valid() } &&
         steps.all { it.point.valid() && it.instruction.isNotBlank() && it.distanceMeters.isFinite() && it.distanceMeters >= 0 }
+
+    // spec/app/maps/navigation.md, "Only the newest request's answer is taken, and a route has at least one turn"
+    val supportsGuidance = validPreview && !google && source != MapsDataSource.DIRECT_GEODESIC &&
+        (source != MapsDataSource.OPENSTREETMAP || mode != TravelMode.TRANSIT) &&
+        distanceMeters > 0 && durationSeconds > 0 && steps.isNotEmpty() && geometry.any { it != geometry.first() }
 }
 
 data class MapsSearchOutcome(
@@ -295,10 +302,15 @@ class MapsSearchArea(val center: GeoPoint, val query: String) {
     }
 }
 
+private val placeIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9:._-]{0,255}")
+private val selectionHandle = Regex("maps_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+internal val openPlaceProviders = setOf("osm", "osm-nominatim", "eliza-cloud-osm")
+
 interface MapsRemoteService {
     fun connect()
     fun disconnect()
     suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome
+    suspend fun readPlace(id: String): MapPlace? = null
 
     /** A supplied search area is a constraint. The map or phone position alone is only a hint. */
     suspend fun searchAround(area: MapsSearchArea): MapsSearchOutcome =
@@ -332,7 +344,11 @@ class HybridMapsRemoteService(
         val response = try {
             if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
                 requireCurrent(started)
-                val request = CloudProxyRequest(nextCallId(prefix), "POST", path, bodyJson = body)
+                val key = UUID.randomUUID()
+                val request = CloudProxyRequest(
+                    "$prefix-$key", "POST", path, bodyJson = body,
+                    headersJson = """{"content-type":"application/json","Idempotency-Key":"$key"}""",
+                )
                 cloudProbe.request(request)?.takeIf { it.callId == request.callId && it.isSuccess }
             } else null
         } catch (cancelled: CancellationException) {
@@ -342,6 +358,13 @@ class HybridMapsRemoteService(
         }
         requireCurrent(started)
         return response?.bodyText
+    }
+
+    // spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
+    override suspend fun readPlace(id: String): MapPlace? {
+        if (!placeIdPattern.matches(id) || selectionHandle.matches(id) || id.startsWith("coordinates:")) return null
+        val body = requestCloud(visit, "maps-details", MapsCloudContract.PATH_PLACES_DETAILS, """{"id":"$id"}""") ?: return null
+        return MapsJsonCodec.parseCloudPlace(body)
     }
 
     override suspend fun searchPlaces(query: String, near: GeoPoint?) = search(query, near, area = null)
@@ -375,9 +398,10 @@ class HybridMapsRemoteService(
     }
 
     override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
+        if (!from.valid() || !to.valid()) return null
         val started = visit
         requestCloud(started, "maps-route", MapsCloudContract.PATH_ROUTES, MapsJsonCodec.buildCloudRouteBody(from, to, mode))
-            ?.let { MapsJsonCodec.parseCloudRouteResponse(it, mode) }?.let { return it }
+            ?.let { MapsJsonCodec.parseCloudRouteResponse(it, from, to, mode) }?.let { return it }
 
         requireCurrent(started)
         val osrmJson = if (mode == TravelMode.TRANSIT) null
@@ -400,9 +424,6 @@ class HybridMapsRemoteService(
             source = MapsDataSource.DIRECT_GEODESIC,
         )
     }
-
-    private fun nextCallId(prefix: String): String =
-        "$prefix-${UUID.randomUUID()}"
 }
 
 object MapsJsonCodec {
@@ -419,9 +440,13 @@ object MapsJsonCodec {
         append('}')
     }
 
-    fun buildCloudRouteBody(from: GeoPoint, to: GeoPoint, mode: TravelMode): String {
-        return """{"from":{"latitude":${String.format(Locale.US, "%.6f", from.latitude)},"longitude":${String.format(Locale.US, "%.6f", from.longitude)}},"to":{"latitude":${String.format(Locale.US, "%.6f", to.latitude)},"longitude":${String.format(Locale.US, "%.6f", to.longitude)}},"mode":"${mode.wireName}"}"""
-    }
+    private fun Double.routeNumber() = String.format(Locale.US, "%.6f", this)
+
+    private fun GeoPoint.routePointJson() =
+        """{"latitude":${latitude.routeNumber()},"longitude":${longitude.routeNumber()}}"""
+
+    fun buildCloudRouteBody(from: GeoPoint, to: GeoPoint, mode: TravelMode) =
+        """{"from":${from.routePointJson()},"to":${to.routePointJson()},"mode":"${mode.wireName}"}"""
 
     fun buildNominatimSearchUrl(query: String, near: GeoPoint?, area: MapsSearchArea? = null): String {
         val delta = area?.halfSpan ?: MapsSearchArea.DEFAULT_HALF_SPAN
@@ -439,6 +464,7 @@ object MapsJsonCodec {
     }
 
     fun buildOsrmRouteUrl(from: GeoPoint, to: GeoPoint, mode: TravelMode): String {
+        require(mode != TravelMode.TRANSIT)
         return String.format(
             Locale.US,
             "https://router.project-osrm.org/route/v1/%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
@@ -465,6 +491,30 @@ object MapsJsonCodec {
         val lat = number("latitude") ?: return null
         val lng = number("longitude") ?: return null
         return GeoPoint(lat, lng).takeIf { it.valid() }
+    }
+
+    internal fun parseCloudPlace(json: String): MapPlace? {
+        val envelope = cloudObject(json) ?: return null
+        val row = envelope.optJSONObject("place") ?: return null
+        val provider = envelope.opt("providerId") as? String ?: return null
+        if (provider !in openPlaceProviders || row.opt("providerId") != provider) return null
+        for (part in listOf(envelope, row)) {
+            if (part.has("provider") && part.opt("provider") != provider) return null
+            if (part.text("attribution")?.contains("Google", ignoreCase = true) != false) return null
+        }
+        val id = row.opt("id") as? String ?: return null
+        if (listOf("placeId", "providerPlaceId").any { row.has(it) && row.opt(it) != id }) return null
+        return MapPlace(
+            id = id,
+            name = row.text("name")?.takeIf(::validPlaceName) ?: return null,
+            address = row.text("address").orEmpty(),
+            point = row.optJSONObject("coordinate")?.point() ?: return null,
+            providerId = provider,
+            phone = row.text("phone"),
+            website = row.text("website"),
+            openingHours = row.text("openingHours"),
+            source = MapsDataSource.ALPHA_CLOUD,
+        )
     }
 
     fun parseCloudSearchResponse(json: String): MapsSearchOutcome? {
@@ -534,9 +584,19 @@ object MapsJsonCodec {
         return local + distant
     }
 
-    fun parseCloudRouteResponse(json: String, requestedMode: TravelMode): RoutePlan? {
+    private fun JSONObject.echoes(key: String, requested: GeoPoint): Boolean {
+        val echoed = optJSONObject(key)?.point() ?: return false
+        return requested.valid() && echoed.latitude == requested.latitude.routeNumber().toDouble() &&
+            echoed.longitude == requested.longitude.routeNumber().toDouble()
+    }
+
+    // spec/app/maps/navigation.md, "Only the newest request's answer is taken, and a route has at least one turn"
+    fun parseCloudRouteResponse(json: String, from: GeoPoint, to: GeoPoint, requestedMode: TravelMode): RoutePlan? {
         val envelope = cloudObject(json) ?: return null
         val firstRoute = envelope.optJSONArray("routes")?.optJSONObject(0) ?: return null
+        if (firstRoute.opt("mode") != requestedMode.wireName ||
+            !firstRoute.echoes("from", from) || !firstRoute.echoes("to", to)
+        ) return null
         val distance = firstRoute.number("distanceMeters") ?: return null
         val duration = firstRoute.number("durationSeconds") ?: return null
         val attribution = firstRoute.text("attribution") ?: envelope.text("attribution") ?: "Alpha Cloud Maps"
@@ -544,17 +604,16 @@ object MapsJsonCodec {
         val geometry = (0 until points.length()).map { points.optJSONObject(it)?.point() ?: return null }
         if (geometry.size < 2) return null
 
-        val steps = firstRoute.optJSONArray("steps")?.let { rows ->
-            (0 until rows.length()).mapNotNull { index ->
-                val step = rows.optJSONObject(index) ?: return@mapNotNull null
-                RouteStep(
-                    instruction = step.text("instruction") ?: return@mapNotNull null,
-                    maneuver = step.text("maneuver") ?: "straight",
-                    distanceMeters = step.number("distanceMeters") ?: 0.0,
-                    point = step.optJSONObject("coordinate")?.point() ?: geometry.first(),
-                )
-            }
-        }.orEmpty()
+        val rows = firstRoute.optJSONArray("steps") ?: return null
+        val steps = (0 until rows.length()).map { index ->
+            val step = rows.optJSONObject(index) ?: return null
+            RouteStep(
+                instruction = step.text("instruction") ?: return null,
+                maneuver = step.text("maneuver") ?: "straight",
+                distanceMeters = step.number("distanceMeters") ?: return null,
+                point = step.optJSONObject("coordinate")?.point() ?: return null,
+            )
+        }
 
         return RoutePlan(
             mode = requestedMode,
@@ -565,37 +624,50 @@ object MapsJsonCodec {
             attribution = attribution,
             source = MapsDataSource.ALPHA_CLOUD,
             google = envelope.googleData() || firstRoute.googleData(),
-        )
+        ).takeIf { it.validPreview }
+    }
+
+    private fun JSONArray.lonLat(): GeoPoint? {
+        if (length() != 2) return null
+        val lon = (opt(0) as? Number)?.toDouble() ?: return null
+        val lat = (opt(1) as? Number)?.toDouble() ?: return null
+        return GeoPoint(lat, lon).takeIf { it.valid() }
     }
 
     fun parseOsrmRouteResponse(json: String, requestedMode: TravelMode): RoutePlan? {
-        val routesArray = extractArrayBlock(json, "routes") ?: return null
-        val firstRoute = splitTopLevelObjects(routesArray).firstOrNull() ?: return null
-        val distance = extractNumberField(firstRoute, "distance") ?: return null
-        val duration = extractNumberField(firstRoute, "duration") ?: return null
+        val envelope = cloudObject(json) ?: return null
+        if (envelope.text("code") != "Ok") return null
+        val stepMode = when (requestedMode) {
+            TravelMode.DRIVE -> "driving"
+            TravelMode.WALK -> "walking"
+            TravelMode.BICYCLE -> "cycling"
+            TravelMode.TRANSIT -> return null
+        }
+        val route = envelope.optJSONArray("routes")?.optJSONObject(0) ?: return null
+        val distance = route.number("distance") ?: return null
+        val duration = route.number("duration") ?: return null
+        val line = route.optJSONObject("geometry") ?: return null
+        if (line.text("type") != "LineString") return null
+        val coordinates = line.optJSONArray("coordinates") ?: return null
+        val geometry = (0 until coordinates.length()).map { coordinates.optJSONArray(it)?.lonLat() ?: return null }
 
-        val geomObj = extractObjectBlock(firstRoute, "geometry") ?: return null
-        val coordsArray = extractArrayBlock(geomObj, "coordinates") ?: return null
-        val geometry = parseLonLatPairs(coordsArray)
-        if (geometry.size < 2) return null
-
-        val legsArray = extractArrayBlock(firstRoute, "legs").orEmpty()
+        val legs = route.optJSONArray("legs") ?: return null
+        if (legs.length() == 0) return null
         val parsedSteps = mutableListOf<RouteStep>()
-        for (legObj in splitTopLevelObjects(legsArray)) {
-            val stepsArray = extractArrayBlock(legObj, "steps") ?: continue
-            for (stepObj in splitTopLevelObjects(stepsArray)) {
-                val maneuverObj = extractObjectBlock(stepObj, "maneuver") ?: continue
-                val type = BinderJsonCodec.extractStringField(maneuverObj, "type").orEmpty()
-                val modifier = BinderJsonCodec.extractStringField(maneuverObj, "modifier").orEmpty()
-                val roadName = BinderJsonCodec.extractStringField(stepObj, "name").orEmpty()
-                val stepDist = extractNumberField(stepObj, "distance") ?: 0.0
-                val locArray = extractArrayBlock(maneuverObj, "location").orEmpty()
-                val point = parseSingleLonLat(locArray) ?: geometry.first()
+        for (i in 0 until legs.length()) {
+            val steps = legs.optJSONObject(i)?.optJSONArray("steps") ?: return null
+            if (steps.length() == 0) return null
+            for (j in 0 until steps.length()) {
+                val step = steps.optJSONObject(j) ?: return null
+                if (step.opt("mode") != stepMode) return null
+                val maneuver = step.optJSONObject("maneuver") ?: return null
+                val type = maneuver.text("type") ?: return null
+                val modifier = maneuver.text("modifier").orEmpty()
                 parsedSteps += RouteStep(
-                    instruction = formatOsrmInstruction(type, modifier, roadName),
-                    maneuver = modifier.ifBlank { type.ifBlank { "straight" } },
-                    distanceMeters = stepDist,
-                    point = point,
+                    instruction = formatOsrmInstruction(type, modifier, step.text("name").orEmpty()),
+                    maneuver = modifier.ifBlank { type },
+                    distanceMeters = step.number("distance") ?: return null,
+                    point = maneuver.optJSONArray("location")?.lonLat() ?: return null,
                 )
             }
         }
@@ -608,7 +680,7 @@ object MapsJsonCodec {
             steps = parsedSteps,
             attribution = "Routing by OSRM / OpenStreetMap",
             source = MapsDataSource.OPENSTREETMAP,
-        )
+        ).takeIf { it.validPreview }
     }
 
     internal fun formatOsrmInstruction(type: String, modifier: String, roadName: String): String {
@@ -630,66 +702,10 @@ object MapsJsonCodec {
         }
     }
 
-    private fun parseLonLatPairs(arrayContent: String): List<GeoPoint> {
-        val pairRegex = Regex("""\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*]""")
-        return pairRegex.findAll(arrayContent).mapNotNull { match ->
-            val lon = match.groupValues[1].toDoubleOrNull() ?: return@mapNotNull null
-            val lat = match.groupValues[2].toDoubleOrNull() ?: return@mapNotNull null
-            GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lon))
-        }.toList()
-    }
-
-    private fun parseSingleLonLat(arrayContent: String): GeoPoint? {
-        val numRegex = Regex("""-?\d+(?:\.\d+)?""")
-        val nums = numRegex.findAll(arrayContent).mapNotNull { it.value.toDoubleOrNull() }.toList()
-        if (nums.size < 2) return null
-        return GeoPoint(MapsProjection.clampLatitude(nums[1]), MapsProjection.normalizeLongitude(nums[0]))
-    }
-
     internal fun extractNumberField(json: String, key: String): Double? {
         val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)""")
         val match = pattern.find(json) ?: return null
         return match.groupValues[1].toDoubleOrNull()
-    }
-
-    internal fun extractArrayBlock(json: String, key: String): String? =
-        extractDelimitedBlock(json, key, '[', ']')
-
-    internal fun extractObjectBlock(json: String, key: String): String? =
-        extractDelimitedBlock(json, key, '{', '}')
-
-    private fun extractDelimitedBlock(json: String, key: String, open: Char, close: Char): String? {
-        val keyRegex = Regex(""""${Regex.escape(key)}"\s*:\s*""")
-        val match = keyRegex.find(json) ?: return null
-        val start = match.range.last + 1
-        if (start >= json.length || json[start] != open) return null
-        var inString = false
-        var escaped = false
-        var depth = 0
-        for (i in start until json.length) {
-            val ch = json[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                open -> depth += 1
-                close -> {
-                    depth -= 1
-                    if (depth == 0) {
-                        return json.substring(start, i + 1)
-                    }
-                }
-            }
-        }
-        return null
     }
 
     internal fun splitTopLevelObjects(json: String): List<String> {

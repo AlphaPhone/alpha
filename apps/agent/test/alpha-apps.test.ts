@@ -2732,6 +2732,29 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
         }
+        // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+        const drawer = { view: "launcher", displayed: [{ role: "field", label: "Search apps" }],
+          reading: { layer: "launcher-apps", text: "Apps list" } } as const;
+        for (const [words, surface, step] of [
+          ["Put Wallet on my Home screen", homeMenu, "Tap Apps list. Long press Wallet and drag it to an empty spot on Home"],
+          ["Move the Camera tile to the first spot on my Home screen", drawer, "long press Camera and drag it to the first spot"],
+          ["Remove the Clock tile from Home", homeMenu, "long press Clock and drag it to Remove"],
+        ] as const) {
+          const guidance = await ask(words, surface);
+          expect(guidance).toHaveProperty("text", expect.stringContaining(step));
+          expect(guidance).toMatchObject({ toolCalls: [] });
+          const hosted = await ask(words, { ...surface, hosted: true });
+          expect(hosted).toMatchObject({ tools: [], toolChoice: "none", messages: [{}] });
+          expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining(step));
+          expect(JSON.stringify([guidance, hosted])).not.toMatch(/Add to Home|Tap Done/u);
+        }
+        for (const mismatch of [
+          { sensitive: true }, { signed: false }, { asReply: true }, { attached: true },
+          { reading: { ...drawer.reading, text: "Home menu" } }, { reading: { ...drawer.reading, truncated: true } },
+        ]) {
+          expect(await ask("Remove the Clock tile from Home", { ...drawer, ...mismatch })).toMatchObject(inference);
+        }
+        expect(await ask("Move the meeting location to my home", homeMenu)).toMatchObject(inference);
         expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
         const meeting = "Move the meeting location to my home";
         expect(await ask(meeting, home)).toMatchObject(inference);
@@ -3222,8 +3245,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))
             .toMatchObject({ text: "[answer] " + expected, toolCalls: [] });
           const extra = await ask("Which panel is open?", { ...current, reading: { layer, text: text + "\nPrivate detail" } });
-          expect(extra).toMatchObject({ toolCalls: [] });
           expect(extra).toHaveProperty("text", expect.stringContaining("The current view is "));
+          expect(extra).toMatchObject({ toolCalls: [] });
           expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;

@@ -230,7 +230,17 @@ submit, the planner withholds the fill. On Home, a request to add, move
 or remove a tile gets editing instructions without opening an app or
 moving a tile. The request must mention the Home screen or a tile, or
 name a visible button or a declared app view on Home. A reference to a
-place called home alone does not qualify. The phone still checks the proposed
+place called home alone does not qualify.
+
+The instructions follow the Home in use. Classic Alpha Home has Add to
+Home and Done. On the split image, a verified Launcher3 Home menu or
+Apps list gets the owner's drag instructions. From the menu, choose
+Apps list first. In the list, long press an app and drag it to a free
+spot on Home. On Home, long press an icon and drag it to another spot or
+to Remove. Removing a shortcut leaves the app installed. The answer
+neither opens Apps list nor inspects the owner's app list or layout.
+
+The phone still checks the proposed
 action against the current view and asks for review where required.
 Saying a change was made never counts as performing it.
 

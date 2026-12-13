@@ -275,6 +275,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             choose.accept(null);
         }
         default long reviewOfferTurn() { return 0L; }
+        default AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() { return null; }
         default void onTrackedProposalReview(
             String reviewId,
             String kind,
@@ -2310,6 +2311,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!turnCurrent.getAsBoolean()) return;
         var screenRead = AlphaIpcContract.screenRead(prompt);
         try {
+            var calendarRead = listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
             boolean readingScreen = screenRead != AlphaIpcContract.ScreenRead.NONE;
             boolean nativePage = seeScreen && screen != null && screen.canShare() && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
@@ -2492,13 +2494,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 configureFilesTurn(reply, metadata, rawTurnHeaders, screen, leaseSourceCurrent, speakReply,
                     sensitiveTurn || AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata),
                     !readingScreen && !pageQuestion && !hasUserAttachments && quotedText.isBlank() && forkContext.isBlank());
+                var outgoingHeaders = devClient == null ? turnHeaders : devClient.browserTurnHeaders(turnHeaders, reply.filesMode);
+                if (devClient != null && !sensitiveTurn && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, metadata)) {
+                    reply.calendarSource = calendarRead;
+                    reply.calendarRequest = devClient.calendarRequest(payload.getString("clientMessageId"), convId, epoch, outgoingHeaders);
+                }
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
                     channel,
                     convId,
                     requestBody,
-                    devClient == null ? turnHeaders : devClient.browserTurnHeaders(turnHeaders, reply.filesMode),
+                    outgoingHeaders,
                     seeScreen ? screen : null,
                     speakReply,
                     reply,
@@ -2621,11 +2628,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void configureFilesTurn(StreamedReply reply, JSONObject metadata, Map<String, Object> headers,
         ScreenSnapshot source, BooleanSupplier visit, boolean spoken, boolean sensitive, boolean plainRequest) throws JSONException {
         var fallback = AlphaFilesReply.negotiate(metadata, headers, sensitive, false, false);
-        if (fallback == AlphaFilesReply.Mode.NONE) return;
+        if (sensitive) return;
         var owner = AlphaAgentService.servingSession(appContext);
         if (owner == null) return;
         BooleanSupplier lifetime = () -> owner.equals(AlphaAgentService.servingSession(appContext))
             && AlphaIpcContract.isInteractiveAndUnlocked(appContext);
+        reply.filesOwner = lifetime;
+        if (fallback == AlphaFilesReply.Mode.NONE) return;
         boolean local = source != null && "ai.alphacompute.native.files".equals(source.packageName);
         BooleanSupplier direct = () -> plainRequest && source != null && visit.getAsBoolean() && lifetime.getAsBoolean()
             && !isScreenProtectedOrBlocked(source)
@@ -2638,7 +2647,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (reply.filesFrame == null) mode = AlphaFilesReply.negotiate(metadata, headers, false, spoken, false);
         }
         reply.filesMode = mode;
-        reply.filesOwner = lifetime;
         reply.filesSource = direct;
     }
 
@@ -3435,7 +3443,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                         epoch == conversationEpoch && convId.equals(activeConversationId()) &&
                                         owner.getAsBoolean() && !isActiveContextSensitive(),
                                     reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview,
-                                    reply.calendarDraftAllowed);
+                                    reply.calendarDraftAllowed, reply.calendarRequest, reply.calendarSource);
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
                             if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
@@ -3524,6 +3532,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         final String prompt;
         final boolean quiet;
         final boolean calendarDraftAllowed;
+        AlphaHeadlessDeviceActionClient.CalendarRequest calendarRequest;
+        AlphaHeadlessDeviceActionClient.CalendarReadSource calendarSource;
         final StringBuilder words = new StringBuilder();
         int stepCount;
         String activity = "";

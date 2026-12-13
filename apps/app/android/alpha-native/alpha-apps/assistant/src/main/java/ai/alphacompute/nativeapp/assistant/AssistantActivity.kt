@@ -134,6 +134,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private var database: AlphaAssistantDatabase? = null
     private var owner by mutableStateOf<ResidentSession?>(null)
+    private var calendarFocus by mutableStateOf<Any?>(null)
     private var requestingMic = false
     private var pendingAgentOpen: Intent? = null
     private var opening: Job? = null
@@ -295,6 +296,19 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
                 val visit = screenVisit.token
                 val session = owner
+                val revision = session?.calendarCompletionRevision?.collectAsState()?.value
+                val readingNotice by store.noticeRead.collectAsState()
+                val focus = calendarFocus
+                LaunchedEffect(
+                    visit, session, uiState.activeThreadId, uiState.confirmedRequest, uiState.canReceiveCalendar,
+                    revision, readingNotice, focus,
+                ) {
+                    if (session == null || focus == null || readingNotice != null || !uiState.canReceiveCalendar) return@LaunchedEffect
+                    store.receiveCalendar(session, {
+                        focus === calendarFocus && screenVisit.current(visit) && session === owner &&
+                            isCurrentOwner() && !isFinishing && !isDestroyed
+                    }) { origin, current, persist -> broker.collectCalendarCompletion(session, origin, current, persist) }
+                }
                 val talking = uiState.voiceHoldsScreen
                 DisposableEffect(visit, session, talking) {
                     val decor = window.decorView
@@ -331,8 +345,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onSelectThread = { if (currentEditor()) store.selectThread(it) },
                     onPage = { if (currentEditor()) readNoticeEdge(it) },
                     onNewThread = { if (currentEditor()) store.startNewThread() },
-                    onComposerChange = { if (currentEditor()) store.updateComposer(it) },
-                    onSendPrompt = { if (currentEditor()) submitActivePrompt() },
+                    onComposerChange = { if (currentEditor()) store.editComposer(it, visit) },
+                    onSendPrompt = { if (currentEditor()) submitActivePrompt(ownerVisit = visit) },
                     onStopSending = {
                         if (currentEditor() && pendingSend === store.pendingSend &&
                             uiState.attachmentRead == store.uiState.value.attachmentRead
@@ -342,6 +356,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         if (currentVoice() && store.uiState.value.composerRightAction == ComposerRightAction.MIC) handleVoiceMicTap()
                     },
                     onCloseVoice = { id, state -> currentVoice() && store.closeVoiceSheet(id, state) },
+                    onStopVoice = { if (currentVoice()) store.stopVoiceConversation(uiState.voiceVisit, ::cancelSendJob) },
+                    onInterruptVoice = { if (currentVoice()) store.interruptVoiceReply(playback) },
                     onToggleVoiceMicMuted = {
                         if (currentVoice() && uiState.isVoiceMicMuted == store.uiState.value.isVoiceMicMuted) store.toggleVoiceMicMuted()
                     },
@@ -349,11 +365,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                         if (currentVoice() && uiState.isSpeakerMuted == store.uiState.value.isSpeakerMuted) store.toggleSpeakerMuted()
                     },
                     onVoiceTranscriptChange = { id, text ->
-                        if (currentVoice() && store.uiState.value.canFillVoicePrompt) store.updateVoiceTranscript(id, text)
+                        if (currentVoice() && store.uiState.value.canFillVoicePrompt) store.updateVoiceTranscript(id, text, ownerVisit = visit)
                     },
                     onSubmitVoiceTranscript = { id, text ->
                         val now = store.uiState.value
-                        if (currentVoice() && now.canFillVoicePrompt && now.voiceTranscript == text) submitActiveVoiceTranscript(id, text)
+                        if (currentVoice() && now.canFillVoicePrompt && now.voiceTranscript == text) submitActiveVoiceTranscript(id, text, visit)
                     },
                     onAttachSheetOpenChange = { if (currentEditor()) store.setAttachSheetOpen(it) },
                     onPickPhotoLibrary = { if (currentEditor()) launchPhotoLibraryPicker() },
@@ -439,6 +455,11 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         contextPublisher.connect()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        calendarFocus = if (hasFocus) calendarFocus ?: Any() else null
+    }
+
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
         screenVisit.foreground(topResumed)
         if (topResumed) {
@@ -448,6 +469,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun leaveScreen() {
+        transport.retireChatTurn()
         store.retireWaitingDraft()
         opening?.cancel()
         window.decorView.keepScreenOn = false
@@ -529,8 +551,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         cancelAttachmentRead()
-        activeSendJob?.cancel()
-        activeSendJob = null
+        cancelSendJob()
         contextPublisher.close()
         owner = null
         store.release()
@@ -538,22 +559,24 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         super.onDestroy()
     }
 
-    private fun submitActivePrompt(explicitPrompt: String? = null, fromVoice: Boolean = false) {
+    private fun submitActivePrompt(explicitPrompt: String? = null, fromVoice: Boolean = false, ownerVisit: Any? = null) {
         if (!requireOwner() || !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isSending || !canStartScreenThread()) return
         activeSendJob?.cancel()
         activeSendJob = lifecycleScope.launch {
             try {
-                store.submitPrompt(explicitPrompt = explicitPrompt, fromVoice = fromVoice)
+                store.submitPrompt(explicitPrompt = explicitPrompt, fromVoice = fromVoice) {
+                    ownerVisit?.takeIf { screenVisit.current(it) && isCurrentOwner() && !isFinishing && !isDestroyed }
+                }
             } finally {
                 if (activeSendJob === coroutineContext[Job]) activeSendJob = null
             }
         }
     }
 
-    private fun submitActiveVoiceTranscript(visit: Long, transcript: String) {
+    private fun submitActiveVoiceTranscript(visit: Long, transcript: String, ownerVisit: Any?) {
         val state = store.uiState.value
         if (state.voiceVisit == visit && state.isVoiceSheetOpen) {
-            submitActivePrompt(explicitPrompt = transcript, fromVoice = true)
+            submitActivePrompt(explicitPrompt = transcript, fromVoice = true, ownerVisit = ownerVisit)
         }
     }
 
@@ -566,9 +589,14 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             cancelAttachmentRead()
             return
         }
-        activeSendJob?.cancel()
-        activeSendJob = null
+        cancelSendJob()
         store.cancelSending()
+    }
+
+    private fun cancelSendJob() {
+        val job = activeSendJob
+        activeSendJob = null
+        job?.cancel()
     }
 
     override fun onPostResume() {
@@ -599,8 +627,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun openInlineVoiceMode() {
+        val source = screenVisit.token
         store.openVoiceSheet { visit, finalSpoken ->
-            submitActiveVoiceTranscript(visit, finalSpoken)
+            submitActiveVoiceTranscript(visit, finalSpoken, source)
         }
     }
 

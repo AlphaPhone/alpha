@@ -144,6 +144,8 @@ public final class AlphaHeadlessReviewCoordinator {
 
         default boolean isCurrent() { return true; }
 
+        default boolean mayOffer() { return isCurrent(); }
+
         default void dismissReview(String reviewId) {}
     }
 
@@ -486,7 +488,6 @@ public final class AlphaHeadlessReviewCoordinator {
         }
         Set<String> appliedIds = new LinkedHashSet<>();
         for (PendingReviewDecision decision : decisions) {
-            if (presenter != null && !presenter.isCurrent()) break;
             if (decision == null || !preTurnSnapshot.containsId(decision.reviewId())) {
                 continue;
             }
@@ -494,6 +495,7 @@ public final class AlphaHeadlessReviewCoordinator {
                 continue;
             }
             boolean approved = "approve".equals(decision.decision());
+            if (presenter != null && !presenter.mayOffer()) break;
             ActiveReviewEntry entry;
             synchronized (activeReviews) {
                 entry = activeReviews.get(decision.reviewId());
@@ -520,7 +522,7 @@ public final class AlphaHeadlessReviewCoordinator {
 
     /** Presents an {@code INBOX_COMPOSE_EMAIL} owner-review card and opens signed native Inbox on tap. */
     public boolean presentEmailDraft(EmailDraft draft, ReviewPresenter presenter) {
-        if (!enabled || closed.get() || draft == null || presenter == null || !presenter.isCurrent()) return false;
+        if (!enabled || closed.get() || draft == null || presenter == null || !presenter.mayOffer()) return false;
         String reviewId = makeReviewId("email", draft.requestMessageId());
         if (reviewId == null) return false;
         String dedupKey = draft.requestMessageId() + "|" + String.join(",", draft.to())
@@ -596,6 +598,7 @@ public final class AlphaHeadlessReviewCoordinator {
         Set<String> skip = skipReviewIds == null ? Set.of() : skipReviewIds;
         int presented = 0;
 
+        if (!presenter.mayOffer()) return presented;
         JSONObject approvalsRoot = fetchJson(rpc, ROUTE_APPROVALS_PENDING);
         if (approvalsRoot != null) {
             for (ApprovalItem item : parsePendingApprovals(approvalsRoot.optJSONArray("approvals"), effectiveNow)) {
@@ -616,6 +619,7 @@ public final class AlphaHeadlessReviewCoordinator {
             }
         }
 
+        if (!presenter.mayOffer()) return presented;
         JSONObject slackRoot = fetchJson(rpc, ROUTE_SLACK_DRAFTS);
         if (slackRoot != null) {
             for (SlackDraftItem draft : parseSlackDrafts(slackRoot.optJSONArray("drafts"))) {
@@ -636,6 +640,7 @@ public final class AlphaHeadlessReviewCoordinator {
             }
         }
 
+        if (!presenter.mayOffer()) return presented;
         JSONObject telegramRoot = fetchJson(rpc, ROUTE_TELEGRAM_PROPOSALS);
         if (telegramRoot != null) {
             TelegramProposalItem proposal = parseTelegramProposal(telegramRoot.optJSONObject("pending"));
@@ -657,6 +662,7 @@ public final class AlphaHeadlessReviewCoordinator {
             }
         }
 
+        if (!presenter.mayOffer()) return presented;
         JSONObject signalRoot = fetchJson(rpc, ROUTE_SIGNAL_PROPOSALS);
         if (signalRoot != null) {
             SignalProposalItem proposal = parseSignalProposal(signalRoot.optJSONObject("pending"));
@@ -933,7 +939,7 @@ public final class AlphaHeadlessReviewCoordinator {
         }
         if (existing != null && !existing.settled.get() && existing.revisionKey.equals(entry.revisionKey)
             && existing.presenter.isCurrent()) return false;
-        if (!presenter.isCurrent()) return false;
+        if (!presenter.mayOffer()) return false;
         synchronized (activeReviews) {
             if (closed.get() || activeReviews.get(entry.reviewId) != existing) return false;
             if (existing != null) {

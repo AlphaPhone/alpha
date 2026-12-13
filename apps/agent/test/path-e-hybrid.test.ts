@@ -167,6 +167,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     const homeHits = searchAlphaAppGuide("edit move remove home screen tiles", 2);
     expect(homeHits[0]?.id).toBe("guide.home_tiles");
     expect(homeHits[0]?.content).toContain("long press");
+    expect(homeHits[0]?.content).toMatch(/Launcher3.*Apps list.*drag it to Remove/u);
+    expect(homeHits[0]?.content).toMatch(/Classic Alpha Home.*Add to Home.*Done/u);
 
     const gmailHits = searchAlphaAppGuide("connect gmail email google account", 2);
     expect(gmailHits.some((section) => section.id === "guide.connect_accounts")).toBe(true);

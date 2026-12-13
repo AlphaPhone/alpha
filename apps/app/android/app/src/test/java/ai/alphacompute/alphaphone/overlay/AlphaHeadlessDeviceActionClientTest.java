@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt;
+import ai.alphacompute.alphaphone.overlay.AlphaHeadlessDeviceActionClient.PhoneOpen;
 import ai.eliza.os.agent.AgentChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -69,8 +70,10 @@ public final class AlphaHeadlessDeviceActionClientTest {
 
         final List<String> events = new ArrayList<>();
         boolean allowCompose = true;
-        boolean allowKeypad = true;
-        String dialHandler = "ai.alphacompute.native.phone";
+        long requestedPhoneEpoch;
+        Thread phoneWorker;
+        ActionOpenReceipt phoneReply;
+        String installedPhone = "ai.alphacompute.native.phone";
         boolean allowView = true;
         AlphaHeadlessDeviceActionClient.CallsReadResult callsResult =
             AlphaHeadlessDeviceActionClient.CallsReadResult.unavailable();
@@ -88,12 +91,11 @@ public final class AlphaHeadlessDeviceActionClientTest {
         boolean allowCalendarCreate = true;
         ActionOpenReceipt calendarReply;
         long requestedCalendarEpoch;
-        AlphaHeadlessDeviceActionClient.CalendarEditResult calendarEditResult;
+        ActionOpenReceipt calendarEditReply;
         AlphaHeadlessDeviceActionClient.CalendarDayReadResult calendarDayResult;
         AlphaHeadlessDeviceActionClient.CalendarNextReadResult calendarNextResult =
             AlphaHeadlessDeviceActionClient.CalendarNextReadResult.unavailable();
-        AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult calendarAvailabilityResult =
-            AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult.unavailable();
+        ActionOpenReceipt reviewedAvailability;
         boolean allowBrowserOpen = true;
         boolean allowBrowserSearch = true;
 
@@ -131,16 +133,15 @@ public final class AlphaHeadlessDeviceActionClientTest {
             return true;
         }
 
-        @Override public boolean openPhoneKeypad(String number) {
-            if (!allowKeypad) return false;
-            events.add("keypad:" + (number == null ? "" : number));
-            return true;
-        }
-
-        @Override public String openPhoneDial(String phoneNumber) {
-            if (dialHandler == null) return null;
-            events.add("dial:" + phoneNumber);
-            return dialHandler;
+        @Override public PhoneOpen openPhone(String number, boolean dial, long servingEpoch) {
+            requestedPhoneEpoch = servingEpoch;
+            phoneWorker = Thread.currentThread();
+            return PhoneOpen.dispatch(installedPhone, number, dial, () -> true, () -> {
+                events.add((dial ? "dial:" : "keypad:") + (number == null ? "" : number));
+                if (phoneReply != null) return phoneReply;
+                String body = number == null ? "{\"view\":\"phone\"}" : "{\"view\":\"phone\",\"action\":\"dial_prefill\"}";
+                return new ActionOpenReceipt(true, body, null);
+            }, () -> events.add("system:" + number));
         }
 
         @Override public boolean openView(String viewName) {
@@ -206,30 +207,27 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 + AlphaHeadlessDeviceActionClient.calendarDraftUri(op) + "\"}", null);
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.CalendarEditResult editLocalCalendarEvent(
-            AlphaHeadlessDeviceActionClient.CalendarEditLocalOperation op
+        @Override public ActionOpenReceipt editLocalCalendarEvent(
+            AlphaHeadlessDeviceActionClient.CalendarEditLocalOperation op, long servingEpoch
         ) {
-            events.add("calendar-edit:" + op.eventTitle());
-            return calendarEditResult;
+            requestedCalendarEpoch = servingEpoch;
+            events.add("calendar-edit:" + op.edit().eventTitle());
+            return calendarEditReply;
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.CalendarDayReadResult readCalendarDay(String date, int days) {
+        @Override public AlphaHeadlessDeviceActionClient.CalendarDayReadResult readCalendarDay(String date, int days, long epoch) {
             events.add("calendar-day:" + date + ":" + days);
             return calendarDayResult;
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.CalendarNextReadResult readCalendarNext() {
+        @Override public AlphaHeadlessDeviceActionClient.CalendarNextReadResult readCalendarNext(long epoch) {
             events.add("calendar-next");
             return calendarNextResult;
         }
 
-        @Override public AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult readCalendarAvailability(
-            String startIso,
-            String endIso,
-            String timeZone
-        ) {
-            events.add("calendar-availability:" + startIso + ":" + endIso + ":" + timeZone);
-            return calendarAvailabilityResult;
+        @Override public ActionOpenReceipt reviewAvailability(ai.alphacompute.ipc.AlphaCalendarAvailability window, long epoch) {
+            events.add("calendar-availability:" + window.start() + ":" + window.end() + ":" + window.timeZone() + ":" + epoch);
+            return reviewedAvailability;
         }
 
         @Override public boolean openBrowserUrl(String url, boolean newTab) {
@@ -885,6 +883,76 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals("failed", lastReceipt(calls).getString("outcome"));
     }
 
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test public void phoneReceiptsRequireTheExpectedKeypadAndLiveOwnerWithoutRetryingOnTheSystemDialer() throws Exception {
+        String prefill = "{\"view\":\"phone\",\"action\":\"dial_prefill\"}";
+        String blank = "{\"view\":\"phone\"}";
+        for (String scenario : List.of("blank", "refused", "wrong", "timeout", "stale", "contradictory", "empty", "broken", "other")) {
+            var exec = new FakeDeviceActionExecutor();
+            boolean dial = Set.of("refused", "timeout", "wrong", "empty").contains(scenario);
+            exec.phoneReply = switch (scenario) {
+                case "refused" -> new ActionOpenReceipt(false, null, "NotReady");
+                case "timeout" -> new ActionOpenReceipt(false, null, "Timeout");
+                case "stale" -> new ActionOpenReceipt(false, null, "Stale");
+                case "contradictory" -> new ActionOpenReceipt(true, prefill, "NotReady");
+                case "empty" -> new ActionOpenReceipt(true, null, null);
+                case "broken" -> new ActionOpenReceipt(true, "{", null);
+                case "other" -> new ActionOpenReceipt(true, "{\"view\":\"notes\",\"action\":\"dial_prefill\"}", null);
+                default -> new ActionOpenReceipt(true, blank, null);
+            };
+            var operation = new JSONObject().put("type", dial ? "phone_dial" : "phone_keypad");
+            if (dial) operation.put("target", new JSONObject().put("kind", "number").put("number", "5550101"));
+            else if (!scenario.equals("blank")) operation.put("number", "5550101");
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            List<RecordedRpc> calls = new ArrayList<>();
+            JSONObject proposal = proposalJson("phone-" + scenario, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending",
+                "2026-12-09T19:00:00Z", operation);
+            var result = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, proposal), 7L,
+                (title, detail, approve, cancel, choose) -> choose.accept(true)).get(0).get(5, TimeUnit.SECONDS);
+            assertEquals(7L, exec.requestedPhoneEpoch);
+            assertFalse(Thread.currentThread() == exec.phoneWorker);
+            assertEquals(1, exec.events.size());
+            assertFalse(exec.events.get(0).startsWith("system:"));
+            assertEquals(1L, calls.stream().filter(call -> call.path().endsWith("/receipt")).count());
+            JSONObject receipt = lastReceipt(calls);
+            assertFalse(receipt.toString().contains("5550101"));
+            if ("blank".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, result);
+                assertEquals("opened", receipt.getJSONObject("result").getString("status"));
+            } else if ("refused".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, result);
+                assertEquals("failed", receipt.getString("outcome"));
+                assertEquals("unavailable", receipt.getJSONObject("result").getString("status"));
+            } else {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, result);
+                assertEquals("unknown", receipt.getString("outcome"));
+                assertFalse(receipt.has("result"));
+            }
+        }
+    }
+
+    @Test public void onlyAnAbsentPhoneCanHandOffAnExplicitDialToAndroid() {
+        var exec = new FakeDeviceActionExecutor();
+        exec.installedPhone = null;
+        assertEquals(PhoneOpen.UNAVAILABLE, exec.openPhone("5550101", false, 7L));
+        assertEquals(PhoneOpen.UNAVAILABLE, exec.openPhone(null, true, 7L));
+        var handoff = exec.openPhone("5550101", true, 7L);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, handoff.outcome());
+        assertEquals("android.intent.action.DIAL", handoff.handler());
+        assertEquals(List.of("system:5550101"), exec.events);
+
+        var live = new AtomicBoolean(true);
+        var result = PhoneOpen.dispatch("installed", null, false, live::get, () -> {
+            live.set(false);
+            return new ActionOpenReceipt(true, "{\"view\":\"phone\"}", null);
+        }, () -> { throw new AssertionError(); });
+        assertEquals(PhoneOpen.UNKNOWN, result);
+        assertEquals(PhoneOpen.UNAVAILABLE, PhoneOpen.dispatch("installed", "5550101", true,
+            () -> true, () -> null, () -> { throw new AssertionError(); }));
+        assertEquals(PhoneOpen.UNAVAILABLE, PhoneOpen.dispatch(null, "5550101", true,
+            live::get, () -> { throw new AssertionError(); }, () -> { throw new AssertionError(); }));
+    }
+
     @Test public void phoneKeypadAndPhoneDialRequireOwnerReviewAndProduceQuintValidReceipts() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
         AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
@@ -1333,6 +1401,283 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals("deleted", lastReceipt(deleteApproveCalls).getJSONObject("result").getString("status"));
     }
 
+    private static JSONObject attachCalendarOrigin(JSONObject proposal) throws Exception {
+        JSONObject origin = new JSONObject().put("version", 1).put("conversationId", "chat-a")
+            .put("requestId", "request-1").put("inReplyTo", "owner-message");
+        proposal.put("agentId", TEST_AGENT_ID).put("requestedBy", TEST_AGENT_ID).put("action", "device_action")
+            .put("subjectUserId", TEST_IDENTITY_ID).put("readReplyOrigin", origin);
+        return origin;
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void aRoutedCalendarRequestRequiresTheSameTerminalIdsAcceptedByItsClient() throws Exception {
+        var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "a".repeat(64));
+        String key = "00000000-1234-4abc-9000-000000000001";
+        var call = new AlphaHeadlessDeviceActionClient.CalendarRequest(
+            key, "chat-a", 7L, TEST_AGENT_ID, TEST_IDENTITY_ID, TEST_ENROLLMENT_ID, null, null);
+        assertEquals(call, call.confirmedBy(200, new JSONObject().put("text", "Legacy reply")));
+        for (String client : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay")) {
+            var routed = call.addressedTo(session, client, true, () -> true);
+            assertNotNull(routed.destination());
+            var body = new JSONObject().put("userMessageId", "user").put("messageId", "answer").put("fullText", "Checking");
+            assertEquals(routed, routed.confirmedBy(200, body));
+            assertNull(routed.confirmedBy(202, body));
+            body.put("conversationId", "chat-a").put("clientMessageId", key).put("requestId", key);
+            assertEquals(routed, routed.confirmedBy(200, body));
+            for (String id : List.of("userMessageId", "messageId")) {
+                var missing = new JSONObject(body.toString());
+                missing.remove(id);
+                assertNull(routed.confirmedBy(200, missing));
+                for (Object bad : List.of(1, "", "a/b", key)) assertNull(routed.confirmedBy(200, missing.put(id, bad)));
+            }
+            for (String field : List.of("conversationId", "clientMessageId", "requestId", "failureKind", "abortCause")) {
+                assertNull(routed.confirmedBy(200, new JSONObject(body.toString()).put(field, "different")));
+            }
+            assertNull(routed.confirmedBy(200, new JSONObject(body.toString()).put("ok", false)));
+            assertNull(routed.confirmedBy(200, body.put("messageId", "user")));
+        }
+    }
+
+    @Test public void calendarEditBindsTheOfferedCallAndRechecksTheVisitBeforeOpening() throws Exception {
+        for (String scenario : List.of("match", "reviewed", "decline", "unbound", "invalid-version", "unknown-field",
+            "request", "conversation", "reply", "terminal", "conflict", "owner", "agent", "installation", "enrollment",
+            "capability", "key", "epoch", "workflow", "retired", "stale-review", "retired-after-decision",
+            "stale-claim", "changed-owner", "changed-enrollment", "wrong-claim", "wrong-digest", "wrong-attempt", "wrong-result",
+            "invalid-attempt", "long-attempt",
+            "wrong-operation", "paused-for-calendar", "owner-after-open", "owner-after-receipt", "receipt-409", "receipt-lost",
+            "receipt-no-body", "receipt-attempt", "receipt-owner", "receipt-state", "receipt-digest", "receipt-id",
+            "receipt-outcome", "receipt-mismatched-event", "receipt-enrollment",
+            "client-direct", "client-opened", "client-no-match", "client-reviewed", "client-ask", "client-request-review", "client-not-visible",
+            "client-no-direct", "client-paused", "client-retire-claim", "client-ask-claim", "client-owner-changed", "client-no-answer",
+            "client-sheet-direct", "client-sheet-hidden", "client-sheet-missing", "client-sheet-claim",
+            "wrong-session", "wrong-package")) {
+            String id = "edit-" + scenario;
+            JSONObject op = new JSONObject().put("type", "calendar_edit_local")
+                .put("event", new JSONObject().put("title", "Standup"))
+                .put("change", new JSONObject().put("time", "10:00"));
+            JSONObject proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", op);
+            JSONObject payload = proposal.getJSONObject("payload");
+            String requestKey = "00000000-1234-4abc-9000-000000000001";
+            JSONObject origin = attachCalendarOrigin(proposal).put("requestId", requestKey);
+            boolean clientTurn = scenario.startsWith("client-");
+            boolean reviewed = scenario.equals("reviewed") || scenario.equals("client-reviewed");
+            boolean ask = scenario.equals("client-ask");
+            boolean reviewPrompt = scenario.equals("client-request-review");
+            boolean sheet = scenario.startsWith("client-sheet-");
+            boolean visible = !Set.of("client-not-visible", "client-sheet-hidden", "client-sheet-missing").contains(scenario);
+            var sheetVisible = new AtomicBoolean(visible);
+            boolean directAllowed = !scenario.equals("client-no-direct");
+            boolean automatic = clientTurn && !reviewed && !ask && !reviewPrompt && visible && directAllowed;
+            var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(
+                scenario.equals("wrong-session") ? 8L : 7L, "a".repeat(64));
+            String caller = sheet ? "ai.alphacompute.os.overlay" :
+                scenario.equals("wrong-package") ? "ai.alphacompute.native.maps" : "ai.alphacompute.native.assistant";
+            if (!reviewed) payload.put("requestMessageId", "owner-message");
+            switch (scenario) {
+                case "unbound" -> proposal.remove("readReplyOrigin");
+                case "invalid-version" -> origin.put("version", "1");
+                case "unknown-field" -> origin.put("future", 1);
+                case "request" -> origin.put("requestId", "replayed");
+                case "conversation" -> origin.put("conversationId", "chat-b");
+                case "reply" -> origin.put("inReplyTo", "previous");
+                case "owner" -> proposal.put("subjectUserId", "other-owner");
+                case "agent" -> proposal.put("agentId", "other-agent").put("requestedBy", "other-agent");
+                case "installation" -> payload.put("installationId", "other-install");
+                case "enrollment" -> payload.put("enrollmentId", "other-enrollment");
+                case "workflow" -> payload.put("workflow", new JSONObject());
+            }
+            var exec = new FakeDeviceActionExecutor();
+            var event = new JSONObject().put("title", "Standup").put("allDay", false)
+                .put("start", "2026-12-10T09:00:00.000Z").put("end", "2026-12-10T09:30:00.000Z");
+            exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject().put("version", 1)
+                .put("kind", "calendar_edit_local").put("status", "read-only").put("timeZone", "UTC")
+                .put("events", new JSONArray().put(event)).toString(), null);
+            if (scenario.equals("client-opened")) {
+                exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject().put("version", 1)
+                    .put("kind", "calendar_edit_local").put("status", "opened").put("timeZone", "UTC")
+                    .put("events", new JSONArray().put(event)).put("shown", event).toString(), null);
+            } else if (scenario.equals("client-no-match")) {
+                exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject().put("version", 1)
+                    .put("kind", "calendar_edit_local").put("status", "no-match").put("timeZone", "UTC")
+                    .put("events", new JSONArray()).toString(), null);
+            }
+            var askFirst = new AtomicBoolean(ask);
+            var finished = new ArrayList<String>();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor, askFirst::get,
+                (destination, source, response) -> finished.add(destination.session().equals(session) + ":" + destination.caller()
+                    + ":" + source.requestId() + ":" + source.conversationId() + ":" + source.inReplyTo() + ":" + response.status()));
+            List<RecordedRpc> calls = new ArrayList<>();
+            var delegate = fullCapabilitiesApproveRpc(calls, proposal);
+            var state = client.ensureEnrolled(delegate, 7L);
+            var headers = new LinkedHashMap<>(state.headers());
+            if (scenario.equals("capability")) headers.put(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES, "calendar.edit-draft.v10");
+            if (scenario.equals("key")) headers.put(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_KEY, "other");
+            var offered = client.calendarRequest(requestKey, "chat-a", scenario.equals("epoch") ? 8L : 7L, headers);
+            if (clientTurn || Set.of("wrong-session", "wrong-package").contains(scenario)) {
+                offered = offered.addressedTo(session, caller, directAllowed,
+                    sheet && !scenario.equals("client-sheet-missing") ? sheetVisible::get : null);
+            }
+            var live = new AtomicBoolean(!scenario.equals("retired"));
+            var authority = reviewed ? AlphaFilesReply.Authority.REVIEW : scenario.equals("conflict")
+                ? AlphaFilesReply.Authority.CONFLICT : AlphaFilesReply.Authority.DIRECT;
+            var reply = new AlphaFilesReply(scenario.equals("terminal") ? "another" : "owner-message", Map.of(id, authority));
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, AlphaFilesReply.Mode.TYPED, live::get,
+                () -> sheet ? !visible : visible, null, ignored -> {}, !reviewPrompt, offered);
+            var claimed = new AtomicBoolean();
+            JSONObject context = contextJson();
+            if (scenario.equals("changed-owner")) context.put("subjectUserId", "replacement");
+            if (scenario.equals("changed-enrollment")) context.put("enrollmentId", "replacement");
+            JSONObject decision = new JSONObject(proposal.toString()).put("state", scenario.equals("decline") ? "rejected" : "approved")
+                .put("createdAt", "2026-12-09T18:59:00Z").put("resolvedBy", TEST_IDENTITY_ID)
+                .put("resolutionReason", "Explicit device review:" + TEST_DIGEST);
+            decision.remove("readReplyOrigin");
+            decision.remove("digest");
+            var decisionReply = new JSONObject().put("digest", TEST_DIGEST).put("proposal", decision);
+            JSONObject claim = new JSONObject(decision.toString()).put("state", "executing")
+                .put("execution", new JSONObject().put("providerIdempotencyKey", id).put("attemptId", "attempt-1")
+                    .put("dispatchStartedAt", "2026-12-09T18:59:01Z"));
+            if (scenario.equals("invalid-attempt")) claim.getJSONObject("execution").put("attemptId", "attempt:1");
+            if (scenario.equals("long-attempt")) claim.getJSONObject("execution").put("attemptId", "a".repeat(129));
+            if (scenario.equals("wrong-claim")) claim.put("id", "old");
+            if (scenario.equals("wrong-attempt")) claim.getJSONObject("execution").put("providerIdempotencyKey", "other");
+            if (scenario.equals("wrong-result")) claim.put("state", "done");
+            if (scenario.equals("wrong-operation")) {
+                claim.getJSONObject("payload").getJSONObject("operation").getJSONObject("change").put("time", "11:00");
+            }
+            var replacement = contextJson().put("subjectUserId", "replacement");
+            var posted = new AtomicBoolean();
+            var replied = new AtomicBoolean();
+            var claimReply = new JSONObject().put("digest", scenario.equals("wrong-digest") ? "d".repeat(64) : TEST_DIGEST)
+                .put("proposal", claim);
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, requestHeaders) -> {
+                var response = delegate.request(method, path, body, requestHeaders);
+                if (path.endsWith("/decision")) {
+                    if (scenario.equals("retired-after-decision")) live.set(false);
+                    return okJson(decisionReply);
+                }
+                if (path.endsWith("/claim")) {
+                    claimed.set(true);
+                    if (scenario.equals("stale-claim") || scenario.equals("client-retire-claim")) live.set(false);
+                    if (scenario.equals("client-ask-claim")) askFirst.set(true);
+                    if (scenario.equals("client-sheet-claim")) sheetVisible.set(false);
+                    return okJson(claimReply);
+                }
+                if (path.endsWith("/read-completion")) {
+                    assertTrue(scenario, posted.get() && replied.compareAndSet(false, true));
+                    return scenario.equals("client-no-answer") ? CompletableFuture.completedFuture(null) : okJson(new JSONObject());
+                }
+                if (claimed.get() && path.equals(AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT)) {
+                    if (!exec.events.isEmpty() && scenario.equals("client-paused")) live.set(false);
+                    if (replied.get() && scenario.equals("client-owner-changed")) return okJson(replacement);
+                    if (!exec.events.isEmpty() && scenario.equals("paused-for-calendar")) live.set(false);
+                    if (!exec.events.isEmpty() && scenario.equals("owner-after-open")
+                        || posted.get() && scenario.equals("owner-after-receipt")) return okJson(replacement);
+                    return okJson(context);
+                }
+                if (path.endsWith("/receipt") && !exec.events.isEmpty()) {
+                    assertTrue(scenario, posted.compareAndSet(false, true));
+                    if (scenario.equals("receipt-lost")) return CompletableFuture.completedFuture(null);
+                    if (scenario.equals("receipt-no-body")) return okJson(new JSONObject());
+                    try {
+                        var bodyJson = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                        var provider = bodyJson.getJSONObject("receipt");
+                        var done = new JSONObject(claim.toString()).put("state", "done");
+                        var execution = done.getJSONObject("execution").put("providerReceipt", provider);
+                        var answer = new JSONObject().put("proposal", done).put("digest", bodyJson.getString("digest"));
+                        switch (scenario) {
+                            case "receipt-attempt" -> execution.put("attemptId", "previous-attempt");
+                            case "receipt-owner" -> done.put("subjectUserId", "another-owner");
+                            case "receipt-state" -> done.put("state", "executing");
+                            case "receipt-digest" -> answer.put("digest", "c".repeat(64));
+                            case "receipt-id" -> provider.put("operationId", "another-id");
+                            case "receipt-outcome" -> provider.put("outcome", "failed");
+                            case "receipt-mismatched-event" -> provider.getJSONObject("result")
+                                .getJSONArray("events").getJSONObject(0).put("title", "Meeting");
+                            case "receipt-enrollment" -> done.getJSONObject("payload").put("enrollmentId", "another");
+                        }
+                        return statusJson(scenario.equals("receipt-409") ? 409 : 200, answer);
+                    } catch (Exception malformed) {
+                        throw new AssertionError(malformed);
+                    }
+                }
+                return response;
+            };
+            var prompted = new AtomicBoolean();
+            var results = client.pollAndReviewPendingProposals(rpc, 7L, (key, kind, title, detail, approve, cancel, choose) -> {
+                assertTrue(scenario, prompted.compareAndSet(false, true));
+                if (scenario.equals("stale-review")) live.set(false);
+                choose.accept(!scenario.equals("decline"));
+            }, turn);
+            var expected = switch (scenario) {
+                case "match", "reviewed", "paused-for-calendar", "wrong-session", "wrong-package",
+                    "client-sheet-direct", "client-sheet-hidden", "client-sheet-missing",
+                    "client-direct", "client-opened", "client-no-match", "client-reviewed", "client-ask", "client-request-review", "client-not-visible",
+                    "client-no-direct", "client-paused", "client-owner-changed", "client-no-answer" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
+                case "owner-after-open", "owner-after-receipt", "receipt-409", "receipt-lost", "receipt-no-body",
+                    "receipt-attempt", "receipt-owner", "receipt-state", "receipt-digest", "receipt-id", "receipt-outcome",
+                    "receipt-mismatched-event", "receipt-enrollment" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN;
+                case "decline" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER;
+                case "stale-review" -> AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED;
+                case "invalid-attempt", "long-attempt", "wrong-claim", "wrong-attempt", "wrong-digest", "wrong-result", "wrong-operation" ->
+                    AlphaHeadlessDeviceActionClient.ExecutionOutcome.ABORTED;
+                case "client-sheet-claim", "client-ask-claim", "client-retire-claim", "stale-claim", "changed-owner", "changed-enrollment", "retired-after-decision" ->
+                    AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE;
+                default -> null;
+            };
+            assertEquals(scenario, expected == null ? 0 : 1, results.size());
+            if (expected != null) assertEquals(scenario, expected, results.get(0).get(5, TimeUnit.SECONDS));
+            testExecutor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(scenario, expected != null && !automatic, prompted.get());
+            assertEquals(scenario, expected != null && !scenario.equals("stale-review"),
+                calls.stream().anyMatch(call -> call.path().endsWith("/decision")));
+            assertEquals(scenario, expected != null && !Set.of("stale-review", "decline", "retired-after-decision").contains(scenario),
+                claimed.get());
+            boolean launched = expected == AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
+                || expected == AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN;
+            if (launched) {
+                assertTrue(scenario, client.pollAndReviewPendingProposals(rpc, 7L, (key, kind, title, detail, approve, cancel, choose) -> {
+                    throw new AssertionError("duplicate offer");
+                }, turn).isEmpty());
+                assertEquals(scenario, !scenario.equals("owner-after-open"), posted.get());
+                assertEquals(scenario, scenario.equals("owner-after-open") ? 0L : 1L,
+                    calls.stream().filter(call -> call.path().endsWith("/receipt")).count());
+            }
+            if (scenario.equals("client-no-match")) {
+                var call = calls.stream().filter(entry -> entry.path().endsWith("/receipt")).findFirst().orElseThrow();
+                var receipt = new JSONObject(call.body()).getJSONObject("receipt");
+                assertEquals("applied", receipt.getString("outcome"));
+                assertFalse(receipt.has("code"));
+                var result = receipt.getJSONObject("result");
+                assertEquals("no-match", result.getString("status"));
+                assertEquals(0, result.getJSONArray("events").length());
+                assertFalse(result.has("shown"));
+            }
+            if (scenario.equals("paused-for-calendar")) assertFalse(live.get());
+            assertEquals(scenario, launched ? List.of("calendar-edit:Standup") : List.of(), exec.events);
+            var completions = calls.stream().filter(call -> call.path().contains("read-completion")).toList();
+            boolean requested = launched && clientTurn && !scenario.equals("client-opened");
+            assertEquals(scenario, requested ? 1 : 0, completions.size());
+            if (requested) {
+                var completion = completions.get(0);
+                assertEquals("POST", completion.method());
+                assertEquals(AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS + "/" + id + "/read-completion", completion.path());
+                assertEquals(state.headers(), completion.headers());
+                var hint = new JSONObject(completion.body());
+                assertEquals(7, hint.length());
+                assertEquals(1, hint.get("version"));
+                assertEquals(id, hint.get("proposalId"));
+                assertEquals(TEST_DIGEST, hint.get("digest"));
+                assertEquals("attempt-1", hint.get("attemptId"));
+                assertEquals("chat-a", hint.get("conversationId"));
+                assertEquals(requestKey, hint.get("requestId"));
+                assertEquals("owner-message", hint.get("inReplyTo"));
+            }
+            if (scenario.equals("client-paused")) assertFalse(live.get());
+            boolean delivered = requested && !Set.of("client-no-answer", "client-owner-changed").contains(scenario);
+            assertEquals(scenario, delivered ? List.of("true:" + caller + ":" + requestKey + ":chat-a:owner-message:200") : List.of(), finished);
+        }
+    }
+
     @Test public void creationReportsOnlyTheSignedCalendarDraftAcknowledgment() throws Exception {
         String exact = "{\"view\":\"calendar\",\"route\":\"alpha://calendar/new?title=QA%20Check\"}";
         for (String scenario : List.of("opened", "missing", "held", "refused", "timeout", "stale",
@@ -1384,6 +1729,67 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
     }
 
+    @Test public void calendarEditChecksInputAndOnlyTrustsTypedDraftReceipts() throws Exception {
+        JSONObject op = new JSONObject().put("type", "calendar_edit_local")
+            .put("event", new JSONObject().put("title", "Standup"));
+        for (var invalid : List.of(new JSONObject().put("durationMinutes", 1.2), new JSONObject().put("location", 12),
+            new JSONObject().put("date", "2026-02-30"), new JSONObject().put("time", "24:00"),
+            new JSONObject().put("title", " "), new JSONObject().put("attendees", new JSONArray()))) {
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(op.put("change", invalid)));
+        }
+        op.put("change", new JSONObject().put("description", "New notes").put("location", "").put("durationMinutes", 20));
+        var edit = (AlphaHeadlessDeviceActionClient.CalendarEditLocalOperation)
+            AlphaHeadlessDeviceActionClient.parseDeviceOperation(op);
+        assertEquals("", edit.edit().changeLocation());
+        assertEquals("New notes", edit.edit().changeDescription());
+        for (String scenario : List.of("decline", "missing", "refused", "timeout", "stale", "details",
+            "no-shown", "bad-fields", "wrong-count", "draft-open")) {
+            FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+            var summary = new JSONObject().put("title", "Standup").put("start", "2026-12-10T18:00:00.000Z")
+                .put("end", "2026-12-10T18:30:00.000Z").put("allDay", false);
+            var body = new JSONObject().put("version", 1).put("kind", "calendar_edit_local").put("status", "opened")
+                .put("timeZone", "UTC").put("events", new JSONArray().put(summary));
+            exec.calendarEditReply = switch (scenario) {
+                case "missing" -> null;
+                case "refused" -> new ActionOpenReceipt(false, null, "RouteRefused");
+                case "timeout" -> new ActionOpenReceipt(false, null, "Timeout");
+                case "stale" -> new ActionOpenReceipt(false, null, "Stale");
+                case "details" -> new ActionOpenReceipt(true, "{\"view\":\"calendar\",\"route\":\"alpha://calendar/event\"}", null);
+                case "bad-fields" -> new ActionOpenReceipt(true, body.put("shown", summary.put("notes", "secret")).toString(), null);
+                case "wrong-count" -> new ActionOpenReceipt(true, body.put("status", "several").toString(), null);
+                case "draft-open" -> new ActionOpenReceipt(true, body.put("status", scenario).put("events", new JSONArray()).toString(), null);
+                default -> new ActionOpenReceipt(true, body.toString(), null);
+            };
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            var calls = new ArrayList<RecordedRpc>();
+            String id = "edit-" + scenario;
+            var proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", op);
+            var result = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, proposal), 7L,
+                (title, detail, approve, cancel, choose) -> {
+                    assertTrue(detail.contains("New notes") && detail.contains("20") && detail.contains("Clear location"));
+                    choose.accept(!scenario.equals("decline"));
+                }).get(0).get(5, TimeUnit.SECONDS);
+            if (scenario.equals("decline")) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, result);
+                assertTrue(exec.events.isEmpty());
+                assertFalse(calls.stream().anyMatch(call -> call.path().endsWith("/claim")));
+                continue;
+            }
+            assertEquals(7L, exec.requestedCalendarEpoch);
+            assertEquals(List.of("calendar-edit:Standup"), exec.events);
+            var receipt = lastReceipt(calls);
+            assertFalse(receipt.toString().contains("secret"));
+            if (scenario.equals("draft-open")) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, result);
+                assertEquals(scenario, receipt.getJSONObject("result").getString("status"));
+            } else {
+                boolean refused = Set.of("missing", "refused").contains(scenario);
+                assertEquals(refused ? "failed" : "unknown", receipt.getString("outcome"));
+                assertFalse(receipt.has("result"));
+            }
+        }
+    }
+
     @Test public void calendarCreateEditDayNextAndAvailabilityMatchQuintReceiptSchemas() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
         AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
@@ -1420,12 +1826,14 @@ public final class AlphaHeadlessDeviceActionClientTest {
         AlphaHeadlessDeviceActionClient.CalendarDayEvent orig = new AlphaHeadlessDeviceActionClient.CalendarDayEvent(
             "Standup", "2026-12-10T17:00:00.000Z", "2026-12-10T17:30:00.000Z", false
         );
-        AlphaHeadlessDeviceActionClient.CalendarDayEvent updated = new AlphaHeadlessDeviceActionClient.CalendarDayEvent(
-            "Standup", "2026-12-10T18:00:00.000Z", "2026-12-10T18:30:00.000Z", false
-        );
-        exec.calendarEditResult = new AlphaHeadlessDeviceActionClient.CalendarEditResult(
-            "opened", "America/Los_Angeles", List.of(orig), updated
-        );
+        JSONObject found = new JSONObject().put("title", orig.title()).put("allDay", orig.allDay())
+            .put("start", orig.startIso()).put("end", orig.endIso());
+        JSONObject shown = new JSONObject(found.toString()).put("start", "2026-12-10T18:00:00.000Z")
+            .put("end", "2026-12-10T18:30:00.000Z");
+        exec.calendarEditReply = new ActionOpenReceipt(true, new JSONObject()
+            .put("version", 1).put("kind", "calendar_edit_local").put("status", "opened")
+            .put("timeZone", "America/Los_Angeles").put("events", new JSONArray().put(found))
+            .put("shown", shown).toString(), null);
         List<RecordedRpc> editCalls = new ArrayList<>();
         JSONObject editProp = proposalJson(
             "prop-cal-edit",
@@ -1464,7 +1872,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         );
         assertEquals(
             AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
-            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(dayCalls, dayProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(dayCalls, dayProp), 1L, (key, kind, t, d, a, c, ch) -> ch.accept(true), calendarTurn())
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         JSONObject dayRes = lastReceipt(dayCalls).getJSONObject("result");
@@ -1501,7 +1909,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         );
         assertEquals(
             AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
-            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(nextCalls, nextProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(nextCalls, nextProp), 1L, (key, kind, t, d, a, c, ch) -> ch.accept(true), calendarTurn())
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         JSONObject nextRes = lastReceipt(nextCalls).getJSONObject("result");
@@ -1521,7 +1929,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         );
         assertEquals(
             AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE,
-            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(nextDeniedCalls, nextDeniedProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(nextDeniedCalls, nextDeniedProp), 1L, (key, kind, t, d, a, c, ch) -> ch.accept(true), calendarTurn())
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         JSONObject nextDeniedReceipt = lastReceipt(nextDeniedCalls);
@@ -1529,19 +1937,15 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(AlphaHeadlessDeviceActionClient.NOT_DISPATCHED_CODE, nextDeniedReceipt.getString("code"));
         assertFalse(nextDeniedReceipt.has("result"));
 
-        exec.calendarAvailabilityResult = new AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult(
-            true,
-            2,
-            List.of(
-                new AlphaHeadlessDeviceActionClient.CalendarBusyInterval(
-                    "2026-12-10T21:00:00.000Z", "2026-12-10T23:00:00.000Z", false, false
-                ),
-                new AlphaHeadlessDeviceActionClient.CalendarBusyInterval(
-                    "2026-12-10T15:00:00.000Z", "2026-12-10T17:30:00.000Z", false, true
-                )
-            ),
-            1
-        );
+        var answer = new JSONObject().put("version", 1).put("kind", "calendar_availability").put("calendarCount", 2)
+            .put("window", new JSONObject().put("start", "2026-12-10T16:00:00.000Z").put("end", "2026-12-10T22:00:00.000Z")
+                .put("timeZone", "America/Los_Angeles")).put("status", "busy").put("transparentIgnored", 1)
+            .put("busy", new JSONArray()
+                .put(new JSONObject().put("start", "2026-12-10T16:00:00.000Z").put("end", "2026-12-10T17:30:00.000Z")
+                    .put("allDay", false).put("tentative", true))
+                .put(new JSONObject().put("start", "2026-12-10T21:00:00.000Z").put("end", "2026-12-10T22:00:00.000Z")
+                    .put("allDay", false).put("tentative", false)));
+        exec.reviewedAvailability = new ActionOpenReceipt(true, answer.toString(), null);
         List<RecordedRpc> availCalls = new ArrayList<>();
         JSONObject availProp = proposalJson(
             "prop-cal-avail",
@@ -1557,7 +1961,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         );
         assertEquals(
             AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
-            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(availCalls, availProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(availCalls, availProp), 1L, (key, kind, t, d, a, c, ch) -> ch.accept(true), calendarTurn())
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         JSONObject availRes = lastReceipt(availCalls).getJSONObject("result");
@@ -1572,6 +1976,40 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertTrue(busy.getJSONObject(0).getBoolean("tentative"));
         assertEquals("2026-12-10T21:00:00.000Z", busy.getJSONObject(1).getString("start"));
         assertEquals("2026-12-10T22:00:00.000Z", busy.getJSONObject(1).getString("end"));
+        assertTrue(exec.events.contains("calendar-availability:2026-12-10T16:00:00.000Z:2026-12-10T22:00:00.000Z:America/Los_Angeles:1"));
+        for (String scenario : List.of("cancel", "timeout", "unknown", "extra", "names", "changed", "stale", "truncated",
+            "not-ordered", "wrong-count", "wrong-type", "contradiction", "no-duration", "other-zone")) {
+            JSONObject altered = new JSONObject(answer.toString());
+            var first = altered.getJSONArray("busy").getJSONObject(0);
+            switch (scenario) {
+                case "unknown" -> altered.put("status", "unknown");
+                case "extra" -> altered.put("titles", "private");
+                case "names" -> first.put("title", "private");
+                case "changed" -> altered.getJSONObject("window").put("start", "2026-12-10T17:00:00.000Z");
+                case "stale" -> first.put("start", "2026-12-10T15:59:59.000Z");
+                case "truncated" -> altered.put("transparentIgnored", 201);
+                case "not-ordered" -> altered.getJSONArray("busy").put(first);
+                case "wrong-count" -> altered.put("calendarCount", 17);
+                case "wrong-type" -> first.put("allDay", "true");
+                case "contradiction" -> altered.put("status", "free");
+                case "no-duration" -> first.put("start", first.get("end"));
+                case "other-zone" -> altered.getJSONObject("window").put("timeZone", "UTC");
+            }
+            exec.reviewedAvailability = switch (scenario) {
+                case "timeout" -> null;
+                case "cancel" -> new ActionOpenReceipt(false, altered.toString(), "RouteRefused");
+                default -> new ActionOpenReceipt(true, altered.toString(), null);
+            };
+            var rejected = new ArrayList<RecordedRpc>();
+            var changed = new JSONObject(availProp.toString()).put("id", "availability-" + scenario);
+            var results = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(rejected, changed), 1L,
+                (key, kind, title, detail, approve, cancel, choose) -> {
+                    assertEquals("Choose calendars", approve);
+                    choose.accept(true);
+                }, calendarTurn());
+            assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, results.get(0).get(5, TimeUnit.SECONDS));
+            assertFalse(scenario, lastReceipt(rejected).has("result"));
+        }
     }
 
     @Test public void parseDeviceOperationRejectsDisallowedSilentOpsAndInvalidPayloads() throws Exception {
@@ -1599,6 +2037,13 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 .put("end", "2026-12-10T19:00:00.000Z")
                 .put("timeZone", "UTC")
         ));
+        for (String badStart : List.of("2026-12-10T16:00:00.00001Z", "2026-12-10T16:00:00Z",
+                "2026-12-10T16:00:00.000+00:00", "+12026-12-10T16:00:00.000Z", "2026-12-09T24:00:00.000Z")) {
+            assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "calendar_availability").put("start", badStart)
+                    .put("end", "2026-12-10T19:00:00.000Z").put("timeZone", "UTC")
+            ));
+        }
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
             new JSONObject().put("type", "open_view").put("view", "not_a_real_view")
         ));
@@ -1626,10 +2071,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "alpha://calendar/new?title=Sync&startMs=1000&endMs=2000&location=HQ&description=Notes",
             AlphaHeadlessDeviceActionClient.buildCalendarCreateUri("Sync", 1000L, 2000L, "HQ", "Notes")
         );
-        assertEquals(
-            "alpha://calendar/event?id=42",
-            AlphaHeadlessDeviceActionClient.buildCalendarEventUri("42")
-        );
+        assertEquals("alpha://calendar/edit", ai.alphacompute.ipc.AlphaCalendarEdit.URI);
         assertEquals(
             "alpha://browser/open?url=https%3A%2F%2Fexample.com%2Fdocs",
             AlphaHeadlessDeviceActionClient.buildBrowserOpenUri("https://example.com/docs")
@@ -1855,11 +2297,17 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 case "owner-invite" -> "Create Standup and invite the team with no guests";
                 default -> "Open a new calendar event draft titled Alpha QA Cedar tomorrow from 3:30 PM to 3:45 PM with no guests";
             };
-            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, mode,
-                () -> !scenario.equals("stale-turn"), current::get, null, ignored -> {},
-                AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(prompt));
             List<RecordedRpc> calls = new ArrayList<>();
             var delegate = fullCapabilitiesApproveRpc(calls, proposal);
+            AlphaHeadlessDeviceActionClient.CalendarRequest offered = null;
+            if (scenario.equals("edit")) {
+                attachCalendarOrigin(proposal);
+                var state = client.ensureEnrolled(delegate, 1L);
+                offered = client.calendarRequest("request-1", "chat-a", 1L, state.headers());
+            }
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(reply, mode,
+                () -> !scenario.equals("stale-turn"), current::get, null, ignored -> {},
+                AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(prompt), offered, calendarTurn().calendarSource());
             AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
                 if (path.endsWith("/claim")) {
                     if (scenario.equals("ask-changed-at-claim")) ask.set(true);
@@ -2137,7 +2585,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
                     reviewIds.add(reviewId);
                     kinds.add(kind);
                     pendingChoices.add(choose);
-                }
+                }, calendarTurn()
             );
         assertEquals(3, outcomes.size());
         assertEquals(
@@ -2154,7 +2602,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             client.pollAndReviewPendingProposals(
                 rpc,
                 1L,
-                (reviewId, kind, title, detail, approve, cancel, choose) -> reviewIds.add(reviewId)
+                (reviewId, kind, title, detail, approve, cancel, choose) -> reviewIds.add(reviewId), calendarTurn()
             );
         assertTrue(duplicatePoll.isEmpty());
         assertEquals(3, reviewIds.size());
@@ -2216,9 +2664,57 @@ public final class AlphaHeadlessDeviceActionClientTest {
             (reviewId, kind, title, detail, approve, cancel, choose) -> {
                 reviewIds.add(reviewId);
                 choose.accept(null);
-            }
+            }, calendarTurn()
         );
         assertEquals(List.of("device-proposal:prop-tied-old", "device-proposal:prop-tied-new"), reviewIds);
+    }
+
+    static AlphaHeadlessDeviceActionClient.FilesTurn calendarTurn() {
+        return new AlphaHeadlessDeviceActionClient.FilesTurn(AlphaFilesReply.EMPTY, AlphaFilesReply.Mode.TYPED,
+            () -> true, () -> false, null, ignored -> {}, false, null,
+            new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> true));
+    }
+
+    @Test public void calendarReadsNeedTheCurrentVisibleOwnerBeforeApprovalAndAgainAfterClaim() throws Exception {
+        for (String loss : List.of("absent", "sensitive", "hidden", "elsewhere", "before-choice", "claim", "stale-account", "after-read")) {
+            var exec = new FakeDeviceActionExecutor();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            var calls = new ArrayList<RecordedRpc>();
+            var shown = new AtomicBoolean(!loss.equals("hidden"));
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(AlphaFilesReply.EMPTY,
+                AlphaFilesReply.Mode.NONE, () -> !loss.equals("sensitive"), () -> false, null, ignored -> {}, false, null,
+                new AlphaHeadlessDeviceActionClient.CalendarReadSource(shown::get, () -> !loss.equals("elsewhere")));
+            var op = new JSONObject().put("type", "calendar_availability")
+                .put("start", "2026-12-10T16:00:00.000Z").put("end", "2026-12-10T22:00:00.000Z")
+                .put("timeZone", "America/Los_Angeles");
+            if (loss.equals("after-read")) {
+                op = new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-10").put("days", 1);
+                exec.calendarDayResult = new AlphaHeadlessDeviceActionClient.CalendarDayReadResult("read", "UTC", true, List.of());
+            }
+            var proposal = proposalJson("guard-" + loss, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", op);
+            var delegate = fullCapabilitiesApproveRpc(calls, proposal);
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+                if (path.endsWith("/claim") && loss.equals("claim")) shown.set(false);
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    if (loss.equals("after-read") && !exec.events.isEmpty()) shown.set(false);
+                    if (loss.equals("stale-account") && calls.stream().anyMatch(c -> c.path().endsWith("/claim"))) return null;
+                }
+                return delegate.request(method, path, body, headers);
+            };
+            var batch = client.pollAndReviewPendingProposals(rpc, 1L, (key, kind, t, d, a, c, choose) -> {
+                if (loss.equals("before-choice")) shown.set(false);
+                choose.accept(true);
+            }, loss.equals("absent") ? null : turn);
+            if (List.of("absent", "sensitive", "hidden", "elsewhere").contains(loss)) {
+                assertTrue(loss, batch.isEmpty());
+            } else if (loss.equals("before-choice")) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, batch.get(0).get(5, TimeUnit.SECONDS));
+            } else {
+                assertEquals(loss, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, batch.get(0).get(5, TimeUnit.SECONDS));
+                assertFalse(loss, lastReceipt(calls).has("result"));
+            }
+            assertEquals(loss, loss.equals("after-read"), !exec.events.isEmpty());
+        }
     }
 
     private static JSONObject lastReceipt(List<RecordedRpc> calls) throws Exception {
