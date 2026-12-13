@@ -271,6 +271,11 @@ screen spends no step of the lease; every other operation spends one. Text entry
 visible foreground lease on the phone's default display. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
 
+Phone Use lists only app actions that Android confirms are enabled.
+An empty search is distinct from unavailable discovery. Android version
+and default metadata alone cannot establish that an action is available.
+Showing an action grants no permission to run it.
+
 With **See screen** off, startup, reconnect and foreground changes may
 report the target window and protection state. They withhold the page URL,
 screen text and controls. Turning sharing off invalidates queued reads and

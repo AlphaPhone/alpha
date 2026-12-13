@@ -1,7 +1,7 @@
 package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.screen.showsGroup
-import ai.alphacompute.nativeapp.common.ui.ownerSearchField
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.app.DatePickerDialog
@@ -1080,7 +1080,7 @@ private fun OgSearchBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {}),
                     modifier = Modifier.fillMaxWidth()
-                        .ownerSearchField(REMINDERS_SEARCH_LABEL)
+                        .ownerTextField(REMINDERS_SEARCH_LABEL)
                         .semantics {
                             testTagsAsResourceId = true
                             testTag = if (accountActive) "account_reminders_search" else "device_reminders_search"

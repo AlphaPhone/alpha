@@ -371,6 +371,8 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-assistant-voice-close` | Empty manual Voice prompt with microphone access denied, opened from an empty standalone Assistant chat | Identifies the panel and closes it, returning to the empty chat |
+| `live-assistant-voice-draft` | Reopen the empty manual Voice prompt with microphone access denied | Fills Voice prompt with Orchid, leaves it unsent and checks that Ask Alpha offers only Voice prompt while the draft is present |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
@@ -378,7 +380,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
-| `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
+| `live-browser-library` | One empty normal tab with no bookmarks or history | Opens Library, reads Bookmarks and History without offering Clear history or Downloads, returns to Bookmarks and closes Library |
 | `live-browser-address` | One empty normal tab | Reads the controls, opens the address editor, fills an unsent test address, reads the controls without the address, clears it and returns to the same tab |
 | `live-calendar-events` | Today with two local all-day events, Willow practice today and Willow exhibition tomorrow. Set their notes to Paper lantern 1 and Paper lantern 2 respectively. | Checks the date in the first event, opens Schedule, returns to Day, fills Search events with Willow and opens and closes the second result |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
@@ -412,8 +414,12 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
 
 The three unlinked journeys write only a report. They cover privacy on
-setup screens and require no accounts. The Phone Use overlay also omits
-captures. The other live journeys save the
+setup screens and require no accounts. The Phone Use overlay and the two
+manual Voice prompt journeys also omit captures. Start the latter in a
+fresh Assistant process on the disposable emulator. With microphone access
+denied, open Talk and decline any audio permission request. The driver
+requires the manual field before it starts and never uses the microphone
+or submits the standalone draft. The other live journeys save the
 first typed prompt as `<journey>-typing.png` and later prompts with their
 turn number in the report directory. Capture stops before a private draft
 or a review. For local Browser and Assistant fills, the driver checks that
