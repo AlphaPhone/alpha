@@ -1712,8 +1712,9 @@ visible tasks, pages the agent's native notification inbox (`nativeTransport=tru
 with optional UUID `nativeEpoch` and nonnegative decimal `limit`, `afterSequence`
 and `throughSequence`), reads a result page for its
 client, and supplies the exact reviewed revision when removing a trigger.
-Reminders says, when it deletes a custom list, whether the list's reminders
-move to the default list or go with it. Slack names a section of
+Reminders can name a reminder or custom list deletion attempt in the query
+with the app's lowercase version 5 UUID. When deleting a custom list, it
+also says whether the reminders move to the default list or go with it. Slack names a section of
 conversations, a search of them, and the cursor of the next page; a
 conversation's history names its cursor, and a thread's replies the
 thread's timestamp and their cursor; finding people and searching messages
@@ -1739,6 +1740,7 @@ type RequestQuery = { method: Method, path: str, key: str, kind: QueryKind, valu
 
 pure val historyQueryPath = "/api/conversations/{id}/messages"
 pure val historyMessageId = "[A-Za-z0-9_-]{1,128}"
+pure val reminderAttemptPattern = "[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 
 pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/conversations/messages/search", key: "q", kind: AnyQuery, value: "", example: "project notes + plan" },
@@ -1769,6 +1771,8 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
   { method: Delete, path: "/api/triggers/{id}", key: "expectedRevision", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "mode", kind: PatternQuery, value: "reassign|cascade", example: "reassign" },
+  { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
+  { method: Delete, path: "/api/alpha/reminders/items/{id}", key: "idempotencyKey", kind: PatternQuery, value: reminderAttemptPattern, example: "e2dc83a0-8008-5ca8-9ec7-547afb635780" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "section", kind: PatternQuery, value: "all|unread|mentions|channels|direct", example: "unread" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "query", kind: AnyQuery, value: "", example: "design review" },
   { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "cursor", kind: AnyQuery, value: "", example: "dXNlcjpVMDYxTkZUVDI=" },

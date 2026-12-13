@@ -1,7 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ReminderItemRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { randomUUID } from "node:crypto";
-import { reminderDueToday, statedReminderMinute, taskSteps } from "../../gen/agent.ts";
+import { reminderAttemptPattern, reminderDueToday, statedReminderMinute, taskSteps } from "../../gen/agent.ts";
 import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
 import { extractUserText, incomingMessagePersistenceSnapshot, unwrapUserMessageText, type Memory } from "@elizaos/core";
 import { windowWordsOf, wordsGiveAClock, zoneNamedIn } from "@elizaos/plugin-calendar-client";
@@ -837,6 +837,7 @@ function completeReminderRoute(store: AlphaAppsStore, runtime: AgentRuntimeLike 
 
 /** HTTP routes under `/api/alpha/reminders` for bidirectional sync between Alpha Reminders UI and the resident agent. */
 export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string): AgentRoute[] {
+  const deleteAttempt = { key: "idempotencyKey", accepts: { kind: "pattern", pattern: reminderAttemptPattern } } as const;
   return [
     {
       method: "GET",
@@ -879,7 +880,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
     {
       method: "DELETE",
       path: "/api/alpha/reminders/lists/{id}",
-      query: [{ key: "mode", accepts: { kind: "pattern", pattern: "reassign|cascade" } }],
+      query: [{ key: "mode", accepts: { kind: "pattern", pattern: "reassign|cascade" } }, deleteAttempt],
       handler: async (input) => {
         const mode = input.query.get("mode") === "cascade" || readString(asRecord(input.body), "mode") === "cascade" ? "cascade" : "reassign";
         const { removed, followed } = await deleteListFollowingTasks(store, runtime, input.parameters.get("id") ?? "", mode, timeZone);
@@ -986,6 +987,7 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
     {
       method: "DELETE",
       path: "/api/alpha/reminders/items/{id}",
+      query: [deleteAttempt],
       handler: async (input) => {
         const target = itemNamed(store, input.parameters.get("id"));
         if (target === undefined) return { status: 404, body: { error: "reminder_not_found" } };

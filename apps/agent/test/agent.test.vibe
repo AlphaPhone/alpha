@@ -282,6 +282,9 @@ describe("Run Alpha's agent on the phone", () => {
 
       const createdAlarm = try promise(() => call(first, "POST", "/api/alpha/clock/alarms", { hour: 7, minute: 30, label: "Wake up" }))
       const createdReminder = try promise(() => call(first, "POST", "/api/alpha/reminders/items", { title: "Buy heron seed", dueDate: "2026-11-25" }))
+      const dated = try promise(() => call(first, "POST", "/api/alpha/reminders/items", { id: "dated-reminder", title: "Check the nest", dueDate: "2026-11-25" }))
+      const removed = try promise(() => call(first, "DELETE", "/api/alpha/reminders/items/dated-reminder?idempotencyKey=e2dc83a0-8008-5ca8-9ec7-547afb635780"))
+      try Effect.try(() => expect([dated.status, removed.status]).toEqual([201, 200]))
       const title = "Route admission check"
       const routine = try promise(() => call(first, "POST", "/api/personal-assistant/routines", { title, idempotencyKey: "route-admission", times: ["14:20"] }))
       const listing = try promise(() => call(first, "GET", "/api/scheduled-tasks?ownerVisibleOnly=1"))
@@ -377,6 +380,7 @@ describe("Run Alpha's agent on the phone", () => {
       expect(fullText).toContain("You said: Which word?")
       expect(keptClock.body).toContain("Wake up")
       expect(keptReminders.body).toContain("Buy heron seed")
+      expect(keptReminders.body).not.toContain("Check the nest")
     })
     const refused = try Effect.try(() => run.place("refused"))
     const worker = { workflowWorker: { ...(try promise(() => pinnedWorker())), sha256: "0".repeat(64) } }
