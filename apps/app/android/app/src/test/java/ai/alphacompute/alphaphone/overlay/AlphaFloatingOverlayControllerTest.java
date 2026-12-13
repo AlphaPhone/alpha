@@ -2236,7 +2236,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
-    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/world.md, "Adding a city appends it once while under the limit"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/world.md, "Adding a city appends it once while under the limit"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void keepsNativeClockTimerAndAlarmFieldsOnTheirOwnDrafts() throws Exception {
         var clock = new ComponentName("ai.alphacompute.native.clock", "ai.alphacompute.nativeapp.clock.ClockActivity");
         var search = nativeAction("clock", "clock-add-city", "field", "Search cities");
@@ -2295,6 +2295,49 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNotEquals(alarms.text(), running.text());
         assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(
             nativeAction("clock", "clock-stopwatch", "button", "Reset")), 2));
+
+        var pause = nativeAction("clock", "clock-timer", "button", "Pause");
+        var resume = nativeAction("clock", "clock-timer", "button", "Resume");
+        var pauseSecond = nativeAction("clock", "clock-timer", "button", "Pause timer in row 2");
+        var resumeLast = nativeAction("clock", "clock-timer", "button", "Resume timer in row 16");
+        var timers = AlphaNativeScreen.Offer.parse(clock, List.of(pause, resume), 2);
+        var timerRows = AlphaNativeScreen.Offer.parse(clock, List.of(
+            nativeAction("clock", "clock-timer", "button", "New timer"), pauseSecond, resumeLast), 2);
+        assertNotNull(timers);
+        assertNotNull(timerRows);
+        var transition = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001").put("role", "button");
+        for (String action : List.of("Pause", "Resume")) {
+            var request = AlphaNativeScreen.Operation.parse(transition.put("label", action));
+            assertNotNull(timers.measured(request));
+            assertNull(timerRows.measured(request));
+        }
+        JSONObject timerDrawing = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, timerRows));
+        var timerControls = timerDrawing.getJSONObject("screen").getJSONArray("controls");
+        for (int index : List.of(1, 2)) {
+            var button = timerControls.getJSONObject(index);
+            assertEquals(index == 1 ? "Pause timer in row 2" : "Resume timer in row 16", button.getString("label"));
+            assertEquals("button", button.getString("role"));
+            assertEquals(2, button.length());
+            var request = AlphaNativeScreen.Operation.parse(transition.put("label", button.getString("label")));
+            assertNotNull(timerRows.measured(request));
+            assertNull(timers.measured(request));
+        }
+        assertNotNull(AlphaNativeScreen.Offer.parse(clock, List.of(pause, resumeLast), 2));
+        assertNotNull(AlphaNativeScreen.Offer.parse(clock, List.of(pauseSecond, resume), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(pause, pauseSecond), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(resumeLast, resume), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(pauseSecond,
+            nativeAction("clock", "clock-timer", "button", "Resume timer in row 2")), 2));
+        for (String layer : List.of("clock-timers", "clock-alarms", "clock-new-timer", "clock-stopwatch", "clock-world")) {
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", layer, "button", "Pause timer in row 2")), 2));
+        }
+        for (String invalid : List.of("Pause timer in row 0", "Resume timer in row 02", "Pause timer in row 17",
+            "Resume timer in row 2 Lunch", "Pause Lunch", "Pause timer", "Edit alarm in row 2", "Start", "Reset", "Stop", "Delete timer")) {
+            assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-timer", "button", invalid)), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(nativeAction("clock", "clock-timer", "field", "Pause")), 2));
+        resumeLast.getExtras().putString("timerId", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(clock, List.of(pauseSecond, resumeLast), 2));
 
         var timer = nativeAction("clock", "clock-new-timer", "field", "Timer label");
         var timerDraft = AlphaNativeScreen.Offer.parse(clock, List.of(timer,

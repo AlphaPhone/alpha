@@ -1538,6 +1538,18 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(increment.after(timer("00:00:06"))).toBe(false);
   expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
   expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
+  const clock = (...controls: string[]) => liveUi("ai.alphacompute.native.clock", controls.map((text) => liveNode(text)).join(""));
+  const pair = (first: string, second: string) => clock("New timer", "World", "Maple", "Delete timer", first, "Birch", "Delete timer", second);
+  const resumeSecond = liveStep("clock-countdowns", 1);
+  expect(resumeSecond.after(pair("Resume", "Pause"))).toBe(true);
+  expect(resumeSecond.after(pair("Pause", "Resume"))).toBe(false);
+  expect(resumeSecond.after(pair("Resume", "Resume"))).toBe(false);
+  expect(liveStep("clock-countdowns").after(pair("Resume", "Resume"))).toBe(true);
+  const pauseAfterLap = liveStep("clock-stopwatch", 2);
+  const paused = ["Stopwatch", "Alarms", "Resume", "00:10.72"];
+  expect(pauseAfterLap.after(clock(...paused, "Lap 1"))).toBe(true);
+  expect(pauseAfterLap.after(clock(...paused))).toBe(false);
+  expect(pauseAfterLap.after(clock(...paused, "Lap 1", "Lap 2"))).toBe(false);
   const editor = (time: string, label: string) => liveUi("ai.alphacompute.native.clock",
     ["Edit alarm", "Cancel", "This alarm will stay off.", ...time.split(":"), "AM"].map((text) => liveNode(text)).join("") + liveField("Alarm label", label));
   const openAlarm = liveStep("clock-edit", 1);
