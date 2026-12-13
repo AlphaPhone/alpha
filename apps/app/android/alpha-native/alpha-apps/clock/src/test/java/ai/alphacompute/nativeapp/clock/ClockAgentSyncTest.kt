@@ -275,6 +275,33 @@ class ClockAgentSyncTest {
         )
     }
 
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
+    @Test
+    fun returningFromAskAlphaRefreshesAlarmAndTimerLinksWithoutFollowingTheAccount() = runTest {
+        val empty = ClockRemoteSnapshot(1, 1L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val created = empty.copy(
+            version = 2,
+            alarms = listOf(ClockRemoteAlarm("wake", 15, 0, 0, "", "radar", true, true, 5, "idle", 90_000L, null, false, 1, 2L)),
+            timers = listOf(ClockRemoteTimer("tea", "", 60_000L, 60_000L, "running", 2L, 60_002L, null, 1, 2L)),
+        )
+        for (tab in listOf(ClockTab.ALARMS, ClockTab.TIMER)) {
+            var snapshot = empty
+            suspend fun discover(foreground: Boolean, focused: Boolean): Boolean? {
+                if (!tab.canDiscoverAccount(foreground, focused)) return null
+                return ClockStore.discoverAccountItems(tab, true, { snapshot }, { null }) {
+                    throw AssertionError("An alert must not switch storage")
+                }
+            }
+            assertEquals(false, discover(true, true))
+            snapshot = created
+            assertNull(discover(true, false))
+            assertNull(discover(false, true))
+            assertEquals(true, discover(true, true))
+            snapshot = empty.copy(version = 3)
+            assertEquals(false, discover(true, true))
+        }
+    }
+
     @Test
     fun onlyAnUntouchedEmptyDeviceStopwatchCanFollowTheAccount() {
         val device = InMemoryClockPersistence()

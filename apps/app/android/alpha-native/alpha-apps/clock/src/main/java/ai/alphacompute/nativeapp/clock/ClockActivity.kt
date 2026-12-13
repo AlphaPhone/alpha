@@ -202,6 +202,9 @@ internal class ClockTask(application: Application) : AndroidViewModel(applicatio
     }
 }
 
+internal fun ClockTab.canDiscoverAccount(foreground: Boolean, windowFocused: Boolean): Boolean =
+    this == ClockTab.WORLD || (foreground && windowFocused)
+
 class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
     private val task by viewModels<ClockTask>()
     private val brokerProbe get() = task.probe
@@ -345,13 +348,15 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
 
             val tab = uiState.selectedTab
             val browsing = uiState.canBrowseClock(tab)
-            var accountItems by remember(available, tab, isActivityResumed) { mutableStateOf(false) }
-            val focused = tab != ClockTab.STOPWATCH || (screenForeground && LocalWindowInfo.current.isWindowFocused)
+            val window = LocalWindowInfo.current
+            val focused = tab.canDiscoverAccount(screenForeground, window.isWindowFocused)
+            var accountItems by remember(available, tab, isActivityResumed, focused) { mutableStateOf(false) }
             LaunchedEffect(available, tab, isActivityResumed, browsing, focused) {
                 if (tab != ClockTab.STOPWATCH) keepDeviceStopwatch = false
                 if (source != null || available == null || !isActivityResumed || !browsing || !focused) return@LaunchedEffect
                 val client = available.resident?.let { ClockAgentClient(brokerProbe.forSession(it)) }
                 fun current() = this@ClockActivity.store === store && isActivityResumed &&
+                    tab.canDiscoverAccount(screenForeground, window.isWindowFocused) &&
                     available === brokerProbe.alertSession.value && store.uiState.value.canBrowseClock(tab)
                 if (!current()) return@LaunchedEffect
                 val present = ClockStore.discoverAccountItems(
