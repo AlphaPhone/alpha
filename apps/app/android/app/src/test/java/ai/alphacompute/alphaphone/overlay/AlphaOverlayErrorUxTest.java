@@ -161,6 +161,98 @@ public final class AlphaOverlayErrorUxTest {
         }
     }
 
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void timeoutAcrossAHostChangeRestoresOnlyTheSameOwnersTranscriptWithoutRetry() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var serving = new AtomicReference<>(new AlphaAgentService.Session(1L, "owner"));
+        var controller = new AlphaFloatingOverlayController(app, serving::get);
+        var calls = new AtomicInteger();
+        var release = new CountDownLatch(1);
+        String prompt = "Summarize the latest unread messages";
+        String notice = "Already shown.\n\nAlpha couldn’t confirm the result. Check the conversation before sending again.";
+        var channel = newControlledChannel(text -> {
+            calls.incrementAndGet();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Missing host detach");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+            return new TurnResponse(200, "data: {\"type\":\"token\",\"fullText\":\"Already shown.\"}\n\n"
+                + "data: {\"type\":\"done\",\"failureKind\":\"timeout\",\"fullText\":\"Draft\"}\n\n");
+        });
+        assertTrue(channel.open(1L, "err-timeout", Path.of("/tmp/err-timeout.sock")));
+        try {
+            controller.chatClientForTest().configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            View root = attachAndOpen(controller);
+            ((EditText) root.findViewById(R.id.alpha_overlay_input)).setText(prompt);
+            assertTrue(root.findViewById(R.id.alpha_overlay_send).performClick());
+            waitForMainCondition(() -> calls.get() == 1);
+            controller.detachFallbackService(app);
+            drainFrame();
+            assertNull(controller.debugRootView());
+            release.countDown();
+            waitForMainCondition(() -> !controller.isTurnInFlight());
+
+            for (int visit = 0; visit < 2; visit++) {
+                View reopened = attachAndOpen(controller);
+                assertNotNull(findTextView(reopened, prompt));
+                assertNotNull(findTextView(reopened, notice));
+                assertNull(findTextView(reopened, "Draft"));
+                assertNull(findByContentDescription(reopened, "Try again"));
+                assertEquals("", ((EditText) reopened.findViewById(R.id.alpha_overlay_input)).getText().toString());
+                controller.detachFallbackService(app);
+                drainFrame();
+                assertNull(controller.debugRootView());
+            }
+            serving.set(new AlphaAgentService.Session(1L, "other"));
+            View replacement = attachAndOpen(controller);
+            assertNull(findTextView(replacement, prompt));
+            assertNull(findTextView(replacement, notice));
+            assertEquals(1, calls.get());
+        } finally {
+            release.countDown();
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            channel.retire(1L);
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private View attachAndOpen(AlphaFloatingOverlayController controller) {
+        controller.attachFallbackService(app);
+        drainFrame();
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        drainFrame();
+        controller.expandFromAssist("launcher", "", false);
+        drainFrame();
+        return controller.debugRootView();
+    }
+
+    @Test
+    public void timeoutMarkerUsesOnlyTheStageAndHttpStatus() {
+        var reply = new AlphaOverlayChatClient.StreamedReply("Private request");
+        assertEquals("stream-timeout-before-head", reply.timeoutSource(0));
+        assertEquals("stream-timeout-head", reply.timeoutSource(200));
+        reply.acknowledged = true;
+        reply.progressLabel = "Private step";
+        assertEquals("stream-timeout-ack", reply.timeoutSource(200));
+        reply.sawToolOrMutation = true;
+        assertEquals("stream-timeout-activity", reply.timeoutSource(200));
+        reply.ready = true;
+        assertEquals("stream-timeout-ready", reply.timeoutSource(200));
+        reply.words.append("Private response");
+        assertEquals("Overlay turn failure source=stream-timeout-output http=200",
+            AlphaOverlayChatClient.formatTurnFailureLogSummary(reply.timeoutSource(200), 200, null, null));
+    }
+
     @Test
     public void configErrorsSurfaceOpenSettingsPillAndNextMessageClearsStalePills() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);

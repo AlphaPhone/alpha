@@ -247,6 +247,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         default void onAssistantProgress(String label, List<StepSummary> steps) {}
         void onAssistantDone(String finalText, boolean spoken);
         void onAssistantError(String message);
+        default void onUnconfirmedTurn(TurnError error) { onAssistantError(error); }
         default void onAssistantError(TurnError error) {
             onAssistantError(error == null ? TURN_FAILED : error.message());
         }
@@ -2240,10 +2241,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     // spec/app/assistant/reply.md, "A failure refused before any output replaces the streamed text; any other failure is added after it"
     private void notifyInterrupted(TurnError error, String settled) {
+        boolean unconfirmed = error == UNCONFIRMED;
         if (!settled.isBlank() && (error == UNCONFIRMED || error == APPLIED_BEFORE_CUT_OFF || TURN_ABORTED_ERROR.equals(error.message()))) {
             error = new TurnError(settled.trim() + "\n\n" + error.message(), false, ErrorAction.NONE);
         }
-        notifyAssistantError(error);
+        if (unconfirmed) listener.onUnconfirmedTurn(error);
+        else notifyAssistantError(error);
     }
 
     // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
@@ -3509,6 +3512,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (TimeoutException expired) {
             synchronized (lock) {
                 if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
+                    int status = responseStatus.get();
+                    logTurnFailure(reply.timeoutSource(status), status, null, UNCONFIRMED);
                     notifyInterrupted(UNCONFIRMED, current.getAsBoolean() ? reply.words.toString() : "");
                 }
             }
@@ -3556,6 +3561,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         LeaseRequest leaseRequest;
         AlphaHeadlessReviewCoordinator.EmailDraft pendingEmailDraft;
         final List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> pendingReviewDecisions = new ArrayList<>();
+
+        String timeoutSource(int status) {
+            if (words.length() != 0) return "stream-timeout-output";
+            if (ready) return "stream-timeout-ready";
+            if (sawToolOrMutation) return "stream-timeout-activity";
+            if (acknowledged) return "stream-timeout-ack";
+            return status == 0 ? "stream-timeout-before-head" : "stream-timeout-head";
+        }
 
         boolean hasActivityOrOutput() {
             return ready
