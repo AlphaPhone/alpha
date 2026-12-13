@@ -832,8 +832,13 @@ function directImportIdsOf(root: string, id: number, memo: QaFingerprintMemo): r
         "**/{*.gradle,*.gradle.kts,gradle.properties,gradle-wrapper.properties,gradle.lockfile,*.versions.toml,*.pro,host.json}",
       ];
       const files: string[] = [];
+      const cwd = path.join(root, host);
       for (const entry of fs.globSync(patterns, {
-        cwd: path.join(root, host), withFileTypes: true, exclude: (entry) => UNREAD.test(entry.name),
+        cwd,
+        withFileTypes: true,
+        exclude: (entry) => UNREAD.test(entry.name) && (
+          entry.name.startsWith(".") || entry.name === "node_modules" || !path.relative(cwd, entry.parentPath).split(path.sep).includes("src")
+        ),
       })) {
         if (!entry.isFile()) continue;
         const hit = resolveExactWithinRoot(root, path.join(entry.parentPath, entry.name), memo);
