@@ -1198,6 +1198,7 @@
   scrollbar-width: none;
 }
 
+.assistant-transcript > * { flex-shrink: 0; }
 .assistant-transcript::-webkit-scrollbar { display: none; }
 
 .asst-msg-wrap {

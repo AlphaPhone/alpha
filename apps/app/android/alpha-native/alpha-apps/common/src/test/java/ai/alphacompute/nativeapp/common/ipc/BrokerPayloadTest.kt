@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -185,6 +186,93 @@ class BrokerPayloadTest {
             assertNull(binary.decodeResponse(id, 200, body, input))
             assertFalse(fd.valid())
         }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarCompletionAcknowledgesOnlyADurableMatchingReplyInTheCurrentVisit() = runBlocking {
+        val origin = CalendarOrigin("a".repeat(64), 23, "conversation", "acc8316f-4161-45a3-8541-6903fc8b0eff", "user")
+        val result = CalendarCompletion(origin, "result", "Two events match.")
+        assertEquals(result, CalendarCompletion.decode(result.encode()))
+        for (case in listOf("ok", "absent", "stale", "lost", "disk", "id", "source", "request", "chat", "text", "extra")) {
+            var current = true
+            var saved = false
+            val calls = mutableListOf<String>()
+            val accepted = exchangeCalendarCompletion(origin, { current }, {
+                assertEquals(result, it)
+                saved = true
+                if (case == "lost") current = false
+                case != "disk"
+            }) { id, json, callback ->
+                val request = JSONObject(json)
+                val ack = request.remove("ackMessageId")
+                assertEquals(origin, CalendarOrigin.decode(request))
+                assertTrue(id !in calls)
+                calls += id
+                if (ack != null) {
+                    assertEquals("result", ack)
+                    assertTrue(saved)
+                    callback.onResponse(id, 204, null, null)
+                } else {
+                    val body = origin.encode().apply {
+                        remove("epoch")
+                        remove("ownerScope")
+                        put("messageId", result.messageId)
+                        put("text", result.text)
+                        when (case) {
+                            "source" -> put("inReplyTo", "another")
+                            "request" -> put("requestId", "another")
+                            "chat" -> put("conversationId", "another")
+                            "text" -> put("text", " ")
+                            "extra" -> put("actions", "refuse")
+                            "stale" -> current = false
+                        }
+                    }
+                    callback.onResponse(
+                        if (case == "id") "other" else id, if (case == "absent") 204 else 200,
+                        JSONObject().put("reply", body).toString().toByteArray(), null,
+                    )
+                }
+            }
+            assertEquals(case, case == "ok", accepted)
+            assertEquals(case, case in listOf("ok", "disk", "lost"), saved)
+            assertEquals(case, if (case == "ok") 2 else 1, calls.size)
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun retiringAPullCancelsOnlyThePendingBrokerCallAndIgnoresItsLateReply() = runBlocking {
+        val origin = CalendarOrigin("a".repeat(64), 23, "conversation", "acc8316f-4161-45a3-8541-6903fc8b0eff", "user")
+        val sent = CompletableDeferred<Pair<String, IAlphaRequestCallback>>()
+        val aborted = mutableListOf<String>()
+        val pending = async {
+            exchangeCalendarCompletion(origin, { true }, { error("Retired delivery") }, { aborted.add(it) }) { id, _, callback ->
+                sent.complete(id to callback)
+            }
+        }
+        val (id, callback) = withTimeout(3_000) { sent.await() }
+        pending.cancelAndJoin()
+        assertEquals(listOf(id), aborted)
+        val late = descriptor(32)
+        val fd = late.fileDescriptor
+        callback.onResponse(id, 200, null, late)
+        assertFalse(fd.valid())
+    }
+
+    @Test
+    fun completionStatusChangesOnlyTheCueAndNeverTheOwnerSession() {
+        val payload = JSONObject().put("state", "running").put("ownerScope", "c".repeat(64)).put("epoch", 7)
+        val active = requireNotNull(ResidentSession.read(payload.toString()))
+        assertEquals(0L, active.calendarCompletionRevision.value)
+        for (value in listOf(7, -1, "8", 3.2, 8_000_000_000L)) {
+            payload.put("calendarCompletionRevision", value)
+            assertSame(active, ResidentSession.read(payload.toString(), active))
+            assertEquals(if (value is Long) value else 7L, active.calendarCompletionRevision.value)
+        }
+        payload.remove("calendarCompletionRevision")
+        payload.put("epoch", 8)
+        assertEquals(0L, ResidentSession.read(payload.toString(), active)?.calendarCompletionRevision?.value)
     }
 
     private val request = BrokerRequestFrame("cloud", "POST", "/test", bodyJson = "{}")

@@ -1177,6 +1177,29 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    public void calendarUpdatesExposeOnlyARevisionToTheOriginatingPackageAndSession() throws Exception {
+        var session = new AlphaAgentService.Session(17L, "a".repeat(64));
+        String assistant = "ai.alphacompute.native.assistant";
+        var status = new JSONObject();
+        AlphaAgentService.calendarReplyReady(assistant, session);
+        AlphaAgentService.describeCalendarChange(status, session, assistant);
+        long first = status.getLong("calendarCompletionRevision");
+        assertTrue(first > 0);
+        assertEquals(1, status.length());
+        AlphaAgentService.calendarReplyReady(assistant, session);
+        AlphaAgentService.describeCalendarChange(status, session, assistant);
+        assertEquals(first + 1, status.getLong("calendarCompletionRevision"));
+        AlphaAgentService.describeCalendarChange(status, session, "ai.alphacompute.os.overlay");
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, new AlphaAgentService.Session(17L, "b".repeat(64)), assistant);
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, new AlphaAgentService.Session(18L, session.ownerScope()), assistant);
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, null, assistant);
+        assertEquals(0, status.length());
+    }
+
+    @Test
     public void signalCapabilityRequiresTheExactServingOwnerAndLaunch() throws Exception {
         var active = new AlphaAgentService.Session(7, "a".repeat(64));
         var status = new JSONObject().put("state", "running").put("epoch", 7);
