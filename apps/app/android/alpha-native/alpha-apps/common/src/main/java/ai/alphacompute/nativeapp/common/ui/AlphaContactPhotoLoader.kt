@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -390,7 +391,7 @@ class AlphaContactPhotoLoader(
     }
 
     private fun decodeFromContentUri(uriText: String, maxDim: Int): Bitmap? {
-        val uri = Uri.parse(uriText)
+        val uri = uriText.toUri()
         if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != ContactsContract.AUTHORITY) return null
         val bytes = try {
             appContext.contentResolver.openInputStream(uri)?.use { stream ->

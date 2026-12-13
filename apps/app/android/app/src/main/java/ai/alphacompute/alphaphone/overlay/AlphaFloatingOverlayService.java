@@ -24,6 +24,7 @@ import android.os.UserManager;
 import android.util.Log;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.function.BooleanSupplier;
 
 /**
  * Persistent foreground service keeping the native floating Ask Alpha overlay and cross-app
@@ -45,6 +46,7 @@ public final class AlphaFloatingOverlayService extends Service {
     private static final int NOTIFICATION_ID = 4109;
 
     private static volatile AlphaFloatingOverlayService activeInstance;
+    private static volatile long voiceHostGeneration;
     private static volatile boolean voiceMicActive;
     private static volatile boolean voicePlaybackActive;
     private static volatile boolean microphoneRefused;
@@ -147,14 +149,19 @@ public final class AlphaFloatingOverlayService extends Service {
     }
 
     private void postPromoteForeground() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            promoteForeground();
-            return;
-        }
-        Handler handler = mainHandler;
-        if (handler != null) {
-            handler.post(this::promoteForeground);
-        }
+        if (Looper.myLooper() == Looper.getMainLooper()) promoteIfCurrent();
+        else if (mainHandler != null) mainHandler.post(this::promoteIfCurrent);
+    }
+
+    private void promoteIfCurrent() {
+        if (activeInstance == this) promoteForeground();
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    static BooleanSupplier currentVoiceHost() {
+        if (activeInstance == null) return () -> false;
+        long visit = voiceHostGeneration;
+        return () -> activeInstance != null && visit == voiceHostGeneration;
     }
 
     static boolean freshRequest(Intent intent, long now) {
@@ -207,8 +214,10 @@ public final class AlphaFloatingOverlayService extends Service {
                 AlphaVoiceContinuation.decline(finalWords);
                 return START_STICKY;
             }
-            java.util.function.BooleanSupplier sameOwner = () -> activeInstance == this
-                && AlphaIpcContract.isInteractiveAndUnlocked(this) && serving.equals(AlphaAgentService.servingSession(this));
+            Context app = getApplicationContext();
+            BooleanSupplier host = currentVoiceHost();
+            BooleanSupplier sameOwner = () -> host.getAsBoolean()
+                && AlphaIpcContract.isInteractiveAndUnlocked(app) && serving.equals(AlphaAgentService.servingSession(app));
             controller.continueVoiceFromHandoff(
                 intent.getStringExtra(EXTRA_HANDOFF_SOURCE),
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
@@ -230,9 +239,10 @@ public final class AlphaFloatingOverlayService extends Service {
     @Override public void onDestroy() {
         if (activeInstance == this) {
             activeInstance = null;
+            voiceHostGeneration++;
             voiceMicActive = false;
             voicePlaybackActive = false;
-            AlphaFloatingOverlayController.shared(this).detachFallbackService(this);
+            AlphaFloatingOverlayController.shared(this).onVoiceHostDestroyed(this);
         }
         super.onDestroy();
     }

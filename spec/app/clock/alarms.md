@@ -352,7 +352,17 @@ alarm arrives with a ring time worked out in another zone, the phone works its
 next ring time out again where it now is. On a first upgrade with no previous
 time zone to compare, the phone keeps the saved deadline. After that it
 remembers its zone, including across a restart. Receiving the same schedule
-again keeps its new local deadline. A ringing or snoozed alarm
+again keeps its new local deadline. On the standalone phone, each owner's
+Clock remembers the last time zone seen on a full read and checks it again
+when Clock opens, Android restores alarms, or an alarm reaches its receiver.
+Clock remembers the last zone change it saw on the phone, with its time and
+no account details. If an owner's Clock was unavailable then, the next
+verified check moves alarms that were still waiting at the change. A moved
+deadline already reached follows the usual ring or missed rules. An alarm
+already due at the change keeps its deadline. A notification action for a
+single alarm cannot mark the rest as moved. An unchanged idle schedule from the
+agent cannot undo a local move, silence the occurrence now ringing, or
+revive a missed one-time alarm. A ringing or snoozed alarm
 keeps its time, and one whose time has already come rings. A time of day the clocks skip
 that night rings as much later as they skip, as Android's alarm scheduler and
 the resident agent ring it.

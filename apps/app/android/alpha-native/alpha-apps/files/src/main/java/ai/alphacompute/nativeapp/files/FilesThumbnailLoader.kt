@@ -11,6 +11,8 @@ import android.os.ParcelFileDescriptor
 import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -228,7 +230,7 @@ private class AndroidFilesThumbnailDecoder(
                             pageHeight = page.height,
                             targetPx = targetPx,
                         )
-                        val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                        val bitmap = createBitmap(renderW, renderH)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         bitmap
@@ -256,7 +258,7 @@ private class AndroidFilesThumbnailDecoder(
     private fun contentUriOf(entry: FileEntry): Uri? =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
             try {
-                Uri.parse(raw)
+                raw.toUri()
             } catch (_: Throwable) {
                 null
             }

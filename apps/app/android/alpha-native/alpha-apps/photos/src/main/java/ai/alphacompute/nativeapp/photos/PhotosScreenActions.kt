@@ -14,11 +14,12 @@ import kotlin.math.abs
 
 internal const val PHOTOS_SEARCH_LABEL = "Search photos and albums"
 internal const val PHOTOS_CLOSE_VIEWER_LABEL = "Close photo"
-internal const val PHOTOS_PREVIOUS_LABEL = "Previous photo"
-internal const val PHOTOS_NEXT_LABEL = "Next photo"
+internal const val PHOTOS_PREVIOUS_LABEL = "Previous item"
+internal const val PHOTOS_NEXT_LABEL = "Next item"
 internal const val PHOTOS_SHARE_LABEL = "Share"
 internal const val PHOTOS_INFO_LABEL = "Photo info"
-internal const val PHOTOS_CLOSE_INFO_LABEL = "Close info"
+internal const val PHOTOS_CLOSE_INFO_LABEL = "Close photo info"
+private const val VIDEO_CLOSE_INFO_LABEL = "Close video info"
 internal const val PHOTOS_DELETE_LABEL = "Delete"
 internal const val PHOTOS_BACK_ALBUM_LABEL = "Back to albums"
 internal const val PHOTOS_OPEN_CAMERA_LABEL = "Open camera"
@@ -26,6 +27,10 @@ internal const val PHOTOS_GRANT_ACCESS_LABEL = "Grant photos access"
 internal const val PHOTOS_TOOLS_LABEL = "Photos tools"
 internal const val PHOTOS_POSITION_LABEL = "Video position"
 private val positionSeconds = Regex("""([0-9]+)(?:\.([0-9]))?""")
+
+internal val PhotoItem.closeLabel get() = if (kind == MediaKind.VIDEO) "Close video" else PHOTOS_CLOSE_VIEWER_LABEL
+internal val PhotoItem.infoLabel get() = if (kind == MediaKind.VIDEO) "Video info" else PHOTOS_INFO_LABEL
+internal val PhotoItem.closeInfoLabel get() = if (kind == MediaKind.VIDEO) VIDEO_CLOSE_INFO_LABEL else PHOTOS_CLOSE_INFO_LABEL
 
 internal sealed interface PhotoTarget {
     data class Button(val label: String) : PhotoTarget
@@ -138,7 +143,7 @@ class PhotosScreenFrame internal constructor(
     internal fun showsField() = PhotoTarget.Field(state.searchQuery) in mounted
 
     internal fun decoded(item: PhotoItem): PhotoTarget.Decoded? {
-        if (state.activeViewerItem != item || state.isInfoSheetOpen || !shows(PHOTOS_CLOSE_VIEWER_LABEL)) return null
+        if (state.activeViewerItem != item || state.isInfoSheetOpen || !shows(item.closeLabel)) return null
         return mounted.keys.filterIsInstance<PhotoTarget.Decoded>().singleOrNull()?.takeIf {
             it.item == item && (if (item.kind == MediaKind.IMAGE) it.player == null else it.player?.uri == item.uriString)
         }
@@ -161,7 +166,8 @@ internal class PhotosScreenFrames {
             state == null || state.isPickMode || state.externalViewItem != null ||
                 !state.permissionState.readable || state.libraryLoad != PhotosLibraryLoad.READY -> null
             !state.toolsOpen && (PhotoTarget.Button("Search") in mounted || PhotoTarget.Button("Hide search") in mounted) -> null
-            !state.isInfoSheetOpen && PhotoTarget.Button(PHOTOS_CLOSE_INFO_LABEL) in mounted -> null
+            !state.isInfoSheetOpen && (PhotoTarget.Button(PHOTOS_CLOSE_INFO_LABEL) in mounted ||
+                PhotoTarget.Button(VIDEO_CLOSE_INFO_LABEL) in mounted) -> null
             else -> current?.takeIf { it.state === state && it.mounted == mounted } ?: PhotosScreenFrame(state, mounted)
         }
         return current
@@ -193,11 +199,11 @@ internal fun PhotosStore.photosScreenSurface(
     val item = state.activeViewerItem
     val layer = when {
         item != null && state.isInfoSheetOpen -> {
-            button(PHOTOS_CLOSE_INFO_LABEL, { setInfoSheetOpen(false) }) { it.decoded(item) != null }
-            "photos-info"
+            button(item.closeInfoLabel, { setInfoSheetOpen(false) }) { it.decoded(item) != null }
+            if (item.kind == MediaKind.VIDEO) "photos-video-info" else "photos-info"
         }
         item != null -> {
-            button(PHOTOS_CLOSE_VIEWER_LABEL, ::closeViewer, ::gallery)
+            button(item.closeLabel, ::closeViewer, ::gallery)
             val list = state.visibleItems
             val index = list.indexOfFirst { it.uriString == item.uriString }
             if (index >= 0) {
@@ -207,8 +213,8 @@ internal fun PhotosStore.photosScreenSurface(
                 }
             }
             val decoded = frame.decoded(item)
-            if (decoded != null) for (label in listOf(PHOTOS_INFO_LABEL, "Info")) {
-                button(label, { openInfo(item) }) { it.shows(PHOTOS_CLOSE_INFO_LABEL) && it.state.activeViewerItem == item }
+            if (decoded != null) for (label in listOf(item.infoLabel, "Info")) {
+                button(label, { openInfo(item) }) { it.shows(item.closeInfoLabel) && it.state.activeViewerItem == item }
             }
             decoded?.player?.let { player ->
                 frame.pausedPosition(item)?.let { thumb ->
@@ -231,7 +237,7 @@ internal fun PhotosStore.photosScreenSurface(
                     })
                 }
             }
-            "photos-viewer"
+            if (item.kind == MediaKind.VIDEO) "photos-video-viewer" else "photos-viewer"
         }
         state.toolsOpen -> {
             if (state.showSearchField) {

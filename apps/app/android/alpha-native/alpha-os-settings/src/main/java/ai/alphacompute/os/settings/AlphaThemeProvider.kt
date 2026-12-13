@@ -20,6 +20,7 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.UserManager
+import androidx.core.net.toUri
 
 /**
  * Read-only queries expose the active [AlphaThemeMode] and shared overlay
@@ -165,7 +166,7 @@ class AlphaThemeProvider : ContentProvider() {
         const val DEFAULT_SEE_SCREEN_ENABLED: Boolean = true
 
         val CURRENT_URI: Uri?
-            get() = runCatching { Uri.parse(CURRENT_URI_STRING) }.getOrNull()
+            get() = runCatching { CURRENT_URI_STRING.toUri() }.getOrNull()
 
         fun matchesSupportedPath(rawPath: String?): Boolean {
             if (AlphaThemeContract.matchesActiveThemePath(rawPath)) return true

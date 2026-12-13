@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 /**
  * Pure-Kotlin SQLite schema contract & checklist serializer for `AlphaNotesDatabase`
@@ -355,8 +356,7 @@ class SqliteNotesPersistence(
 
     override fun upsertAll(notes: List<NoteEntry>) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             notes.forEach { note ->
                 db.insertWithOnConflict(
                     NotesDbSchema.TABLE_NOTES,
@@ -365,9 +365,6 @@ class SqliteNotesPersistence(
                     SQLiteDatabase.CONFLICT_REPLACE,
                 )
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -451,8 +448,7 @@ class SqliteNotesPersistence(
     override fun upsertFolders(folders: List<NoteFolder>) {
         if (folders.isEmpty()) return
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             folders.forEach { folder ->
                 db.insertWithOnConflict(
                     NotesDbSchema.TABLE_FOLDERS,
@@ -461,9 +457,6 @@ class SqliteNotesPersistence(
                     SQLiteDatabase.CONFLICT_REPLACE,
                 )
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

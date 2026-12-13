@@ -71,8 +71,10 @@ class AssistantOgParityTest {
         var beginCalls = 0
         var endCalls = 0
 
-        override fun hasMicPermission(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
-        override fun isRecognizerAvailable(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override var hasPendingCapture = false
+        var permission = mode == VoiceCaptureMode.PREPARING || mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun hasMicPermission(): Boolean = permission
+        override fun isRecognizerAvailable(): Boolean = hasMicPermission()
 
         override fun beginCapture(
             onPartial: (String) -> Unit,
@@ -354,6 +356,56 @@ class AssistantOgParityTest {
         assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun switchingAppsBeforeRecognizerReadinessHandsOffOnceEvenWhenListeningAgainAfterSpeech() = runTest {
+        for (afterReply in listOf(false, true)) {
+            val voice = LevelFakeVoiceBridge(VoiceCaptureMode.PREPARING)
+            val speech = FakeSpeechOutput()
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, speechOutput = speech)
+            store.openVoiceSheet { _, _ -> error("Retired recognizer submitted locally") }
+            if (afterReply) {
+                voice.readyCallback?.invoke()
+                store.submitPrompt("Go Home", fromVoice = true)
+                assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
+                requireNotNull(speech.lastOnDone)()
+            }
+            assertEquals(VoiceUiPhase.STARTING, store.uiState.value.voicePhase)
+            voice.hasPendingCapture = true
+            val handoff = store.leaveVoiceScreen(true) { error("No reply is pending") }
+            assertEquals(AssistantVoiceHandoff("", false), handoff)
+            voice.readyCallback?.invoke()
+            voice.partialCallback?.invoke("late")
+            voice.finalCallback?.invoke("late")
+            speech.lastOnDone?.invoke()
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+            assertFalse(store.uiState.value.voiceHoldsScreen)
+            assertEquals(if (afterReply) 2 else 1, voice.beginCalls)
+            assertNull(store.leaveVoiceScreen(true) { error("Duplicate handoff") })
+        }
+    }
+
+    @Test
+    fun aStartingSheetWithoutItsOwnLivePermittedRecordingCannotHandOff() {
+        for (reason in listOf("no recording", "permission", "owner", "mute", "stop")) {
+            val voice = LevelFakeVoiceBridge(VoiceCaptureMode.PREPARING)
+            var allowed = true
+            val store = AssistantStore(RecordingTransport(), voiceBridge = voice, voiceAllowed = { allowed })
+            store.openVoiceSheet { _, _ -> error("Interrupted capture submitted locally") }
+            voice.hasPendingCapture = reason != "no recording"
+            when (reason) {
+                "permission" -> voice.permission = false
+                "owner" -> allowed = false
+                "mute" -> store.toggleVoiceMicMuted()
+                "stop" -> store.closeVoiceSheet()
+            }
+            assertNull(store.leaveVoiceScreen(true) { error("Stale handoff") })
+            voice.readyCallback?.invoke()
+            voice.finalCallback?.invoke("late")
+            assertFalse(store.uiState.value.isVoiceSheetOpen)
+        }
+    }
+
     @Test
     fun micMuteDiscardsUnsentWordsAndIgnoresThePreviousRecognizerAfterRestart() {
         val voice = LevelFakeVoiceBridge()
@@ -450,6 +502,26 @@ class AssistantOgParityTest {
         assertNull(store.handOffVoice { error("Retired reading opened the microphone") })
         assertEquals(1, speech.spoken.size)
         assertEquals(0, voice.beginCalls)
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    fun replayingTheSameAnswerReplacesTheReadAloudControl() = runTest {
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(RecordingTransport(), speechOutput = speech)
+        store.submitPrompt("Read this")
+        val turn = requireNotNull(store.uiState.value.activeThread).turns.last().id
+        store.toggleReadAloud(turn)
+        val first = store.playbackVisit
+        val done = requireNotNull(speech.lastOnDone)
+        store.toggleReadAloud(turn)
+        store.toggleReadAloud(turn)
+        val second = store.playbackVisit
+        assertTrue(first !== second)
+        done()
+        assertTrue(second === store.playbackVisit)
+        assertEquals(turn, store.uiState.value.readingAloudTurnId)
+        store.stopReadAloud()
     }
 
     // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"

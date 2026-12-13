@@ -50,6 +50,16 @@ private const val MATERIAL_ROW = "dynamic_group"
 private const val CURATED_ROWS = "curated_grid"
 private const val NAVIGATION_ROWS = "nav_group"
 
+// spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+internal fun ThemesAndNavState.overlaySummary(): String {
+    if (activeThemeMode == AlphaThemeMode.MaterialYou) return "Alpha apps use Android colors. System overlays stay unchanged."
+    if (!osOverlaysSupported) return "This phone saves the theme for Alpha apps only."
+    if (rroTargets.isEmpty()) return "Android could not confirm the system overlays for this theme."
+    val missing = rroTargets.filterNot { it.activeOnSystem }
+    return if (missing.isEmpty()) "Android confirmed all four system overlays."
+    else "Android could not confirm this theme for ${missing.joinToString { it.displayName }}."
+}
+
 @Composable
 internal fun ThemesScreen(
     state: ThemesAndNavState,
@@ -128,7 +138,9 @@ internal fun ThemesScreen(
             item(key = "theme_status") {
                 SettingsInfoBanner(
                     icon = Icons.Rounded.Info,
-                    text = notice,
+                    text = if (state.failedTheme == null && state.rroTargets.any { !it.activeOnSystem }) {
+                        state.overlaySummary()
+                    } else notice,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }

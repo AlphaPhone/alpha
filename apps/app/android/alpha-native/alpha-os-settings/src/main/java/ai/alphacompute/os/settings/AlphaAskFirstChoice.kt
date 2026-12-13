@@ -6,6 +6,7 @@ import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.net.toUri
 
 /** The owner's saved sharing choices document; [read] gives null when none is saved and throws when unanswered. */
 interface ChoicesDocumentStore {
@@ -15,7 +16,7 @@ interface ChoicesDocumentStore {
 
 /** The `alpha.preferences` document kept by AlphaCore's `AlphaPreferencesProvider`, the one Core and the launcher read. */
 class ProviderChoicesDocumentStore(private val context: Context) : ChoicesDocumentStore {
-    private val uri: Uri = Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING)
+    private val uri: Uri = AlphaIpcContract.PREFERENCES_URI_STRING.toUri()
 
     override fun read(): String? {
         val reply = checkNotNull(

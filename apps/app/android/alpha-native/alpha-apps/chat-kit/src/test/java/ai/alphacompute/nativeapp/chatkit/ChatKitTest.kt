@@ -139,6 +139,12 @@ class ChatKitTest {
         for (secret in listOf(
             "Your login code is 482-910",
             "Verification code 482 910",
+            "Your verification code is A1B2C3",
+            "Verification code 48-29-10",
+            "Use promo code 2026 for 20% off. Code 482-910",
+            "Verification code: 482910. Your tracking code is 2026.",
+            "sgnl://link\u200Bdevice?uuid=example",
+            "Your recovery phrase is private",
             "Use OTP １２３４５６",
             "sgnl://linkdevice?uuid=example&pub_key=example",
             "SGNL://TRANSFER?token=example",
@@ -150,6 +156,8 @@ class ChatKitTest {
         }
         assertTrue(probe.requests.isEmpty())
         assertEquals("Code ******", OtpRedactionGuard.redactCodes("Code 482-910"))
+        assertFalse(OtpRedactionGuard.redactCodes("Verification code A1B2C3").contains("A1B2C3"))
+        assertFalse(OtpRedactionGuard.containsCredential("Your tracking code is A1B2C3"))
         assertFalse(OtpRedactionGuard.containsCredential("See you 3:00pm on Friday."))
     }
 
@@ -188,6 +196,11 @@ class ChatKitTest {
         assertEquals(2, sentTurns.size)
         assertEquals("out", sentTurns[0].stringOrNull("direction"))
         assertEquals("in", sentTurns[1].stringOrNull("direction"))
+
+        for (message in listOf("Use promo code 2026 for 20% off", "Your tracking code is 482910")) {
+            val reply = client.requestReplyDraft("Alex", listOf(ReplyDraftTurn("in", 1700000001000L, message)))
+            assertEquals(ReplyDraftResult.Drafted("Sounds good, see you at 7."), reply)
+        }
 
         val err = client.get("/api/fail")
         assertTrue(err is AgentHttpResult.HttpError)
@@ -244,8 +257,8 @@ class ChatKitTest {
 
     @Test
     fun otpGuardAndTimeFormatterWorkDeterministically() {
-        assertTrue(OtpRedactionGuard.looksLikeVerificationMessage("Your login code is 492817"))
-        assertFalse(OtpRedactionGuard.looksLikeVerificationMessage("Dinner at 7:30 works"))
+        assertTrue(OtpRedactionGuard.containsCredential("Your login code is 492817"))
+        assertFalse(OtpRedactionGuard.containsCredential("Dinner at 7:30 works"))
         assertTrue(OtpRedactionGuard.looksLikeSensitiveThread("user:777000", emptyList()))
         assertEquals("Code ****** ready", OtpRedactionGuard.redactCodes("Code 918273 ready"))
 

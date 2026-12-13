@@ -150,13 +150,13 @@ public final class AlphaMapsNavigationRelay {
         Map<String, ?> turnHeaders
     ) {
         if (context == null || origin == null || origin.channel() != AgentService.channel()
-            || !origin.current() || !isValidUuid(conversationId)) return NOOP_SESSION;
+            || !origin.current() || !origin.turnCurrent() || !isValidUuid(conversationId)) return NOOP_SESSION;
         Context appContext = context.getApplicationContext();
         var session = AlphaAgentService.servingSession(appContext);
         if (session == null || session.epoch() != origin.epoch()) return NOOP_SESSION;
         AlphaSuitePolicy effectivePolicy = policy != null ? policy : AlphaSuitePolicyLoader.load(appContext);
         AlphaHeadlessViewOpenHandler.LaunchExecutor executor =
-            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
+            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext, origin);
         if (!isNativeMapsAvailable(effectivePolicy, executor)) {
             return NOOP_SESSION;
         }
@@ -222,7 +222,7 @@ public final class AlphaMapsNavigationRelay {
         long maxSessionMs,
         Clock clock
     ) {
-        if (operationExecutor == null || !isValidUuid(conversationId)) {
+        if (operationExecutor == null || !isValidUuid(conversationId) || !relay.origin().turnCurrent()) {
             return NOOP_SESSION;
         }
         Clock effectiveClock = clock != null ? clock : System::currentTimeMillis;
@@ -257,7 +257,7 @@ public final class AlphaMapsNavigationRelay {
             return NOOP_SESSION;
         }
         ParsedReply parsedOpen = parseReply(openResult.response.body());
-        if (parsedOpen == null || parsedOpen.request != null) {
+        if (parsedOpen == null || parsedOpen.request != null || !relay.origin().turnCurrent()) {
             sendRetireAsync(relay, relayOwner, safeConvId, offerId, relayHeaders);
             return NOOP_SESSION;
         }
@@ -331,7 +331,7 @@ public final class AlphaMapsNavigationRelay {
         }
 
         @Override public boolean isActive() {
-            return !closed.get() && relay.current();
+            return !closed.get() && relay.current() && relay.origin().turnCurrent();
         }
 
         @Override public String offerId() {
@@ -366,7 +366,7 @@ public final class AlphaMapsNavigationRelay {
 
         private void runPollLoop() {
             try {
-                while (!closed.get() && clock.nowMs() < deadlineMs) {
+                while (isActive() && clock.nowMs() < deadlineMs) {
                     String pollReqId = UUID.randomUUID().toString();
                     activeCallId.set(pollReqId);
                     if (closed.get()) {

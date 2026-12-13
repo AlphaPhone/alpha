@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.Uri
 import android.net.wifi.WifiInfo
 import android.os.Build
 import android.os.UserManager
@@ -19,7 +18,9 @@ import android.provider.Settings
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.telephony.euicc.EuiccManager
+import androidx.core.content.edit
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -87,15 +88,15 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
             }
             apply()
         }
-        runCatching { resolver.notifyChange(Uri.parse(AlphaOobeContract.STATUS_URI), null) }
+        runCatching { resolver.notifyChange(AlphaOobeContract.STATUS_URI.toUri(), null) }
     }
 
     override fun isDeviceConfiguredFlag(): Boolean =
         prefs.getBoolean(AlphaOobeContract.KEY_DEVICE_CONFIGURED, false)
 
     override fun setDeviceConfiguredFlag(configured: Boolean) {
-        prefs.edit().putBoolean(AlphaOobeContract.KEY_DEVICE_CONFIGURED, configured).apply()
-        runCatching { resolver.notifyChange(Uri.parse(AlphaOobeContract.STATUS_URI), null) }
+        prefs.edit { putBoolean(AlphaOobeContract.KEY_DEVICE_CONFIGURED, configured) }
+        runCatching { resolver.notifyChange(AlphaOobeContract.STATUS_URI.toUri(), null) }
     }
 
     override fun preferredEngineId(): String? =
@@ -105,21 +106,21 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
         prefs.getString(AlphaOobeContract.KEY_ACTIVE_STEP, null)
 
     override fun setActiveStepName(stepName: String) {
-        prefs.edit().putString(AlphaOobeContract.KEY_ACTIVE_STEP, stepName).apply()
+        prefs.edit { putString(AlphaOobeContract.KEY_ACTIVE_STEP, stepName) }
     }
 
     override fun preferredNavMode(): String? =
         prefs.getString(AlphaOobeContract.KEY_PREFERRED_NAV_MODE, null)
 
     override fun setPreferredNavMode(navMode: String) {
-        prefs.edit().putString(AlphaOobeContract.KEY_PREFERRED_NAV_MODE, navMode).apply()
+        prefs.edit { putString(AlphaOobeContract.KEY_PREFERRED_NAV_MODE, navMode) }
     }
 
     override fun isUpgradePromptedV1(): Boolean =
         prefs.getBoolean(AlphaOobeContract.KEY_OOBE_UPGRADE_PROMPTED_V1, false)
 
     override fun setUpgradePromptedV1(prompted: Boolean) {
-        prefs.edit().putBoolean(AlphaOobeContract.KEY_OOBE_UPGRADE_PROMPTED_V1, prompted).apply()
+        prefs.edit { putBoolean(AlphaOobeContract.KEY_OOBE_UPGRADE_PROMPTED_V1, prompted) }
     }
 }
 
@@ -219,7 +220,7 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
         }
         val details = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:${AlphaOobeContract.CORE_PACKAGE}"),
+            "package:${AlphaOobeContract.CORE_PACKAGE}".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val resolved = runCatching { details.resolveActivity(appContext.packageManager) }.getOrNull()
         if (resolved == null) return false
@@ -237,7 +238,7 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
         }
         val specific = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$targetPackage"),
+            "package:$targetPackage".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (runCatching { appContext.startActivity(specific); true }.getOrDefault(false)) {
             return true

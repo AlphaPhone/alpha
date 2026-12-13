@@ -163,14 +163,21 @@ data class ReminderEditorDraft(
     val originalRevision: Int? = null,
     val changed: Boolean = false,
     val error: String? = null,
-)
+) {
+    internal fun edited(transform: (ReminderEditorDraft) -> ReminderEditorDraft): ReminderEditorDraft {
+        val next = transform(this)
+        return next.copy(changed = changed || this != next, error = null)
+    }
+}
 
 enum class ReminderEditorPage(val title: String) {
     FORM(""),
     REPEAT("Repeat"),
     ALERT("Alert"),
     LIST("List"),
-    PRIORITY("Priority"),
+    PRIORITY("Priority");
+
+    internal val layer get() = if (this == FORM) "reminders-editor" else "reminders-editor-${name.lowercase()}"
 }
 
 data class RemindersTabCounts(

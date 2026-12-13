@@ -152,9 +152,10 @@ pure def alwaysValidEditAlarmSheet(s: ClockView): bool = validSheet(s.sheet)
 > to silence only the current ring. Restarting the phone while an alarm is
 > ringing should let it ring again if the deadline just passed.
 
-On the split phone, boot restores an enabled alarm due in the last ten
-minutes, including one interrupted by the restart. An older interrupted
-one-time alarm stays off. A repeating alarm takes its next local occurrence.
+On the split phone, restarting the phone or updating Clock restores an
+enabled alarm due in the last ten minutes, including an interrupted ring
+after a snooze. An older interrupted one-time alarm stays off. A repeating
+alarm takes its next local occurrence.
 A change of time zone preserves a snooze deadline. The phone checks the
 current account before opening its alarm store. Device alarms work even
 when the resident agent is stopped.
@@ -166,6 +167,21 @@ It opens that tab unless an editor or picker is already open in the same
 store. Back cannot cancel an editor or picker hidden by a ring. It
 returns on its original tab when the alerts settle.
 If an alarm has priority, a tapped timer opens after the alarm settles.
+
+In standalone Clock, **Dismiss** and **Snooze** for an alarm, or **Dismiss**
+and **+1 min** for a timer, stay visible above Ask Alpha alongside **Mute**.
+Each has its own touch target at least 48 dp wide and tall. On a short
+screen the actions sit side by side. A long label scrolls with the time while
+the actions stay in place, including with enlarged or right-to-left text.
+
+**Mute** stops sound and vibration for the displayed occurrence and becomes
+**Muted**. It leaves the saved sound and the other actions alone. A waiting
+timer cannot take over a ringing alarm or make a muted alarm sound again.
+When the alarm ends the next timer can sound even if the two share a numeric
+ID. The phone verifies the current account and the stored occurrence before
+presenting an alarm or playing its sound. A delayed start cannot revive a
+dismissed occurrence or show another account's alert.
+
 Clock shows when Android notification
 or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
 access indicator on opening and returning from settings. Timer ticks and agent
@@ -193,9 +209,17 @@ pure def canSyncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
 
 pure def syncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): ClockView =
   val ringing = hasAlert(alarmId, timerId)
-  val freshRing = (alarmId > 0 and alarmId != s.ringingAlarm) or (timerId > 0 and timerId != s.ringingTimer)
-  val nextMuted = if (not(ringing) or freshRing) false else s.muted
-  { ...s, ringingAlarm: alarmId, ringingTimer: timerId, muted: nextMuted, soundOn: ringing and not(nextMuted) }
+  val updated = { ...s, ringingAlarm: alarmId, ringingTimer: timerId }
+  val nextMuted = ringing and s.muted and activeAlert(updated) == activeAlert(s)
+  { ...updated, muted: nextMuted, soundOn: ringing and not(nextMuted) }
+
+pure def lawWaitingTimerDoesNotWakeMutedAlarm(s: ClockView, timerId: TimerId): bool =
+  (s.ringingAlarm > 0 and s.muted and timerId >= 0) implies
+    syncAlerts(s, s.ringingAlarm, timerId).muted
+
+pure def lawTimerTakingOverFromAlarmStartsAudible(s: ClockView, timerId: TimerId): bool =
+  (s.ringingAlarm > 0 and timerId > 0) implies
+    syncAlerts(s, 0, timerId).soundOn
 ```
 
 ### Muting silences alert audio while keeping the alert visible

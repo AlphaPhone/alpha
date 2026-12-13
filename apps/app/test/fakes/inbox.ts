@@ -69,6 +69,7 @@ export interface InboxScene {
   pickerCancels?: number;
   loseSendReply?: boolean | "rejected";
   loseDraftReply?: boolean;
+  loseLabelReplyFor?: string;
   rejectDraftReply?: boolean;
   /** Google's answer about the owner's access never comes, as on a network that hangs. */
   stalled?: boolean;
@@ -448,6 +449,10 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       relabel(stored, proposal.kind);
       scene.history += 1;
       scene.changes.push(`${proposal.kind} ${proposal.messageId}`);
+      if (scene.loseLabelReplyFor === proposal.messageId) {
+        delete scene.loseLabelReplyFor;
+        return Response.json(operation(requestId, proposal.kind, "outcome-unknown"));
+      }
       return Response.json(operation(requestId, proposal.kind, "succeeded"));
     },
   ];

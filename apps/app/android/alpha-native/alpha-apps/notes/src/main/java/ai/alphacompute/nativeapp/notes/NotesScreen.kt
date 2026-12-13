@@ -55,6 +55,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Checklist
@@ -74,7 +75,6 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -1295,8 +1295,7 @@ private fun NotesHomeScreen(
             confirmLabel = "Create",
             draft = creating.name,
             onDraftChange = { onListModeChange(NotesListMode.NewFolder(it)) },
-            fieldModifier = listPlacement(NotesScreenControl.FOLDER_NAME),
-            cancelModifier = listPlacement(NotesScreenControl.CANCEL),
+            placement = ::listPlacement,
             onDrawn = { NotesListCoverEffect(creating, onListCoverChanged) },
             palette = palette,
             existingFolders = uiState.folders,
@@ -1903,7 +1902,7 @@ private fun NoteEditorScreen(
                         modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.BACK, it) },
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ChevronLeft,
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                             contentDescription = NotesScreenControl.BACK.label,
                             tint = palette.foreground,
                             modifier = Modifier.size(28.dp),
@@ -2652,8 +2651,7 @@ private fun FolderNameDialog(
     excludingFolderId: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
-    fieldModifier: Modifier = Modifier,
-    cancelModifier: Modifier = Modifier,
+    placement: (NotesScreenControl) -> Modifier = { Modifier },
     onDrawn: @Composable () -> Unit = {},
 ) {
     val normalized = NoteFolderRules.normalizeName(draft)
@@ -2705,7 +2703,7 @@ private fun FolderNameDialog(
                         unfocusedBorderColor = palette.border,
                         cursorColor = palette.accent,
                     ),
-                    modifier = fieldModifier.fillMaxWidth(),
+                    modifier = placement(NotesScreenControl.FOLDER_NAME).fillMaxWidth(),
                 )
             }
         },
@@ -2723,7 +2721,7 @@ private fun FolderNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = cancelModifier) {
+            TextButton(onClick = onDismiss, modifier = placement(NotesScreenControl.CANCEL)) {
                 Text(NotesScreenControl.CANCEL.label, color = palette.muted)
             }
         },

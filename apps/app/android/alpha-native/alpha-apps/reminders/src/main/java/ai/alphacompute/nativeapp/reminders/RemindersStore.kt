@@ -301,8 +301,7 @@ class RemindersStore(
     fun updateEditorDraft(transform: (ReminderEditorDraft) -> ReminderEditorDraft) {
         _uiState.update { state ->
             val current = state.editorDraft ?: return@update state
-            val next = transform(current)
-            state.copy(editorDraft = next.copy(changed = current.changed || current != next, error = null))
+            state.copy(editorDraft = current.edited(transform))
         }
     }
 
@@ -949,8 +948,8 @@ object RemindersContextBuilder {
             return ForegroundContextSnapshot(
                 view = "reminders",
                 route = if (creating) "/reminders/new" else "/reminders",
-                screen = "reminders-editor",
-                summary = if (creating) "New reminder" else "Edit reminder",
+                screen = state.editorPage.layer,
+                summary = state.editorPage.title.ifEmpty { if (creating) "New reminder" else "Edit reminder" },
                 metadata = mapOf("mode" to if (creating) "create" else "edit"),
             )
         }

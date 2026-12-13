@@ -47,6 +47,9 @@ when both read and write grants are active. Reads reuse
 
 In the separate Android app, switching accounts hides the old rows and
 keeps the new account unavailable until its connection is verified.
+If Alpha takes too long to start, Drive offers Account settings and a
+refresh control. Opening Settings never starts Google consent by itself.
+A failed Drive service request on a connected phone offers a retry.
 When Google supplies a link time, a different link time retires the
 previous connection even if its address and grant ID are unchanged.
 An unverified connection cannot keep a pending change on screen.
