@@ -1577,6 +1577,42 @@ describe("Settings", () => {
 
   const ownerPiiPreference = "alpha.localPiiRedaction." + encodeURIComponent(JSON.stringify(["org-1", "user-1"]));
 
+  it('replays the device preference only after sign-out is known (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const device = "alpha.localPiiRedaction.device";
+    localStorage.setItem(device + ".pending", "false");
+    localStorage.setItem(ownerPiiPreference + ".pending", "true");
+    const { alpha, machines } = await settingsOpen(world);
+    await press("Privacy");
+    await until(alpha, alpha.runtime, Session.Machine, (s) => s.known && s.account === 0 && s.store.status === "Loaded");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiUnloaded");
+    expect(world.settings.localPii.toggles).toEqual([false]);
+    expect(localStorage.getItem(device)).toBe("false");
+    expect(localStorage.getItem(device + ".pending")).toBeNull();
+    expect(localStorage.getItem(ownerPiiPreference + ".pending")).toBe("true");
+  });
+
+  it('leaves a signed-out choice alone while the signed-in profile loads (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const held = Promise.withResolvers<void>();
+    const world = { ...scene(), phone: true, accountAnswer: held.promise };
+    const devicePending = "alpha.localPiiRedaction.device.pending";
+    localStorage.setItem(devicePending, "false");
+    const { alpha, machines } = await settingsOpen(world);
+    try {
+      await press("Privacy");
+      await until(alpha, alpha.runtime, Session.Machine, (s) => s.store.status === "Loading");
+      await vi.waitFor(() => expect(titled("Local PII redaction")?.querySelector('[aria-label="Locked"]')).toBeTruthy());
+      expect(world.settings.localPii.toggles).toEqual([]);
+    } finally {
+      await drawn(() => held.resolve());
+    }
+    await until(alpha, alpha.runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
+    await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiLoaded");
+    expect(world.settings.localPii.toggles).toEqual([true]);
+    expect(localStorage.getItem(devicePending)).toBe("false");
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("true");
+  });
+
   it('keeps an owner change made during the startup read (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
     const world = { ...scene(), phone: true };
     const entered = Promise.withResolvers<void>();
