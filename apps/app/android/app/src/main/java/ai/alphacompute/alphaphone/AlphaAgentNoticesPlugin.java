@@ -29,7 +29,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -50,14 +49,15 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  private static final ExecutorService SETTLING = Executors.newSingleThreadExecutor();
  private static final Executor RETIREMENTS = Executors.newSingleThreadExecutor();
  private static AlphaAgentNoticeMount shade;
- private static String owner;
  private static Tap tapped;
 
  record Tap(String token, String link) {}
 
  static void observe(Context context, CredentialReader reader, Notice notice) {
   if (reader instanceof DeviceCredentialStore store && (notice == null || notice instanceof Notice.ExpiredNotice
-   || notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice)) follow(context, store);
+   || notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice)) {
+   follow(context, store, notice instanceof Notice.ExpiredNotice || notice instanceof Notice.SignedOutNotice);
+  }
  }
 
  /** Returns the notification tap activity for the active flavor (headless trampoline vs WebView launcher). */
@@ -76,9 +76,10 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
 
  /** Verifies a notification tap against the current signed-in owner and returns the verified deep-link URI, if any. */
  static Uri openedVerifiedLink(Context context, Intent intent) {
-  String current;
-  synchronized (LOCK) { current = owner; }
-  if (current == null) return null;
+  AlphaAgentNoticeMount.Visit visit;
+  synchronized (LOCK) { visit = shade == null ? null : shade.admitted(); }
+  if (visit == null) return null;
+  String current = visit.owner();
   if (BuildConfig.ALPHA_CORE_HEADLESS) {
    var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
    if (!(reader instanceof DeviceCredentialStore store) || !current.equals(ownerOf(signedIn(store)))) return null;
@@ -90,7 +91,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   }
   intent.setData(null).setAction(Intent.ACTION_MAIN);
   synchronized (LOCK) {
-   if (!current.equals(owner)) return null;
+   if (visit != shade.admitted()) return null;
    if (!BuildConfig.ALPHA_CORE_HEADLESS) tapped = new Tap(UUID.randomUUID().toString(), link.toString());
   }
   return link;
@@ -100,15 +101,13 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   synchronized (LOCK) { return tapped; }
  }
 
- private static void follow(Context context, DeviceCredentialStore store) {
+ private static void follow(Context context, DeviceCredentialStore store, boolean ended) {
   synchronized (LOCK) {
    if (shade == null) {
     shade = new AlphaAgentNoticeMount(host(context.getApplicationContext(), store), failure -> Log.w(TAG, "The agent's notices could not be brought to the account signed in; trying again later", failure));
     AlphaAgentService.onReady(AlphaAgentNoticesPlugin::settle);
    }
-   String next = ownerOf(signedIn(store));
-   if (!Objects.equals(owner, next)) tapped = null;
-   owner = next;
+   if (shade.follow(ownerOf(signedIn(store)), ended)) tapped = null;
   }
   settle();
  }
@@ -116,12 +115,8 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  private static void settle() {
   SETTLING.execute(() -> {
    AlphaAgentNoticeMount mount;
-   String wanted;
-   synchronized (LOCK) {
-    mount = shade;
-    wanted = owner;
-   }
-   if (mount != null) mount.settle(wanted);
+   synchronized (LOCK) { mount = shade; }
+   if (mount != null) mount.settle();
   });
  }
 
@@ -143,7 +138,8 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
     @Override public boolean post(JSONObject notification) throws Exception {
      if (!AlphaAgentNoticeMount.shows(notification.optString("deepLink", ""))) return false;
      synchronized (LOCK) {
-      if (!owner.equals(AlphaAgentNoticesPlugin.owner)) throw new SecurityException("Notice presentation owner changed");
+      var visit = shade.admitted();
+      if (visit == null || !owner.equals(visit.owner())) throw new SecurityException("Notice presentation owner changed");
       feed.check();
       boolean posted = NativeNotificationProjector.post(app, tapActivityClass(), owner, notification);
       if (posted && !feed.account().equals(signedIn(store))) {
