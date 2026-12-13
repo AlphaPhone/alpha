@@ -996,9 +996,19 @@ public class SignalServiceProtoFieldsTest {
                 assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked));
                 assertEquals(SignalDeviceSync.Result.OFFLINE, engine.prepareSync().dispatch(() -> true));
                 assertEquals(List.of("sync REQUEST NOT_LINKED", "sync REQUEST PRIMARY", "sync REQUEST OFFLINE"), syncTrace);
+                engine.initialSyncFor(linked).run();
+                assertEquals("sync REQUEST OFFLINE", syncTrace.get(syncTrace.size() - 1));
+                assertTrue(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                var retiredInitial = engine.initialSyncFor(linked);
                 var retired = engine.prepareSync();
                 engine.disconnect(true);
                 store.saveAccount(linked);
+                assertTrue(engine.shouldAutoSyncOnColdEmptyConnect(linked));
+                int before = syncTrace.size();
+                retiredInitial.run();
+                assertEquals(before, syncTrace.size());
+                assertFalse(engine.shouldAutoSyncOnColdEmptyConnect(linked));
                 assertEquals(SignalDeviceSync.Result.STALE, retired.dispatch(() -> true));
                 assertEquals("sync REQUEST STALE", syncTrace.get(syncTrace.size() - 1));
 

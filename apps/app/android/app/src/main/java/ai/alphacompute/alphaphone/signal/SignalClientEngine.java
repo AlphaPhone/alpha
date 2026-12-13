@@ -700,20 +700,22 @@ public final class SignalClientEngine {
                     pniPair != null ? Base64.getEncoder().encodeToString(pniPair.serialize()) : null,
                     System.currentTimeMillis()
                 );
+                Runnable initialSync;
                 synchronized (stateLock) {
-                    if (source != provisioningConnection || scheduler.isShutdown()) return;
+                    if (source != provisioningConnection || scheduler.isShutdown() || unlinking) return;
                     if (store.account() != null) return;
                     store.saveAccount(linkedAccount);
+                    coldEmptySyncScheduled.set(true);
+                    initialSync = initialSyncFor(linkedAccount);
                     state = "connected";
                     activeProvisioningUri = null;
                     activeDeviceName = deviceName;
                     lastError = null;
                 }
                 closeProvisioningQuietly(source);
-                coldEmptySyncScheduled.set(true);
                 connectAuthenticatedChatQuietly();
                 uploadInitialOneTimePreKeysQuietly(aciPair);
-                requestInitialSyncQuietly();
+                initialSync.run();
             } catch (Exception failed) {
                 synchronized (stateLock) {
                     if (source != provisioningConnection || scheduler.isShutdown()) return;
@@ -1312,13 +1314,7 @@ public final class SignalClientEngine {
 
         private void scheduleInitialSyncOnColdEmptyConnectIfNeeded(SignalEncryptedStore.AccountState acct) {
             if (scheduler.isShutdown() || !shouldAutoSyncOnColdEmptyConnect(acct)) return;
-            var request = prepareSync();
-            scheduler.execute(() -> {
-                if (scheduler.isShutdown() || !store.matchesLinkedDevice(acct)) return;
-                var result = request.dispatch(() -> !scheduler.isShutdown() && store.matchesLinkedDevice(acct));
-                if ((result == SignalDeviceSync.Result.OFFLINE || result == SignalDeviceSync.Result.STALE)
-                    && !scheduler.isShutdown() && store.matchesLinkedDevice(acct)) coldEmptySyncScheduled.set(false);
-            });
+            scheduler.schedule(initialSyncFor(acct), deviceSync.remainingCooldown(System.nanoTime()), TimeUnit.NANOSECONDS);
         }
 
         private static boolean hasMessageContent(SignalProtoWire.DataMessage dm) {
@@ -1995,12 +1991,24 @@ public final class SignalClientEngine {
             };
         }
 
-        private void requestInitialSyncQuietly() {
-            try {
-                prepareSync().dispatch(() -> !scheduler.isShutdown());
-            } catch (IllegalStateException unavailable) {
-                coldEmptySyncScheduled.set(false);
-            }
+        Runnable initialSyncFor(SignalEncryptedStore.AccountState acct) {
+            var gate = deviceSync;
+            BooleanSupplier current = () -> !scheduler.isShutdown() && !unlinking && gate == deviceSync
+                && store.matchesLinkedDevice(acct);
+            return () -> {
+                SignalDeviceSync.Result result;
+                try {
+                    if (!current.getAsBoolean() || gate.requested()) return;
+                    result = prepareSync().dispatch(current);
+                } catch (IllegalStateException unavailable) {
+                    result = SignalDeviceSync.Result.STALE;
+                }
+                if (result == SignalDeviceSync.Result.OFFLINE || result == SignalDeviceSync.Result.STALE) {
+                    synchronized (stateLock) {
+                        if (current.getAsBoolean()) coldEmptySyncScheduled.set(false);
+                    }
+                }
+            };
         }
 
         private void sendSyncCopyToOwnDevicesQuietly(

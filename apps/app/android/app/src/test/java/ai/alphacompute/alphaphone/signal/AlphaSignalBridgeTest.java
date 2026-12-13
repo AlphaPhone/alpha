@@ -578,6 +578,17 @@ public final class AlphaSignalBridgeTest {
         assertEquals(SignalDeviceSync.Result.OFFLINE, gate.request(linked, false, 0, () -> true, unexpected));
         assertEquals(SignalDeviceSync.Result.STALE, gate.request(linked, true, 0, () -> false, unexpected));
         long interval = SignalDeviceSync.COOLDOWN_NS;
+        var interrupted = new SignalDeviceSync();
+        var live = new AtomicBoolean(true);
+        assertEquals(SignalDeviceSync.Result.STALE, interrupted.request(linked, true, 0, live::get, (type, stamp) -> {
+            live.set(false);
+            return true;
+        }));
+        assertFalse(interrupted.requested());
+        assertEquals(interval - 1, interrupted.remainingCooldown(1));
+        assertEquals(0L, interrupted.remainingCooldown(interval));
+        assertEquals(SignalDeviceSync.Result.REQUESTED, interrupted.request(linked, true, interval, () -> true, (type, stamp) -> true));
+        assertTrue(interrupted.requested());
         var sent = new java.util.ArrayList<Integer>();
         var stamps = new java.util.HashSet<Long>();
         assertEquals(SignalDeviceSync.Result.REQUESTED, gate.request(linked, true, 0, () -> true, (type, ts) -> {
