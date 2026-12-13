@@ -310,6 +310,14 @@ function calendarDay(iso, days) {
   return date.toISOString().slice(0, 10);
 }
 
+function calendarStrip(first, count) {
+  return Array.from({ length: count }, (_, offset) => {
+    const iso = calendarDay(first, offset);
+    const date = new Date(iso + "T00:00:00Z");
+    return { iso, num: date.getUTCDate(), dow: date.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" }) };
+  });
+}
+
 function nativeStep(f, which, delta) {
   if (f.allDay || ![15, -15].includes(delta)) return null;
   const overnight = f.endMin >= 1440;
@@ -407,7 +415,13 @@ function renderTimeline(cal) {
         ${hours.map((h) => `<div class="cal-hour-label">${esc(fmtHour(h))}</div>`).join("")}
       </div>
       <div class="cal-grid-col" style="height:${totalHeight}px">
-        ${hours.map(() => `<div class="cal-hour-line"></div>`).join("")}
+        ${hours.map((hour) => {
+          if (!P.nativeSuite || combined.some((event) => event.startMin < (hour + 1) * 60 && event.endMin > hour * 60)) {
+            return '<div class="cal-hour-line"></div>';
+          }
+          const label = `New event at ${String(hour).padStart(2, "0")}:00`;
+          return `<button type="button" class="cal-hour-line" aria-label="${label}" data-native-control="${label}" data-act="cal-new-form" data-hour="${hour}"></button>`;
+        }).join("")}
         ${day === TODAY ? `<div class="cal-now-line" style="top:${nowTop.toFixed(1)}px" aria-label="Current time 9:48 AM"></div>` : ""}
         ${placed.map(({ ev, col, totalCols }) => {
           const top = ((ev.startMin - startHour * 60) / 60) * pxPerHour;
@@ -654,6 +668,7 @@ function renderReminderDetail(cal, rem) {
 
 function renderFormPage(cal) {
   const f = cal.form;
+  const dates = P.nativeSuite ? calendarStrip(f.day < TODAY ? f.day : TODAY, 14) : DAYS_21;
   function step(icon, which, delta, label, legacy, id) {
     const enabled = !P.nativeSuite || Boolean(nativeStep(f, which, delta));
     return ui.iconBtn({
@@ -691,11 +706,11 @@ function renderFormPage(cal) {
         <div class="prod-field-group">
           <span class="prod-field-label">Date</span>
           <div class="cal-day-chips" data-proto-id="cal-form-day-chips">
-            ${DAYS_21.map((d) => ui.chip({
+            ${dates.map((d) => ui.chip({
               label: `${d.dow} ${d.num}`,
               active: f.day === d.iso,
               act: "cal-form-day",
-              attrs: { "data-day": d.iso },
+              attrs: { "data-day": d.iso, ...ui.native(f.day !== d.iso && "Choose date " + d.iso) },
               id: `cal-fday-${d.iso}`,
             })).join("")}
           </div>
@@ -704,7 +719,7 @@ function renderFormPage(cal) {
         <div class="prod-inline-panel" data-proto-id="cal-form-time-panel">
           <div class="prod-row-between">
             <span style="font-weight:var(--weight-medium)">All day</span>
-            ${ui.switchEl({ checked: f.allDay, ariaLabel: "All day", act: "cal-form-toggle", attrs: { "data-field": "allDay" }, id: "cal-form-allday" })}
+            ${ui.switchEl({ checked: f.allDay, ariaLabel: "All day", act: "cal-form-toggle", attrs: { "data-field": "allDay", ...ui.native("All day") }, id: "cal-form-allday" })}
           </div>
           ${!f.allDay ? `<div class="prod-row-between">
             <span class="prod-meta">Start</span>
@@ -737,11 +752,12 @@ function renderFormPage(cal) {
               ["agent:alpha", "Alpha"],
               ["google:work", "Work (Google)"],
               ["phone:local", "This phone's calendar"],
-            ].map(([id, label]) => ui.chip({
+            ].map(([id, label], index) => ui.chip({
               label,
               active: f.destination === id,
               act: "cal-form-set",
-              attrs: { "data-field": "destination", "data-val": id },
+              attrs: { "data-field": "destination", "data-val": id,
+                ...ui.native(!f.editingId && id !== f.destination && "Select calendar in position " + (index + 1), true) },
               id: `cal-dest-${id.replace(":", "-")}`,
             })).join("")}
           </div>
@@ -850,7 +866,7 @@ function renderMonthDialog(cal) {
       </div>
       <div class="cal-month-grid" data-proto-id="cal-month-grid">
         ${["S", "M", "T", "W", "T", "F", "S"].map((w) => `<span class="prod-meta">${w}</span>`).join("")}
-        ${days.map((d, idx) => `<button type="button" class="cal-month-cell${d.muted ? " muted" : ""}${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}"${d.iso ? ` data-act="cal-pick-day" data-day="${d.iso}"` : ' data-act="noop"'} data-proto-id="cal-mcell-${idx}">
+        ${days.map((d, idx) => `<button type="button" class="cal-month-cell${d.muted ? " muted" : ""}${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}"${d.iso ? ` data-act="cal-pick-day" data-day="${d.iso}"` : ' data-act="noop"'}${P.nativeSuite && d.iso && d.iso !== cal.anchorDay ? ` data-native-control="Choose day ${d.num}"` : ""} data-proto-id="cal-mcell-${idx}">
           <span>${d.num}</span>
           <span class="cal-day-dot${d.has ? " has" : ""}"></span>
         </button>`).join("")}
@@ -980,6 +996,8 @@ function renderCalendarView(S) {
 
   const invites = visibleEvents(cal).filter((e) => e.awaitingAnswer);
   const evDays = new Set(visibleEvents(cal).map((e) => e.day));
+  const weekday = new Date(cal.anchorDay + "T00:00:00Z").getUTCDay() || 7;
+  const week = P.nativeSuite ? calendarStrip(calendarDay(cal.anchorDay, 1 - weekday), 7) : WEEK_DAYS;
 
   return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar"${P.nativeSuite ? ` data-native-title="${cal.layout === "Timeline" ? "Calendar day" : "Calendar schedule"}"` : ""}>
     ${ui.header({
@@ -996,7 +1014,7 @@ function renderCalendarView(S) {
     })}
 
     ${cal.layout === "Timeline" ? `<div class="cal-week-strip" data-proto-id="cal-week-strip">
-      ${WEEK_DAYS.map((d) => `<button type="button" class="cal-day-btn${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}" data-act="cal-pick-day" data-day="${d.iso}" data-proto-id="cal-wday-${d.iso}">
+      ${week.map((d) => `<button type="button" class="cal-day-btn${d.iso === TODAY ? " today" : ""}${d.iso === cal.anchorDay ? " selected" : ""}" data-act="cal-pick-day" data-day="${d.iso}"${P.nativeSuite && d.iso !== cal.anchorDay ? ` data-native-control="Choose date ${d.iso}"` : ""} data-proto-id="cal-wday-${d.iso}">
         <span class="cal-dow">${esc(d.dow)}</span>
         <span class="cal-num">${d.num}</span>
         <span class="cal-day-dot${evDays.has(d.iso) ? " has" : ""}"></span>
@@ -1447,15 +1465,16 @@ P.registerDomain("calendar", {
       });
       return false;
     },
-    "cal-new-form": (S) => {
+    "cal-new-form": (S, el) => {
+      const startMin = Number(el.dataset.hour ?? 11) * 60;
       S.cal.form = {
         editingId: null,
         editingRecurring: false,
         title: "",
         day: S.cal.anchorDay,
         allDay: false,
-        startMin: 660,
-        endMin: 720,
+        startMin,
+        endMin: startMin + 60,
         location: "",
         destination: "agent:alpha",
         videoLink: false,

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.workflows
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
+import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -155,6 +157,8 @@ private fun rememberOgWorkflowsPalette(): OgWorkflowsPalette {
     }
 }
 
+private val RoutineItem.listKey get() = "${kind.name}-$id"
+
 internal val LocalWorkflowPlacements = staticCompositionLocalOf<ScreenPlacements<WorkflowLayer>> {
     error("Workflow placements unavailable")
 }
@@ -174,7 +178,7 @@ internal fun WorkflowsScreen(
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenRoutine: (String) -> Unit,
-    onRoutinePlaced: (Int, RoutineItem, LayoutCoordinates) -> Unit,
+    onRoutinePlaced: (Int, RoutineItem, LayoutCoordinates, () -> Boolean) -> Unit,
     onCloseRoutine: () -> Unit,
     onReviewRoutine: (RoutineAction) -> Unit,
     onConfirmRoutine: (RoutineReview) -> Unit,
@@ -376,7 +380,7 @@ private fun OgWorkflowsHomeView(
     onOpenFilters: () -> Unit,
     onSelectTab: (WorkflowsTab) -> Unit,
     onOpenRoutine: (String) -> Unit,
-    onRoutinePlaced: (Int, RoutineItem, LayoutCoordinates) -> Unit,
+    onRoutinePlaced: (Int, RoutineItem, LayoutCoordinates, () -> Boolean) -> Unit,
     onStopExecution: (String, String) -> Unit,
     onReview: (PendingApprovalItem) -> Unit,
 ) {
@@ -558,7 +562,9 @@ private fun OgWorkflowsHomeView(
                             onAction = onOpenAdd,
                         )
                     } else {
+                        val list = rememberLazyListState()
                         LazyColumn(
+                            state = list,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .navigationBarsPadding(),
@@ -569,13 +575,15 @@ private fun OgWorkflowsHomeView(
                                 bottom = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE + 24.dp,
                             ),
                         ) {
-                            itemsIndexed(visibleRoutines, key = { _, routine -> "${routine.kind.name}-${routine.id}" }) { index, routine ->
+                            itemsIndexed(visibleRoutines, key = { _, routine -> routine.listKey }) { index, routine ->
                                 OgWorkflowListRow(
                                     routine = routine,
                                     waitingApproval = uiState.approvals.any { it.workflowId == routine.id },
                                     palette = palette,
                                     onClick = { onOpenRoutine(routine.id) },
-                                    modifier = Modifier.onGloballyPositioned { onRoutinePlaced(index + 1, routine, it) },
+                                    modifier = Modifier.onGloballyPositioned {
+                                        onRoutinePlaced(index + 1, routine, it) { list.showsItem(routine.listKey, index) }
+                                    },
                                 )
                             }
                         }

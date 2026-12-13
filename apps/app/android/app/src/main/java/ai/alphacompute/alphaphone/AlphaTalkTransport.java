@@ -33,6 +33,37 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  private final String owner = "talk-" + UUID.randomUUID();
  private AgentChannel.Call active;
  private boolean discarded;
+ private InterimRequests interim;
+
+ static final class InterimRequests {
+  private long next = Long.MAX_VALUE;
+  boolean due(JSONObject batch, long now) {
+   var edges = batch.optJSONArray("vad");
+   if (batch.optBoolean("close")) {
+    next = Long.MAX_VALUE;
+    return false;
+   }
+   if (edges != null) for (int i = 0; i < edges.length(); i++) {
+    var edge = edges.optJSONObject(i);
+    if (edge == null) continue;
+    String type = edge.optString("type");
+    if ("speech-start".equals(type)) next = now + 750;
+    if ("speech-end".equals(type)) next = Long.MAX_VALUE;
+   }
+   var frames = batch.optJSONArray("frames");
+   if (now < next || frames == null || frames.length() == 0) return false;
+   next = now + 750;
+   return true;
+  }
+ }
+
+ static AlphaTalkTransport openOverlay(Context context, String expectedEpoch) throws Exception {
+  var lease = open(context);
+  if (!Long.toString(lease.epoch).equals(expectedEpoch)) throw new SecurityException("Speech session changed");
+  lease.check();
+  lease.interim = new InterimRequests();
+  return lease;
+ }
 
  private AlphaTalkTransport(Context appContext, AlphaAgentCredentials credentials, AgentChannel channel, Account account, long epoch) {
   this.appContext = appContext;
@@ -94,6 +125,7 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  @Override public JSONObject post(JSONObject body) throws Exception {
+  if (interim != null && interim.due(body, android.os.SystemClock.elapsedRealtime())) body.put("soFar", true);
   AgentChannel.Response answer = request("POST", LIVE_ASR, body.toString().getBytes(StandardCharsets.UTF_8), body.optBoolean("close"));
   return new JSONObject().put("status", answer.status()).put("body", new String(answer.body(), StandardCharsets.UTF_8));
  }

@@ -633,6 +633,7 @@ class AlphaContextPublisher(
             if (clearPending || !foreground || !connectionWanted) return
             val candidate = pending ?: return
             if (candidate == lastDelivered) return
+            lastDelivered = null
             candidate
         }
         val ok = runCatching {

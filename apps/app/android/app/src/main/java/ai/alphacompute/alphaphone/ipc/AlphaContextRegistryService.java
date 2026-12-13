@@ -268,9 +268,9 @@ public final class AlphaContextRegistryService extends Service {
 
         @Override public void setForegroundAppBar(IBinder clientToken, long topSinceNanos, boolean visible) {
             String callingPkg = requireAuthorizedPackage();
-            boolean camera = AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(callingPkg)
+            boolean dockOnly = dockOnlyPackage(callingPkg)
                 && AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg);
-            if ((!camera && !policy.ownsCommunicationsBar(callingPkg)) || clientToken == null
+            if ((!dockOnly && !policy.ownsCommunicationsBar(callingPkg)) || clientToken == null
                 || topSinceNanos <= 0 || topSinceNanos > SystemClock.elapsedRealtimeNanos()) return;
             if (visible) {
                 claimForegroundAppBar(callingPkg, clientToken, topSinceNanos);
@@ -545,7 +545,16 @@ public final class AlphaContextRegistryService extends Service {
         return !currentForegroundAppBarOwnerPackage().isEmpty();
     }
 
-    /** A Camera report affects the resting dock only. It grants no foreground observation. */
+    /** These signed visits affect the resting dock only. They grant no foreground observation. */
+    private static boolean dockOnlyPackage(String owner) {
+        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner)
+            || AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(owner);
+    }
+
+    public static boolean assistantOwnsRestingDock() {
+        return AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(currentDockOwnerPackage());
+    }
+
     public static boolean cameraOwnsRestingDock() {
         return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(currentDockOwnerPackage());
     }
@@ -553,7 +562,7 @@ public final class AlphaContextRegistryService extends Service {
     /** Only a communications app can report an app bar for foreground view resolution. */
     public static String currentForegroundAppBarOwnerPackage() {
         String owner = currentDockOwnerPackage();
-        return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner) ? "" : owner;
+        return dockOnlyPackage(owner) ? "" : owner;
     }
 
     private static String currentDockOwnerPackage() {

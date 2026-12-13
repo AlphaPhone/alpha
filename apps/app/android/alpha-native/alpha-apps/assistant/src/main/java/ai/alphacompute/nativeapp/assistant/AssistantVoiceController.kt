@@ -61,6 +61,8 @@ interface AssistantVoiceBridge {
         onFinal: (String) -> Unit,
         onEnded: () -> Unit,
         onRmsLevel: (Float) -> Unit,
+        onReady: () -> Unit = {},
+        onAudioEnded: () -> Unit = {},
     ): VoiceCaptureMode = beginCapture(onPartial, onFinal, onEnded)
     fun endCapture()
     fun finishForHandoff(): VoiceFinalizer.Ticket? {
@@ -146,6 +148,8 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         onFinal: (String) -> Unit,
         onEnded: () -> Unit,
         onRmsLevel: (Float) -> Unit,
+        onReady: () -> Unit,
+        onAudioEnded: () -> Unit,
     ): VoiceCaptureMode {
         endCapture()
         if (!hasMicPermission() || !isRecognizerAvailable()) {
@@ -158,6 +162,8 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
             val capture = VoiceFinalizer(
                 instance,
                 SpeechResultAdapter(
+                    onReady = { if (recognizer === instance) onReady() },
+                    onAudioEnded = { if (recognizer === instance) onAudioEnded() },
                     onPartial = { if (recognizer === instance) onPartial(it) },
                     onFinal = {
                         if (recognizer === instance) {
@@ -188,7 +194,7 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
             false
         }
 
-        return if (active) VoiceCaptureMode.LISTENING_SPEECH_API else VoiceCaptureMode.MANUAL_FALLBACK
+        return if (active) VoiceCaptureMode.PREPARING else VoiceCaptureMode.MANUAL_FALLBACK
     }
 
     override fun finishForHandoff(): VoiceFinalizer.Ticket? {
@@ -375,6 +381,8 @@ class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -
 }
 
 private class SpeechResultAdapter(
+    private val onReady: () -> Unit,
+    private val onAudioEnded: () -> Unit,
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
     private val onEnded: () -> Unit,
@@ -395,8 +403,8 @@ private class SpeechResultAdapter(
         onEnded()
     }
 
-    override fun onReadyForSpeech(params: Bundle?) = Unit
-    override fun onBeginningOfSpeech() = Unit
+    override fun onReadyForSpeech(params: Bundle?) = onReady()
+    override fun onBeginningOfSpeech() = onReady()
     override fun onRmsChanged(rmsdB: Float) {
         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         onRmsLevel(normalized)
@@ -404,6 +412,7 @@ private class SpeechResultAdapter(
     override fun onBufferReceived(buffer: ByteArray?) = Unit
     override fun onEndOfSpeech() {
         onRmsLevel(0f)
+        onAudioEnded()
     }
     override fun onEvent(eventType: Int, params: Bundle?) = Unit
 }

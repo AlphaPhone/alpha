@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.ActionOpenReceipt;
 import ai.eliza.os.agent.AgentChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -85,6 +86,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
         AlphaHeadlessDeviceActionClient.ContactWriteStatus contactDeleteStatus =
             AlphaHeadlessDeviceActionClient.ContactWriteStatus.DELETED;
         boolean allowCalendarCreate = true;
+        ActionOpenReceipt calendarReply;
+        long requestedCalendarEpoch;
         AlphaHeadlessDeviceActionClient.CalendarEditResult calendarEditResult;
         AlphaHeadlessDeviceActionClient.CalendarDayReadResult calendarDayResult;
         AlphaHeadlessDeviceActionClient.CalendarNextReadResult calendarNextResult =
@@ -192,10 +195,15 @@ public final class AlphaHeadlessDeviceActionClientTest {
             return contactDeleteStatus;
         }
 
-        @Override public boolean openCalendarCreateDraft(AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op) {
-            if (!allowCalendarCreate) return false;
+        @Override public ActionOpenReceipt openCalendarCreateDraft(
+            AlphaHeadlessDeviceActionClient.CalendarCreateLocalOperation op, long servingEpoch
+        ) {
+            requestedCalendarEpoch = servingEpoch;
+            if (!allowCalendarCreate) return null;
             events.add("calendar-create:" + op.title());
-            return true;
+            if (calendarReply != null) return calendarReply;
+            return new ActionOpenReceipt(true, "{\"view\":\"calendar\",\"route\":\""
+                + AlphaHeadlessDeviceActionClient.calendarDraftUri(op) + "\"}", null);
         }
 
         @Override public AlphaHeadlessDeviceActionClient.CalendarEditResult editLocalCalendarEvent(
@@ -1288,6 +1296,57 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 .get(0).get(5, TimeUnit.SECONDS)
         );
         assertEquals("deleted", lastReceipt(deleteApproveCalls).getJSONObject("result").getString("status"));
+    }
+
+    @Test public void creationReportsOnlyTheSignedCalendarDraftAcknowledgment() throws Exception {
+        String exact = "{\"view\":\"calendar\",\"route\":\"alpha://calendar/new?title=QA%20Check\"}";
+        for (String scenario : List.of("opened", "missing", "held", "refused", "timeout", "stale",
+            "wrong-route", "wrong-view", "bad-body", "no-body", "contradictory")) {
+            FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+            exec.allowCalendarCreate = !"missing".equals(scenario);
+            exec.calendarReply = switch (scenario) {
+                case "held" -> new ActionOpenReceipt(false, null, "NotReady");
+                case "refused" -> new ActionOpenReceipt(false, null, "RouteRefused");
+                case "timeout" -> new ActionOpenReceipt(false, null, "Timeout");
+                case "stale" -> new ActionOpenReceipt(false, null, "Stale");
+                case "wrong-route" -> new ActionOpenReceipt(true, exact.replace("QA%20Check", "Other"), null);
+                case "wrong-view" -> new ActionOpenReceipt(true, exact.replace("\"calendar\"", "\"notes\""), null);
+                case "bad-body" -> new ActionOpenReceipt(true, "invalid", null);
+                case "no-body" -> new ActionOpenReceipt(true, null, null);
+                case "contradictory" -> new ActionOpenReceipt(true, exact, "NotReady");
+                default -> new ActionOpenReceipt(true, exact, null);
+            };
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, query -> null, exec, testExecutor);
+            List<RecordedRpc> calls = new ArrayList<>();
+            String id = "draft-" + scenario;
+            JSONObject proposal = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z",
+                new JSONObject().put("type", "calendar_create_local")
+                    .put("fields", new JSONObject().put("title", "QA Check")));
+            var result = client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, proposal), 7L,
+                (title, detail, approve, cancel, choose) -> choose.accept(true)).get(0).get(5, TimeUnit.SECONDS);
+            assertEquals(7L, exec.requestedCalendarEpoch);
+            assertEquals(scenario, "missing".equals(scenario) ? 0 : 1, exec.events.size());
+            assertEquals(1L, calls.stream().filter(call -> call.path().endsWith("/claim")).count());
+            assertEquals(1L, calls.stream().filter(call -> call.path().endsWith("/receipt")).count());
+            JSONObject receipt = lastReceipt(calls);
+            assertFalse(receipt.toString().contains("QA"));
+            assertFalse(receipt.toString().contains("calendar/new"));
+            if ("opened".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, result);
+                assertEquals("applied", receipt.getString("outcome"));
+                assertEquals("opened", receipt.getJSONObject("result").getString("status"));
+            } else if (Set.of("missing", "held", "refused").contains(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, result);
+                assertEquals("failed", receipt.getString("outcome"));
+                assertEquals("DEVICE_NOT_DISPATCHED", receipt.getString("code"));
+                assertFalse(receipt.has("result"));
+            } else {
+                assertEquals(scenario, AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNKNOWN, result);
+                assertEquals("unknown", receipt.getString("outcome"));
+                assertEquals(id, receipt.getString("operationId"));
+                assertFalse(receipt.has("result"));
+            }
+        }
     }
 
     @Test public void calendarCreateEditDayNextAndAvailabilityMatchQuintReceiptSchemas() throws Exception {

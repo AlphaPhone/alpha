@@ -28,7 +28,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,11 +103,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                     val uiState = store.uiState.collectAsState().value
                     val contextSnapshot = remember(uiState) { ContactsContextBuilder.fromState(uiState) }
 
-                    LaunchedEffect(isActivityResumed, contextSnapshot) {
-                        if (isActivityResumed) {
-                            contextPublisher.publish(contextSnapshot)
-                        }
-                    }
+                    PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot)
 
                     BackHandler(
                         enabled = uiState.pendingDeleteContactId != null ||

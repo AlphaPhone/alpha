@@ -758,6 +758,10 @@ describe("The Browser on a phone", () => {
       document.querySelector<HTMLFormElement>("form[role=search]")?.requestSubmit();
     });
     await until(alpha, runtime, Tabs, (s) => s.native.length === 2);
+    // spec/app/browser/address.md, "Story: Browse privately"
+    const privatePage = selectedPage(runtime, selectedTab(runtime));
+    await until(alpha, privatePage, Page, (p) => p.phase === "Shown");
+    expect(privatePage.runSync(Page.use((m) => m.get())).kind).toBe("Private");
     expect([...world.browser.tabs.values()].map((one) => one.private)).toEqual([false, true]);
     expect(screenShown("browser", 1, false, true, false)).toBeUndefined();
     // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"

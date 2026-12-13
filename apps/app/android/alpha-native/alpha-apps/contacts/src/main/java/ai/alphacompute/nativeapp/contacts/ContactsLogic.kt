@@ -872,45 +872,29 @@ class ContactsStore(
 object ContactsContextBuilder {
     fun fromState(state: ContactsUiState): ForegroundContextSnapshot {
         val draft = state.draft
-        val selected = state.selectedContact
-        val disambig = state.pendingDisambiguation
         return when {
-            disambig != null -> ForegroundContextSnapshot(
-                view = "contacts",
-                route = "alpha://contacts/resolve",
-                screen = "contact_disambiguation",
-                focusedEntityId = null,
-                summary = "Choose contact (${disambig.choices.size} matches)",
-                sensitive = false,
-                metadata = mapOf(
-                    "matchCount" to disambig.choices.size.toString(),
-                    "contactCount" to state.contacts.size.toString(),
-                ),
-            )
+            state.isPickerMode || state.pendingDeleteContactId != null || state.pendingDisambiguation != null ->
+                ForegroundContextSnapshot(
+                    view = "contacts",
+                    route = "alpha://contacts",
+                    screen = when {
+                        state.isPickerMode -> "picker"
+                        state.pendingDeleteContactId != null -> "delete_contact"
+                        else -> "contact_disambiguation"
+                    },
+                    sensitive = true,
+                )
             draft != null -> ForegroundContextSnapshot(
                 view = "contacts",
                 route = if (draft.isEditing) "alpha://contacts/edit" else "alpha://contacts/new",
                 screen = if (draft.isEditing) "edit_contact" else "new_contact",
-                focusedEntityId = draft.editingContactId,
-                summary = if (draft.isEditing) "Editing contact" else "Creating new contact",
-                sensitive = false,
-                metadata = mapOf(
-                    "mode" to if (draft.isEditing) "edit" else "create",
-                    "contactCount" to state.contacts.size.toString(),
-                ),
+                summary = if (draft.isEditing) "Edit contact" else "New contact",
             )
-            selected != null -> ForegroundContextSnapshot(
+            state.selectedContact != null -> ForegroundContextSnapshot(
                 view = "contacts",
-                route = "alpha://contacts/view/${selected.id}",
+                route = "alpha://contacts/view",
                 screen = "contact_detail",
-                focusedEntityId = selected.id,
-                summary = selected.displayName,
-                sensitive = false,
-                metadata = mapOf(
-                    "hasPhone" to (selected.primaryPhone != null).toString(),
-                    "hasEmail" to (selected.primaryEmail != null).toString(),
-                    "favorite" to selected.isFavorite.toString(),
-                ),
+                summary = "Contact details",
             )
             else -> ForegroundContextSnapshot(
                 view = "contacts",
@@ -919,7 +903,7 @@ object ContactsContextBuilder {
                 } else {
                     "alpha://contacts"
                 },
-                screen = if (state.isPickerMode) "picker" else "list",
+                screen = "list",
                 summary = "${state.contacts.size} contacts (${state.favoriteContacts.size} favorites)",
                 sensitive = false,
                 metadata = mapOf(

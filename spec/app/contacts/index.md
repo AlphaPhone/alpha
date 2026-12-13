@@ -494,7 +494,11 @@ contact** on the open card.
 
 The native editor offers the fully visible fields among **Name**, **Phone**,
 **Second phone (optional)**, **Email**, **Company**, **Job title**,
-**Address** and **Notes**. The owner reviews the proposed text before each
+**Address** and **Notes**. The fields scroll above the entire resting
+Ask Alpha pill, including its touch area. When the owner's keyboard is
+taller, its top edge is the limit instead. A clipped field becomes
+available only after it scrolls fully into view.
+The owner reviews the proposed text before each
 draft fill, including the first fill of an empty field. A search needs
 no draft review. A fill confirms only when the same draft displays the
 exact value. **Cancel** waits for the owner's review before discarding

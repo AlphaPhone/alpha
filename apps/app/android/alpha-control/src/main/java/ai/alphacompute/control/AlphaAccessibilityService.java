@@ -8,6 +8,8 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.graphics.RegionIterator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -63,7 +65,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         default void onOverlayEnvironmentChanged(
             boolean systemOverlayHidden,
             boolean externalImeVisible,
-            boolean bottomInteractiveControls
+            boolean bottomInteractiveControls,
+            VolumeRail volumeRail
         ) {}
     }
 
@@ -315,7 +318,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private CoalescingRunner systemUiForegroundRunner;
     private CoalescingRunner fallbackObserveRunner;
     private final AtomicBoolean pendingOverlayEnvForce = new AtomicBoolean(false);
-    private final AtomicReference<String[]> pendingForegroundSnapshot = new AtomicReference<>();
+    private record ForegroundCheck(String packageName, String activityName, boolean requireWindow) {}
+    private final AtomicReference<ForegroundCheck> latestForegroundCheck = new AtomicReference<>();
     private final AtomicReference<String> pendingSystemUiClassName = new AtomicReference<>("");
     private final AtomicLong foregroundEventEpoch = new AtomicLong(0L);
     private final AtomicLong pendingSystemUiEpoch = new AtomicLong(0L);
@@ -335,6 +339,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private volatile boolean activeWindowFlagSecure;
     private volatile boolean lastEnvInitialized;
     private volatile boolean lastEnvSystemOverlayHidden;
+    private volatile VolumeRail lastEnvVolumeRail;
     private volatile boolean lastEnvExternalImeVisible;
     private volatile boolean lastEnvBottomInteractiveControls;
 
@@ -354,6 +359,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AlphaAccessibilityService current = LIVE.get();
         if (listener != null && current != null) {
             listener.onAccessibilityConnected(current);
+            current.refreshOverlayForeground();
         }
     }
 
@@ -532,7 +538,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
         if (overlayListener != null) {
             overlayListener.onAccessibilityConnected(this);
-            notifyOverlayForeground(activePackage, activeActivity);
+            refreshOverlayForeground();
         }
     }
 
@@ -590,7 +596,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 lastRetryObserveElapsedMs.set(0L);
             }
             windowChangeWaiters.onWindowEvent(type, previousPackage, activePackage, previousActivity, activeActivity);
-            notifyOverlayForeground(activePackage, activeActivity);
+            notifyOverlayForeground(false);
             ControlListener listener = LISTENER.get();
             if (listener != null) {
                 if (AlphaControlPolicy.isBlockedTarget(activePackage, activeActivity)) {
@@ -676,7 +682,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private void applyConfirmedSystemUiForeground(String cls, long capturedEpoch) {
-        if (serviceDestroyed.get() || foregroundEventEpoch.get() != capturedEpoch) return;
+        if (serviceDestroyed.get() || LIVE.get() != this || foregroundEventEpoch.get() != capturedEpoch) return;
         String previousPackage = activePackage;
         clearAssistWebUri();
         activePackage = SYSTEM_UI_PACKAGE;
@@ -692,7 +698,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             lastObservedNodes.set(0);
             lastRetryObserveElapsedMs.set(0L);
         }
-        notifyOverlayForeground(activePackage, activeActivity);
+        notifyOverlayForeground(false);
         ControlListener listener = LISTENER.get();
         if (listener != null) {
             if (AlphaControlPolicy.isBlockedTarget(activePackage, activeActivity)) {
@@ -746,11 +752,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         serviceDestroyed.set(true);
-        if (LIVE.compareAndSet(this, null)) clearAssistWebUri();
+        boolean wasLive = LIVE.compareAndSet(this, null);
+        if (wasLive) clearAssistWebUri();
         overlayEnvHandler.removeCallbacks(overlayEnvTrailingCheck);
         overlayEnvTrailingPending.set(false);
         pendingOverlayEnvForce.set(false);
-        pendingForegroundSnapshot.set(null);
+        latestForegroundCheck.set(null);
         pendingSystemUiClassName.set("");
         synchronized (overlayEnvExecutorLock) {
             if (overlayEnvRunner != null) overlayEnvRunner.reset();
@@ -770,10 +777,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         lastObservedNodes.set(0);
         lastObservedPackage = "";
         lastRetryObserveElapsedMs.set(0L);
-        ControlListener listener = LISTENER.get();
-        if (listener != null) listener.onServiceStateChanged(false);
-        OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
-        if (overlayListener != null) overlayListener.onAccessibilityDisconnected();
+        if (wasLive) {
+            ControlListener listener = LISTENER.get();
+            if (listener != null) listener.onServiceStateChanged(false);
+            OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
+            if (overlayListener != null) overlayListener.onAccessibilityDisconnected();
+        }
         super.onDestroy();
     }
 
@@ -1596,9 +1605,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void notifyOverlayForeground(String pkg, String activity) {
-        if (OVERLAY_LISTENER.get() == null || serviceDestroyed.get()) return;
-        pendingForegroundSnapshot.set(new String[] { pkg == null ? "" : pkg, activity == null ? "" : activity });
+    /** Recheck the visible window after connecting or waking without trusting a cached app alone. */
+    public void refreshOverlayForeground() {
+        notifyOverlayForeground(true);
+    }
+
+    private void notifyOverlayForeground(boolean requireWindow) {
+        if (LIVE.get() != this || OVERLAY_LISTENER.get() == null || serviceDestroyed.get()) return;
+        latestForegroundCheck.set(new ForegroundCheck(activePackage, activeActivity, requireWindow));
         ensureOverlayRunners();
         CoalescingRunner runner;
         synchronized (overlayEnvExecutorLock) {
@@ -1613,11 +1627,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (serviceDestroyed.get()) return;
         OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
         if (overlayListener == null) return;
-        String[] snapshot = pendingForegroundSnapshot.getAndSet(null);
-        String pkg = snapshot != null ? snapshot[0] : activePackage;
-        String activity = snapshot != null ? snapshot[1] : activeActivity;
+        ForegroundCheck check = latestForegroundCheck.get();
+        if (check == null) return;
+        String pkg = check.packageName();
+        String activity = check.activityName();
         try {
-            if (SYSTEM_UI_PACKAGE.equals(pkg) && !systemUiOwnsForeground()) {
+            if (!check.requireWindow() && SYSTEM_UI_PACKAGE.equals(pkg) && !systemUiOwnsForeground()) {
                 return;
             }
             boolean locked = !interactiveOwner(this);
@@ -1630,6 +1645,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             String primaryPkg = (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot))
                 ? primaryRoot.getPackageName().toString()
                 : null;
+            if (check.requireWindow() && !securityOverlay && (primaryPkg == null || primaryPkg.isBlank())) return;
             ForegroundTarget target = resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, pkg, activity);
             String effectivePkg = target.packageName;
             String effectiveActivity = target.activityName;
@@ -1645,11 +1661,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 || AlphaControlPolicy.isEmergencySurface(effectivePkg, effectiveActivity);
             boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, effectiveActivity);
             overlayEnvHandler.post(() -> {
-                if (serviceDestroyed.get()) return;
-                OverlayLifecycleListener liveListener = OVERLAY_LISTENER.get();
-                if (liveListener != null) {
-                    liveListener.onForegroundWindowChanged(effectivePkg, effectiveActivity, protectedScreen, blockedTarget);
-                }
+                if (serviceDestroyed.get() || LIVE.get() != this || OVERLAY_LISTENER.get() != overlayListener
+                    || (!protectedScreen && !blockedTarget && latestForegroundCheck.get() != check)) return;
+                overlayListener.onForegroundWindowChanged(effectivePkg, effectiveActivity, protectedScreen, blockedTarget);
             });
             notifyOverlayEnvironment(overlayListener, windows, primaryRoot, effectivePkg, effectiveActivity, true);
         } catch (RuntimeException ignored) {
@@ -1719,6 +1733,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             screenWidth,
             screenHeight
         );
+        VolumeRail rail = systemOverlayHidden ? null : findVolumeRail(windows, screenWidth, screenHeight);
         boolean externalImeVisible = isExternalImeWindowVisible(windows);
         boolean bottomInteractiveControls = !systemOverlayHidden
             && !externalImeVisible
@@ -1726,23 +1741,22 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (!force
             && lastEnvInitialized
             && lastEnvSystemOverlayHidden == systemOverlayHidden
+            && java.util.Objects.equals(lastEnvVolumeRail, rail)
             && lastEnvExternalImeVisible == externalImeVisible
             && lastEnvBottomInteractiveControls == bottomInteractiveControls) {
             return;
         }
         lastEnvInitialized = true;
         lastEnvSystemOverlayHidden = systemOverlayHidden;
+        lastEnvVolumeRail = rail;
         lastEnvExternalImeVisible = externalImeVisible;
         lastEnvBottomInteractiveControls = bottomInteractiveControls;
         final boolean finalSystemHidden = systemOverlayHidden;
         final boolean finalImeVisible = externalImeVisible;
         final boolean finalBottomControls = bottomInteractiveControls;
         overlayEnvHandler.post(() -> {
-            if (serviceDestroyed.get()) return;
-            OverlayLifecycleListener liveListener = OVERLAY_LISTENER.get();
-            if (liveListener != null) {
-                liveListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, finalBottomControls);
-            }
+            if (serviceDestroyed.get() || LIVE.get() != this || OVERLAY_LISTENER.get() != overlayListener) return;
+            overlayListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, finalBottomControls, rail);
         });
     }
 
@@ -1782,6 +1796,89 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return true;
         }
         return false;
+    }
+
+    /** Snapshot the SystemUI touch shape without retaining a window, node or mutable Region. */
+    public record VolumeRail(boolean left, int availableWidth, List<VolumeRail.Piece> pieces) {
+        public record Piece(int x1, int y1, int x2, int y2) {}
+
+        public VolumeRail {
+            pieces = List.copyOf(pieces);
+        }
+
+        public VolumeRail(boolean left, int availableWidth, int x1, int y1, int x2, int y2) {
+            this(left, availableWidth, List.of(new Piece(x1, y1, x2, y2)));
+        }
+
+        public VolumeRail withShape(Region shape) {
+            var parts = new ArrayList<Piece>();
+            var iterator = new RegionIterator(shape);
+            Rect box = new Rect();
+            while (iterator.next(box)) parts.add(new Piece(box.left, box.top, box.right, box.bottom));
+            return new VolumeRail(left, availableWidth, parts);
+        }
+
+        public Region localRegion(int x, int y, int width, int height) {
+            Region local = new Region();
+            for (Piece piece : pieces) {
+                local.op(piece.x1() - x, piece.y1() - y, piece.x2() - x, piece.y2() - y, Region.Op.UNION);
+            }
+            local.op(0, 0, width, height, Region.Op.INTERSECT);
+            return local;
+        }
+    }
+
+    static VolumeRail volumeRail(String pkg, CharSequence title, int left, int top, int right, int bottom,
+        int screenWidth, int screenHeight, SystemSheetNode root) {
+        if (!SYSTEM_UI_PACKAGE.equals(pkg) || screenWidth <= 0 || screenHeight <= 0
+            || left < 0 || right > screenWidth || top < 0 || bottom > screenHeight
+            || right <= left || right - left > screenWidth / 3 || bottom - top <= right - left
+            || bottom - top < screenHeight / 8 || bottom - top > screenHeight * 3 / 4) return null;
+        boolean atLeft = left <= screenWidth / 10;
+        if (!atLeft && right < screenWidth - screenWidth / 10) return null;
+        if ((title == null || !title.toString().toLowerCase(Locale.ROOT).contains("volume"))
+            && !hasVolumeControl(root)) return null;
+        return new VolumeRail(atLeft, atLeft ? screenWidth - right : left, left, top, right, bottom);
+    }
+
+    private static boolean hasVolumeControl(SystemSheetNode root) {
+        if (root == null) return false;
+        var queue = new java.util.ArrayDeque<SystemSheetNode>();
+        queue.add(root);
+        int remaining = MAX_SYSTEM_SHEET_SCAN_NODES;
+        while (!queue.isEmpty() && remaining-- > 0) {
+            var node = queue.removeFirst();
+            String id = node.getViewIdResourceName();
+            if (node.isVisibleToUser() && ("com.android.systemui:id/volume_dialog".equals(id)
+                || "com.android.systemui:id/volume_row_slider".equals(id))) return true;
+            int children = Math.min(node.getChildCount(), remaining - queue.size());
+            for (int i = 0; i < children; i++) {
+                var child = node.getChild(i);
+                if (child != null) queue.addLast(child);
+            }
+        }
+        return false;
+    }
+
+    private static VolumeRail findVolumeRail(List<AccessibilityWindowInfo> windows, int width, int height) {
+        if (windows == null) return null;
+        for (var window : windows) {
+            if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM || window.isFocused()
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.getDisplayId() != Display.DEFAULT_DISPLAY)) continue;
+            Rect bounds = new Rect();
+            window.getBoundsInScreen(bounds);
+            if (bounds.width() > width / 3 || bounds.height() <= bounds.width()) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null) continue;
+            VolumeRail rail = volumeRail(nodeText(root.getPackageName()), window.getTitle(),
+                bounds.left, bounds.top, bounds.right, bounds.bottom, width, height, new AccessibilitySystemSheetNode(root));
+            if (rail == null) continue;
+            if (Build.VERSION.SDK_INT < 33) return rail;
+            Region shape = new Region();
+            window.getRegionInScreen(shape);
+            if (!shape.isEmpty()) return shape.isRect() ? rail : rail.withShape(shape);
+        }
+        return null;
     }
 
     public static boolean isSystemUiShadeBounds(Rect bounds, int screenWidth, int screenHeight) {

@@ -1274,7 +1274,7 @@ const candidateRow = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a candidate\"; spec/release/index.md, \"Story: Sign a release\")", () => {
-  it('opens one versioned draft and resumes its protected stages (spec/release/index.md, "A successful main push CI run opens or resumes the draft for its exact source and launcher version")', () => {
+  function releaseDraft() {
     const directory = scratch();
     const sha = "a".repeat(40);
     const repository = { id: 1396333361 };
@@ -1420,16 +1420,111 @@ else:
     else: raise AssertionError(endpoint)
 `, { mode: 0o700 });
     const archive = join(directory, "candidate.zip");
-    let buildAttempt = "1";
-    let controller = sha;
-    let signerProduct = sha;
+    const job = { buildAttempt: "1", controller: sha, signerProduct: sha };
     const python = (args: readonly string[]) => execFileSync("python3", args, {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, PIXEL_SOURCE: signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: job.controller, PIXEL_SOURCE: job.signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: job.buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
     const invoke = (...args: string[]) => python([place("../../scripts/ci/app_update_producer.py"), ...args]);
     const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
     const resume = () => invoke("launcher-resume", "30", "1");
     const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
+    function prepare(state: ReturnType<typeof read>) {
+      const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
+      const planDigest = digestOf(readFileSync(planFile));
+      const unsignedReceipt = {
+        pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
+        bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
+        generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
+      };
+      write(directory, "unsigned-receipt.json", unsignedReceipt);
+      execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
+      const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
+        id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
+        workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
+      } };
+      return { prepared, planDigest, unsignedReceipt };
+    }
+    return { directory, sha, repository, run, read, save, job, python, invoke, register, resume, manual, prepare };
+  }
+
+  function pixelDelivery() {
+    const { directory, sha, run, read, save, job, invoke, register, resume, prepare } = releaseDraft();
+    register();
+    resume();
+    const { prepared, unsignedReceipt } = prepare(read());
+    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt, ciRun = "", ciAttempt = "", purpose = "release"): unknown =>
+      JSON.parse(invoke("launcher-pixel-source", write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate }), purpose, ciRun, ciAttempt));
+    const osSource = "b".repeat(40);
+    const controller = "c".repeat(40);
+    job.controller = controller;
+    const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
+    const published = { ...prepared, history: [sha, osSource, controller], osCI };
+    const legacy = { era: "legacy", launcher: sha, source: controller };
+    return { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy };
+  }
+
+  it("binds legacy and versioned Pixel signing to the admitted product and its successful main CI", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const { directory, sha, save, job, invoke, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy } = pixelDelivery();
+    save({ ...published, reservationJob: "candidate" });
+    expect(handoff(30)).toEqual(legacy);
+    save({ ...published, reservationJob: "queue-candidate" });
+    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
+    save(published);
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
+    job.signerProduct = osSource;
+    const signerDelivery = write(directory, "signer-delivery.json", { number: 1410, candidateRunId: 40, unsignedCandidate: unsignedReceipt });
+    const verifySigner = (): unknown => JSON.parse(invoke("launcher-pixel-signing-source", signerDelivery, "release", "", ""));
+    save({ ...published, canReadDrafts: false, ciRuns: [osCI] });
+    expect(verifySigner()).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    job.signerProduct = controller;
+    expect(verifySigner).toThrow(/admitted Pixel product and successful main CI differ/);
+    job.signerProduct = osSource;
+    save({ ...published, canReadDrafts: false, ciRuns: [] });
+    expect(verifySigner).toThrow(/has no successful main push CI/);
+  });
+
+  it("selects a successful main build with matching inputs after Pixel image or launcher changes", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const { sha, save, unsignedReceipt, handoff, osSource, osCI, published } = pixelDelivery();
+    for (const input of [
+      "apps/app/aosp/branding/pixel-image-patches.json",
+      "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
+      "apps/app/aosp/branding/usb-debugging/manifest.json",
+      "apps/app/scripts/pixel-source.ts",
+      ".nvmrc",
+    ]) {
+      save({ ...published, pixelInputs: { [sha]: { [input]: { sha: "earlier input" } } }, ciRuns: [osCI] });
+      expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    }
+    save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+  });
+
+  it("checks Pixel pins, CI results and main history before handing off the OS build", () => {
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies"
+    const { sha, save, unsignedReceipt, handoff, osSource, controller, osCI, published, legacy } = pixelDelivery();
+    const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
+    save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
+    expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
+    expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
+    expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
+    expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
+    expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
+    save({ ...published, osCI: { ...osCI, status: "in_progress", conclusion: null } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/has not completed/);
+    save({ ...published, osCI: { ...osCI, conclusion: "failure" } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/did not succeed/);
+    save({ ...published, history: [sha, controller, osSource] });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
+  });
+
+  it('opens one versioned draft and resumes its protected stages (spec/release/index.md, "A successful main push CI run opens or resumes the draft for its exact source and launcher version")', () => {
+    const { directory, sha, repository, run, read, save, job, python, invoke, register, resume, manual, prepare } = releaseDraft();
     const initial = read();
     save({ ...initial, ci: { ...initial.ci, conclusion: "failure" } });
     expect(manual).toThrow(/draft has not been registered/);
@@ -1459,81 +1554,15 @@ else:
     save({ ...read(), canReadDrafts: false });
     invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
     expect(read().dispatched[1]).toEqual({ operation: "deliver", "ci-run": "20", "ci-attempt": "1", candidate: "40", attempt: "1", "plan-sha256": "d".repeat(64) });
-    const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
-    const planDigest = digestOf(readFileSync(planFile));
-    const unsignedReceipt = {
-      pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
-      bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
-      generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
-    };
-    write(directory, "unsigned-receipt.json", unsignedReceipt);
-    execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
-    const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
-      id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
-      workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
-    } };
-    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt, ciRun = "", ciAttempt = "", purpose = "release"): unknown =>
-      JSON.parse(invoke("launcher-pixel-source", write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate }), purpose, ciRun, ciAttempt));
-    const osSource = "b".repeat(40);
-    controller = "c".repeat(40);
-    const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
-    const published = { ...prepared, history: [sha, osSource, controller], osCI };
-    const legacy = { era: "legacy", launcher: sha, source: controller };
-    save({ ...published, reservationJob: "candidate" });
-    expect(handoff(30)).toEqual(legacy);
-    save({ ...published, reservationJob: "queue-candidate" });
-    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
-    save(published);
-    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
-    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": a launcher whose Pixel inputs moved since builds on the newest green main commit that matches the controller.
-    signerProduct = osSource;
-    const signerDelivery = write(directory, "signer-delivery.json", { number: 1410, candidateRunId: 40, unsignedCandidate: unsignedReceipt });
-    const verifySigner = (): unknown => JSON.parse(invoke("launcher-pixel-signing-source", signerDelivery, "release", "", ""));
-    save({ ...published, canReadDrafts: false, ciRuns: [osCI] });
-    expect(verifySigner()).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    signerProduct = controller;
-    expect(verifySigner).toThrow(/admitted Pixel product and successful main CI differ/);
-    signerProduct = osSource;
-    save({ ...published, canReadDrafts: false, ciRuns: [] });
-    expect(verifySigner).toThrow(/has no successful main push CI/);
-    for (const input of [
-      "apps/app/aosp/branding/pixel-image-patches.json",
-      "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
-      "apps/app/aosp/branding/usb-debugging/manifest.json",
-      "apps/app/scripts/pixel-source.ts",
-      ".nvmrc",
-    ]) {
-      save({ ...published, pixelInputs: { [sha]: { [input]: { sha: "earlier input" } } }, ciRuns: [osCI] });
-      expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    }
-    save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
-    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
-    save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
-    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
-    expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
-    expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
-    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
-    expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
-    expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
-    expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
-    save({ ...published, osCI: { ...osCI, status: "in_progress", conclusion: null } });
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/has not completed/);
-    save({ ...published, osCI: { ...osCI, conclusion: "failure" } });
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/did not succeed/);
-    save({ ...published, history: [sha, controller, osSource] });
-    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
-    controller = sha;
+    const { prepared, planDigest } = prepare(state);
     save(prepared);
     resume();
     expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
     const delivered = read();
-    buildAttempt = "2";
+    job.buildAttempt = "2";
     save(waiting); invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", planDigest);
     expect(read().dispatched[1]).toMatchObject({ operation: "prepare", candidate: "30" });
-    buildAttempt = "1";
+    job.buildAttempt = "1";
     const signed = { ...delivered, runs: [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }] };
     save(signed); resume();
     save({ ...signed, runs: [{ ...signed.runs[0], conclusion: "failure" }] }); resume();

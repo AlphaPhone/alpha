@@ -14,6 +14,9 @@ internal sealed interface NotesScreenControl {
     data object SEARCH : Fixed("Search notes")
     data object CLOSE_SEARCH : Fixed("Close search")
     data object SEARCH_FIELD : NotesScreenControl
+    data class FolderChip(val folderId: String, val position: Int) : NotesScreenControl
+    data object CLEAR_FOLDER : Fixed("Clear folder filter")
+    data object SHOW_ALL : Fixed("Show all notes")
     data object LIST_OPTIONS : Fixed(NotesListMode.OPTIONS.heading)
     data object OPTIONS_DRAWN : NotesScreenControl
     sealed class MenuItem(label: String) : Fixed(label)
@@ -24,10 +27,14 @@ internal sealed interface NotesScreenControl {
     data object CANCEL : Fixed("Cancel")
     data object TRASH : MenuItem(NotesListMode.TRASH.heading)
     data object TRASH_HEADING : Fixed(NotesListMode.TRASH.heading)
+    data object CLOSE_TRASH : Fixed("Close recently deleted")
     data class Layout(val grid: Boolean) : MenuItem(if (grid) "List view" else "Grid view")
     data object NEW_NOTE : Fixed("New note")
     data object BACK : Fixed("Back")
     data object MORE_OPTIONS : Fixed("More options")
+    data object MOVE_MENU : Fixed("Move to folder")
+    data object MOVE_CHIP : Fixed(MOVE_MENU.label)
+    data object CLOSE_MOVE : Fixed("Close move to folder")
     data object CLOSE_OPTIONS : Fixed("Close note options")
     data object CLOSE_ANALYSIS : Fixed("Close note analysis")
     data object TITLE : Fixed("Title")
@@ -87,6 +94,12 @@ internal class NotesScreenFrames(
         val editor = state?.editor
         val visible = when {
             state == null -> null
+            state.moveSheet != null -> {
+                if (listCovers.singleOrNull() !== state.moveSheet || covers.isNotEmpty() ||
+                    state.listMode is NotesListMode.Panel || NotesScreenControl.CLOSE_MOVE !in placed ||
+                    (editor != null && (editor.noteId != state.moveSheet.noteId || editor.menuOpen || editor.analysis != NotesAnalysis.Idle))
+                ) null else setOf(NotesScreenControl.CLOSE_MOVE)
+            }
             state.listMode is NotesListMode.Panel -> when {
                 editor != null || covers.isNotEmpty() || listCovers.singleOrNull() !== state.listMode -> null
                 state.listMode == NotesListMode.OPTIONS -> {
@@ -97,12 +110,17 @@ internal class NotesScreenFrames(
             }
             listCovers.isNotEmpty() -> null
             editor != null && placedCover != null && covers.singleOrNull() === placedCover &&
-                editor.visit === placedCover.visit && placedCover.shows(editor) -> setOf(placedCover.close)
+                editor.visit === placedCover.visit && placedCover.shows(editor) -> buildSet {
+                    add(placedCover.close)
+                    if (placedCover is NotesScreenCover.Options && NotesScreenControl.MOVE_MENU in placed) {
+                        add(NotesScreenControl.MOVE_MENU)
+                    }
+                }
             covers.isNotEmpty() -> null
             editor?.menuOpen == true || (editor != null && editor.analysis != NotesAnalysis.Idle) -> null
             else -> placed
         }
-        val search = searchPills.capture(state?.takeIf { visible != null && editor == null && it.showsSearch })
+        val search = searchPills.capture(state?.takeIf { visible != null && editor == null && it.moveSheet == null && it.showsSearch })
         val controls = if (search != null) visible?.plus(NotesScreenControl.SEARCH_FIELD) else visible
         if (state == null || controls == null) {
             current = null
@@ -126,6 +144,23 @@ internal val NoteEntry.showsBodyEditor: Boolean
 internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurface? {
     val state = frame.state
     val visible = frame.visible
+    if (state.moveSheet != null) {
+        val note = state.movingNote ?: return null
+        if (note.ownerOnly || state.voiceRecording?.isRecording == true || state.transcribingClipId != null ||
+            NotesScreenControl.CLOSE_MOVE !in visible
+        ) return null
+        return ScreenSurface("notes", "notes-move", listOf(
+            ScreenControl.Button(NotesScreenControl.CLOSE_MOVE.label) {
+                val updated = showMoveSheet(null, state) ?: return@Button false
+                val target = when {
+                    updated.editor != null -> NotesScreenControl.MORE_OPTIONS
+                    updated.showsSearch -> NotesScreenControl.CLOSE_SEARCH
+                    else -> NotesScreenControl.LIST_OPTIONS
+                }
+                if (frame.confirmsControl(updated, target)) true else null
+            },
+        ))
+    }
     if (state.editor != null) {
         val note = state.editingNote?.takeUnless { it.ownerOnly } ?: return null
         if (state.voiceRecording?.isRecording == true || state.transcribingClipId != null) {
@@ -143,10 +178,15 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             ))
         }
         if (state.editor.analysis != NotesAnalysis.Idle) return null
+        val move = ScreenControl.Button(NotesScreenControl.MOVE_MENU.label) {
+            val updated = showMoveSheet(note.id, state) ?: return@Button false
+            if (frame.confirmsControl(updated, NotesScreenControl.CLOSE_MOVE)) true else null
+        }
         if (state.editor.menuOpen) {
-            return ScreenSurface("notes", "notes-editor-options", listOf(
-                ScreenControl.Button(NotesScreenControl.CLOSE_OPTIONS.label) { changeOptions(frame, false) },
-            ))
+            return ScreenSurface("notes", "notes-editor-options", buildList {
+                add(ScreenControl.Button(NotesScreenControl.CLOSE_OPTIONS.label) { changeOptions(frame, false) })
+                if (NotesScreenControl.MOVE_MENU in visible) add(move)
+            })
         }
         val controls = buildList {
             if (NotesScreenControl.BACK in visible) {
@@ -158,6 +198,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             if (NotesScreenControl.MORE_OPTIONS in visible) {
                 add(ScreenControl.Button(NotesScreenControl.MORE_OPTIONS.label) { changeOptions(frame, true) })
             }
+            if (NotesScreenControl.MOVE_CHIP in visible && state.folderFor(note) != null) add(move)
             if (NotesScreenControl.TITLE in visible) {
                 add(ScreenControl.Field(NotesScreenControl.TITLE.label, multiline = true) { value ->
                     updateNoteTitle(note.id, value)
@@ -247,8 +288,12 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                     })
                 }
             }
-            NotesListMode.TRASH -> if (NotesScreenControl.TRASH_HEADING in visible) {
-                add(ScreenControl.Heading(NotesScreenControl.TRASH_HEADING.label))
+            NotesListMode.TRASH -> {
+                if (NotesScreenControl.CLOSE_TRASH in visible) {
+                    navigate(NotesScreenControl.CLOSE_TRASH, NotesListMode.LIST, NotesScreenControl.LIST_OPTIONS)
+                } else if (NotesScreenControl.TRASH_HEADING in visible) {
+                    add(ScreenControl.Heading(NotesScreenControl.TRASH_HEADING.label))
+                }
             }
             is NotesListMode.Selecting -> if (mode.ids.isEmpty()) {
                 navigate(NotesScreenControl.DONE, NotesListMode.LIST, NotesScreenControl.LIST_OPTIONS)
@@ -280,6 +325,30 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 val created = createNote()
                 uiState.value.editingNoteId == created
             })
+        }
+        fun filter(label: String, folderId: String?) {
+            add(ScreenControl.Button(label) {
+                val updated = selectFolderFromScreen(state, folderId) ?: return@Button false
+                val target = when {
+                    folderId != null -> NotesScreenControl.CLEAR_FOLDER
+                    state.showsSearch -> NotesScreenControl.CLOSE_SEARCH
+                    else -> NotesScreenControl.LIST_OPTIONS
+                }
+                if (frame.confirmsControl(updated, target)) true else null
+            })
+        }
+        if (state.selectedFolder != null) {
+            if (NotesScreenControl.CLEAR_FOLDER in visible) filter(NotesScreenControl.CLEAR_FOLDER.label, null)
+            if (NotesScreenControl.SHOW_ALL in visible && !notes.hasVisibleNotes && state.searchQuery.isBlank()) {
+                filter(NotesScreenControl.SHOW_ALL.label, null)
+            }
+        } else {
+            for ((index, folder) in state.folders.take(NoteFolderRules.MAX_FOLDERS).withIndex()) {
+                if (NotesScreenControl.FolderChip(folder.id, index + 1) in visible) {
+                    filter("Open folder in position ${index + 1}", folder.id)
+                }
+                if (size == NOTES_CONTROL_LIMIT) return@buildList
+            }
         }
         if (state.recentlyDeletedNote == null) {
             val cards = visible.filterIsInstance<NotesScreenControl.SavedCard>().associateBy { it.position }

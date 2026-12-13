@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.reminders
 
+import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -286,9 +288,9 @@ internal fun RemindersScreen(
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
-    sourceSelector: @Composable () -> Unit = {},
-    onControlPlaced: (String, LayoutCoordinates) -> Unit,
-    onRowPlaced: (ReminderRow, LayoutCoordinates) -> Unit,
+    sourceSelector: @Composable (cover: @Composable () -> Unit) -> Unit = {},
+    reportControl: (String, LayoutCoordinates, () -> Boolean) -> Unit,
+    reportRow: (ReminderRow, LayoutCoordinates, () -> Boolean) -> Unit,
     onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
@@ -319,6 +321,19 @@ internal fun RemindersScreen(
     }
 
     val listState = rememberLazyListState()
+    val onControlPlaced: (String, LayoutCoordinates) -> Unit = { label, coordinates ->
+        reportControl(label, coordinates) { true }
+    }
+    fun <Target> LazyListScope.trackedItem(
+        key: String,
+        report: (Target, LayoutCoordinates, () -> Boolean) -> Unit,
+        content: @Composable ((Target, LayoutCoordinates) -> Unit) -> Unit,
+    ) {
+        item(key = key) {
+            val current = { listState.showsGroup(key) }
+            content { target, coordinates -> report(target, coordinates, current) }
+        }
+    }
     val draft = uiState.editorDraft
     if (draft != null) {
         ReminderEditorFullPage(
@@ -370,7 +385,6 @@ internal fun RemindersScreen(
             .statusBarsPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!drilledIn && !searching) sourceSelector()
             val showDrilledHeader = drilledIn && !searching
             if (showDrilledHeader) {
                 RemindersTopHeader(
@@ -410,6 +424,9 @@ internal fun RemindersScreen(
                         onControlPlaced = onControlPlaced,
                         modifier = Modifier.weight(1f),
                     )
+                    if (!drilledIn && !searching) {
+                        sourceSelector { TrackRemindersCover(RemindersCover.OWNER, onCoverChanged) }
+                    }
                     IconButton(
                         onClick = onOpenNewEditor,
                         modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),
@@ -441,17 +458,17 @@ internal fun RemindersScreen(
                     searching -> {
                         val searchMatches = groups.single().items
                         if (searchMatches.isEmpty()) {
-                            item(key = "search-empty") {
+                            trackedItem("search-empty", reportControl) { placed ->
                                 OgEmptyState(
                                     icon = Icons.Rounded.Search,
                                     title = REMINDERS_NO_MATCHES,
-                                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_NO_MATCHES, onControlPlaced),
+                                    modifier = Modifier.onRemindersControlPlaced(REMINDERS_NO_MATCHES, placed),
                                     palette = palette,
                                 )
                             }
                         } else {
                             val matchHeading = "${searchMatches.size} ${if (searchMatches.size == 1) "match" else "matches"}"
-                            item(key = "search-results") {
+                            trackedItem("search-results", reportRow) { placed ->
                                 OgListGroup(heading = matchHeading, palette = palette) {
                                     searchMatches.forEachIndexed { idx, item ->
                                         if (idx > 0) {
@@ -463,7 +480,7 @@ internal fun RemindersScreen(
                                         }
                                         OgReminderRow(
                                             row = ReminderRow(idx + 1, item),
-                                            onRowPlaced = onRowPlaced,
+                                            onRowPlaced = placed,
                                             listName = listNames[item.listId] ?: "Reminders",
                                             showListBadge = true,
                                             nowMs = nowMs,
@@ -484,16 +501,16 @@ internal fun RemindersScreen(
                     }
 
                     !drilledIn -> {
-                        item(key = "smart-grid") {
+                        trackedItem("smart-grid", reportControl) { placed ->
                             SmartListsGrid(
                                 counts = uiState.smartCounts,
                                 palette = palette,
                                 onOpenSmartView = onOpenSmartView,
-                                onControlPlaced = onControlPlaced,
+                                onControlPlaced = placed,
                             )
                         }
 
-                        item(key = "my-lists-header") {
+                        trackedItem("my-lists-header", reportControl) { placed ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -510,7 +527,7 @@ internal fun RemindersScreen(
                                 )
                                 Row(
                                     modifier = Modifier
-                                        .onRemindersControlPlaced(REMINDERS_NEW_LIST_LABEL, onControlPlaced)
+                                        .onRemindersControlPlaced(REMINDERS_NEW_LIST_LABEL, placed)
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button) { onOpenListEditor(null) }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -533,7 +550,7 @@ internal fun RemindersScreen(
                             }
                         }
 
-                        item(key = "my-lists-group") {
+                        trackedItem("my-lists-group", reportControl) { placed ->
                             val defaultList = uiState.defaultListControl()
                             OgListGroup(palette = palette) {
                                 uiState.lists.forEachIndexed { idx, list ->
@@ -553,7 +570,7 @@ internal fun RemindersScreen(
                                         onDelete = { deletingList = list },
                                         onCoverChanged = onCoverChanged,
                                         modifier = if (list === defaultList) {
-                                            Modifier.onRemindersControlPlaced(DEFAULT_REMINDER_LIST_NAME, onControlPlaced)
+                                            Modifier.onRemindersControlPlaced(DEFAULT_REMINDER_LIST_NAME, placed)
                                         } else Modifier,
                                     )
                                 }
@@ -573,7 +590,7 @@ internal fun RemindersScreen(
                         }
 
                         if (!isCompletedView) {
-                            item(key = "quick-add") {
+                            trackedItem("quick-add", reportControl) { placed ->
                                 OgQuickAddCard(
                                     title = uiState.quickTitle,
                                     preset = uiState.quickPreset,
@@ -584,7 +601,7 @@ internal fun RemindersScreen(
                                     palette = palette,
                                     onTitleChange = onQuickTitleChange,
                                     onSubmit = onQuickAddSubmit,
-                                    onControlPlaced = onControlPlaced,
+                                    onControlPlaced = placed,
                                 )
                             }
                         } else if (uiState.smartCounts.completed > 0) {
@@ -640,7 +657,7 @@ internal fun RemindersScreen(
                             groups.forEach { group ->
                                 val firstPosition = offset + 1
                                 offset += group.items.size
-                                item(key = "group-${group.key}") {
+                                trackedItem("group-${group.key}", reportRow) { placed ->
                                     OgListGroup(heading = group.heading, palette = palette) {
                                         group.items.forEachIndexed { idx, item ->
                                             if (idx > 0) {
@@ -652,7 +669,7 @@ internal fun RemindersScreen(
                                             }
                                             OgReminderRow(
                                                 row = ReminderRow(firstPosition + idx, item),
-                                                onRowPlaced = onRowPlaced,
+                                                onRowPlaced = placed,
                                                 listName = listNames[item.listId] ?: "Reminders",
                                                 showListBadge = smartView != null && smartView != ReminderSmartView.ALL,
                                                 nowMs = nowMs,

@@ -90,11 +90,22 @@ internal class VideoSeeks(
 internal class PhotoMount(val playback: (() -> Boolean)? = null)
 
 internal class PhotoPlacements(private val changed: () -> Unit) {
-    private data class Placed(val mount: PhotoMount, val coordinates: LayoutCoordinates, val bottomInset: Float)
+    private data class Placed(
+        val mount: PhotoMount,
+        val coordinates: LayoutCoordinates,
+        val bottomInset: Float,
+        val current: () -> Boolean,
+    )
     private val placed = mutableMapOf<PhotoTarget, Placed>()
 
-    fun report(target: PhotoTarget, mount: PhotoMount, coordinates: LayoutCoordinates?, bottomInset: Float = 0f) {
-        if (coordinates != null) placed[target] = Placed(mount, coordinates, bottomInset)
+    fun report(
+        target: PhotoTarget,
+        mount: PhotoMount,
+        coordinates: LayoutCoordinates?,
+        bottomInset: Float = 0f,
+        current: () -> Boolean = { true },
+    ) {
+        if (coordinates != null) placed[target] = Placed(mount, coordinates, bottomInset, current)
         else if (placed[target]?.mount === mount) placed.remove(target)
         else return
         changed()
@@ -103,7 +114,7 @@ internal class PhotoPlacements(private val changed: () -> Unit) {
     fun visible(rowBottom: Float): Map<PhotoTarget, PhotoMount> = buildMap {
         for ((target, placement) in placed) {
             val (mount, coordinates, bottomInset) = placement
-            if (!coordinates.isAttached) continue
+            if (!coordinates.isAttached || !placement.current()) continue
             val bounds = coordinates.boundsInWindow()
             if (bounds.isEmpty || bounds.width + 1 < coordinates.size.width || bounds.height + 1 < coordinates.size.height) continue
             if ((target is PhotoTarget.Item || target is PhotoTarget.Album) && bounds.bottom > rowBottom) continue

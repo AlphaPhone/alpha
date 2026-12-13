@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -115,9 +116,13 @@ internal class CarrierComposer(val draft: MessageDraftEditor) {
 internal fun rememberCarrierComposer(
     thread: MessageThread, text: String, revision: Long, owner: String, visit: Long,
     current: () -> Boolean, submitted: () -> Unit, changeText: (String) -> Unit,
+    handoff: NewChatHandoff?,
 ): CarrierComposer = key(owner, visit, thread.phoneNumber) {
     val context = LocalContext.current.applicationContext
-    val draft = remember { MessageDraftEditor(context, DraftIdentity(owner, thread.phoneNumber)) }
+    val draft = remember {
+        val id = DraftIdentity(owner, thread.phoneNumber)
+        MessageDraftEditor(context, id, handoff?.forConversation(id, visit))
+    }
     val supported = remember { CarrierSend.recipients(thread.phoneNumber) != null }
     val editor = remember { CarrierComposer(draft) }
     val scope = rememberCoroutineScope()
@@ -162,9 +167,15 @@ internal fun rememberCarrierComposer(
                     editor.discard = false
                     scope.launch {
                         val pending = editor.pending
-                        if (pending != null && runCatching { draft.settle(pending, clear = true) }.isFailure) {
-                            editor.error = "Could not discard the draft."
-                            return@launch
+                        if (pending != null) {
+                            try {
+                                draft.settle(pending, clear = true)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                editor.error = "Could not discard the draft."
+                                return@launch
+                            }
                         }
                         editor.pending = null
                         editor.pictures = emptyList()
@@ -192,27 +203,39 @@ internal fun rememberCarrierComposer(
             },
         )
     }
-    suspend fun checkReceipt(operation: String) = runCatching {
-        if (editor.pending != operation) return@runCatching
-        val status = withContext(Dispatchers.IO) { runCatching { CarrierJournal.open(context).status(operation) }.getOrNull() }
-        if (editor.pending != operation) return@runCatching
-        when (status) {
-            "sent", "delivered" -> {
-                draft.settle(operation, true)
-                editor.pending = null
-                editor.pictures = emptyList()
-                editor.error = null
-                restoring = ""
-                latestSubmitted()
+    suspend fun checkReceipt(operation: String) = checkCarrierReceipt(
+        operation = operation,
+        currentPending = { editor.pending },
+        readStatus = {
+            withContext(Dispatchers.IO) {
+                try {
+                    CarrierJournal.open(context).status(operation)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             }
-            "failed", "denied" -> {
-                draft.settle(operation, false)
-                editor.pending = null
-                editor.error = "Carrier reported failure. Review before sending again."
-            }
-            else -> editor.error = "Awaiting carrier confirmation. Checking does not send a second copy."
-        }
-    }.onFailure { editor.error = "Could not verify carrier confirmation." }
+        },
+        settle = { op, clear -> draft.settle(op, clear) },
+        onConfirmed = {
+            editor.pending = null
+            editor.pictures = emptyList()
+            editor.error = null
+            restoring = ""
+            latestSubmitted()
+        },
+        onFailed = {
+            editor.pending = null
+            editor.error = "Carrier reported failure. Review before sending again."
+        },
+        onPending = {
+            editor.error = "Awaiting carrier confirmation. Checking does not send a second copy."
+        },
+        onError = {
+            editor.error = "Could not verify carrier confirmation."
+        },
+    )
     editor.checkStatus = { editor.pending?.let { scope.launch { checkReceipt(it) } } }
     LaunchedEffect(editor.pending) {
         val operation = editor.pending ?: return@LaunchedEffect
@@ -251,6 +274,8 @@ internal fun rememberCarrierComposer(
                 }
                 editor.pictures = editor.pictures + loaded
                 editor.error = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 editor.error = "Choose a smaller JPEG, PNG or GIF that fits your carrier limit."
             } finally {
@@ -364,6 +389,38 @@ internal fun rememberCarrierComposer(
         )
     }
     editor
+}
+
+internal suspend fun checkCarrierReceipt(
+    operation: String,
+    currentPending: () -> String?,
+    readStatus: suspend () -> String?,
+    settle: suspend (String, Boolean) -> Unit,
+    onConfirmed: () -> Unit,
+    onFailed: () -> Unit,
+    onPending: () -> Unit,
+    onError: () -> Unit,
+) {
+    try {
+        if (currentPending() != operation) return
+        val status = readStatus()
+        if (currentPending() != operation) return
+        when (status) {
+            "sent", "delivered" -> {
+                settle(operation, true)
+                onConfirmed()
+            }
+            "failed", "denied" -> {
+                settle(operation, false)
+                onFailed()
+            }
+            else -> onPending()
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        onError()
+    }
 }
 
 @Composable

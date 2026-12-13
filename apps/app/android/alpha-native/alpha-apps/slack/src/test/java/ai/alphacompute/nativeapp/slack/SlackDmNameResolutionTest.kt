@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.slack
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import kotlinx.coroutines.CompletableDeferred
@@ -243,8 +244,12 @@ class SlackDmNameResolutionTest {
         assertEquals(3, lookupsAfterSecondRefresh)
 
         store.openConversation("D_USLACK")
-        val ctx = SlackContextBuilder.fromState(store.uiState.value)
-        assertEquals("Nubs Slack", ctx.summary)
+        val state = store.uiState.value
+        assertEquals("Nubs", state.activeAccount?.teamName)
+        assertEquals("Slack", SlackTextFormatter.formatTitle(requireNotNull(state.activeConversation), state.directory, state.activeAccount))
+        val ctx = SlackContextBuilder.fromState(state)
+        assertEquals("Slack conversation", ctx.summary)
+        assertFalse(ctx.toBoundedSnapshotJson().contains("Nubs"))
     }
 
     @Test
@@ -294,5 +299,29 @@ class SlackDmNameResolutionTest {
 
         assertTrue(store.signOutActiveWorkspace())
         assertTrue(probe.userQueries.count { it == "USLACK" } >= 2)
+    }
+
+    @Test
+    fun parseDraftNormalizesUslackAndUslackbotDestinations() {
+        val slackbotDraft = SlackApiClient.parseDraft(
+            JsonParser.parseObjectOrNull(
+                """{"id":"d-bot","accountId":"T1","teamName":"Alpha","channel":"D_BOT","destination":"USLACKBOT","text":"Hi","revision":1,"phase":"open"}""",
+            )!!,
+        )
+        assertEquals("Slackbot", slackbotDraft?.destination)
+
+        val uslackDraft = SlackApiClient.parseDraft(
+            JsonParser.parseObjectOrNull(
+                """{"id":"d-sys","accountId":"T1","teamName":"Alpha","channel":"D_SYS","destination":"USLACK","text":"Hi","revision":1,"phase":"open"}""",
+            )!!,
+        )
+        assertEquals("Slack", uslackDraft?.destination)
+
+        val channelDraft = SlackApiClient.parseDraft(
+            JsonParser.parseObjectOrNull(
+                """{"id":"d-ch","accountId":"T1","teamName":"Alpha","channel":"C123","destination":"#general","text":"Hi","revision":1,"phase":"open"}""",
+            )!!,
+        )
+        assertEquals("#general", channelDraft?.destination)
     }
 }

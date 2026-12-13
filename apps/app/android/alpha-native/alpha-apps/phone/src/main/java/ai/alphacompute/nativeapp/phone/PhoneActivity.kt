@@ -153,11 +153,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     fun matchesLiveCall() = shownCall != null && shownCall == TelecomCallBridge.liveCall.value
                     val contextSnapshot = remember(uiState) { PhoneContextBuilder.fromState(uiState) }
 
-                    LaunchedEffect(isActivityResumed, contextSnapshot) {
-                        if (isActivityResumed) {
-                            contextPublisher.publish(contextSnapshot)
-                        }
-                    }
+                    PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot)
 
                     LaunchedEffect(uiState.voicemailPlayback.voicemailId, uiState.voicemailPlayback.isPlaying) {
                         if (uiState.voicemailPlayback.voicemailId == null) voicemailPlayer.stop()

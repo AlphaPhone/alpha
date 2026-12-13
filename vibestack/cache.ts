@@ -53,7 +53,7 @@ type Check = {
   pendingDafny: Map<string, { root: string; bytes: Buffer }>;
   pendingCaptures: { dafny: boolean; capture: () => void }[];
   verify: Set<Pick<Program, "unchanged">>;
-  isolatedVerified: Set<Program>;
+  isolatedVerified: Map<Program, string>;
   solverAt?: string;
   dafnyBytes: number;
   dafnyNeedsAll?: boolean;
@@ -187,7 +187,7 @@ export const steady = <T>(run: () => Promise<T>) => withCheckMemo(() => {
     pendingDafny: new Map(),
     pendingCaptures: [],
     verify: new Set(),
-    isolatedVerified: new Set(),
+    isolatedVerified: new Map(),
     touched: new Set(),
     bytes: 0,
     dafnyBytes: 0,
@@ -321,6 +321,7 @@ function acquireViewLease(cacheDir: string, viewName: string) {
   const dir = leasesDir(cacheDir);
   const lease = path.join(dir, `${viewName}.${process.pid}`);
   if (activeLeases.has(lease)) return;
+  const release = acquireProgramLock(path.join(locksDir(cacheDir), "prune.lock"));
   try {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(lease, "");
@@ -334,7 +335,9 @@ function acquireViewLease(cacheDir: string, viewName: string) {
         activeLeases.clear();
       });
     }
-  } catch { /* optional lease */ }
+  } finally {
+    release?.();
+  }
 }
 
 function writeOnceAtomic(target: string, bytes: Buffer, expectedDigest: string) {
@@ -433,14 +436,15 @@ function verifyParsedSourceFiles(
 }
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function acquireBuildLock(lockFile: string, view: string): (() => void) | undefined {
+function acquireProgramLock(lockFile: string, view?: string): (() => void) | undefined {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
   const deadline = Date.now() + 60_000;
   let delay = 25;
   while (true) {
     const held = tryLock(lockFile);
     if (typeof held === "function") return held;
-    if (fs.existsSync(view) || Date.now() >= deadline) return undefined;
+    if (view ? fs.existsSync(view) : held === process.pid) return undefined;
+    if (Date.now() >= deadline) throw new InstallationChanged();
     sleepSync(delay);
     delay = Math.min(200, delay * 2);
   }
@@ -774,7 +778,7 @@ function packageGraph(exe: string, name: string, skipPackages?: readonly string[
     let builtPackageLinks: [string, string][] | undefined;
     let builtBytes = 0;
     if (!fs.existsSync(view)) {
-      const releaseBuild = acquireBuildLock(path.join(locksDir(cacheDir), `build-${viewName}.lock`), view);
+      const releaseBuild = acquireProgramLock(path.join(locksDir(cacheDir), `build-${viewName}.lock`), view);
       try {
         if (!fs.existsSync(view)) {
           const staged = fs.mkdtempSync(path.join(directory, ".building-"));
@@ -1247,6 +1251,7 @@ export function installedProgram(root: string, tool: keyof typeof TOOL_PACKAGES)
         previous = rememberLatest({ exe, id: undefined, unchanged: stable });
       }
     } else {
+      acquireViewLease(cacheDir, path.basename(installed.isolated.dir));
       let isolatedChecked = false;
       const { unchangedSource, unchangedIsolated } = installed;
       const verifyIsolated = () => { isolatedChecked = true; return unchangedIsolated(); };
@@ -1271,7 +1276,10 @@ export function installedProgram(root: string, tool: keyof typeof TOOL_PACKAGES)
 export function verifyIsolatedProgram(program: Program): boolean {
   if (!program.verifyIsolated) return true;
   const check = checking.getStore();
-  if (check?.isolatedVerified.has(program)) return true;
+  const script = program.isolated?.script;
+  const current = script ? fileStamp(script) : "";
+  if (script && !current) return false;
+  if (check?.isolatedVerified.has(program)) return check.isolatedVerified.get(program) === current;
   const meta = programMeta.get(program);
   if (meta) {
     acquireViewLease(meta.cacheDir, path.basename(meta.viewDir));
@@ -1280,7 +1288,7 @@ export function verifyIsolatedProgram(program: Program): boolean {
     touchIfStale(isoIndexPath(meta.index));
   }
   if (!program.verifyIsolated()) return false;
-  check?.isolatedVerified.add(program);
+  check?.isolatedVerified.set(program, current);
   return true;
 }
 
@@ -1290,31 +1298,33 @@ export function recoverIsolatedProgram(root: string, tool: keyof typeof TOOL_PAC
     stableInstallation(false);
     throw new InstallationChanged();
   }
-  fs.rmSync(meta.index, { force: true });
-  fs.rmSync(isoIndexPath(meta.index), { force: true });
-  const viewName = meta.viewDir ? path.basename(meta.viewDir) : "";
-  if (meta.viewDir && fs.existsSync(meta.viewDir) && !activeLeasedViews(meta.cacheDir, process.pid).has(viewName)) {
-    const lockRoot = locksDir(meta.cacheDir);
-    fs.mkdirSync(lockRoot, { recursive: true });
-    const releasePrune = tryLock(path.join(lockRoot, "prune.lock"));
-    if (typeof releasePrune === "function") {
-      try {
-        if (!activeLeasedViews(meta.cacheDir, process.pid).has(viewName) && fs.existsSync(meta.viewDir)) {
-          const quarantine = path.join(path.dirname(path.dirname(meta.viewDir)), `.corrupt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-          try {
-            fs.renameSync(meta.viewDir, quarantine);
-            fs.rmSync(quarantine, { recursive: true, force: true });
-          } catch { /* already moved or removed */ }
-        }
-      } finally {
-        releasePrune();
-      }
+  const scope = checking.getStore();
+  const key = `${tool}\0${path.resolve(root)}`;
+  scope?.programs.delete(key);
+  scope?.isolatedVerified.delete(current);
+  const lockRoot = locksDir(meta.cacheDir);
+  fs.mkdirSync(lockRoot, { recursive: true });
+  const releasePrune = tryLock(path.join(lockRoot, "prune.lock"));
+  try {
+    const refreshed = installedProgram(root, tool);
+    if (refreshed?.exe !== current.exe || (refreshed.id && refreshed.id !== current.id) || !meta.unchangedSource()) {
+      stableInstallation(false);
+      throw new InstallationChanged();
     }
+    if (refreshed.isolated && verifyIsolatedProgram(refreshed)) return refreshed;
+    if (typeof releasePrune !== "function" || activeLeasedViews(meta.cacheDir, process.pid).has(path.basename(meta.viewDir))) return refreshed;
+    fs.rmSync(meta.index, { force: true });
+    fs.rmSync(isoIndexPath(meta.index), { force: true });
+    const quarantine = path.join(path.dirname(path.dirname(meta.viewDir)), `.corrupt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    try {
+      fs.renameSync(meta.viewDir, quarantine);
+      fs.rmSync(quarantine, { recursive: true, force: true });
+    } catch { /* already moved or removed */ }
+  } finally {
+    if (typeof releasePrune === "function") releasePrune();
   }
   latest.delete(meta.latestKey);
-  const scope = checking.getStore();
-  scope?.programs.delete(`${tool}\0${path.resolve(root)}`);
-  scope?.isolatedVerified.delete(current);
+  scope?.programs.delete(key);
   return installedProgram(root, tool);
 }
 
@@ -1382,7 +1392,7 @@ const TOOL_DIRS = ["", "gen", "testing", "stories", "design"];
 const SCHEDULING = new Set(["TOOL_TIMEOUT", "WATCH", "ACCOUNTING_TIMEOUT", "onPath", "cachedDafnyDir", "findDafny", "writeWhole", "tryLock", "findBin", "localBin", "bin",
   "seconds", "psArgs", "processTable", "processes", "readCounters", "startedBy", "darwinCpu", "linuxTicksPerSecond", "cpuCounters", "CpuReading",
   "toolCpuSeconds", "CpuRetry", "CpuWatcher", "watched", "watchTimer", "polling", "watchCpu", "signal", "ending", "endAll", "endsWithTheCheck",
-  "startAttached", "Priority", "SLOTS", "withProgramCapacity", "memoryKey", "busy", "waiting", "abortedTables", "waitForSlot", "releaseSlot", "inSlot", "startGroup", "NEEDS_DAFNY", "run",
+  "startAttached", "stopAttached", "Priority", "SLOTS", "withProgramCapacity", "memoryKey", "busy", "waiting", "abortedTables", "waitForSlot", "releaseSlot", "inSlot", "startGroup", "runDriver", "NEEDS_DAFNY", "run",
   "KEPT_IDLE", "IDLE_GRACE", "trimming", "trimIdle", "heavyJobs", "maxHeavy",
   "SlotOptions", "SlotWaiter", "LEAF_TOOLS", "globalSlots", "registerActivePeer", "activePeerCount", "hasGlobalWaiter", "totalWaiting", "pumpWaiters", "envKeyFor", "isPidAlive"]);
 const DECLARES = new Set(["export", "declare", "async", "function", "const", "let", "var", "class", "interface", "type", "enum", "import"]);

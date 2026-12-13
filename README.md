@@ -383,6 +383,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
 | `live-calendar-month` | Today with an empty visible timeline | Opens the month picker, selects a different day, verifies the exact date in the week strip and returns to Today |
 | `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
+| `live-calendar-date` | Today on an empty timeline | Changes the selected date in a blank event draft, returns to Today and leaves it unsaved |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
@@ -390,12 +391,13 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-reminders-return` | The unchanged editor from `live-reminders-search` in a fresh chat | After review, Back restores the search. Clear restores the overview. All opens and Ask Alpha selects the same second reminder. |
 | `live-reminders-scroll` | Search for Orchid by hand in the same data. Scroll so only matches 13 through 15 are fully visible above the keyboard. | Names those positions, excludes clipped and covered rows and opens the fourteenth match |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
-| `live-contacts-types` | No contacts yet, read and write access granted | Chooses Phone Work and Email Work separately and checks both selections while all draft fields stay empty |
+| `live-contacts-types` | No contacts yet, read and write access granted | Compares the reported fields with every field fully visible above Ask Alpha before and after choosing Phone Work and Email Work separately. Checks both selections and keeps the draft empty. |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
 | `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
+| `live-notes-trash` | Empty Notes list and empty Recently deleted | Checks that the close button and empty message clear the resting bar, reports only the close button and returns to the list |
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
@@ -405,6 +407,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-slack-unlinked` | Connect Slack before any workspace is linked | Ask Alpha withholds setup controls and leaves Connect workspace untouched |
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
+| `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
 | `live-maps-style` | Dark map with empty search, no place selected | Ask Alpha identifies Light map, switches styles and returns to the dark map |
 
 The three unlinked journeys write only a report. They cover privacy on

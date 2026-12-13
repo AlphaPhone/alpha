@@ -112,6 +112,7 @@ interface RemindersPersistence {
     fun deleteList(listId: String)
     fun replaceAllLists(lists: List<ReminderList>)
     fun upsertItem(item: ReminderItem)
+    fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean = false): Boolean
     fun replaceAllItems(items: List<ReminderItem>)
     fun deleteItem(itemId: String)
 }
@@ -158,6 +159,13 @@ class InMemoryRemindersPersistence : RemindersPersistence {
 
     override fun upsertItem(item: ReminderItem) {
         items[item.id] = item
+    }
+
+    override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean): Boolean {
+        if (before.id != after.id || items[before.id] != before) return false
+        upsertItem(after)
+        if (confirmed) remote = remote.copy(items = remote.items + (after.id to after.revision))
+        return true
     }
 
     override fun replaceAllItems(items: List<ReminderItem>) {
@@ -285,7 +293,11 @@ class SqliteRemindersPersistence(
         return out
     }
 
-    override fun loadItems(): List<ReminderItem> {
+    override fun loadItems(): List<ReminderItem> = readItems(null)
+
+    fun loadItem(id: String): ReminderItem? = readItems(id).singleOrNull()
+
+    private fun readItems(id: String?): List<ReminderItem> {
         val db = dbHelper.readableDatabase
         val out = mutableListOf<ReminderItem>()
         db.query(
@@ -311,8 +323,8 @@ class SqliteRemindersPersistence(
                 RemindersDbSchema.COL_CREATED_AT_MS,
                 RemindersDbSchema.COL_UPDATED_AT_MS,
             ),
-            null,
-            null,
+            id?.let { "${RemindersDbSchema.COL_ID} = ?" },
+            id?.let { arrayOf(it) },
             null,
             null,
             "${RemindersDbSchema.COL_UPDATED_AT_MS} DESC",
@@ -388,6 +400,23 @@ class SqliteRemindersPersistence(
             itemToValues(item),
             SQLiteDatabase.CONFLICT_REPLACE,
         )
+    }
+
+    override fun replaceCurrentItem(before: ReminderItem, after: ReminderItem, confirmed: Boolean): Boolean {
+        if (before.id != after.id) return false
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (loadItem(before.id) != before) return false
+            db.replaceOrThrow(RemindersDbSchema.TABLE_ITEMS, null, itemToValues(after))
+            if (confirmed) {
+                db.execSQL("INSERT OR REPLACE INTO reminder_sync(key,value) VALUES(?,?)", arrayOf("item:${after.id}", after.revision))
+            }
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun replaceAllItems(items: List<ReminderItem>) {

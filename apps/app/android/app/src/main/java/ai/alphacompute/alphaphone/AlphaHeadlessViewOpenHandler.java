@@ -130,8 +130,8 @@ public final class AlphaHeadlessViewOpenHandler {
     );
     private static final Pattern TELEGRAM_SAVED_OPEN_PROMPT = Pattern.compile(
         "^(?:(?:open|show|go to|take me to|view|launch|pull up|bring up)\\s+(?:(?:my|the)\\s+)?"
-            + "(?:telegram(?:['\\u2019]s)?\\s+saved\\s+messages|saved\\s+messages\\s+(?:in|on|from)\\s+telegram|saved\\s+messages)"
-            + "|(?:open|show|launch)\\s+telegram\\s+(?:and\\s+|to\\s+)?(?:open|show|go to|view)\\s+(?:(?:my|the)\\s+)?saved\\s+messages)$",
+            + "(?:telegram(?:['\\u2019]s)?\\s+saved\\s+messages(?:\\s+chat)?|saved\\s+messages(?:\\s+chat)?\\s+(?:in|on|from)\\s+telegram|saved\\s+messages(?:\\s+chat)?)"
+            + "|(?:open|show|launch)\\s+telegram\\s+(?:and\\s+|to\\s+)?(?:open|show|go to|view)\\s+(?:(?:my|the)\\s+)?saved\\s+messages(?:\\s+chat)?)$",
         Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 

@@ -432,7 +432,7 @@ object ClockJsonCodec {
             append(""","phase":"$phase"""")
             append(""","fireAtMs":$fireAt""")
             append(""","snoozeUntilMs":null""")
-            append(""","missed":false""")
+            append(""","missed":${alarm.missed}""")
             append(""","revision":$rev""")
             append(""","updatedAtMs":${if (alarm.createdAtMs > 0L) maxOf(alarm.createdAtMs, nowMs) else nowMs}""")
             append('}')

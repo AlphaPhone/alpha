@@ -335,7 +335,7 @@ class CameraStore(
         _uiState.update { before ->
             val after = change(before)
             if (before.mode == after.mode && before.lens == after.lens && before.zoomRatio == after.zoomRatio &&
-                before.flashMode == after.flashMode
+                before.flashMode == after.flashMode && before.timerOption == after.timerOption
             ) after else after.copy(previewRevision = before.previewRevision + 1)
         }
     }
@@ -469,7 +469,7 @@ class CameraStore(
 
     fun cycleTimer(): TimerOption {
         var nextTimer = TimerOption.OFF
-        _uiState.update { state ->
+        editPreview { state ->
             nextTimer = state.timerOption.next()
             state.copy(timerOption = nextTimer, statusMessage = "Timer: ${nextTimer.label}")
         }
@@ -477,7 +477,7 @@ class CameraStore(
     }
 
     fun setTimer(option: TimerOption) {
-        _uiState.update { it.copy(timerOption = option, statusMessage = "Timer: ${option.label}") }
+        editPreview { it.copy(timerOption = option, statusMessage = "Timer: ${option.label}") }
     }
 
     fun cycleDocumentFilter(): DocumentFilterMode {

@@ -1,6 +1,8 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
@@ -87,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -248,12 +251,17 @@ internal fun ContactsScreen(
 }
 
 @Composable
-private fun Modifier.trackContactPlacement(placements: ContactsPlacements, placement: ContactsPlacement): Modifier {
+private fun Modifier.trackContactPlacement(
+    placements: ContactsPlacements,
+    placement: ContactsPlacement,
+    current: () -> Boolean = { true },
+): Modifier {
     val mount = remember(placements, placement) { Any() }
+    val check = rememberUpdatedState(current)
     DisposableEffect(placements, placement, mount) {
         onDispose { placements.report(placement, mount, null) }
     }
-    return onGloballyPositioned { placements.report(placement, mount, it) }
+    return onGloballyPositioned { placements.report(placement, mount, it) { check.value() } }
 }
 
 @Composable
@@ -653,6 +661,7 @@ private fun ContactsDirectoryScreen(
                             var rowCount = 0
                             for ((letter, sectionContacts) in grouped) {
                                 val firstPosition = rowCount + 1
+                                val firstItem = letterItemPositions.getValue(letter) + 1
                                 rowCount += sectionContacts.size
                                 item(key = "header-$letter") {
                                     Text(
@@ -674,7 +683,7 @@ private fun ContactsDirectoryScreen(
                                         contact = contact,
                                         rowModifier = Modifier.trackContactPlacement(
                                             placements, ContactsPlacement.Row(contact.id, firstPosition + index),
-                                        ),
+                                        ) { listState.showsItem(contact.id, firstItem + index) },
                                         isPickerMode = uiState.isPickerMode,
                                         onClick = { onSelectContact(contact) },
                                         onCall = { contact.primaryPhone?.let(onCallNumber) },
@@ -1441,7 +1450,7 @@ private fun ContactEditorScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .windowInsetsPadding(rememberOwnerIme(draft.visit)),
+                .windowInsetsPadding(rememberAppBarOwnerInsets(draft.visit)),
         ) {
             Row(
                 modifier = Modifier

@@ -213,6 +213,16 @@
   border-top: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
 }
 
+button.cal-hour-line {
+  display: block;
+  width: 100%;
+  background: transparent;
+}
+
+button.cal-hour-line:is(:hover, :focus-visible) {
+  background: var(--muted);
+}
+
 .cal-now-line {
   position: absolute;
   left: -0.25rem;

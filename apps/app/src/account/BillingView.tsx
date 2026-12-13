@@ -12,6 +12,7 @@ import { aiOn, type Standing } from "../../gen/app__account__plan.ts";
 import { useMachine as usePlan } from "../../gen/app__account__plan.react.ts";
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
+import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import type { PlanOffer } from "@elizaos/cloud";
@@ -241,9 +242,40 @@ function OffersAndInvoices({
   );
 }
 
+function CheckoutStatus({ billing }: { readonly billing: ReturnType<typeof useBilling> }) {
+  const state = billing.state;
+  if (!state) return null;
+  // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
+  const stopWaiting = { type: "stopWaiting", now: untimed } as const;
+  const checkPayment = { type: "checkPayment", now: untimed } as const;
+  if (state.visit.open) {
+    if (!billing.can(stopWaiting)) return <p role="status" className="text-sm">Opening Stripe…</p>;
+    return (
+      <Banner
+        variant="info"
+        action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(stopWaiting); }}>Check status</Button>}
+      >
+        Waiting for Stripe…
+      </Banner>
+    );
+  }
+  if (state.confirm.outcome === "Sent") return <p role="status" className="text-sm">Checking payment status…</p>;
+  if (!billing.can(checkPayment)) return null;
+  return (
+    <Banner
+      variant="info"
+      action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(checkPayment); }}>Check payment status</Button>}
+    >
+      Check the existing checkout without opening Stripe again.
+    </Banner>
+  );
+}
+
 /** Plan standing, checkout, invoices, plan changes, gift/promo code redemption, and referrals view. */
 export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const session = useTimed(runtime, useSession);
+  const signInFlow = useTimed(runtime, useSignIn);
+  const renew = { type: "begin", origin: "ByOwner" } as const;
   const plan = useTimed(runtime, usePlan);
   const billing = useTimed(runtime, useBilling);
   const change = useTimed(runtime, useChange);
@@ -260,6 +292,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const signIn = currentSignIn(sesState);
   const ownerCurrent = signIn > 0 && sesState.work === "Resting" && sesState.store.status !== "Loading"
     && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
+  const verifyPortal = ownerCurrent && shelf.verifyOwnerRequested && billState.goal === "Portal" && billState.notice === "BrowserUnopened";
   const isMember = planState.standing === "Member";
   const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
   const includedUsage = shelf.snapshot?.includedPlanUsage === true;
@@ -272,8 +305,6 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
   const offersCurrent = ownerCurrent && billState.offers.status === "Loaded";
   const billingBusy = !billingQuiet(billState);
-  // spec/app/account/billing.md, "Coming back to Alpha with a visit open confirms and checks once for that visit"
-  const checkPayment = { type: "checkPayment", now: untimed } as const;
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
   const eligible = ownerCurrent && shelf.snapshot?.account.status === "active" &&
@@ -391,7 +422,14 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant={billState.notice === "PlanActive" ? "info" : "warn"}
           action={<Button size="sm" variant="ghost" onClick={() => { void billing.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          {billState.notice === "ConfirmUnknown" && !billState.unsettled && billState.checkout.session !== ""
+          {verifyPortal ? (
+            <>
+              Sign in again, then select Manage billing.
+              <Button size="sm" variant="secondary" disabled={!signInFlow.can(renew)} onClick={() => { void signInFlow.send(renew); }}>
+                Sign in again
+              </Button>
+            </>
+          ) : billState.notice === "ConfirmUnknown" && !billState.unsettled
             ? "Payment status unconfirmed" : billingNotices[billState.notice]}
         </Banner>
       ) : null}
@@ -414,23 +452,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
-      {billState.visit.open ? (
-        <Banner
-          variant="info"
-          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send({ type: "stopWaiting", now: untimed }); }}>Check status</Button>}
-        >
-          Waiting for Stripe…
-        </Banner>
-      ) : billState.confirm.outcome === "Sent" ? (
-        <p role="status" className="text-sm">Checking payment status…</p>
-      ) : billing.can(checkPayment) ? (
-        <Banner
-          variant="info"
-          action={<Button size="sm" variant="secondary" onClick={() => { void billing.send(checkPayment); }}>Check payment status</Button>}
-        >
-          Check the existing checkout without opening Stripe again.
-        </Banner>
-      ) : null}
+      <CheckoutStatus billing={billing} />
 
       {billState.review.tag === "PurchaseReview" && chooseReviewedEvent ? (
         <Card className="space-y-3 p-4">

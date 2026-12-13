@@ -512,14 +512,19 @@ function renderMessageView(S, mail) {
   </div>`;
 }
 
+function openInboxAccount(S) {
+  S.account.tab = "overview";
+  S.account.sheetOpen = true;
+}
+
 function renderInbox(S) {
   const I = S.inbox;
-  if (I.composeOpen) return renderComposer(S);
-  const openMail = I.openId ? I.mails.find((m) => m.id === I.openId) : null;
+  const signedOut = !S.account.signedIn || S.scenario === "signed-out";
+  if (!signedOut && I.composeOpen) return renderComposer(S);
+  const openMail = !signedOut && I.openId ? I.mails.find((m) => m.id === I.openId) : null;
   if (openMail) return renderMessageView(S, openMail);
 
   const acc = activeAccount(S);
-  const signedOut = S.scenario === "signed-out";
   const isLoading = S.scenario === "loading";
   const isOffline = S.scenario === "offline";
   const isEmpty = S.scenario === "empty";
@@ -550,21 +555,33 @@ function renderInbox(S) {
         ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Back to inbox", act: "inbox-close-search", id: "inbox-search-back", attrs: native("Close search") })}
         <div class="search-wrap" style="flex:1;margin:0">
           <span class="search-ico">${icon("search", "ico-sm")}</span>
-          <input class="search-input" type="search" aria-label="Search mail" placeholder="Search mail" value="${esc(I.query)}" data-input="inbox-query"${available ? ' data-native-control="Search mail"' : ""} data-proto-id="inbox-search-input" />
+          <input class="search-input" type="search" aria-label="Search mail" placeholder="Search mail" value="${esc(I.query)}" data-input="inbox-query" data-enter="inbox-submit-query"${available ? ' data-native-control="Search mail"' : ""} data-proto-id="inbox-search-input" />
         </div>
         ${I.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "inbox-clear-query", id: "inbox-search-clear", attrs: native("Clear search") }) : ""}
-        ${available && I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: native("Search"), id: "inbox-submit-search" }) : ""}
+        ${(available || signedOut) && I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: native("Search"), id: "inbox-submit-search" }) : ""}
       </header>`
     : ui.header({
         title: "Inbox",
         view: "Inbox",
         actions: [
           ui.iconBtn({ icon: "search", ariaLabel: "Search email", act: "inbox-open-search", id: "inbox-search-btn", attrs: native("Search mail") }),
-          ui.iconBtn({ icon: "pencil", ariaLabel: "Compose", act: "inbox-open-compose", variant: "primary", id: "inbox-compose-btn", attrs: native("New email") }),
-          ui.iconBtn({ icon: "ellipsis", ariaLabel: "Mail options", act: "inbox-toggle-options", id: "inbox-options-btn", attrs: native("More mail options") }),
+          !signedOut ? ui.iconBtn({ icon: "pencil", ariaLabel: "Compose", act: "inbox-open-compose", variant: "primary", id: "inbox-compose-btn", attrs: native("New email") }) : "",
+          !signedOut ? ui.iconBtn({ icon: "ellipsis", ariaLabel: "Mail options", act: "inbox-toggle-options", id: "inbox-options-btn", attrs: native("More mail options") }) : "",
         ].join(""),
         id: "inbox-header",
       });
+
+  if (signedOut) {
+    const landing = ui.emptyState({
+      icon: "inbox",
+      title: P.nativeSuite ? "Sign in to Alpha" : "Sign in to read mail",
+      detail: "Gmail reaches Alpha through your Alpha account. Your language model can stay on this phone.",
+      action: ui.button({ label: "Sign in", variant: "primary", act: "inbox-open-account", id: "inbox-signed-out-cta" }),
+      id: "inbox-signed-out",
+    });
+    const title = P.nativeSuite && !I.searchOpen && !S.account.sheetOpen ? ' data-native-title="Sign in to Alpha"' : " data-screen-withheld";
+    return `<div class="view-layer" data-proto-id="view-inbox"${title}>${headerHtml}<div class="screen-scroll">${landing}</div></div>`;
+  }
 
   const optionsMenu = I.optionsOpen ? `<div class="mail-options-menu" role="menu" aria-label="Mail options" data-proto-id="inbox-options-menu"${available ? ' data-native-title="Mail options"' : ""}>
     ${available ? ui.button({ label: unreadAction, act: "inbox-unread", attrs: native(unreadAction), variant: "ghost", id: "inbox-opt-unread" }) : ""}
@@ -599,15 +616,7 @@ function renderInbox(S) {
   </div>` : "";
 
   let body = "";
-  if (signedOut) {
-    body = ui.emptyState({
-      icon: "inbox",
-      title: P.nativeSuite ? "Sign in to Alpha" : "Sign in to read mail",
-      detail: "Gmail reaches Alpha through your Alpha account. Your language model can stay on this phone.",
-      action: ui.button({ label: "Sign in", variant: "primary", act: "inbox-open-account", id: "inbox-signed-out-cta" }),
-      id: "inbox-signed-out",
-    });
-  } else if (I.selectedAccount === 0) {
+  if (I.selectedAccount === 0) {
     body = `<div class="screen-pad" data-proto-id="inbox-account-chooser">
       ${ui.listGroup({
         heading: "Choose a Google account",
@@ -788,7 +797,7 @@ function renderInbox(S) {
     ].join(""),
   }) : "";
 
-  return `<div class="view-layer" data-proto-id="view-inbox"${available ? ' data-native-title="' + (I.searchOpen ? "Search mail" : "Inbox") + '"' : P.nativeSuite && signedOut ? ' data-native-title="Sign in to Alpha"' : ""}>
+  return `<div class="view-layer" data-proto-id="view-inbox"${available ? ' data-native-title="' + (I.searchOpen ? "Search mail" : "Inbox") + '"' : ""}>
     ${headerHtml}
     ${optionsMenu}
     ${available && I.unreadOnly ? ui.button({ label: "Clear unread filter", act: "inbox-unread", attrs: native("Clear unread filter"), variant: "ghost" }) : ""}
@@ -843,7 +852,7 @@ P.registerDomain("inbox", {
   },
 
   actions: {
-    "inbox-open-account": (S, el, ctx) => { ctx.navTo("Settings", { settingsPage: "Account" }); return false; },
+    "inbox-open-account": openInboxAccount,
     "inbox-folder": (S, el) => {
       S.inbox.folder = el.dataset.folder;
       if (S.inbox.folder !== "Incoming") S.inbox.unreadOnly = false;
@@ -854,7 +863,11 @@ P.registerDomain("inbox", {
     },
     "inbox-open-search": (S) => { S.inbox.searchOpen = true; S.inbox.selecting = false; S.inbox.optionsOpen = false; },
     "inbox-close-search": (S) => { S.inbox.searchOpen = false; S.inbox.query = ""; S.inbox.submittedQuery = ""; },
-    "inbox-submit-query": (S) => { S.inbox.submittedQuery = S.inbox.query; },
+    "inbox-submit-query": (S) => {
+      if (!S.inbox.query.trim()) return;
+      if (!S.account.signedIn || S.scenario === "signed-out") return openInboxAccount(S);
+      S.inbox.submittedQuery = S.inbox.query;
+    },
     "inbox-unread": (S) => { S.inbox.unreadOnly = !S.inbox.unreadOnly; S.inbox.optionsOpen = false; },
     "inbox-clear-query": (S) => { S.inbox.query = ""; },
     "inbox-toggle-options": (S) => { S.inbox.optionsOpen = !S.inbox.optionsOpen; },
@@ -1196,7 +1209,7 @@ P.registerDomain("inbox", {
   },
 
   onBack: (S) => {
-    if (S.view !== "Inbox") return false;
+    if (S.view !== "Inbox" || S.account.sheetOpen) return false;
     const I = S.inbox;
     if (I.fileOffer) { I.fileOffer = null; return true; }
     if (I.suggestionOffer) { I.suggestionOffer = null; return true; }

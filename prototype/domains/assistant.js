@@ -224,6 +224,8 @@ function defaultVoiceState() {
     cloudMode: "device", // "device" | "cloud" | "own-key"
     cloudConsentAsked: false,
     waveTick: 0,
+    phaseTicks: 0,
+    replyChat: null,
   };
 }
 
@@ -569,6 +571,34 @@ function renderVoiceWaveform(V) {
   </span>`;
 }
 
+function sendVoiceTurn(S) {
+  const V = S.voice;
+  if (!V.active || V.phase !== "listening" || V.micMuted || !V.interimUser.trim()) return false;
+  const conv = activeConv(S);
+  conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: V.interimUser.trim(), time: "Now" });
+  V.replyChat = conv.id;
+  V.interimUser = "";
+  V.phase = "processing";
+  V.phaseTicks = 0;
+}
+
+function advanceVoiceReply(S) {
+  const V = S.voice;
+  const conv = activeConv(S);
+  V.phaseTicks = 0;
+  if (V.replyChat === conv.id && V.phase === "processing") {
+    V.phase = "speaking";
+    V.interimAlpha = "Your **Design review with Maya** starts at 10:30 AM. Want me to join 5 minutes early?";
+    return;
+  }
+  if (V.replyChat === conv.id && V.interimAlpha) {
+    conv.messages.push({ id: `m-va-${Date.now()}`, role: "assistant", text: V.interimAlpha, time: "Now" });
+  }
+  V.interimAlpha = "";
+  V.replyChat = null;
+  V.phase = "listening";
+}
+
 function renderTalkControls(S, compact = false) {
   const V = S.voice;
   const connecting = V.phase === "starting";
@@ -597,7 +627,7 @@ function renderTalkControls(S, compact = false) {
         ${ui.icon(V.speakerMuted ? "volumeX" : "volume")}
       </button>`;
 
-  const micBtn = (id) => `<button type="button" class="icon-btn${compact ? "" : " secondary"}" data-act="voice-toggle-mic" aria-label="${micLabel}" aria-pressed="${connecting ? "mixed" : V.micMuted}"${!canMute ? " disabled" : ""} data-proto-id="${id}">
+  const micBtn = (id) => `<button type="button" class="icon-btn${compact ? "" : " secondary"}" data-act="voice-toggle-mic" data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="${V.micMuted ? "unmute" : "mute"}" aria-label="${micLabel}" aria-pressed="${connecting ? "mixed" : V.micMuted}"${!canMute ? " disabled" : ""} data-proto-id="${id}">
         ${ui.icon(V.micMuted ? "micOff" : "mic")}
       </button>`;
 
@@ -606,7 +636,7 @@ function renderTalkControls(S, compact = false) {
       </button>`;
 
   const sendBtn = (id) => showSend
-    ? `<button type="button" class="icon-btn primary voice-send-btn" data-act="voice-send" aria-label="Send voice message"${!canSend ? " disabled" : ""} data-proto-id="${id}">
+    ? `<button type="button" class="icon-btn primary voice-send-btn" data-act="voice-send" data-story='spec/app/voice/index.md, "Story: Hold a spoken conversation"' data-quint="sendTurn" aria-label="Send voice message"${!canSend ? " disabled" : ""} data-proto-id="${id}">
         ${ui.icon("arrowUp")}
       </button>`
     : "";
@@ -1797,6 +1827,8 @@ P.registerDomain("assistant", {
       S.dictation.active = false;
       S.voice.active = true;
       S.voice.phase = "starting";
+      S.voice.phaseTicks = 0;
+      S.voice.replyChat = null;
       S.voice.micMuted = false;
       S.voice.interimUser = "";
       S.voice.interimAlpha = "";
@@ -1811,19 +1843,12 @@ P.registerDomain("assistant", {
       S.voice.interimAlpha = "";
       S.voice.phaseTicks = 0;
     },
-    "voice-send": (S) => {
-      const V = S.voice;
-      if (!V.active || V.phase !== "listening" || V.micMuted) return false;
-      const conv = activeConv(S);
-      const utterance = (V.interimUser || "").trim() || "What is next on my schedule today?";
-      conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: utterance, time: "Now" });
-      V.interimUser = "";
-      V.interimAlpha = "";
-      V.phase = "processing";
-      V.phaseTicks = 0;
-    },
+    "voice-send": sendVoiceTurn,
     "voice-toggle-mic": (S) => {
-      S.voice.micMuted = !S.voice.micMuted;
+      const V = S.voice;
+      if (!V.active || V.phase === "starting") return false;
+      V.micMuted = !V.micMuted;
+      if (V.micMuted) V.interimUser = "";
     },
     "voice-toggle-speaker": (S) => {
       S.voice.speakerMuted = !S.voice.speakerMuted;
@@ -1831,26 +1856,11 @@ P.registerDomain("assistant", {
     "voice-simulate-turn": (S) => {
       const V = S.voice;
       if (!V.active) return false;
-      const conv = activeConv(S);
-      if (V.phase === "starting" || (V.phase === "listening" && !V.interimUser)) {
-        V.phase = "listening";
-        V.interimUser = "What is next on my schedule today?";
-      } else if (V.phase === "listening" && V.interimUser) {
-        conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: V.interimUser, time: "Now" });
-        V.interimUser = "";
-        V.phase = "processing";
-        V.phaseTicks = 0;
-      } else if (V.phase === "processing") {
-        V.phase = "speaking";
-        V.phaseTicks = 0;
-        V.interimAlpha = "Your **Design review with Maya** starts at 10:30 AM. Want me to join 5 minutes early?";
-      } else if (V.phase === "speaking") {
-        if (V.interimAlpha) {
-          conv.messages.push({ id: `m-va-${Date.now()}`, role: "assistant", text: V.interimAlpha, time: "Now" });
-          V.interimAlpha = "";
-        }
-        V.phase = "listening";
-      }
+      if (V.phase === "processing" || V.phase === "speaking") return advanceVoiceReply(S);
+      if (V.micMuted) return false;
+      if (V.interimUser) return sendVoiceTurn(S);
+      V.phase = "listening";
+      V.interimUser = "What is next on my schedule today?";
     },
     "voice-cloud-prompt": (S, _el, ctx) => {
       S.assistant.chatActionsOpen = false;
@@ -1980,16 +1990,12 @@ P.registerDomain("assistant", {
     let dirty = false;
     if (S.voice.active) {
       S.voice.waveTick = (S.voice.waveTick + 1) % 7;
-      if (S.voice.phase === "starting" && S.voice.waveTick >= 2) {
+      if (S.voice.phase === "starting" && ++S.voice.phaseTicks >= 2) {
+        S.voice.phaseTicks = 0;
         S.voice.phase = "listening";
-        S.voice.interimUser = "What's next on my calendar today?";
-      } else if (S.voice.phase === "processing") {
-        S.voice.phaseTicks = (S.voice.phaseTicks || 0) + 1;
-        if (S.voice.phaseTicks >= 2) {
-          S.voice.phase = "speaking";
-          S.voice.phaseTicks = 0;
-          S.voice.interimAlpha = "Your **Design review with Maya** starts at 10:30 AM. Want me to join 5 minutes early?";
-        }
+        if (!S.voice.micMuted) S.voice.interimUser = "What's next on my calendar today?";
+      } else if ((S.voice.phase === "processing" || S.voice.phase === "speaking") && ++S.voice.phaseTicks >= 2) {
+        advanceVoiceReply(S);
       }
       dirty = true;
     }

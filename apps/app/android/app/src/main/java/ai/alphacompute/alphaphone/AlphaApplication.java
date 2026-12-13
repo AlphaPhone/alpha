@@ -200,11 +200,10 @@ public final class AlphaApplication extends Application {
   startup.run();
   if (!startup.ready) {
    var actions = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
-   actions.addAction(Intent.ACTION_USER_PRESENT);
    credentialWake = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) { startup.run(); }
    };
-   ContextCompat.registerReceiver(this, credentialWake, actions, ContextCompat.RECEIVER_NOT_EXPORTED);
+   registerWithUserPresent(this, credentialWake, actions);
   }
  }
 
@@ -293,12 +292,11 @@ public final class AlphaApplication extends Application {
    var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
    actions.addAction(Intent.ACTION_USER_FOREGROUND);
    actions.addAction(Intent.ACTION_TIME_CHANGED);
-   actions.addAction(Intent.ACTION_USER_PRESENT);
-   ContextCompat.registerReceiver(this, userTransitions(() -> {
+   registerWithUserPresent(this, userTransitions(() -> {
     AlphaContextRegistryService.clearResident();
     overlay.onResidentChanged();
     widgets.custodyChanged();
-   }, refresh), actions, ContextCompat.RECEIVER_NOT_EXPORTED);
+   }, refresh), actions);
   }
  }
 
@@ -334,6 +332,17 @@ public final class AlphaApplication extends Application {
     expiredVersion = active.version();
     expired.run();
    }
+  }
+ }
+
+ // SystemUI can have its own UID. Only the protected USER_PRESENT action may cross that boundary.
+ public static void registerWithUserPresent(Context context, BroadcastReceiver receiver, IntentFilter internal) {
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+   context.registerReceiver(receiver, internal, Context.RECEIVER_NOT_EXPORTED);
+   context.registerReceiver(receiver, new IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_EXPORTED);
+  } else {
+   ContextCompat.registerReceiver(context, receiver, internal, ContextCompat.RECEIVER_NOT_EXPORTED);
+   ContextCompat.registerReceiver(context, receiver, new IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_EXPORTED);
   }
  }
 

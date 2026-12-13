@@ -55,12 +55,12 @@ internal sealed interface ContactsPlacement {
 }
 
 internal class ContactsPlacements(private val changed: () -> Unit) {
-    private data class Placed(val mount: Any, val coordinates: LayoutCoordinates)
+    private class Placed(val mount: Any, val coordinates: LayoutCoordinates, val current: () -> Boolean)
     private val placed = mutableMapOf<ContactsPlacement, Placed>()
 
-    fun report(key: ContactsPlacement, mount: Any, coordinates: LayoutCoordinates?) {
+    fun report(key: ContactsPlacement, mount: Any, coordinates: LayoutCoordinates?, current: () -> Boolean = { true }) {
         if (coordinates != null) {
-            placed[key] = Placed(mount, coordinates)
+            placed[key] = Placed(mount, coordinates, current)
         } else if (placed[key]?.mount === mount) {
             placed.remove(key)
         } else {
@@ -71,7 +71,7 @@ internal class ContactsPlacements(private val changed: () -> Unit) {
 
     fun visibleTargets(rowBottom: Float): Set<ContactsPlacement.Target> =
         placed.keys.filterIsInstance<ContactsPlacement.Target>().filterTo(mutableSetOf()) { target ->
-            val coordinates = placed[target]?.coordinates?.takeIf { it.isAttached } ?: return@filterTo false
+            val coordinates = placed[target]?.takeIf { it.current() }?.coordinates?.takeIf { it.isAttached } ?: return@filterTo false
             val viewport = placed[ContactsPlacement.Viewport(target.region)]?.coordinates?.takeIf { it.isAttached }
                 ?: return@filterTo false
             val bounds = coordinates.boundsInWindow()

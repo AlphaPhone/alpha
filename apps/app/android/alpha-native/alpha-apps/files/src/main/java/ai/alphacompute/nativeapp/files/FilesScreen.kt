@@ -226,6 +226,7 @@ fun FilesScreen(
     thumbnailLoader: FilesThumbnailLoader? = null,
     onSelectSection: (FilesSection) -> Unit,
     onOpenAllFiles: () -> Unit,
+    onBrowseStorage: (FilesUiState) -> Unit,
     onOpenFilter: () -> Unit,
     onCloseFilter: () -> Unit,
     onMenuChange: (FilesMenu?) -> Unit,
@@ -347,6 +348,7 @@ fun FilesScreen(
                         onDismiss = { onMenuChange(null) },
                         atTop = atHome,
                         uiState = uiState,
+                        onBrowseStorage = { onBrowseStorage(uiState) },
                         onScanDocument = {
                             onMenuChange(null)
                             onScanDocument()
@@ -566,6 +568,7 @@ private fun FilesOptionsMenu(
     onDismiss: () -> Unit,
     atTop: Boolean,
     uiState: FilesUiState,
+    onBrowseStorage: () -> Unit,
     onScanDocument: () -> Unit,
     onOpenDocumentPicker: () -> Unit,
     onNewFolder: () -> Unit,
@@ -613,6 +616,14 @@ private fun FilesOptionsMenu(
                 onClick = onOpenFilter,
             )
         } else {
+            if (uiState.canBrowseStorage) {
+                FilesMenuActionRow(
+                    palette = palette,
+                    label = FILES_BROWSE_STORAGE_LABEL,
+                    icon = Icons.Outlined.Storage,
+                    onClick = onBrowseStorage,
+                )
+            }
             if (uiState.section == FilesSection.BROWSE && uiState.hasAllFilesAccess) {
                 FilesMenuActionRow(
                     palette = palette,
