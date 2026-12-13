@@ -997,6 +997,26 @@ class AssistantStore(
         }
     }
 
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    internal fun interruptVoiceReply(expectedPlayback: Any) {
+        val state = currentScreenState() ?: return
+        if (!state.isVoiceSheetOpen || state.voicePhase != VoiceUiPhase.SPEAKING ||
+            playback !== expectedPlayback || playback !is Playback.Playing
+        ) return
+        if (!stopSpeech() || currentScreenState()?.voiceVisit != state.voiceVisit) return
+        if (voiceBridge.hasMicPermission()) resumeVoiceListeningIfActive() else retireVoice()
+    }
+
+    // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+    internal fun stopVoiceConversation(visit: Long, cancelJob: () -> Unit) {
+        val state = currentScreenState() ?: return
+        if (!state.isVoiceSheetOpen || state.voiceVisit != visit) return
+        val send = pendingSend
+        if (!closeVoiceSheet(visit) || send == null || send !== pendingSend) return
+        cancelSending()
+        cancelJob()
+    }
+
     fun closeVoiceSheet(visit: Long? = null, expectedEmptyVoice: AssistantUiState? = null): Boolean {
         fun AssistantUiState.current() = (visit == null || voiceVisit == visit) &&
             (expectedEmptyVoice == null || this === expectedEmptyVoice && canCloseEmptyVoiceInput)
