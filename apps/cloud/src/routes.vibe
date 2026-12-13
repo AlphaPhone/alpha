@@ -1,6 +1,6 @@
 // spec/cloud/index.md, "Story: Reach my account's services from the app"; spec/cloud/index.md, "Each route of Alpha's cloud table is one of eliza's device routes by method and path, buffered, outside sign-in, and needs no fresh or stepped-up session"; spec/cloud/index.md, "The table lists every route Alpha's screens and eliza's managed mail client send, each with the query keys they send"
 import { deviceRoutes, type DeviceRoute } from "@elizaos/cloud"
-import { cloudTable, pageRoute, signInPrefixes, type Auth, type TableRoute } from "../gen/cloud.effect.vibe"
+import { cloudTable, nativeDriveEdits, pageRoute, signInPrefixes, type Auth, type TableRoute } from "../gen/cloud.effect.vibe"
 
 const wireVerb = { Get: "GET", Post: "POST", Patch: "PATCH", Delete: "DELETE" } as const
 
@@ -13,6 +13,7 @@ function wireRoute(route: TableRoute) {
 // The most specific prefix wins. Keep Drive's file ID syntax local to its routes.
 const drivePrefix = "/api/v1/eliza/google/drive"
 const isDrive = (route: TableRoute) => route.path.startsWith(`${drivePrefix}/`)
+export const nativeDriveChanges = nativeDriveEdits.map(wireRoute)
 export const elizaCloudRoutes = [
   { prefixes: ["/api"], id: "[A-Za-z0-9][A-Za-z0-9._:@+-]{0,511}", routes: cloudTable.filter((route) => !isDrive(route)).map(wireRoute) },
   { prefixes: [drivePrefix], id: "[A-Za-z0-9_-]{1,256}", routes: cloudTable.filter(isDrive).map(wireRoute) },
@@ -46,7 +47,7 @@ const streamingPaths = new Set([
 ])
 
 /** Why eliza would refuse the table, one line per route it would refuse: empty when every route is one it loads. */
-export function tableProblems(table: ReadonlyArray<TableRoute> = cloudTable): ReadonlyArray<string> {
+export function tableProblems(table: ReadonlyArray<TableRoute> = [...cloudTable, ...nativeDriveEdits]): ReadonlyArray<string> {
   return table.flatMap((route) => {
     const found = deviceRoutes.filter((device) => device.method === route.verb && samePath(route, device))
     const underSignIn = signInPrefixes.some((prefix) => route.path.startsWith(prefix))
