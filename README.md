@@ -374,6 +374,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
+| `live-clock-timer` | Alarms with no alarms or timers, a blank timer label and the default five minutes | Opens Timers and New timer, reads the field and all six steppers, changes Minutes to 06 and back to 05 and returns to the empty list without starting a timer |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
@@ -391,13 +392,13 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-reminders-return` | The unchanged editor from `live-reminders-search` in a fresh chat | After review, Back restores the search. Clear restores the overview. All opens and Ask Alpha selects the same second reminder. |
 | `live-reminders-scroll` | Search for Orchid by hand in the same data. Scroll so only matches 13 through 15 are fully visible above the keyboard. | Names those positions, excludes clipped and covered rows and opens the fourteenth match |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
-| `live-contacts-types` | No contacts yet, read and write access granted | Chooses Phone Work and Email Work separately and checks both selections while all draft fields stay empty |
+| `live-contacts-types` | No contacts yet, read and write access granted | Compares the reported fields with every field fully visible above Ask Alpha before and after choosing Phone Work and Email Work separately. Checks both selections and keeps the draft empty. |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
 | `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
-| `live-notes-trash` | Empty Notes list and empty Recently deleted | Reports only the sheet's close button and returns to the list |
+| `live-notes-trash` | Empty Notes list and empty Recently deleted | Checks that the close button and empty message clear the resting bar, reports only the close button and returns to the list |
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
 | `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |

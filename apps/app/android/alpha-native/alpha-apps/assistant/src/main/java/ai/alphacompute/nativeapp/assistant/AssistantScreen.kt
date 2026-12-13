@@ -1600,14 +1600,27 @@ internal fun InlineVoiceStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            OgVoiceWaveform(
-                phase = effectivePhase,
-                rmsLevel = rmsLevel,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp)
-                    .padding(end = 6.dp),
-            )
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = when (effectivePhase) {
+                        VoiceUiPhase.STARTING -> "Connecting"
+                        VoiceUiPhase.MUTED -> "Muted"
+                        else -> accessibilityStatus
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+                OgVoiceWaveform(
+                    phase = effectivePhase,
+                    rmsLevel = rmsLevel,
+                    modifier = Modifier.fillMaxWidth().height(22.dp),
+                )
+            }
 
             IconButton(
                 onClick = onToggleSpeakerMuted,

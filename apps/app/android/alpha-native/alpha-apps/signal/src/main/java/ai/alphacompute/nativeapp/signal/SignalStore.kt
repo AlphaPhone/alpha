@@ -12,10 +12,13 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+private const val RECENT_SYNC = "Sync already requested."
 
 enum class SignalOverlay { NEW_CHAT, LIST_OPTIONS, CHAT_OPTIONS, DISAPPEARING }
 
@@ -56,6 +59,7 @@ data class SignalUiState(
     val requestCount: Int = 0,
     val loadingChats: Boolean = false,
     val syncingFromPhone: Boolean = false,
+    val syncCoolingDown: Boolean = false,
     val searchResults: List<SignalSearchResult> = emptyList(),
     val activeChatId: String? = null,
     val activeChatSnapshot: SignalChat? = null,
@@ -94,6 +98,8 @@ data class SignalUiState(
     val statusMessage: String? = null,
     val errorBanner: String? = null,
 ) {
+    val canRequestSync: Boolean get() = !syncingFromPhone && !syncCoolingDown
+
     val isLinked: Boolean
         get() = status?.isLinked == true
 
@@ -244,6 +250,8 @@ class SignalStore(
                     loadingMessages = false,
                     checkingIdentity = it.isLinked,
                     syncingFromPhone = false,
+                    syncCoolingDown = false,
+                    statusMessage = it.statusMessage.takeUnless { message -> message == RECENT_SYNC },
                     overlay = it.overlay.takeUnless { overlay -> overlay == SignalOverlay.LIST_OPTIONS },
                     safetyNumberSheet = null,
                     safetyBusy = false,
@@ -794,17 +802,25 @@ class SignalStore(
 
     suspend fun syncFromPhone(): Boolean {
         val start = _uiState.value
-        if (!isActiveAccount() || start.syncingFromPhone || start.activeChatId != null || start.notOffered ||
+        if (!isActiveAccount() || !start.canRequestSync || start.activeChatId != null || start.notOffered ||
             start.unreachable || start.unlinkConfirmOpen || start.settingsOpen || start.overlay != null
         ) return false
         val account = accountRevision
         val request = ++syncRequest
         val visit = chatVisit
         fun current() = request == syncRequest && account == accountRevision && visit == chatVisit && isActiveAccount()
-        _uiState.update { it.copy(syncingFromPhone = true, errorBanner = null, statusMessage = null) }
+        _uiState.update { it.copy(syncingFromPhone = true, statusMessage = null) }
         try {
             val result = api.requestSync()
             if (!current()) return false
+            val nativeSync = emptyState.linkedDeviceOnly || start.status?.backend == "android-loopback"
+            if (nativeSync && result is SignalApiResult.Error &&
+                result.httpStatus == 429 && result.code == "RATE_LIMITED"
+            ) {
+                _uiState.update { it.copy(syncingFromPhone = false, syncCoolingDown = true, statusMessage = RECENT_SYNC) }
+                delay(3_000L)
+                return false
+            }
             if (result is SignalApiResult.Unreachable) {
                 _uiState.update { it.copy(unreachable = true, errorBanner = result.message) }
                 return false
@@ -828,7 +844,13 @@ class SignalStore(
             return true
         } finally {
             if (request == syncRequest && account == accountRevision) {
-                _uiState.update { it.copy(syncingFromPhone = false) }
+                _uiState.update { state ->
+                    state.copy(
+                        syncingFromPhone = false,
+                        syncCoolingDown = false,
+                        statusMessage = state.statusMessage.takeUnless { it == RECENT_SYNC },
+                    )
+                }
             }
         }
     }

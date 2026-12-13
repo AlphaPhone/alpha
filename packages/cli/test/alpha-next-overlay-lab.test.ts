@@ -250,6 +250,25 @@ test("Back dismisses the keyboard, full-height sheet and detent without sending 
   expect(fixture.restored()).toBe(true);
 });
 
+test("a retired sheet can keep window focus briefly without another Back reaching the host", async () => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  let lingering = 0;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    if (args[3] === "KEYCODE_BACK") lingering = 3;
+    if (args.join(" ") === "shell dumpsys window displays" && lingering > 0) {
+      lingering--;
+      return "mCurrentFocus=Window{42 u0 " + sheet + "}";
+    }
+    return result;
+  };
+  const result = await exercise(fixture);
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(fixture.actions.filter(action => action === "KEYCODE_BACK")).toHaveLength(7);
+  expect(fixture.restored()).toBe(true);
+});
+
 test("a failed screen assertion survives a separate failure to clean up the sheet", async () => {
   const fixture = lab(true, true, true, 4);
   const stages = await rejectedRun(fixture);
@@ -293,10 +312,89 @@ test.each([
   expect(fixture.restored()).toBe(true);
 });
 
+test.each([
+  ["launch", "com.google.android.gms/com.google.android.gms.auth.uiflows.minutemaid.MinuteMaidActivity"],
+  ["wrapper", "com.google.android.gms/.auth.uiflows.addaccount.WrapperControlledActivity"],
+  ["resumed", "com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity"],
+  ["before Assist", "com.google.android.gms/.auth.uiflows.addaccount.PreAddAccountActivity"],
+  ["warm Calendar", ""],
+])("Google Calendar reports live account setup and preserves the rapid check on %s", async (when, setup) => {
+  const fixture = lab(true, true);
+  const read = fixture.adb;
+  const calendar = "com.google.android.calendar";
+  let start = -1;
+  let windows = 0;
+  let launches = 0;
+  fixture.adb = (...args) => {
+    const command = args.join(" ");
+    if (command.startsWith("shell am start")) {
+      if (args.includes(calendar + "/.Activity")) start = fixture.actions.length;
+      if (start >= 0) launches++;
+    }
+    const result = read(...args);
+    if (command.startsWith("shell cmd package query-activities")) return result.replace(stock.calendar, calendar);
+    if (!result.includes(calendar + "/.Activity")) return result;
+    if (command === "shell dumpsys activity activities") {
+      return result.replace(calendar + "/.Activity", when === "resumed" ? setup : calendar + "/.allinone.AllInOneCalendarActivity");
+    }
+    if (command !== "shell dumpsys window displays") return result;
+    windows++;
+    const current = when === "launch" || when === "wrapper" || (when === "before Assist" && windows === 2)
+      ? setup : calendar + "/" + calendar + ".allinone.AllInOneCalendarActivity";
+    return result.replace(calendar + "/.Activity", current)
+      + "\nmLastFocus=Window{43 u0 com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity}";
+  };
+  const result = await exercise(fixture, "all");
+  expect(start).toBeGreaterThan(0);
+  const { entries, stages } = result.data as { entries: { packageName: string }[]; stages: { stage: string; status: string }[] };
+  if (!setup) {
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(entries).toContainEqual(expect.objectContaining({ packageName: calendar, restored: 1 }));
+    return;
+  }
+  expect(result.ok).toBe(false);
+  expect(entries.at(-1)).toMatchObject({ packageName: calendar, restored: 0, openMs: [], failure: "Google Play Services account setup is active. No input was sent to it" });
+  expect(stages.slice(1).map(step => step.status)).toEqual(["blocked", "blocked", "blocked", "blocked", "blocked"]);
+  expect(launches).toBe(1);
+  expect(fixture.actions.slice(start)).toEqual([]);
+  expect(JSON.stringify(result)).not.toContain("auth.uiflows");
+});
+
 test("consent violations restore the original preference and cannot continue to voice", async () => {
   const fixture = lab(true, true, true, 3);
   const stages = await rejectedScreen(fixture);
   expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "failed" }));
+});
+
+test.each([
+  { reason: "no serving resident", serving: false, epoch: "7" },
+  { reason: "a zero serving epoch", serving: true, epoch: "0" },
+  { reason: "a disconnected Core", serving: false, epoch: "0" },
+])("an enabled Screen tile with $reason blocks before screenshot input", async ({ serving, epoch }) => {
+  const fixture = lab(false, serving);
+  const read = fixture.adb;
+  fixture.adb = (...args) => read(...args).replace("servingEpoch=7", "servingEpoch=" + epoch);
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-denied", status: "passed" }));
+  expect(stages).toContainEqual(expect.objectContaining({
+    stage: "screen-handoff", status: "blocked", detail: "A serving resident agent is required to attach a screenshot",
+  }));
+  expect(fixture.actions.filter(action => action === "20")).toHaveLength(5);
+  expect(fixture.actions).not.toContain("30");
+  expect(fixture.actions).not.toContain("35");
+});
+
+test("losing the resident at Take screenshot blocks the second tap", async () => {
+  const fixture = lab(false, true, false, 1, "choice");
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    return result.includes("screenshotChoice=[") ? result.replace("residentServing=true", "residentServing=false") : result;
+  };
+  const stages = await rejectedScreen(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "blocked" }));
+  expect(fixture.actions).toContain("30");
+  expect(fixture.actions).not.toContain("35");
 });
 
 test("the explicit screenshot choice is used only when the Screen tile needs a second step", async () => {
@@ -482,8 +580,14 @@ test.each([
 });
 
 test("an unconfigured resident blocks microphone input and prevents a false acceptance report", async () => {
-  const fixture = lab(false, false);
+  const fixture = lab(false, true);
+  const read = fixture.adb;
+  fixture.adb = (...args) => {
+    const result = read(...args);
+    return fixture.actions.includes("40") ? result.replace("residentServing=true", "residentServing=false") : result;
+  };
   const stages = await rejectedRun(fixture);
+  expect(stages).toContainEqual(expect.objectContaining({ stage: "screen-handoff", status: "passed" }));
   expect(stages).toContainEqual(expect.objectContaining({ stage: "voice-cross-app", status: "blocked" }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
@@ -986,6 +1090,15 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
   expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
 
+  const searchReminders = liveJourneys.find((entry) => entry.id === "live-reminders-search");
+  const overview = (source: string) => liveUi("ai.alphacompute.native.reminders", liveField("Search reminders") + source
+    + ["New reminder", "Today", "Scheduled", "All", "Reminders", "17", "17"].map((label) => liveNode(label)).join(""));
+  const sourceButton = (source: string) => liveNode("", `content-desc="Alert source, ${source}" clickable="true" enabled="true"`, "Button");
+  expect(searchReminders?.initial(overview(sourceButton("This device")))).toBe(true);
+  expect(searchReminders?.initial(overview(sourceButton("Alpha") + liveNode("This device")))).toBe(false);
+  expect(searchReminders?.initial(overview(sourceButton("This device") + sourceButton("Alpha")))).toBe(false);
+  expect(searchReminders?.initial(overview(liveNode("Alert source, This device")))).toBe(false);
+
   const list = liveStep("reminders-list", 2);
   const reminders = (text: string, extra = "") => liveUi("ai.alphacompute.native.reminders",
     liveNode("Reminders") + liveNode("Back") + liveNode("Sort and filter") + liveNode("All clear") + liveField("New reminder...", text) + extra);
@@ -1074,6 +1187,16 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     + ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
       .map((day) => choice("Repeat on " + day, days.includes(day))).join(""));
   const monday = liveStep("clock-weekday", 2);
+  const timer = (time: string, draft = "") => liveUi("ai.alphacompute.native.clock",
+    ["New timer", "Back to timers", "Start timer", ...time.split(":")].map((text) => liveNode(text)).join("")
+    + ["Hours", "Minutes", "Seconds"].map((unit) => liveNode("Increase " + unit) + liveNode("Decrease " + unit)).join("")
+    + liveField("Timer label", draft));
+  const increment = liveStep("clock-timer", 3);
+  expect(increment.after(timer("00:06:00"))).toBe(true);
+  expect(increment.after(timer("00:05:00"))).toBe(false);
+  expect(increment.after(timer("00:00:06"))).toBe(false);
+  expect(increment.after(timer("00:06:00", "Existing label"))).toBe(false);
+  expect(liveStep("clock-timer", 4).after(timer("00:05:00"))).toBe(true);
   expect(monday.after(repeat(["Monday"]))).toBe(true);
   expect(monday.after(repeat(["Monday", "Tuesday"]))).toBe(false);
   expect(liveUi("ai.alphacompute.native.clock", liveNode("", 'content-desc="Repeat on Monday" selected="false" enabled="true"'))
@@ -1165,18 +1288,32 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(liveUi(core, liveField("Message Alpha", "&amp;#10;")).field?.text).toBe("&#10;");
   expect(passes.after(liveUi("ai.alphacompute.native.wallet", liveNode("Crypto")
     + liveNode("", 'content-desc="Passes &amp; Cards"') + liveNode("Add pass") + liveNode("No passes yet")))).toBe(true);
-  const contact = (phone: boolean, email: boolean, bottom = 993) => liveUi("ai.alphacompute.native.contacts",
+  const contact = (phone: boolean, email: boolean, bottom = 993, last = "", dock = 993) => liveUi("ai.alphacompute.native.contacts",
     liveNode("New contact") + liveNode("Cancel") + liveNode("Save") + liveNode("Mobile")
-    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`) + liveField("").repeat(8)
+    + liveNode("", 'scrollable="true"', "ScrollView").replace("[2,4][12,16]", `[0,225][540,${bottom}]`)
+    + ["Name", "Phone", "Second phone (optional)", "Email", "Company", "Job title", "Address", "Notes"].map((label, index) => {
+      const base = [335, 440, 628, 733, 921, 1026, 1131, 1250][index] ?? 0;
+      if (base - 88 >= bottom) return "";
+      return liveNode(label) + liveField("", label === "Job title" ? last : "").replace("[2,4][12,16]", `[28,${base - 88}][512,${base}]`);
+    }).join("")
     + choice("Phone Mobile", !phone) + choice("Phone Work", phone)
     + choice("Email Personal", !email) + choice("Email Work", email), undefined,
-    { window: { left: 192, top: 993, right: 347, bottom: 1079 }, density: 1.375 });
+    { window: { left: 192, top: dock, right: 347, bottom: dock + 86 }, density: 1.375 });
   expect(liveStep("contacts-types", 0).after(contact(false, false, 1167))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false, 994))).toBe(false);
   expect(liveStep("contacts-draft", 0).after(contact(false, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(true, false))).toBe(true);
   expect(liveStep("contacts-types", 2).after(contact(false, true))).toBe(false);
-  expect(liveStep("contacts-types").after(contact(true, true))).toBe(true);
+  const typed = liveStep("contacts-types", -1, contact(true, true));
+  expect(typed.after(contact(true, true))).toBe(true);
+  expect(typed.after(contact(true, true, 993, "Existing title"))).toBe(false);
+  const listing = "New contact\nVisible controls include Name, Phone, Second phone (optional), Email, Company, Phone Mobile, Phone Home, Phone Work (selected), Phone Other, Email Personal, Email Work (selected), Email Other, Cancel.";
+  expect(typed.reply.test(listing)).toBe(true);
+  expect(typed.reply.test(listing.replace("Company,", "Company, Job title,"))).toBe(false);
+  expect(typed.reply.test(listing.replace("Company, ", ""))).toBe(false);
+  const tall = liveStep("contacts-types", -1, contact(true, true, 1275, "", 1275));
+  expect(tall.reply.test(listing.replace("Company,", "Company, Job title, Address, Notes,"))).toBe(true);
+  expect(tall.reply.test(listing)).toBe(false);
   const clip = (time: string, playing = false) => liveUi("ai.alphacompute.native.photos",
     ["AlphaSeekLab5594.mp4", "Close photo", "Video position", playing ? "Pause" : "Play", time, "0:12"]
       .map((name) => liveNode(name)).join(""));

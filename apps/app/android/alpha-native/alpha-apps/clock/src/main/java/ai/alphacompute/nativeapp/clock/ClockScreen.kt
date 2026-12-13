@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.screen.showsGroup
 import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -18,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -29,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -110,6 +111,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -233,7 +235,7 @@ private fun Modifier.clockControl(
 }
 
 @Composable
-private fun ClockMenuCover(visible: Boolean) {
+internal fun ClockMenuCover(visible: Boolean) {
     val mounts = LocalClockScreenMounts.current ?: return
     val token = remember { Any() }
     DisposableEffect(mounts, token, visible) {
@@ -367,7 +369,7 @@ internal fun ClockScreen(
 ) {
     val palette = rememberOgClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
-    val showNewTimerPage = uiState.selectedTab == ClockTab.TIMER && uiState.timerCreatorVisit != null
+    val timerVisit = uiState.timerCreatorVisit?.takeIf { uiState.selectedTab == ClockTab.TIMER }
 
     LaunchedEffect(uiState.statusBanner) {
         val message = uiState.statusBanner ?: return@LaunchedEffect
@@ -381,7 +383,7 @@ internal fun ClockScreen(
         onDismissStatusBanner()
     }
 
-    BackHandler(enabled = showNewTimerPage && uiState.ringingAlert == null &&
+    BackHandler(enabled = timerVisit != null && uiState.ringingAlert == null &&
         uiState.alarmDraft == null && !uiState.showAddCitySheet,
         onBack = onCloseTimerCreator,
     )
@@ -399,7 +401,8 @@ internal fun ClockScreen(
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
         )
-        showNewTimerPage && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+        timerVisit != null && alarmDraft == null && !uiState.showAddCitySheet -> NewTimerPage(
+            visit = timerVisit,
             uiState = uiState,
             palette = palette,
             onUpdateCreator = onUpdateTimerCreator,
@@ -565,7 +568,6 @@ private fun ClockMainShell(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            sourceSelector()
             notificationControl?.let { control ->
                 ClockAccessRow(palette, control.message, control.button) { onNotificationControl(control) }
             }
@@ -573,14 +575,23 @@ private fun ClockMainShell(
                 ClockAccessRow(palette, "Exact alarms off", "Open settings", onOpenExactAlarmSettings)
             }
 
-            OgClockTabsBar(
-                selectedTab = uiState.selectedTab,
-                palette = palette,
-                onSelectTab = onSelectTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val scale = LocalDensity.current.fontScale
+                    OgClockTabsBar(
+                        selectedTab = uiState.selectedTab,
+                        palette = palette,
+                        onSelectTab = onSelectTab,
+                        showLabels = maxWidth >= 236.dp * scale,
+                        showIcons = maxWidth >= 350.dp * scale || maxWidth < 236.dp * scale,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                sourceSelector()
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -629,6 +640,8 @@ private fun ClockMainShell(
 
 @Composable
 private fun OgClockTabsBar(
+    showLabels: Boolean,
+    showIcons: Boolean,
     selectedTab: ClockTab,
     palette: OgClockPalette,
     onSelectTab: (ClockTab) -> Unit,
@@ -671,15 +684,15 @@ private fun OgClockTabsBar(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     ) {
-                        Icon(
+                        if (showIcons) Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = fg,
                             modifier = Modifier.size(14.dp),
                         )
-                        Text(
+                        if (showLabels) Text(
                             text = tab.label,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1596,6 +1609,7 @@ private fun OgTimerCard(
 
 @Composable
 private fun NewTimerPage(
+    visit: Long,
     uiState: ClockUiState,
     palette: OgClockPalette,
     onUpdateCreator: (Int?, Int?, Int?, String?) -> Unit,
@@ -1617,7 +1631,7 @@ private fun NewTimerPage(
                 .padding(innerPadding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .windowInsetsPadding(rememberAppBarOwnerInsets(visit)),
         ) {
             Row(
                 modifier = Modifier
@@ -2594,7 +2608,7 @@ private fun AddWorldCitySheetOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(rememberOwnerIme(picker.visit))
                     .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
             ) {
                 Box(

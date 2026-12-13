@@ -999,6 +999,73 @@ public final class AlphaOgOverlayDockTest {
     }
 
     @Test
+    public void externalKeyboardDiscardsHiddenDockSpeechButLeavesTheOpenSheetAlone() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var controller = AlphaFloatingOverlayController.shared(app);
+        var client = controller.chatClientForTest();
+        var calls = new ArrayList<String>();
+        var words = new ArrayList<String>();
+        var result = new java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<JSONObject>>();
+        controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            calls.add(method);
+            switch (method) {
+                case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
+                case "transcribeLocalRecording" -> result.set(resolve);
+                case "liveCaptureStatus", "stopRecording", "cancelRecording", "discardRecording", "cancel" -> resolve.accept(new JSONObject());
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        });
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
+            drainPlacementSettle();
+            for (boolean finishing : List.of(false, true)) {
+                calls.clear();
+                client.toggleAmbientVoiceInput(words::add);
+                assertTrue(client.recorderStarted());
+                if (finishing) assertTrue(client.finishCurrentRecording());
+                controller.onOverlayEnvironmentChanged(false, true, false);
+                if (finishing) result.get().accept(new JSONObject(java.util.Map.of("text", "late words")));
+                drainPlacementSettle();
+                assertTrue(controller.isExternalImeVisible());
+                assertFalse(controller.isRootVisible());
+                assertTrue(calls.contains(finishing ? "cancel" : "cancelRecording"));
+                assertTrue(client.recorderReleased());
+                assertFalse(client.isVoiceActivityActive());
+                controller.startInPlaceDockVoiceForTest();
+                assertFalse(client.isVoiceActivityActive());
+                controller.onOverlayEnvironmentChanged(false, false, false);
+                drainPlacementSettle();
+                assertTrue(controller.isRootVisible());
+                assertEquals(1, java.util.Collections.frequency(calls, "startRecording"));
+                assertTrue(words.isEmpty());
+            }
+            controller.debugRootView().findViewById(R.id.alpha_floating_pill).performClick();
+            drainPlacementSettle();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            client.toggleVoiceInput(words::add);
+            controller.onOverlayEnvironmentChanged(false, true, false);
+            drainPlacementSettle();
+            assertTrue(client.recorderStarted());
+        } finally {
+            client.stopActiveVoiceSession();
+            controller.setSpeechDispatchForTest(null);
+            controller.onOverlayEnvironmentChanged(false, false, false);
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
     public void tuckToThreeIconCompactPillAndInPlaceVoiceBarAndAutoHideOsSurfaces() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         assertTrue(ai.alphacompute.control.AlphaAccessibilityService.isRecentsOrSystemUiActivity(
@@ -1722,6 +1789,35 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(footer.getPaddingBottom() >= navInsetPx);
             assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
 
+            EditText editor = sheetRoot.findViewById(R.id.alpha_overlay_input);
+            ViewGroup transcript = sheetRoot.findViewById(R.id.alpha_overlay_messages);
+            View list = transcript.getChildAt(0);
+            controller.beginAssistantTurnForTest();
+            String reply = "Clock controls\n".repeat(42);
+            controller.onAssistantDelta(reply);
+            drainFrame();
+            editor.requestFocus();
+            editor.setText("Press World");
+            editor.setSelection(2, 5);
+            sheetRoot.dispatchApplyWindowInsets(imeOpenInsets);
+            sheetRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(imeViewportH, View.MeasureSpec.EXACTLY)
+            );
+            sheetRoot.layout(0, 0, fullViewportW, imeViewportH);
+            assertTrue(transcript.getScrollY() > 0);
+            assertFalse(transcript.canScrollVertically(1));
+            assertTrue(editor.isFocused());
+            assertEquals(2, editor.getSelectionStart());
+            assertEquals(5, editor.getSelectionEnd());
+            int reading = transcript.getScrollY() - Math.round(100 * density);
+            assertTrue(reading > 0);
+            transcript.scrollTo(0, reading);
+            controller.onAssistantDone(reply + "New alarm", false);
+            drainFrame();
+            assertTrue(list.getHeight() > transcript.getHeight());
+            assertEquals(reading, transcript.getScrollY());
+            sheetRoot.dispatchApplyWindowInsets(imeClosedInsets);
             controller.collapseToPill();
             drainPlacementSettle();
             assertFalse(controller.isSheetWindowAttached());

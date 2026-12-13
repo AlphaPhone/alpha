@@ -15,6 +15,85 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 
 public final class AlphaRecognitionServiceTest {
+    private static final class Decode implements AssistantPartials.Decoder {
+        final java.util.List<Integer> lengths = new java.util.ArrayList<>();
+        final java.util.List<float[]> blocks = new java.util.ArrayList<>();
+        int closed;
+        int cancelled;
+        Runnable duringDecode = () -> {};
+        @Override public String decode(float[] pcm, boolean last) {
+            lengths.add(pcm.length);
+            blocks.add(pcm);
+            duringDecode.run();
+            return last ? "final" : "preview";
+        }
+        @Override public void close() { closed++; }
+        @Override public void cancel() { cancelled++; }
+    }
+
+    @Test public void slowPartialCoalescesFramesAndFinishesOnTheSameDecoderOnce() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var emitted = new java.util.ArrayList<String>();
+        var decoder = new Decode();
+        var audio = new float[30_000];
+        java.util.Arrays.fill(audio, 0.5f);
+        try (var stream = new AssistantPartials(queued::add, () -> decoder, () -> true, emitted::add)) {
+            stream.offer(audio, 11_999);
+            assertTrue(queued.isEmpty());
+            stream.offer(audio, 12_000);
+            stream.offer(audio, 24_000);
+            assertEquals(1, queued.size());
+            queued.remove().run();
+            stream.offer(audio, 26_000);
+            queued.remove().run();
+            assertEquals(java.util.List.of("preview"), emitted);
+            assertEquals("final", stream.finish(audio));
+            assertEquals(java.util.List.of(12_000, 14_000, 4_000), decoder.lengths);
+            for (var block : decoder.blocks) assertEquals(0f, block[0], 0f);
+            assertEquals(0.5f, audio[0], 0f);
+        }
+        assertEquals(1, decoder.closed);
+    }
+
+    @Test public void cancellationOrOwnerChangeDuringPartialSuppressesBothAnswers() {
+        for (boolean cancel : new boolean[] {false, true}) {
+            var owner = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var decoder = new Decode();
+            var stream = new AssistantPartials(Runnable::run, () -> decoder, owner::get,
+                ignored -> { throw new AssertionError("Retired partial"); });
+            decoder.duringDecode = () -> {
+                if (cancel) stream.cancel();
+                else owner.set(false);
+            };
+            try (stream) {
+                var audio = new float[12_000];
+                stream.offer(audio, audio.length);
+                assertNull(stream.finish(audio));
+                assertEquals(cancel ? 1 : 0, decoder.cancelled);
+                assertEquals(1, decoder.lengths.size());
+            }
+            assertEquals(1, decoder.closed);
+        }
+    }
+
+    @Test public void unsupportedOrBrokenStreamKeepsTheWholeClipForBatchRecognition() {
+        for (boolean unsupported : new boolean[] {false, true}) {
+            var decoder = new Decode();
+            decoder.duringDecode = () -> { throw new IllegalStateException("Decoder unavailable"); };
+            try (var stream = new AssistantPartials(Runnable::run, () -> {
+                if (unsupported) throw new IOException();
+                return decoder;
+            }, () -> true, ignored -> { throw new AssertionError("Unexpected partial"); })) {
+                var audio = new float[12_000];
+                audio[0] = 0.4f;
+                stream.offer(audio, audio.length);
+                assertNull(stream.finish(audio));
+                assertEquals(0.4f, audio[0], 0f);
+            }
+            assertEquals(unsupported ? 0 : 1, decoder.closed);
+        }
+    }
+
     @Test public void cancelledOrStoppedRequestsCannotOpenTheMicWhenDequeued() {
         var starts = new AtomicInteger();
         var cancelled = new AlphaRecognitionService.CaptureSession(null);
@@ -28,6 +107,31 @@ public final class AlphaRecognitionServiceTest {
         live.cancel();
         assertFalse(live.startIfWanted(starts::incrementAndGet));
         assertEquals(1, starts.get());
+    }
+
+    @Test public void silenceCannotKeepTheRecorderAfterTheOwnerOrDeviceChanges() {
+        for (boolean unavailable : new boolean[] { false, true }) {
+            var allowed = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var session = new AlphaRecognitionService.CaptureSession(null, () -> {
+                if (!allowed.get() && unavailable) throw new IllegalStateException("Owner unavailable");
+                return allowed.get();
+            });
+            var slot = new LocalMicrophoneLease.Slot();
+            var mic = session.reserveMicrophone(slot);
+            var starts = new AtomicInteger();
+            assertTrue(session.startIfWanted(starts::incrementAndGet));
+            assertTrue(mic.opened());
+            assertTrue(session.canRead());
+            allowed.set(false);
+            assertFalse(session.canRead());
+            allowed.set(true);
+            assertFalse(session.current());
+            assertFalse(session.startIfWanted(starts::incrementAndGet));
+            assertEquals(1, starts.get());
+            AlphaRecognitionService.releaseMicrophone(mic, () -> {});
+            var draft = slot.reserve(LocalMicrophoneLease.User.DRAFT_RECORDER, false, null);
+            assertTrue(draft.release());
+        }
     }
 
     @Test public void draftWaitsForPhysicalReleaseBeforeTakingTheMicFromTheNativeRecognizer() {

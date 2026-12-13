@@ -69,6 +69,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -94,6 +95,7 @@ import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
 import org.robolectric.shadows.ShadowSystemClock;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -112,6 +114,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
         final List<String> drafts = new ArrayList<>();
+        final List<String> partials = new ArrayList<>();
+        final List<Float> levels = new ArrayList<>();
+        @Override public void onVoicePartialTranscript(String words) { partials.add(words); }
+        @Override public void onVoiceLevelChanged(float level) { levels.add(level); }
         @Override public void onVoiceDraft(String transcript) { drafts.add(transcript); }
 
         final List<String> assistantUpdates = new ArrayList<>();
@@ -1481,6 +1487,37 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void finishUsesOnlyTheAcquiredRecorderOnceAndNeverStartsAnother() {
+        var listener = new RecordingListener();
+        var methods = new ArrayList<String>();
+        var acquired = new AtomicReference<Consumer<JSONObject>>();
+        var finalWords = new AtomicReference<Consumer<JSONObject>>();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            methods.add(method);
+            switch (method) {
+                case "startRecording" -> acquired.set(resolve);
+                case "stopRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "current")));
+                case "transcribeLocalRecording" -> finalWords.set(resolve);
+                case "discardRecording", "cancelRecording" -> resolve.accept(new JSONObject());
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        })) {
+            assertFalse(client.finishCurrentRecording());
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertFalse(client.finishCurrentRecording());
+            acquired.get().accept(new JSONObject(java.util.Map.of("recordingId", "current", "status", "recording")));
+            assertTrue(client.finishCurrentRecording());
+            assertFalse(client.finishCurrentRecording());
+            finalWords.get().accept(new JSONObject(java.util.Map.of("text", "heard")));
+            finalWords.get().accept(new JSONObject(java.util.Map.of("text", "late")));
+            assertFalse(client.finishCurrentRecording());
+            assertEquals(List.of("heard"), listener.transcripts);
+            assertEquals(List.of("startRecording", "stopRecording", "transcribeLocalRecording", "discardRecording"), methods);
+        }
+    }
+
+    @Test
     public void recordingEvidenceRequiresTheCurrentMicrophoneAndItsActualRelease() throws Exception {
         var listener = new RecordingListener();
         var starts = new ArrayList<Consumer<JSONObject>>();
@@ -2055,7 +2092,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals("AlphaVoiceCloud.discardRecording", calls.get(calls.size() - 1));
 
             client.toggleVoiceInput(listener.transcripts::add);
-            recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture"));
+            recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture").put("status", "recording"));
             recordingStarts.get(0).accept(new JSONObject().put("recordingId", "late-start"));
             recognized.get(1).accept(new JSONObject().put("text", "late transcript"));
             assertTrue(listener.transcripts.isEmpty());
@@ -2781,6 +2818,49 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    @Test public void lastClientDeathCannotEraseAReplacementPublishedBeforeCleanup() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+            installOverlayFixtureCaller(browser, signer, 22009);
+            ShadowBinder.setCallingUid(22009);
+            var old = new BrowserSource();
+            var replacement = new BrowserSource();
+            registry.registerClient(old);
+            registry.publishContext("browser", "old", "{}", false, 30_000L);
+            var cleanup = new FutureTask<Void>(old.death::binderDied, null);
+            var worker = new Thread(cleanup);
+            Object lock = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "STATE_LOCK");
+            synchronized (lock) {
+                worker.start();
+                for (int i = 0; i < 1000 && worker.isAlive() && worker.getState() != Thread.State.BLOCKED; i++) {
+                    worker.join(2);
+                }
+                assertEquals(Thread.State.BLOCKED, worker.getState());
+                registry.registerClient(replacement);
+                registry.publishContext("browser", "replacement", "{}", false, 30_000L);
+            }
+            cleanup.get(5, TimeUnit.SECONDS);
+            assertEquals(1, old.unlinks);
+            assertEquals(replacement, AlphaContextRegistryService.currentBrowserSource());
+            assertEquals(browser, AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertEquals("replacement", new JSONObject(AlphaContextRegistryService.currentActiveContextJson()).getString("route"));
+            registry.clearContext("browser");
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            registry.publishContext("browser", "again", "{}", false, 30_000L);
+            replacement.death.binderDied();
+            assertNull(AlphaContextRegistryService.currentActiveContextJson());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
     @Test public void browserVisitRequiresOneSignedPackageAndNeverProbesRemoteDescriptorsOnMain() throws Exception {
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         try {
@@ -3005,42 +3085,222 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void handleSpeechEventRelaysLiveCaptureFramesTranscriptsAndBargeIn() throws Exception {
-        List<Float> levels = new ArrayList<>();
-        List<String> partials = new ArrayList<>();
-        List<String> finals = new ArrayList<>();
-        List<String> speechCalls = new ArrayList<>();
-        AlphaOverlayChatClient.Listener listener = new AlphaOverlayChatClient.Listener() {
-            @Override public void onAssistantDelta(String accumulatedText) {}
-            @Override public void onAssistantDone(String finalText, boolean spoken) {}
-            @Override public void onAssistantError(String message) {}
-            @Override public void onVoiceState(boolean listening, String statusText) {}
-            @Override public void onVoicePartialTranscript(String partial) { partials.add(partial); }
-            @Override public void onVoiceTranscript(String transcript) { finals.add(transcript); }
-            @Override public void onVoiceLevelChanged(float normalizedLevel) { levels.add(normalizedLevel); }
-            @Override public void onLeaseRequested(String packageName, String appLabel) {}
-            @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
-        };
-        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
-            speechCalls.add(plugin + "." + method);
-            return true;
-        })) {
-            client.handleSpeechEvent("liveCaptureFrames", new JSONObject().put("peak", 0.42d), 100L);
-            client.handleSpeechEvent(
-                "liveCaptureTranscript",
-                new JSONObject()
-                    .put("soFar", new JSONObject().put("text", "open cal"))
-                    .put("final", new JSONObject().put("text", "open calendar")),
-                120L
-            );
-            assertEquals(1, levels.size());
-            assertEquals(List.of("open cal"), partials);
-            assertEquals(List.of("open calendar"), finals);
+    public void finishedOrRejectedReadAloudNeverBlocksTheNextRecording() throws Exception {
+        for (String outcome : List.of("ended", "synthesis-error", "no-id", "play-refused", "rejected")) {
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "synthesizeLocal" -> {
+                        if (outcome.equals("rejected")) return false;
+                        if (outcome.equals("synthesis-error")) reject.accept("UNAVAILABLE", "No audio");
+                        else if (outcome.equals("no-id")) resolve.accept(new JSONObject());
+                        else resolve.accept(new JSONObject(java.util.Map.of("playbackId", "read-1")));
+                    }
+                    case "play" -> {
+                        if (outcome.equals("play-refused")) return false;
+                        resolve.accept(new JSONObject());
+                    }
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
+                    case "cancelRecording" -> resolve.accept(new JSONObject());
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.readMessageAloud("An earlier reply");
+                if (outcome.equals("ended")) {
+                    client.handleSpeechEvent("playbackEnded", new JSONObject().put("playbackId", "read-1"), 0L);
+                }
+                assertFalse(client.isVoiceActivityActive());
+                client.toggleVoiceInput(listener.transcripts::add);
+                assertTrue(outcome, client.recorderStarted());
+                client.stopActiveVoiceSession();
+                assertTrue(listener.transcripts.isEmpty());
+            }
+        }
+    }
 
-            client.speakText("Reading a long answer.");
-            client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("reason", "voiceOnset"), 200L);
-            assertTrue(speechCalls.contains("AlphaVoiceCloud.stopPlayback"));
-            assertTrue(speechCalls.contains("AlphaVoiceCloud.startRecording"));
+    @Test
+    public void talkWaitsForReadAloudToReleaseFocusAndNeverResumesAStaleRequest() {
+        for (String test : List.of("playing", "synthesizing", "cancel", "stale", "owner", "refused")) {
+            var channel = voiceChannel();
+            assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
+            var session = new AtomicReference<ai.alphacompute.alphaphone.AlphaAgentService.Session>();
+            if (test.equals("owner")) session.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "owner"));
+            var listener = new RecordingListener();
+            var read = new AtomicReference<String>();
+            var synthesis = new AtomicReference<Consumer<JSONObject>>();
+            var release = new AtomicReference<Consumer<JSONObject>>();
+            var played = new AtomicInteger();
+            var starts = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "synthesizeLocal" -> {
+                        assertTrue(read.compareAndSet(null, id));
+                        synthesis.set(resolve);
+                    }
+                    case "play" -> {
+                        played.incrementAndGet();
+                        resolve.accept(new JSONObject());
+                    }
+                    case "cancel" -> {
+                        assertEquals(read.get(), options.optString("requestId"));
+                        resolve.accept(new JSONObject());
+                    }
+                    case "stopPlayback" -> {
+                        assertEquals(read.get(), options.optString("requestId"));
+                        release.set(resolve);
+                        if (test.equals("refused")) reject.accept("UNAVAILABLE", "Playback still active");
+                    }
+                    case "startRecording" -> {
+                        starts.incrementAndGet();
+                        resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
+                    }
+                    case "cancelRecording" -> resolve.accept(new JSONObject());
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            }, null, null, session::get)) {
+                client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+                var playback = new JSONObject(java.util.Map.of("playbackId", "reading"));
+                assertTrue(client.readMessageAloud("A previous answer"));
+                if (!test.equals("synthesizing")) synthesis.get().accept(playback);
+                client.toggleVoiceInput(listener.transcripts::add);
+                assertNotNull(release.get());
+                assertEquals(0, starts.get());
+                assertFalse(client.finishCurrentRecording());
+                if (!test.equals("refused")) assertFalse(client.readMessageAloud("Another answer"));
+                if (test.equals("cancel")) client.stopActiveVoiceSession();
+                if (test.equals("stale")) client.invalidateResident();
+                if (test.equals("owner")) session.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "other"));
+                if (test.equals("synthesizing")) synthesis.get().accept(playback);
+                assertEquals(test.equals("synthesizing") ? 0 : 1, played.get());
+                release.get().accept(new JSONObject());
+                release.get().accept(new JSONObject());
+                boolean active = test.equals("playing") || test.equals("synthesizing");
+                assertEquals(active ? 1 : 0, starts.get());
+                assertEquals(active, client.recorderStarted());
+                if (active) {
+                    assertTrue(client.toggleSpeakerMuted());
+                    assertFalse(client.readMessageAloud("Do not play into the microphone"));
+                    assertTrue(client.isSpeakerMuted());
+                    client.stopActiveVoiceSession();
+                }
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(listener.transcripts.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void localRecognitionKeepsOnlyAnOwnedFinalAfterConfirmedClose() throws Exception {
+        for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "barge", "resume",
+            "empty-then-speech", "empty-on-finish")) {
+            var channel = voiceChannel();
+            assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-fixture.sock")));
+            var session = new AtomicReference<>(new ai.alphacompute.alphaphone.AlphaAgentService.Session(1L, "fixture"));
+            var listener = new RecordingListener();
+            var events = new ArrayList<String>();
+            var token = new AtomicReference<String>();
+            var finish = new AtomicReference<Consumer<JSONObject>>();
+            var discard = new AtomicBoolean();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, request, options, resolve, reject) -> {
+                assertEquals("AlphaVoiceCloud", plugin);
+                events.add(method);
+                switch (method) {
+                    case "liveCaptureStatus" -> resolve.accept(new JSONObject(java.util.Map.of(
+                        "available", !test.equals("fallback"), "nativeTransport", true, "permission", true)));
+                    case "startLiveCapture" -> {
+                        token.set(options.optString("captureId"));
+                        assertTrue(options.optBoolean("nativeAsr"));
+                        assertEquals("1", options.optString("ownerId"));
+                        resolve.accept(new JSONObject(java.util.Map.of("captureId", token.get(), "nativeAsr", true)));
+                    }
+                    case "stopLiveCapture" -> {
+                        assertEquals(token.get(), options.optString("captureId"));
+                        discard.set(options.optBoolean("discard"));
+                        finish.set(resolve);
+                    }
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "fallback", "status", "recording")));
+                    case "cancelRecording" -> resolve.accept(new JSONObject());
+                    case "synthesizeLocal", "cancel", "stopPlayback" -> {}
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            }, null, null, session::get)) {
+                client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
+                client.toggleVoiceInput(listener.transcripts::add);
+                assertEquals("Starting microphone...", listener.statusTexts.get(0));
+                assertEquals("Listening...", listener.statusTexts.get(1));
+                assertTrue(client.recorderStarted());
+                assertFalse(client.readMessageAloud("Do not play while capturing"));
+                if (test.equals("fallback")) {
+                    assertEquals(List.of("liveCaptureStatus", "startRecording"), events);
+                    client.stopActiveVoiceSession();
+                    assertTrue(client.recorderReleased());
+                    continue;
+                }
+                if (test.equals("resume")) {
+                    String previous = token.get();
+                    client.pauseVoiceCapture();
+                    assertTrue(discard.get());
+                    client.resumeVoiceCapture();
+                    assertEquals(previous, token.get());
+                    assertFalse(client.recorderStarted());
+                    events.clear();
+                    finish.getAndSet(null).accept(new JSONObject().put("captureId", previous).put("serverClosed", true));
+                    assertEquals(List.of("liveCaptureStatus", "startLiveCapture"), events);
+                    assertFalse(previous.equals(token.get()));
+                    assertTrue(client.recorderStarted());
+                }
+                String id = token.get();
+                assertNotNull(id);
+                var part = new JSONObject().put("turnId", "turn").put("text", "first words");
+                var result = new JSONObject().put("turnId", "turn").put("text", "final words");
+                client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("final", result), 1);
+                client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("captureId", "old").put("final", result), 2);
+                client.handleSpeechEvent("liveCaptureFrames", new JSONObject().put("captureId", id).put("peak", 0.42), 3);
+                assertEquals(1, listener.levels.size());
+                client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("captureId", id).put("soFar", part), 4);
+                assertEquals(List.of("first words"), listener.partials);
+                assertTrue(listener.transcripts.isEmpty());
+                if (test.equals("empty-then-speech") || test.equals("empty-on-finish")) {
+                    boolean closing = test.equals("empty-on-finish");
+                    if (closing) assertTrue(client.finishCurrentRecording());
+                    var blank = new JSONObject().put("turnId", "turn").put("text", "  ");
+                    client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("captureId", id).put("final", blank), 5);
+                    client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("captureId", id).put("soFar", part), 5);
+                    client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("captureId", id).put("final", result), 5);
+                    assertEquals(List.of("first words", ""), listener.partials);
+                    assertTrue(listener.transcripts.isEmpty());
+                    assertEquals(!closing, client.recorderStarted());
+                    assertEquals(closing ? 1 : 0, java.util.Collections.frequency(events, "stopLiveCapture"));
+                    var next = new JSONObject().put("turnId", "next").put("text", "next words");
+                    client.handleSpeechEvent("liveCaptureTranscript", new JSONObject().put("captureId", id).put("soFar", next), 5);
+                    assertEquals(closing ? List.of("first words", "") : List.of("first words", "", "next words"), listener.partials);
+                    result = new JSONObject().put("turnId", "next").put("text", "final words");
+                }
+                if (test.equals("barge")) {
+                    client.speakText("First answer.");
+                    client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("captureId", id), 5);
+                    assertTrue(events.contains("stopPlayback"));
+                }
+                if (test.equals("manual")) assertTrue(client.finishCurrentRecording());
+                if (test.equals("cancel") || test.equals("barge")) client.stopActiveVoiceSession();
+                if (test.equals("stale")) session.set(null);
+                if (test.equals("replaced")) assertTrue(channel.retire(1));
+                var answer = new JSONObject().put("captureId", id).put("final", result);
+                client.handleSpeechEvent("liveCaptureTranscript", answer, 6);
+                client.handleSpeechEvent("liveCaptureTranscript", answer, 7);
+                assertTrue(listener.transcripts.isEmpty());
+                assertEquals(1, java.util.Collections.frequency(events, "stopLiveCapture"));
+                assertEquals(Set.of("cancel", "stale", "replaced", "barge").contains(test), discard.get());
+                finish.get().accept(new JSONObject().put("captureId", id).put("serverClosed", !test.equals("failed-close")));
+                client.handleSpeechEvent("liveCaptureTranscript", answer, 8);
+                boolean sent = Set.of("manual", "auto", "resume", "empty-then-speech").contains(test);
+                assertEquals(test, sent ? List.of("final words") : List.of(), listener.transcripts);
+                assertFalse(client.isVoiceActivityActive());
+                assertFalse(client.finishCurrentRecording());
+            }
         }
     }
 
