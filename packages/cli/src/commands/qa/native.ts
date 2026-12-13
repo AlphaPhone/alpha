@@ -1486,6 +1486,10 @@ const notesOptions: LiveStep = {
 const emptyTrash: Matches = ({ aboveDock, has }) =>
   aboveDock("Close recently deleted") && aboveDock("No recently deleted notes.") && !has("Empty");
 const fileTools: Matches = ({ has }) => has("Filter files") && has("New folder") && has("Open a file") && has("Scan document");
+const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All files") && has("Internal storage")
+  && fields.length === 0 && !has("Filter files") && !has("Close filter");
+const filesFilter = (query: string): Matches => ({ has, fields }) => fields.length === 1 && fields[0]?.text === query
+  && has("Close filter") && has("Clear filter") === (query !== "") && (query !== "" || has("Search files"));
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1504,7 +1508,8 @@ const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take phot
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
 const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
-const mapWith = (next: "Light map" | "Dark map"): Matches => ({ has, field }) => field?.text === ""
+const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, fields }) =>
+  fields.length === 1 && fields[0]?.text === query && has("Clear search") === (query !== "")
   && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
 
 const unlinked: Record<UnlinkedApp, Matches> = {
@@ -1597,12 +1602,14 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, switches to the light map and restores the dark map",
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, changes and restores its style, then fills and clears Search without submitting",
     initial: mapWith("Light map"),
     steps: [
       { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
       { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
       { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
+      { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
     ],
   },
   {
@@ -1654,11 +1661,16 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-files-tools", app: "Files", criterion: "Ask Alpha opens Files tools and identifies the menu without selecting a file",
-    initial: ({ has }) => has("Files tools") && has("All files") && has("Internal storage") && !has("Filter files"),
+    id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
+    initial: filesHome,
     steps: [
       { prompt: "Press Files tools", reply: /^Done\.$/, after: fileTools },
       { prompt: "What controls are visible", reply: /^Files tools\s+Visible controls include (?=.*Filter files)(?=.*New folder)/u, after: fileTools },
+      { prompt: "Press Filter files", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "What controls are visible", reply: /^Filter files\s+Visible controls include (?=.*Search files)(?=.*Close filter)/u, after: filesFilter("") },
+      { prompt: "Fill Search files with Orchid", reply: /^Done\.$/, after: filesFilter("Orchid") },
+      { prompt: "Press Clear filter", reply: /^Done\.$/, after: filesFilter("") },
+      { prompt: "Press Close filter", reply: /^Done\.$/, after: filesHome },
     ],
   },
   {

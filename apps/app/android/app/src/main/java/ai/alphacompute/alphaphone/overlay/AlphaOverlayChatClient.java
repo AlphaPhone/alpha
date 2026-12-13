@@ -2315,7 +2315,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && (nativePage || (!screen.ownedDirectActionApp
                     && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())))) {
                 String observed = readExternalScreen(screen, leaseSourceCurrent, reveal);
-                if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply, turnCurrent);
+                if (turnCurrent.getAsBoolean()) finishLocal(SCREEN_UNAVAILABLE.equals(observed) ? observed
+                    : AlphaNativeScreen.screenReadReply(prompt, observed), speakReply, turnCurrent);
                 return;
             }
             if (readingScreen && !hasUserAttachments && notes != null) {
@@ -2325,7 +2326,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!closed.get() && turnCurrent.getAsBoolean()) {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                    finishLocal(visible ? shown.summary() : SCREEN_UNAVAILABLE, speakReply, turnCurrent);
+                    finishLocal(visible ? AlphaNativeScreen.screenReadReply(prompt, shown.summary()) : SCREEN_UNAVAILABLE, speakReply, turnCurrent);
                 }
                 return;
             }

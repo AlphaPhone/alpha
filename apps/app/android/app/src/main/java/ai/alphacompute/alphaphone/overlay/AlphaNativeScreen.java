@@ -258,6 +258,11 @@ final class AlphaNativeScreen {
     private static final Pattern ASSISTANT_PANEL_QUERY = Pattern.compile(
         "(?i)(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?");
 
+    static String screenReadReply(String request, String summary) {
+        return AlphaIpcContract.screenRead(request) == AlphaIpcContract.ScreenRead.WITH_SCROLL_REQUEST
+            ? "I haven’t scrolled. " + summary : summary;
+    }
+
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
         VOICE_PROMPT(ASSISTANT_VOICE_FALLBACK, "Voice prompt");

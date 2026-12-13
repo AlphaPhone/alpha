@@ -8385,7 +8385,8 @@ public final class AlphaFloatingOverlayController implements
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))
                     && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                showLocalAssistantReply(available ? shown.summary() : "Browser controls aren’t available on this screen.", speakReply);
+                showLocalAssistantReply(available ? AlphaNativeScreen.screenReadReply(text, shown.summary())
+                    : "Browser controls aren’t available on this screen.", speakReply);
             });
         } else {
             assist.browserControl(command, live, reply -> showLocalAssistantReply(reply, speakReply));
@@ -8413,7 +8414,7 @@ public final class AlphaFloatingOverlayController implements
             long revision = composerRevision;
             assist.localAssistantControl(command,
                 () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
-                text -> showLocalAssistantReply(text, speakReply));
+                text -> showLocalAssistantReply(AlphaNativeScreen.screenReadReply(request, text), speakReply));
         }
         return true;
     }
