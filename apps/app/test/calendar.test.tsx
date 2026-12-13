@@ -112,6 +112,17 @@ async function chooseEventAction(name: string) {
   await drawn(() => item.click());
 }
 
+async function newKeptEvent(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>, title: string) {
+  await press("New event");
+  await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
+  await fill("Title", title);
+  await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+  const editor = runtime.runSync(Editor);
+  const { owner } = await runtime.runPromise(editor.get());
+  const key = `alpha.calendar.form.${owner}`;
+  return { editor, owner, key };
+}
+
 async function openStandupEditor(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
   await tap("Standup");
   await until(alpha, runtime, View, (s) => s.open !== 0);
@@ -2561,13 +2572,7 @@ describe("in a browser", () => {
   // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"
   it("retries the current Calendar fields after a failed write and resumes them after restart", async () => {
     const { alpha, runtime, close, world } = await onBrowserCalendar();
-    await press("New event");
-    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
-    await fill("Title", "Earlier");
-    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
-    const editor = runtime.runSync(Editor);
-    const { owner } = await runtime.runPromise(editor.get());
-    const key = `alpha.calendar.form.${owner}`;
+    const { editor, owner, key } = await newKeptEvent(alpha, runtime, "Earlier");
     const write = localStorage.setItem.bind(localStorage);
     let rejected = 0;
     const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
@@ -2755,13 +2760,7 @@ describe("in a browser", () => {
   // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
   it("Keep mine replaces the competing Calendar draft with the open form", async () => {
     const { alpha, runtime, world } = await onBrowserCalendar();
-    await press("New event");
-    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
-    await fill("Title", "Mine");
-    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
-    const editor = runtime.runSync(Editor);
-    const { owner } = await runtime.runPromise(editor.get());
-    const key = `alpha.calendar.form.${owner}`;
+    const { editor, key } = await newKeptEvent(alpha, runtime, "Mine");
     localStorage.setItem(key, JSON.stringify({ ...blank(world.today, world.now), title: "Other copy" }));
     await drawn(() => runtime.runPromise(editor.send({ type: "replacedElsewhere" })));
     await press("Keep mine");
@@ -3368,7 +3367,7 @@ describe("the agent on a phone", () => {
   });
 
   // spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"; spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"; spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired"
-  it("Saves consecutive local phone events under UUIDv4 creation receipts, acknowledged even after an acknowledgement failed, and retires a receipt in doubt only once the phone does (spec/app/calendar/editor.md, \"Story: Write an event\"; spec/app/calendar/editor.md, \"Story: Never create an event twice\")", async () => {
+  it.each(["after retirement", "during retirement"])("Saves consecutive local phone events under UUIDv4 creation receipts, acknowledged even after an acknowledgement failed, and retires a receipt in doubt only once the phone does, switching owners %s (spec/app/calendar/editor.md, \"Story: Write an event\"; spec/app/calendar/editor.md, \"Story: Never create an event twice\")", async (switchTime) => {
     const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     const world = morning(true);
     world.calendar.granted = true;
@@ -3381,9 +3380,14 @@ describe("the agent on a phone", () => {
       await press("This phone's calendar");
     };
     // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
-    const returnAfterSignOut = async () => {
+    const retireAndReturn = async () => {
       const { owner } = await runtime.runPromise(Effect.flatMap(Editor, (m) => m.get()));
       expect(owner).toBeGreaterThan(0);
+      const during = switchTime === "during retirement";
+      world.calendar.holdCreationReceipts = during;
+      await press("Stop checking");
+      if (during) await vi.waitFor(() => expect(world.calendar.heldCreationReceipts).toHaveLength(1));
+      else await until(alpha, runtime, Editor, (s) => !s.unknownCreate && s.receipts.status === "Loaded");
       for (const target of [0, owner]) {
         await seen(false);
         await until(alpha, runtime, View, (s) => !s.front);
@@ -3391,7 +3395,14 @@ describe("the agent on a phone", () => {
         await seen(true);
         await until(alpha, runtime, View, (s) => s.front && s.owner === target);
         await until(alpha, runtime, Editor, (s) => s.owner === target);
-        if (target === 0) expect(button("Resume event draft")).toBeUndefined();
+        if (target === 0) {
+          expect(button("Resume event draft")).toBeUndefined();
+          if (during) {
+            world.calendar.holdCreationReceipts = false;
+            world.calendar.heldCreationReceipts.shift()?.();
+            await until(alpha, runtime, Editor, (s) => !s.unknownCreate && s.receipts.status === "Loaded");
+          }
+        }
       }
     };
     const saved = async (rows: number) => {
@@ -3444,10 +3455,8 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
     expect(held()).toEqual([doubted]);
     world.calendar.acknowledgeFails = false;
-    await press("Stop checking");
-    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.receipts.status === "Loaded");
+    await retireAndReturn();
     expect([world.calendar.creations.get(doubted), held()]).toEqual(["dismissed", []]);
-    await returnAfterSignOut();
     await vi.waitFor(() => expect(button("Resume event draft")).toBeDefined());
     await press("Resume event draft");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Blocked Event");
@@ -3470,9 +3479,7 @@ describe("the agent on a phone", () => {
     world.calendar.creations.set(late, "saved");
     world.calendar.acknowledgedCreations.add(late);
     world.calendar.lostWithoutInsert = false;
-    await press("Stop checking");
-    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.form === "NoForm");
-    await returnAfterSignOut();
+    await retireAndReturn();
     expect(await runtime.runPromise(Editor.use((m) => m.get()))).toMatchObject({ form: "NoForm", parked: [] });
     expect(button("Resume event draft")).toBeUndefined();
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
