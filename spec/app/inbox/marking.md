@@ -69,6 +69,12 @@ pure def mark(s: Marking, access: Access, account: int, message: int, unread: bo
 
 A mark of another message in flight lets the opening pass unmarked.
 
+In standalone Inbox the message number belongs to its Gmail grant. Two
+accounts can have the same Gmail message ID. Changing folders, refreshing
+the list or switching accounts and back keeps the record of each automatic
+attempt for the session. Marking a message unread by hand keeps it unread
+when it is opened again.
+
 ```quint
 pure def canOpenedUnread(s: Marking, access: Access, account: int, message: int): bool =
   message != 0 and not(s.opened.contains(message)) and not(s.doubtful.contains(message)) and not(inFlight(s))
@@ -125,6 +131,12 @@ pure def stepOnlyTheOwnersExpiredMarkChecksTheAccounts(before: Marking, via: str
 ```
 
 ### A list read afresh lets unconfirmed marks be tried again, and the owner can put the message away
+
+After a missing or mismatched dispatch receipt, the owner can mark the
+message again once a fresh mail list for that grant has been requested
+and received. A request already in progress, another page, a draft list
+or a cached result cannot settle this. A matching rejection lets the
+owner try again immediately. Neither outcome repeats an automatic mark.
 
 ```quint
 pure def refreshed(s: Marking): Marking = { ...s, doubtful: Set() }

@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+private const val UNCONFIRMED_MARK_NOTICE = "Gmail didn't confirm this change. Refresh Inbox before trying again."
+
 class InboxStore(
     private val cloudClient: InboxCloudClient,
     private val cache: InboxCachePersistence,
@@ -25,6 +27,12 @@ class InboxStore(
     private var threadRead = 0L
     private var sendAttempt = 0L
     private var undoSeq = 0L
+
+    // spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+    private data class Mark(val grantId: String, val messageId: String)
+    private val opened = mutableSetOf<Mark>()
+    private val doubtfulAtListRead = mutableMapOf<Mark, Long>()
+    private var marking = false
 
     init {
         val cachedAccounts = cache.loadAccounts().filter { it.canRead }
@@ -154,11 +162,11 @@ class InboxStore(
         )
     }
 
-    private fun revokeAccess(): Boolean {
+    private fun revokeAccess(notify: Boolean = true): Boolean {
         accessRead++
         cache.clearAll()
         switchMailbox(emptyList(), null, InboxConnectionStatus.REAUTH_REQUIRED)
-        _uiState.update { it.copy(statusNotice = "Reconnect your Google account to sync mail") }
+        if (notify) _uiState.update { it.copy(statusNotice = "Reconnect your Google account to sync mail") }
         return false
     }
 
@@ -275,6 +283,11 @@ class InboxStore(
                 }
                 if (state.searchQuery.isBlank() && !state.unreadOnly) {
                     cache.saveFolderMessages(account.connectionId, state.folder, combined)
+                }
+                if (!loadMore && state.folder != MailFolder.DRAFTS) {
+                    doubtfulAtListRead.entries.removeAll { (mark, after) ->
+                        mark.grantId == account.connectionId && request > after
+                    }
                 }
                 _uiState.update {
                     it.copy(
@@ -403,7 +416,8 @@ class InboxStore(
                         isLoadingThread = false,
                     )
                 }
-                if (summary.isUnread && account.canModify) {
+                val openedMessage = res.value.singleOrNull { it.summary.id == messageId }?.summary
+                if (summary.isUnread && account.canModify && openedMessage?.isUnread == true && message(messageId) == summary) {
                     markReadState(messageId, unread = false, silent = true)
                 }
                 return true
@@ -870,22 +884,47 @@ class InboxStore(
     private suspend fun relabel(target: MailSummary, kind: LabelChange, silent: Boolean = false): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
-        if (!account.canModify || state.isOperating || state.connectionStatus != InboxConnectionStatus.CONNECTED) {
-            if (!silent) _uiState.update { it.copy(statusNotice = "Mailbox changes are unavailable") }
+        val mark = when (kind) {
+            LabelChange.READ, LabelChange.UNREAD -> Mark(account.connectionId, target.id)
+            LabelChange.STAR, LabelChange.UNSTAR -> null
+        }
+        val blocked = when {
+            !account.canModify || state.connectionStatus != InboxConnectionStatus.CONNECTED || !cloudClient.isConnected ->
+                "Mailbox changes are unavailable"
+            state.isOperating || mark != null && marking -> "A mailbox change is still in progress"
+            mark != null && mark in doubtfulAtListRead -> UNCONFIRMED_MARK_NOTICE
+            else -> null
+        }
+        if (blocked != null) {
+            if (!silent) _uiState.update { it.copy(statusNotice = blocked) }
             return false
+        }
+        if (mark != null) {
+            if (silent && !opened.add(mark)) return false
+            marking = true
         }
         val visit = mailbox
         _uiState.update { it.copy(isOperating = true) }
+        var confirmedOutcome = false
         val res = try {
             cloudClient.relabelMessage(account.connectionId, kind.wire, target.id, target.historyId.orEmpty()) {
                 mailbox == visit && message(target.id) == target
+            }.also {
+                confirmedOutcome = it !is CloudCallResult.Failed || !it.unconfirmed
             }
         } finally {
+            if (mark != null) {
+                marking = false
+                if (!confirmedOutcome) doubtfulAtListRead[mark] = listRead
+            }
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
         }
         if (mailbox != visit) return false
         if (res !is CloudCallResult.Ok) {
-            if (!silent || res is CloudCallResult.ReauthRequired) handleOperationFailure(res)
+            if (res is CloudCallResult.ReauthRequired) return revokeAccess(notify = !silent)
+            if (mark != null && !confirmedOutcome && !silent) {
+                _uiState.update { it.copy(statusNotice = UNCONFIRMED_MARK_NOTICE) }
+            } else if (!silent) handleOperationFailure(res)
             return false
         }
         if (state.folder != _uiState.value.folder || message(target.id) != target) return true
