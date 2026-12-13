@@ -25,9 +25,12 @@ function packageDump(pkg: string, granted = true) {
     "      ai.alphacompute.permission.AGENT_IPC",
     "    install permissions:",
     ...(granted ? ["      ai.alphacompute.permission.AGENT_IPC: granted=true, flags=[ SYSTEM_FIXED ]"] : []),
-    "    User 0: installed=true",
+    "    User 0: ceDataInode=42 deDataInode=43 installed=true hidden=false",
     "      runtime permissions:",
-    "        android.permission.RECORD_AUDIO: granted=true",
+    "        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED ]",
+    "    User 10: installed=true",
+    "      runtime permissions:",
+    "        android.permission.RECORD_AUDIO: granted=false",
   ].join("\n");
 }
 
@@ -518,6 +521,29 @@ test.each([
   }));
   expect(fixture.actions).not.toContain("50");
   expect(fixture.restored()).toBe(true);
+});
+
+const deniedAudio = packageDump(assistant).replace("RECORD_AUDIO: granted=true", "RECORD_AUDIO: granted=false");
+
+test.each([
+  ["no grant", deniedAudio],
+  ["only a secondary user's grant", deniedAudio.replace(/RECORD_AUDIO: granted=false$/, "RECORD_AUDIO: granted=true")],
+  ["only a hidden system grant", deniedAudio + "\n" + packageDump(assistant).replace("Packages:", "Hidden system packages:")],
+  ["a stale grant after uninstall", packageDump(assistant).replace("installed=true", "installed=false")],
+  ["a grant for a hidden app", packageDump(assistant).replace("hidden=false", "hidden=true")],
+  ["an undeclared microphone", packageDump(assistant).replace("      android.permission.RECORD_AUDIO\n", "")],
+  ["a grant outside runtime permissions", packageDump(assistant).replace("runtime permissions:", "other permissions:")],
+])("voice is blocked before Talk with %s", async (_, dump) => {
+  for (const pkg of [assistant, core]) {
+    const fixture = lab(true, true);
+    const read = fixture.adb;
+    fixture.adb = (...args) => args.join(" ") === `shell dumpsys package ${pkg}` ? dump.replaceAll(assistant, pkg) : read(...args);
+    expect(await rejectedRun(fixture)).toContainEqual(expect.objectContaining({
+      stage: "voice-cross-app", status: "blocked", detail: "Microphone permission required for " + pkg,
+    }));
+    expect(fixture.actions).not.toContain("50");
+    expect(fixture.restored()).toBe(true);
+  }
 });
 
 test("a blocked screen stage precludes Talk even when cleanup succeeds", async () => {

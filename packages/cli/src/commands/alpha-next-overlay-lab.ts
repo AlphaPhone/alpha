@@ -483,12 +483,8 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     if (steps.every(step => step.status === "passed")) await check("voice-cross-app", async () => {
       if (live().residentServing !== "true") throw new MissingPrerequisite("Resident agent is not serving");
       for (const pkg of [ASSISTANT, CORE]) {
-        const dump = shell("dumpsys", "package", pkg);
-        const ipcProblem = agentIpcIssue(pkg, dump);
-        if (ipcProblem) throw new MissingPrerequisite(ipcProblem);
-        if (!/android\.permission\.RECORD_AUDIO: granted=true/.test(dump)) {
-          throw new MissingPrerequisite("Microphone permission required for " + pkg);
-        }
+        const problem = agentIpcIssue(pkg, shell("dumpsys", "package", pkg), { requireMicrophone: true });
+        if (problem) throw new MissingPrerequisite(problem);
       }
       await launch(ASSISTANT);
       const talk = control(ASSISTANT, "Talk");
