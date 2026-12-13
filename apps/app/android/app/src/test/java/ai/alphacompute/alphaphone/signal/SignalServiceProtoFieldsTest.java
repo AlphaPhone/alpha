@@ -296,6 +296,88 @@ public class SignalServiceProtoFieldsTest {
     }
 
     @Test
+    public void directUpdatesFollowTheBoundThreadAcrossReloadWithoutChangingAuthors() throws Exception {
+        Path dir = Files.createTempDirectory("signal-thread-updates");
+        try {
+            Path file = dir.resolve("store.enc");
+            var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+            var first = new SignalEncryptedStore(file, cipher);
+            var self = new SignalEncryptedStore.AccountState(
+                UUID.randomUUID().toString(), null, null, 2, "Fixture", "fixture", null, 1, 2, "YWJj", null, 1L);
+            first.saveAccount(self);
+            String phone = "+14155550101";
+            String peer = UUID.randomUUID().toString();
+            String alias = "ACI:" + peer.toUpperCase(java.util.Locale.ROOT);
+            first.recordMessage(phone, "direct", "River", phone, null, "out", self.aci(), "You",
+                "outbound", "First", 1000L, false);
+            assertEquals(1, first.upsertSyncedContacts(self, List.of(
+                new SignalProtoWire.ContactDetails(peer, phone, "River", 0, false, 0, false)), 1));
+            var store = new SignalEncryptedStore(file, cipher);
+            var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient() {
+                @Override public byte[] download(int n, String key, long id, int limit) {
+                    throw new AssertionError("No media requests");
+                }
+                @Override public UploadResult upload(UploadForm form, byte[] bytes) {
+                    throw new AssertionError("No uploads");
+                }
+            });
+            try {
+                var text = new SignalProtoWire.DataMessage("Second", 2000L, null);
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(text, null), peer, null, "in", 2000L);
+                assertEquals(peer, store.findMessage(phone, 2000L).senderId());
+                var edit = new SignalProtoWire.EditMessage(2000L, new SignalProtoWire.DataMessage("Revised", 2100L, null));
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(
+                    null, null, List.of(), null, null, edit, false, false), alias, null, "edit", 2100L);
+                assertEquals("Revised", store.findMessage(phone, 2000L).text());
+                assertEquals("Revised", store.findChat(phone).lastMessage());
+                assertNull(store.applyDelete(phone, 2000L, self.aci(), true));
+
+                var receipt = new SignalProtoWire.ReceiptMessage(SignalProtoWire.RECEIPT_TYPE_READ, List.of(1000L));
+                var typing = new SignalProtoWire.TypingMessage(2200L, SignalProtoWire.TYPING_ACTION_STARTED, null);
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(
+                    null, null, List.of(), receipt, typing, null, false, false), peer, null, "receipt", 2200L);
+                assertEquals("read", store.findMessage(phone, 1000L).receiptStatus());
+                var events = store.pollEvents(0L, 100).getJSONArray("events");
+                var last = events.getJSONObject(events.length() - 1);
+                assertEquals("typing", last.getString("type"));
+                assertEquals(phone, last.getString("chatId"));
+
+                var reaction = new SignalProtoWire.DataMessage(null, 2300L, null, List.of(), 0, 0, null,
+                    new SignalProtoWire.Reaction("👍", false, alias, 2000L), null, 0);
+                var mirror = new SignalProtoWire.SyncSentMessage(peer, null, 2300L, reaction);
+                var read = new SignalProtoWire.SyncReadReceipt(peer, 2000L);
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(
+                    null, mirror, List.of(read), null, null, null, false, false), self.aci(), null, "sync", 2300L);
+                assertEquals("👍", store.findMessage(phone, 2000L).reactions().get(self.aci()));
+                assertTrue(store.findMessage(phone, 2000L).read());
+
+                var timer = new SignalProtoWire.DataMessage(null, 2400L, null, List.of(),
+                    SignalProtoWire.DATA_FLAG_EXPIRATION_TIMER_UPDATE, 60, null, null, null, 0);
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(timer, null), peer, null, "timer", 2400L);
+                assertEquals(60, store.findChat(phone).disappearingSeconds());
+                var remove = new SignalProtoWire.DataMessage(null, 2500L, null, List.of(), 0, 0, null,
+                    null, new SignalProtoWire.Delete(2000L), 0);
+                engine.ingestDecodedContent(self, new SignalProtoWire.DecodedContent(remove, null), peer, null, "delete", 2500L);
+                assertTrue(store.findMessage(phone, 2000L).deletedForEveryone());
+            } finally {
+                engine.close();
+            }
+            var saved = new SignalEncryptedStore(file, cipher);
+            assertEquals(1, saved.listChats(10).size());
+            assertEquals(phone, saved.findChat(peer).id());
+            assertEquals("River", saved.findChat(phone).title());
+            assertTrue(saved.findChat(phone).hasInboxPosition());
+            assertTrue(saved.findChat(phone).lastMessage() == null || saved.findChat(phone).lastMessage().isEmpty());
+            assertEquals(0, saved.findChat(phone).unreadCount());
+            assertEquals(peer, saved.directThread(peer, "+14155550102"));
+            String stranger = UUID.randomUUID().toString();
+            assertEquals(stranger, saved.directThread(stranger, phone));
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
     public void ambiguousOrConflictingDirectIdentifiersCannotRelabelAnotherChat() throws Exception {
         Path dir = Files.createTempDirectory("signal-contact-conflict");
         try {

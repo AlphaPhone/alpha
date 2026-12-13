@@ -1029,7 +1029,7 @@ public final class SignalClientEngine {
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String chatId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                    : store.directThread(senderId, senderE164);
                 if (chatId != null && !chatId.isBlank()) {
                     if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
                         store.applyReaction(
@@ -1087,7 +1087,7 @@ public final class SignalClientEngine {
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String chatId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                    : store.directThread(senderId, senderE164);
                 if (chatId != null && !chatId.isBlank() && edit.targetSentTimestamp() > 0L && dm.body() != null) {
                     store.applyEdit(chatId, edit.targetSentTimestamp(), senderId, dm.body(), ts);
                 }
@@ -1099,14 +1099,14 @@ public final class SignalClientEngine {
                     case SignalProtoWire.RECEIPT_TYPE_READ, SignalProtoWire.RECEIPT_TYPE_VIEWED -> "read";
                     default -> "delivered";
                 };
-                store.applyReceipt(senderId, receipt.timestamps(), status);
+                store.applyReceipt(store.directThread(senderId, senderE164), receipt.timestamps(), status);
             }
 
             if (decoded.typingMessage() != null) {
                 SignalProtoWire.TypingMessage typing = decoded.typingMessage();
                 String chatId = (typing.groupId() != null && typing.groupId().length > 0)
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(typing.groupId())
-                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                    : store.directThread(senderId, senderE164);
                 if (chatId != null && !chatId.isBlank()) {
                     try {
                         JSONObject extra = new JSONObject()
@@ -1124,8 +1124,8 @@ public final class SignalClientEngine {
             if (normalizedSelf == null || !normalizedSelf.equalsIgnoreCase(normalizedSender)) return;
             if (decoded.syncReadReceipts() != null && !decoded.syncReadReceipts().isEmpty()) {
                 for (SignalProtoWire.SyncReadReceipt rr : decoded.syncReadReceipts()) {
-                    if (rr.senderAci() != null && !rr.senderAci().isBlank()) {
-                        store.markChatRead(rr.senderAci(), rr.timestamp());
+                    if (rr.senderAci() != null && !rr.senderAci().isBlank() && rr.timestamp() > 0L) {
+                        store.markChatRead(store.directThread(rr.senderAci(), null), rr.timestamp());
                     }
                 }
             }
@@ -1148,9 +1148,7 @@ public final class SignalClientEngine {
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String targetId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : (sent.destinationServiceId() != null && !sent.destinationServiceId().isBlank()
-                        ? sent.destinationServiceId()
-                        : sent.destinationE164());
+                    : store.directThread(sent.destinationServiceId(), sent.destinationE164());
                 if (targetId != null && !targetId.isBlank()) {
                     if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
                         store.applyReaction(targetId, dm.reaction().targetSentTimestamp(), dm.reaction().targetAuthorAci(), acct.aci(), dm.reaction().emoji(), dm.reaction().remove());

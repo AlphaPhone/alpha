@@ -743,14 +743,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     ) {
         synchronized (lock) {
             String resolvedChatId = chatId.trim();
-            // A linked contact may still own a number-keyed thread. Reuse only an established, unique ACI.
             String aci = contactAci(chatAci);
-            if ("direct".equals(chatType) && aci != null && aci.equals(contactAci(resolvedChatId)) &&
-                !chats.containsKey(resolvedChatId)) {
-                Map<String, String> addresses = new LinkedHashMap<>();
-                for (ChatRecord row : chats.values()) indexChat(addresses, row);
-                String key = contactChatId(addresses, aci, chatNumber == null || chatNumber.isBlank() ? null : chatNumber);
-                if (key != null && key.equals(addresses.get(aci))) resolvedChatId = key;
+            if ("direct".equals(chatType) && aci != null && aci.equals(contactAci(resolvedChatId))) {
+                resolvedChatId = directThread(resolvedChatId, chatNumber);
             }
             String resolvedMsgId = (messageId == null || messageId.isBlank())
                 ? "msg-" + UUID.randomUUID()
@@ -1132,9 +1127,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     private MessageRecord mutableTarget(String chatId, long timestamp, String author) {
         MessageRecord target = findMessage(chatId, timestamp);
-        if (target == null || author == null || author.isBlank() || !author.equalsIgnoreCase(target.senderId())
+        if (target == null || author == null || author.isBlank()
             || target.deletedForMe() || target.deletedForEveryone()) return null;
-        return target;
+        if (author.equalsIgnoreCase(target.senderId())) return target;
+        String aci = contactAci(author);
+        return aci != null && aci.equals(contactAci(target.senderId())) ? target : null;
     }
 
     boolean matchesLinkedDevice(AccountState expected) {
@@ -1170,6 +1167,23 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         bindAddress(index, contactAci(chat.aci()), chat.id());
         if (E164.matcher(chat.id()).matches()) bindAddress(index, chat.id(), chat.id());
         if (chat.number() != null && E164.matcher(chat.number()).matches()) bindAddress(index, chat.number(), chat.id());
+    }
+
+    /** Resolve the local thread key, never the authenticated sender or message author. */
+    String directThread(String serviceId, String number) {
+        if (serviceId == null || serviceId.isBlank()) return number;
+        String id = serviceId.trim();
+        String aci = contactAci(id);
+        if (aci == null) return id;
+        synchronized (lock) {
+            requireCurrent();
+            if (chats.containsKey(id)) return id;
+            Map<String, String> addresses = new LinkedHashMap<>();
+            for (ChatRecord row : chats.values()) indexChat(addresses, row);
+            String key = contactChatId(addresses, aci, number == null || number.isBlank() ? null : number);
+            // Never borrow another thread based on the number alone, including after number reassignment.
+            return key != null && key.equals(addresses.get(aci)) ? key : id;
+        }
     }
 
     private String contactChatId(Map<String, String> index, String aci, String number) {
@@ -1418,6 +1432,23 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return false;
     }
 
+    /** Refresh the persisted conversation list in the same write as an edit or removal. */
+    private void updateSummaryLocked(MessageRecord before, MessageRecord after) {
+        ChatRecord chat = chats.get(before.chatId());
+        if (chat == null) return;
+        boolean latest = chat.lastMessageAt() == before.timestamp();
+        boolean retiredUnread = "inbound".equals(before.direction()) && !before.read() && after.read();
+        if (!latest && !retiredUnread) return;
+        chats.put(chat.id(), new ChatRecord(
+            chat.id(), chat.type(), chat.title(), chat.number(), chat.aci(),
+            latest ? formatMessagePreview(after) : chat.lastMessage(), chat.lastMessageAt(),
+            retiredUnread ? Math.max(0, chat.unreadCount() - 1) : chat.unreadCount(),
+            chat.pinned(), chat.muted(), chat.archived(), chat.blocked(), chat.disappearingSeconds(),
+            chat.safetyState(), chat.memberIds(), chat.adminIds(), chat.adminOnly(), chat.description(),
+            chat.inboxPosition(), chat.hasInboxPosition()
+        ));
+    }
+
     /** Applies an inbound or outbound emoji reaction to a stored message matching {@code targetTimestamp}. */
     public MessageRecord applyReaction(String chatId, long targetTimestamp, String author, String senderId, String emoji, boolean remove) {
         if (chatId == null || targetTimestamp <= 0L || senderId == null || senderId.isBlank()) return null;
@@ -1471,6 +1502,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         m.receiptStatus(), m.reactions(), m.expiresInSeconds()
                     );
                     list.set(i, updated);
+                    updateSummaryLocked(m, updated);
                     persistLocked();
                     appendEventLocked("edit", chatId.trim(), m.id(), updated.editedAt());
                     return updated;
@@ -1504,6 +1536,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         m.receiptStatus(), Map.of(), m.expiresInSeconds()
                     );
                     list.set(i, updated);
+                    updateSummaryLocked(m, updated);
                     persistLocked();
                     appendEventLocked("delete", chatId.trim(), m.id(), System.currentTimeMillis());
                     return updated;
