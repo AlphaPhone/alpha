@@ -109,7 +109,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var sheetState by mutableStateOf(AssistSheetState.defaultState())
     private val ownerComposer = OwnerComposerVisit()
     private var topResumed = false
-    private var owner: ResidentSession? = null
+    private var owner by mutableStateOf<ResidentSession?>(null)
     private var resumed = false
     private var requestingMic by mutableStateOf(false)
     private var screenOff: AutoCloseable? = null
@@ -254,7 +254,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sheetState = AssistSheetReducer.leaveForeground(sheetState)
             retireEmail()
             keepLaunchDraft()
-            ownerComposer.retire()
+            ownerComposer.leaveForeground(connected = false)
         }
         if (savedInstanceState == null) applyIncomingIntent(intent)
 
@@ -265,10 +265,17 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     WindowCompat.getInsetsController(window, window.decorView)
                         .isAppearanceLightNavigationBars = usesLightSurface
                 }
+                val editorOwner = owner
                 AssistSheetScreen(
                     state = sheetState,
-                    onComposerChanged = { text -> sheetState = ownerComposer.edit(sheetState, text) },
-                    onSubmitPrompt = ::submitOwnerComposer,
+                    onComposerChanged = { text ->
+                        if (owner === editorOwner && editorOwner === agentClient.ownerSession.value) {
+                            sheetState = ownerComposer.edit(sheetState, text, editorOwner, agentClient.conversationId)
+                        }
+                    },
+                    onSubmitPrompt = {
+                        if (owner === editorOwner && editorOwner === agentClient.ownerSession.value) submitOwnerComposer()
+                    },
                     onToggleVoice = {
                         handleVoiceToggle()
                     },
@@ -392,6 +399,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun switchOwner(next: ResidentSession?) {
         if (owner === next) return
         if (owner != null) {
+            ownerComposer.disconnect(
+                sheetState,
+                idle = isLocalComposerForeground() && pendingEmail == null && !requestingMic &&
+                    activeChatJob?.isActive != true,
+            )
+            picker.ownerChanged(null)
             retireEmail()
             activeChatJob?.cancel()
             attachmentDecodeJobs.toList().forEach { it.cancel() }
@@ -402,7 +415,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             requestingMic = false
             voiceController.stop()
             stopReadAloud()
-            ownerComposer.retire()
             sheetState = AssistSheetState(seeScreenEnabled = sheetState.seeScreenEnabled)
         }
         owner = next
@@ -414,6 +426,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (saved != null) {
             if (fresh) historyForFreshConversation = saved.turns
             sheetState = AssistSheetReducer.withLoadedTurns(sheetState, saved.turns).copy(hasOriginal = originalChat != null)
+        }
+        if (next != null) {
+            val id = saved?.id?.takeIf { isCurrentOwner() && isLocalComposerForeground() && it == agentClient.conversationId }
+            sheetState = ownerComposer.reconnect(sheetState, next, id)
         }
         sheetState = AssistSheetReducer.setBrokerConnected(sheetState, next != null)
         if (!picker.ownerChanged(next)) camera.finish(false)
@@ -445,6 +461,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        ownerComposer.leaveForeground(isCurrentOwner())
         sheetState = AssistSheetReducer.leaveForeground(sheetState)
         retireEmail()
         resumed = false
@@ -466,7 +483,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onStop() {
         voiceEntry.retire()
         topResumed = false
-        ownerComposer.retire()
+        ownerComposer.leaveForeground(isCurrentOwner())
         SeeScreenPreferenceSync.unregisterObserver(this, seeScreenObserver)
         seeScreenObserver = null
         keepLaunchDraft()
@@ -509,7 +526,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)
-        if (!topResumed) ownerComposer.retire()
+        if (!topResumed) ownerComposer.leaveForeground(isCurrentOwner())
     }
 
     private fun handoffVoiceToPersistentOverlay(source: String, heard: String) {
@@ -919,7 +936,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun isLocalComposerForeground(): Boolean {
-        if (!topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
+        if (!resumed || !topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
             pendingInitialPrompt != null || attachmentDecodeJobs.any { it.isActive }
         ) return false
         return AlphaCrossAppIntents.isUnlocked(this)
@@ -945,6 +962,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val started = when (val submission = AssistSheetReducer.beginSubmission(before, prompt, origin)) {
             null -> return
             is Submission.Local -> {
+                if (submission.state.composerText.isEmpty()) ownerComposer.discardDraft()
                 sheetState = submission.state
                 return
             }
@@ -975,6 +993,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val resolvedPrompt = seededHistory
             ?.let { AssistSheetReducer.formatPromptWithHistory(it, quotedPrompt) }
             ?: quotedPrompt
+        ownerComposer.discardDraft()
         sheetState = pendingState
         activeChatJob?.cancel()
         val reviewRequest = pendingEmail
@@ -1074,6 +1093,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (intent.action == ReviewedEmailTurn.ACTION || (trusted && AlphaAppAsk.requiresOwner(intent))) {
             setIntent(Intent())
             if (!trusted || intent.action != ReviewedEmailTurn.ACTION) return
+            if (sheetState.canSwitchChat) ownerComposer.discardDraft()
             pendingEmail = intent
             mainHandler.postDelayed({
                 if (pendingEmail === intent) {
@@ -1104,7 +1124,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 }
                 return
             }
-            ownerComposer.retire()
+            ownerComposer.discardDraft()
         }
         val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
