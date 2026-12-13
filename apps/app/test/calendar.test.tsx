@@ -25,7 +25,7 @@ import { relistRequests } from "../src/calendar/agent.vibe";
 import { mapsHandoffKey } from "../src/calendar/calendar.vibe";
 import { agentFields, blank, checkSlot, fromNote, keepShownDraft, readKept } from "../src/calendar/editor.vibe";
 import { LinkCache, setUp, writableDestination } from "../src/calendar/link.vibe";
-import { Agent, Cloud } from "../src/platform/index.vibe";
+import { Agent, Cloud, PhoneCalendar } from "../src/platform/index.vibe";
 import { complete, createRequestsStore, decodeRequest } from "../src/calendar/requests.ts";
 import { subjectNow } from "../src/calendar/selection.ts";
 import { createShownStore, shown } from "../src/calendar/shown.ts";
@@ -1988,6 +1988,121 @@ describe("on a phone", () => {
     expect(cache.snapshot().candidates.some((item) => item.accountEmail === email)).toBe(false);
   });
 
+  // spec/app/calendar/index.md, "Calendar says when it comes in front and when it leaves; coming in front reads again"; spec/app/calendar/index.md, "The assistant is given the open event only while it shows, and the day shown only on a plain, current day"
+  it("withholds the prior event and its actions until Calendar verifies the returning owner", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    await tap("Standup");
+    await vi.waitFor(() => expect(subjectNow().event).toMatchObject({ id: "ev-standup" }));
+    await openEventActions();
+    expect(menuItem("Edit event")).toBeDefined();
+    const event = document.querySelector('[data-alpha-subview="calendar-detail"]');
+    expect(event?.isConnected).toBe(true);
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    const held = Promise.withResolvers<void>();
+    const reads = world.accountReads;
+    world.accountAnswer = held.promise;
+    world.signedIn = false;
+    try {
+      await seen(true);
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(reads));
+      expect(event?.isConnected).toBe(true);
+      expect(event?.closest("[data-alpha-calendar-root][hidden][inert]")).not.toBeNull();
+      expect(document.querySelector('[role="status"][aria-label="Opening Calendar"]')).not.toBeNull();
+      expect(menuItem("Edit event")).toBeUndefined();
+      expect(subjectNow().event).toBeUndefined();
+    } finally {
+      await drawn(() => held.resolve());
+    }
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && s.open === 0);
+    expect(event?.isConnected).toBe(false);
+    expect(titles()).toEqual([]);
+  });
+
+  // spec/app/calendar/editor.md, "Cancel, Back, a hidden page, a locked screen or leaving Calendar closes the form and its confirmations; the slot keeps the edits"
+  it("hides an in-flight save without replacing its mounted form on return", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.down = true;
+    const { alpha, runtime } = await onCalendar(world, (s) => s.owner > 0 && s.phoneRows === 1 && !s.connected);
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.receipts.status === "Loaded");
+    await fill("Title", "Held save");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const title = () => document.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+    const input = title();
+    expect(input?.value).toBe("Held save");
+    const held = Promise.withResolvers<void>();
+    const create = vi.spyOn(runtime.runSync(PhoneCalendar), "create").mockReturnValue(
+      Effect.as(Effect.promise(() => held.promise), { confirmed: false, known: true }));
+    try {
+      await press("Save event");
+      await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      await seen(false);
+      await until(alpha, runtime, View, (s) => !s.front);
+      expect(input?.isConnected).toBe(true);
+      expect(input?.closest("[data-alpha-calendar-root][hidden][inert]")).not.toBeNull();
+      await seen(true);
+      await until(alpha, runtime, View, (s) => s.front);
+      expect(title()).toBe(input);
+      expect(input?.closest("[hidden],[inert]")).toBeNull();
+    } finally {
+      create.mockRestore();
+      await drawn(() => held.resolve());
+    }
+    await until(alpha, runtime, Editor, (s) => s.shown && s.draft.sync !== "Saving");
+    expect(title()?.value).toBe("Held save");
+  });
+
+  // spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"
+  it("checks the account on a same-screen return before refreshing Google once", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    const before = await runtime.runPromise(View.use((view) => view.get()));
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    const reads = world.calendar.feedReads ?? 0;
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.google.ticket !== before.google.ticket && s.google.status === "Loaded");
+    expect(world.calendar.feedReads).toBe(reads + 1);
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    world.signedIn = false;
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && s.googleRows === 0 && !s.connected);
+    expect(world.calendar.feedReads).toBe(reads + 1);
+    expect(shown.listedCalendars()).toHaveLength(0);
+  });
+
+  // spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"
+  it("retires a visible owner's calendar on an account switch without leaving Calendar", async () => {
+    const world = morning(true);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "settings/account"), (s) => s.googleRows === 2);
+    const previous = (await runtime.runPromise(View.use((view) => view.get()))).owner;
+    const original = account.id;
+    onTestFinished(() => void Object.assign(account, { id: original }));
+    await tap("Standup");
+    await until(alpha, runtime, View, (s) => s.open !== 0);
+    const shelf = accountRuntime(alpha);
+    const change = (userId: string) => shelf.runPromise(Effect.flatMap(AccountShelf, (stored) => stored.update((current) => ({
+      ...current,
+      identity: { id: 2, userId, credentialId: "new-credential", organizationId: account.organization_id,
+        email: "new@alpha.test", phone: "", name: "New owner", endsAt: world.now + hour },
+    }))));
+    world.calendar.holdCalendars = true;
+    Object.assign(account, { id: "new-owner" });
+    await drawn(() => change(account.id));
+    await until(alpha, runtime, View, (s) => s.front && s.owner !== previous && s.owner > 0 && s.open === 0 && s.googleRows === 0 && !s.connected);
+    expect(shown.listedCalendars()).toHaveLength(0);
+    await vi.waitFor(() => expect(world.calendar.heldCalendars).toHaveLength(1));
+    await drawn(() => change(account.id));
+    world.calendar.holdCalendars = false;
+    await drawn(() => world.calendar.heldCalendars.splice(0).forEach((release) => release()));
+    await until(alpha, runtime, View, (s) => s.front && s.owner !== previous && s.connected && s.google.status === "Loaded");
+    world.signedIn = false;
+    await drawn(() => shelf.runPromise(Effect.flatMap(AccountShelf, (stored) => stored.update((current) => ({ ...current, identity: undefined })))));
+    await until(alpha, runtime, View, (s) => s.front && s.owner === 0 && !s.connected && s.googleRows === 0);
+  });
+
   it(`Signing out while the agent is listing calendars never publishes the previous owner's calendar names (spec/app/calendar/index.md, "Google's rows are only ever an owner's who is signed in and connected")`, async () => {
     const world = morning(true);
     world.calendar.summary = "Previous owner's private calendar";
@@ -2366,6 +2481,56 @@ describe("in a browser", () => {
     return { ...launched, editor, owner, key };
   }
 
+  // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
+  it.each(["same owner", "other owner", "signed out", "timeout"])("keeps the draft private during a delayed account check at startup (%s)", async (arrival) => {
+    const { alpha, runtime, close, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.receipts.status === "Loaded");
+    await fill("Title", "Private appointment");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const { owner } = await runtime.runPromise(Editor.use((m) => m.get()));
+    const key = `alpha.calendar.form.${owner}`;
+    const kept = localStorage.getItem(key);
+    expect(kept).toContain("Private appointment");
+    await close();
+
+    const original = account.id;
+    const held = Promise.withResolvers<void>();
+    const reads = world.accountReads;
+    world.accountAnswer = held.promise;
+    try {
+      const { alpha: reopened } = await open(world, only("view:Calendar"));
+      const next = calendar.runtime(reopened);
+      await until(reopened, next, View, (s) => s.front);
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(reads));
+      if (arrival === "timeout") await later(reopened, 5_100);
+      const waiting = await next.runPromise(Editor.use((m) => m.get()));
+      expect(waiting).toMatchObject({ owner, banner: "Available", kept: true });
+      expect(button("Resume event draft")).toBeUndefined();
+      expect(button("New event")).toBeUndefined();
+      if (arrival === "other owner") Object.assign(account, { id: "different-owner" });
+      if (arrival === "signed out") world.signedIn = false;
+      await drawn(() => held.resolve());
+      if (arrival === "timeout") {
+        await seen(false);
+        await until(reopened, next, View, (s) => !s.front);
+        await seen(true);
+      }
+      if (arrival === "other owner" || arrival === "signed out") {
+        await until(reopened, next, Editor, (s) => s.form === "NoForm" && (arrival === "signed out" ? s.owner === 0 : s.owner > 0 && s.owner !== owner));
+        expect(button("Resume event draft")).toBeUndefined();
+        expect(localStorage.getItem(key)).toBe(kept);
+      } else {
+        await until(reopened, next, View, (s) => s.front && s.owner === owner);
+        await press("Resume event draft");
+        expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Private appointment");
+      }
+    } finally {
+      held.resolve();
+      Object.assign(account, { id: original });
+    }
+  });
+
   // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"
   it("retries the current Calendar fields after a failed write and resumes them after restart", async () => {
     const { alpha, runtime, close, world, editor, owner, key } = await savedNewEvent("Earlier");
@@ -2405,6 +2570,152 @@ describe("in a browser", () => {
     await until(reopened, next, Editor, (s) => s.owner === owner && s.banner === "Available");
     await press("Resume event draft");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Latest");
+  });
+
+  // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+  it("offers only the returning owner's draft and consumes a discarded offer", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    const original = account.id;
+    onTestFinished(() => void Object.assign(account, { id: original }));
+    const editor = runtime.runSync(Editor);
+    const first = (await runtime.runPromise(editor.get())).owner;
+    const visit = async (id: string, same: boolean) => {
+      await seen(false);
+      await until(alpha, runtime, View, (s) => !s.front);
+      Object.assign(account, { id });
+      await seen(true);
+      await until(alpha, runtime, View, (s) => s.front && s.owner > 0 && (s.owner === first) === same);
+      await until(alpha, runtime, Editor, (s) => (s.owner === first) === same);
+    };
+    const write = async (title: string) => {
+      await press("New event");
+      await until(alpha, runtime, Editor, (s) => s.shown && s.receipts.status === "Loaded");
+      await fill("Title", title);
+      await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    };
+    await write("First owner's title");
+    await visit("second-owner", false);
+    expect(button("Resume event draft")).toBeUndefined();
+    await write("Second owner's title");
+    await visit(original, true);
+    await until(alpha, runtime, Editor, (s) => s.banner === "Available");
+    expect(button("New event")).toBeUndefined();
+    expect(await runtime.runPromise(fromNote(blank(world.today, world.now), world.today))).toBe(false);
+    await press("Resume event draft");
+    const title = () => document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value;
+    expect(title()).toBe("First owner's title");
+    await press("Back to calendar");
+    await until(alpha, runtime, Editor, (s) => s.banner === "Available");
+    await press("Discard event draft");
+    await press("Discard it");
+    await visit("second-owner", false);
+    await until(alpha, runtime, Editor, (s) => s.banner === "Available");
+    await press("Resume event draft");
+    expect(title()).toBe("Second owner's title");
+    await visit(original, true);
+    expect((await runtime.runPromise(editor.get())).form).toBe("NoForm");
+    expect(button("Resume event draft")).toBeUndefined();
+    expect(button("New event")).toBeDefined();
+  });
+
+  // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+  it("keeps a discarded title out of a new form when storage is full", async () => {
+    const { alpha, runtime } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.receipts.status === "Loaded");
+    await fill("Title", "Discarded event");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const { owner } = await runtime.runPromise(Editor.use((m) => m.get()));
+    await press("Back to calendar");
+    await until(alpha, runtime, Editor, (s) => s.banner === "Available");
+    await press("Discard event draft");
+    await press("Discard it");
+    await until(alpha, runtime, Editor, (s) => s.form === "NoForm");
+    const key = "alpha.calendar.form." + owner;
+    const write = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+      if (name === key) throw new DOMException("full", "QuotaExceededError");
+      write(name, value);
+    });
+    try {
+      await press("New event");
+      await until(alpha, runtime, Editor, (s) => s.shown);
+      expect(localStorage.getItem(key)).toContain("Discarded event");
+      expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("");
+    } finally {
+      full.mockRestore();
+    }
+  });
+
+  // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+  it("upgrades a prior Calendar record and refuses to restore over replacement fields", async () => {
+    const { alpha, runtime, close, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.receipts.status === "Loaded");
+    await fill("Title", "Upgrade this appointment");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const { owner } = await runtime.runPromise(Editor.use((m) => m.get()));
+    await close();
+    const key = "alpha/app/calendar/editor@1";
+    const slot = "alpha.calendar.form." + owner;
+    const old = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+    const fields = JSON.parse(localStorage.getItem(slot) ?? "{}") as Record<string, unknown>;
+    delete old.issuedDraft;
+    delete old.draftId;
+    delete old.parked;
+    delete fields.draftId;
+    localStorage.setItem(key, JSON.stringify(old));
+    localStorage.setItem(slot, JSON.stringify(fields));
+    const { alpha: restarted } = await open(world, only("view:Calendar"));
+    const next = calendar.runtime(restarted);
+    await until(restarted, next, View, (s) => s.front && s.owner === owner);
+    await until(restarted, next, Editor, (s) => s.banner === "Available" && s.draftId === 0 && s.parked.length === 0);
+    await press("Resume event draft");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Upgrade this appointment");
+    await seen(false);
+    await until(restarted, next, View, (s) => !s.front);
+    world.signedIn = false;
+    await seen(true);
+    await until(restarted, next, Editor, (s) => s.owner === 0 && s.parked.length === 1);
+    expect(localStorage.getItem(key)).not.toContain("Upgrade this appointment");
+    await seen(false);
+    await until(restarted, next, View, (s) => !s.front);
+    const replacement = JSON.stringify({ ...fields, draftId: 99, title: "Different form" });
+    localStorage.setItem(slot, replacement);
+    world.signedIn = true;
+    await seen(true);
+    await until(restarted, next, View, (s) => s.front && s.owner === owner);
+    await until(restarted, next, Editor, (s) => s.owner === owner && s.unreadable && s.form === "NoForm");
+    expect(button("Resume event draft")).toBeUndefined();
+    expect(button("New event")).toBeUndefined();
+    expect(await next.runPromise(fromNote(blank(world.today, world.now), world.today))).toBe(false);
+    expect(localStorage.getItem(slot)).toBe(replacement);
+  });
+
+  // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+  it("ignores another owner's storage change and keeps the confirmed replacement through Resume", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.receipts.status === "Loaded");
+    await fill("Title", "Mine");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const editor = runtime.runSync(Editor);
+    const { owner, draftId } = await runtime.runPromise(editor.get());
+    const changed = (key: string) => drawn(() => window.dispatchEvent(new StorageEvent("storage", { key })));
+    await changed("alpha.calendar.form." + (owner + 1));
+    expect((await runtime.runPromise(editor.get())).banner).toBe("NoBanner");
+    const key = "alpha.calendar.form." + owner;
+    localStorage.setItem(key, JSON.stringify({ ...blank(world.today, world.now), title: "Other copy" }));
+    await changed(key);
+    await until(alpha, runtime, Editor, (s) => s.banner === "Conflict");
+    await press("Use the other");
+    await press("Replace mine");
+    await until(alpha, runtime, Editor, (s) => s.banner === "NoBanner");
+    expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({ draftId, title: "Other copy" });
+    await press("Back to calendar");
+    await until(alpha, runtime, Editor, (s) => s.banner === "Available");
+    await press("Resume event draft");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Other copy");
   });
 
   // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
@@ -3035,6 +3346,20 @@ describe("the agent on a phone", () => {
       await fill("Title", title);
       await press("This phone's calendar");
     };
+    // spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
+    const returnAfterSignOut = async () => {
+      const { owner } = await runtime.runPromise(Effect.flatMap(Editor, (m) => m.get()));
+      expect(owner).toBeGreaterThan(0);
+      for (const target of [0, owner]) {
+        await seen(false);
+        await until(alpha, runtime, View, (s) => !s.front);
+        world.signedIn = target !== 0;
+        await seen(true);
+        await until(alpha, runtime, View, (s) => s.front && s.owner === target);
+        await until(alpha, runtime, Editor, (s) => s.owner === target);
+        if (target === 0) expect(button("Resume event draft")).toBeUndefined();
+      }
+    };
     const saved = async (rows: number) => {
       await press("Save event");
       await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
@@ -3088,6 +3413,10 @@ describe("the agent on a phone", () => {
     await press("Stop checking");
     await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.receipts.status === "Loaded");
     expect([world.calendar.creations.get(doubted), held()]).toEqual(["dismissed", []]);
+    await returnAfterSignOut();
+    await vi.waitFor(() => expect(button("Resume event draft")).toBeDefined());
+    await press("Resume event draft");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Blocked Event");
 
     await saved(4);
     expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two", "Blocked Event"]);
@@ -3109,6 +3438,9 @@ describe("the agent on a phone", () => {
     world.calendar.lostWithoutInsert = false;
     await press("Stop checking");
     await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.form === "NoForm");
+    await returnAfterSignOut();
+    expect(await runtime.runPromise(Editor.use((m) => m.get()))).toMatchObject({ form: "NoForm", parked: [] });
+    expect(button("Resume event draft")).toBeUndefined();
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
   });
 

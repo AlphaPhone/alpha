@@ -679,6 +679,7 @@ class AssistantStateTest {
         val lateFinal = requireNotNull(fakeVoice.finalCallback)
         fakeVoice.endedCallback?.invoke()
         assertEquals(VoiceCaptureMode.MANUAL_FALLBACK, store.uiState.value.voiceInput?.mode)
+        assertFalse(store.uiState.value.voiceHoldsScreen)
         assertFalse(store.uiState.value.canCloseEmptyVoiceInput)
         store.closeVoiceSheet()
 
@@ -935,8 +936,10 @@ class AssistantStateTest {
             store.submitPrompt(explicitPrompt = "Open Signal", fromVoice = true)
         }
         var handedOver = 0
+        assertTrue(store.uiState.value.voiceHoldsScreen)
         assertEquals(AssistantVoiceHandoff("", true), store.handOffVoice { handedOver += 1 })
         assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertFalse(store.uiState.value.voiceHoldsScreen)
         assertEquals("conv-shared", transport.conversationId)
         assertEquals(0, handedOver)
         reply.complete(Unit)
@@ -946,18 +949,23 @@ class AssistantStateTest {
 
         store.openVoiceSheet { _, _ -> }
         voice.partialCallback?.invoke("Remind me to call")
+        assertTrue(store.uiState.value.voiceHoldsScreen)
         assertEquals(AssistantVoiceHandoff("Remind me to call", false), store.handOffVoice { handedOver += 1 })
+        assertFalse(store.uiState.value.voiceHoldsScreen)
         assertEquals(1, handedOver)
         assertNull(store.handOffVoice { handedOver += 1 })
 
         store.openVoiceSheet { _, _ -> }
         voice.partialCallback?.invoke("Muted speech")
         store.toggleVoiceMicMuted()
+        assertTrue(store.uiState.value.voiceHoldsScreen)
         assertNull(store.handOffVoice { handedOver += 1 })
         store.closeVoiceSheet()
+        assertFalse(store.uiState.value.voiceHoldsScreen)
         val manual = AssistantStore(transport, InMemoryAssistantPersistence())
         manual.openVoiceSheet()
         manual.updateVoiceTranscript(manual.uiState.value.voiceVisit, "Private typed draft")
+        assertFalse(manual.uiState.value.voiceHoldsScreen)
         assertNull(manual.handOffVoice { handedOver += 1 })
         assertEquals(1, handedOver)
 

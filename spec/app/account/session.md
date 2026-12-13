@@ -504,6 +504,12 @@ already being read; only the store's answer then changes the account. What
 Alpha last told the owner had gone wrong is about the sign-in the owner has
 since changed, so it is cleared, as a restart clears it.
 
+The phone notifies open pages of sign-out or expiry. A browser checks
+again when another tab changes or clears the saved session. These
+notifications carry no authority. Alpha checks the current sign-in
+before adopting a change, waiting for an existing store read to settle.
+An unreachable cloud cannot confirm a browser sign-out.
+
 ```quint
 pure def canAdopt(s: Session): bool = s.work == Resting and s.store.status != R::Loading
 

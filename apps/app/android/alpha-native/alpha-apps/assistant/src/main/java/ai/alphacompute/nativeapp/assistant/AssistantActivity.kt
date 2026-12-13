@@ -31,6 +31,7 @@ import android.view.PixelCopy
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
@@ -250,6 +251,12 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
                 val visit = screenVisit.token
                 val session = owner
+                val talking = uiState.voiceHoldsScreen
+                DisposableEffect(visit, session, talking) {
+                    val decor = window.decorView
+                    decor.keepScreenOn = talking && screenVisit.current(visit) && session === owner && isCurrentOwner()
+                    onDispose { decor.keepScreenOn = false }
+                }
                 LaunchedEffect(visit, contextSnapshot, session) {
                     if (!screenVisit.current(visit) || session !== owner || !isCurrentOwner() ||
                         !AlphaCrossAppIntents.isUnlocked(this@AssistantActivity)
@@ -368,6 +375,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun leaveScreen() {
+        window.decorView.keepScreenOn = false
         navigation.retire()
         contextPublisher.clear()
     }
