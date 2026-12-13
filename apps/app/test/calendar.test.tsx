@@ -23,8 +23,8 @@ import { calendarCapabilities } from "../src/calendar/device-actions.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { relistRequests } from "../src/calendar/agent.vibe";
 import { mapsHandoffKey } from "../src/calendar/calendar.vibe";
-import { agentFields, blank, checkSlot, fromNote, readKept } from "../src/calendar/editor.vibe";
-import { LinkCache } from "../src/calendar/link.vibe";
+import { agentFields, blank, checkSlot, fromNote, keepShownDraft, readKept } from "../src/calendar/editor.vibe";
+import { LinkCache, setUp, writableDestination } from "../src/calendar/link.vibe";
 import { Agent, Cloud } from "../src/platform/index.vibe";
 import { complete, createRequestsStore, decodeRequest } from "../src/calendar/requests.ts";
 import { subjectNow } from "../src/calendar/selection.ts";
@@ -1379,6 +1379,110 @@ describe("on a phone", () => {
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Piano").map((event) => event.begin)).toEqual([world.at(-7, 16), world.at(7, 16)]);
   });
 
+  // spec/app/calendar/link.md, "Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars"
+  it("requires the matching writable grant and an unambiguous account for a legacy calendar", () => {
+    const email = "owner@alpha.test";
+    const active = { grantId: "active", email, read: true, write: true };
+    const retired = { ...active, grantId: "retired", write: false };
+    const legacy = { connectorAccountId: "resident", providerCalendarId: "primary", accountEmail: " OWNER@alpha.test ", primary: true };
+    expect(writableDestination(legacy, [active])).toBe(true);
+    expect(writableDestination(legacy, [retired, active])).toBe(false);
+    expect(writableDestination({ ...legacy, grantId: "retired" }, [retired, active])).toBe(false);
+    const chosen = { ...legacy, grantId: "active", side: "owner", accessRole: "writer" };
+    expect(writableDestination(chosen, [retired, active])).toBe(true);
+    expect(writableDestination({ ...chosen, accountEmail: "other@alpha.test" }, [active])).toBe(false);
+    expect(writableDestination({ ...chosen, accessRole: "reader" }, [active])).toBe(false);
+    expect(writableDestination({ ...chosen, side: "agent" }, [active])).toBe(false);
+  });
+
+  // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
+  it("ignores an old list and refuses to resume a revoked grant under a replacement with the same email", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.google = { email: "owner@alpha.test", connection: "active", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
+    const old = { connectorAccountId: "resident", providerCalendarId: "primary", grantId: "retired" };
+    world.calendar.control.destination = old;
+    world.calendar.control.candidates = [{ ...old, primary: true, accountEmail: "owner@alpha.test" }];
+    const { alpha, runtime } = await onCalendar(world, (state) => state.google.status === "Loaded");
+    await until(alpha, runtime, Link, (state) => state.account === "Writable" && state.checked === "CheckedOk");
+    const cache = runtime.runSync(LinkCache);
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    const stale = cache.snapshot();
+    cache.invalidate();
+    const shown = cache.snapshot();
+    await runtime.runPromise(setUp(owner, stale));
+    expect(cache.snapshot()).toBe(shown);
+    await runtime.runPromise(setUp(owner, shown));
+    await until(alpha, runtime, Link, (state) => state.phase === "Done");
+    expect((await runtime.runPromise(Link.use((m) => m.get()))).said).toBe("DestinationUnapproved");
+    expect(world.calendar.writes).toEqual([]);
+    expect(world.calendar.control.paused).toBe(true);
+  });
+
+  // spec/app/calendar/link.md, "Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars"
+  it.each(["saved calendar changes", "selection is invalidated"])("never substitutes another primary after the owner picks a calendar when the %s", async (change) => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.googleAccounts = [
+      { email: "personal@alpha.test", connection: "personal", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] },
+      { email: "work@alpha.test", connection: "work", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] },
+    ];
+    const personal = { connectorAccountId: "resident", providerCalendarId: "primary", grantId: "personal" };
+    const work = { ...personal, grantId: "work" };
+    world.calendar.control.candidates = [
+      { ...personal, primary: true, accountEmail: "personal@alpha.test" },
+      { ...work, primary: true, accountEmail: "work@alpha.test" },
+    ];
+    const { alpha, runtime } = await onCalendar(world, (state) => state.google.status === "Loaded" && state.phone.status === "Loaded");
+    await until(alpha, runtime, Link, (state) => state.account === "Writable" && state.checked === "CheckedOk" && !state.busy);
+    const cache = runtime.runSync(LinkCache);
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    await runtime.runPromise(setUp(owner, cache.snapshot()));
+    await until(alpha, runtime, Link, (state) => state.said === "ChoosePrimary");
+    const shown = cache.snapshot();
+    const picked = shown.candidates.find((item) => item.grantId === "work");
+    if (!picked) throw new Error("missing work calendar");
+    if (change === "saved calendar changes") {
+      world.calendar.control.destination = personal;
+      world.calendar.control.revision++;
+      await runtime.runPromise(setUp(owner, shown, picked));
+    } else {
+      await runtime.runPromise(Link.use((m) => m.send({ type: "calendarChanged", ready: true, busy: true })));
+      await runtime.runPromise(setUp(owner, shown, picked));
+      await until(alpha, runtime, Link, (state) => state.phase === "WaitReview");
+      cache.invalidate();
+      world.calendar.control.candidates = [{ ...personal, primary: true, accountEmail: "personal@alpha.test" }];
+      await runtime.runPromise(Link.use((m) => m.send({ type: "calendarChanged", ready: true, busy: false })));
+    }
+    await until(alpha, runtime, Link, (state) => state.phase === "Done");
+    const finished = await runtime.runPromise(Link.use((m) => m.get()));
+    expect(finished.said).toBe(change === "saved calendar changes" ? "DestinationUnapproved" : "UnsentReview");
+    expect(world.calendar.writes).toEqual([]);
+    expect(world.calendar.control.paused).toBe(true);
+  });
+
+  // spec/app/calendar/link.md, "Synced needs a clean read back of the linked events; held or many conflicts are named"
+  it("refuses to report synced when the linked calendar changes during readback", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
+    const control = world.calendar.control;
+    control.destination = { connectorAccountId: "google-owner", providerCalendarId: "primary" };
+    control.paused = false;
+    Object.defineProperty(control, "links", { get() {
+      control.revision++;
+      control.destination = null;
+      return [];
+    } });
+    const { alpha, runtime } = await onCalendar(world, (state) => state.google.status === "Loaded");
+    await until(alpha, runtime, Link, (state) => state.account === "Writable" && state.checked === "CheckedOk");
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    await runtime.runPromise(setUp(owner, runtime.runSync(LinkCache).snapshot()));
+    await until(alpha, runtime, Link, (state) => state.phase === "Done");
+    expect((await runtime.runPromise(Link.use((m) => m.get()))).said).toBe("UnconfirmedLinks");
+    expect(world.calendar.writes).toEqual([]);
+  });
+
   it("Link a Google calendar I can write to, and be told it is synced only when it is (spec/app/calendar/link.md, \"Story: Link a Google calendar I can write to, and be told it is synced only when it is\"; spec/app/calendar/link.md, \"Story: Disconnect Google from Calendar without leaving sync running\")", async () => {
     const world = morning(true);
     world.calendar.granted = true;
@@ -1802,6 +1906,25 @@ describe("on a phone", () => {
     expect(localStorage.getItem("alpha.calendar.owners")).toBeNull();
     expect(localStorage.getItem("alpha.calendar.form.1")).toBe(draft);
     expect(document.body.textContent).not.toContain("Previous owner");
+  });
+
+  // spec/app/calendar/link.md, "A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers"
+  it("offers no pause or setup and leaves the selection untouched for an isolated calendar owner", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    localStorage.setItem("alpha.calendar.owners", "{unreadable");
+    const { alpha, runtime } = await onCalendar(world, (state) => isolatedOwner(state.owner));
+    const owner = (await runtime.runPromise(Link.use((m) => m.get()))).owner;
+    expect(isolatedOwner(owner)).toBe(true);
+    const cache = runtime.runSync(LinkCache);
+    const shown = cache.snapshot();
+    await runtime.runPromise(setUp(owner, shown));
+    expect(cache.snapshot()).toBe(shown);
+    await fromMonth("Calendars");
+    await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
+    expect(Boolean(button("Pause sync"))).toBe(false);
+    expect(Boolean(button("Link Google Calendar"))).toBe(false);
+    expect(world.calendar.writes).toEqual([]);
   });
 
   // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
@@ -2230,6 +2353,71 @@ describe("on a phone", () => {
 });
 
 describe("in a browser", () => {
+  // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"
+  it("retries the current Calendar fields after a failed write and resumes them after restart", async () => {
+    const { alpha, runtime, close, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
+    await fill("Title", "Earlier");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const editor = runtime.runSync(Editor);
+    const { owner } = await runtime.runPromise(editor.get());
+    const key = `alpha.calendar.form.${owner}`;
+    const write = localStorage.setItem.bind(localStorage);
+    let rejected = 0;
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+      if (name === key) {
+        rejected += 1;
+        throw new DOMException("full", "QuotaExceededError");
+      }
+      write(name, value);
+    });
+    try {
+      await fill("Title", "Latest");
+      await until(alpha, runtime, Editor, (s) => s.banner === "Failed" && !s.kept);
+      await press("Retry");
+      await vi.waitFor(() => expect(rejected).toBe(2));
+      expect((await runtime.runPromise(editor.get())).kept).toBe(false);
+      expect(localStorage.getItem(key)).toContain("Earlier");
+    } finally {
+      full.mockRestore();
+    }
+    const failed = await runtime.runPromise(editor.get());
+    const stale = { ...blank(world.today, world.now), title: "Detached form" };
+    expect(await runtime.runPromise(keepShownDraft("retryKeeping", stale, failed, () => false))).toBe(false);
+    expect(await runtime.runPromise(keepShownDraft("retryKeeping", stale, { ...failed, owner: owner + 1 }, () => true))).toBe(false);
+    const earlier = { ...failed, draft: { ...failed.draft, edits: failed.draft.edits - 1 } };
+    expect(await runtime.runPromise(keepShownDraft("retryKeeping", stale, earlier, () => true))).toBe(false);
+    expect(localStorage.getItem(key)).toContain("Earlier");
+    await press("Retry");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.banner === "NoBanner");
+    expect(localStorage.getItem(key)).toContain("Latest");
+    await close();
+    const { alpha: reopened } = await open(world, only("view:Calendar"));
+    const next = calendar.runtime(reopened);
+    await until(reopened, next, View, (s) => s.front && s.owner === owner);
+    await until(reopened, next, Editor, (s) => s.owner === owner && s.banner === "Available");
+    await press("Resume event draft");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("Latest");
+  });
+
+  // spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+  it("Keep mine replaces the competing Calendar draft with the open form", async () => {
+    const { alpha, runtime, world } = await onBrowserCalendar();
+    await press("New event");
+    await until(alpha, runtime, Editor, (s) => s.shown && s.form === "NewEvent" && s.receipts.status === "Loaded");
+    await fill("Title", "Mine");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.titled);
+    const editor = runtime.runSync(Editor);
+    const { owner } = await runtime.runPromise(editor.get());
+    const key = `alpha.calendar.form.${owner}`;
+    localStorage.setItem(key, JSON.stringify({ ...blank(world.today, world.now), title: "Other copy" }));
+    await drawn(() => runtime.runPromise(editor.send({ type: "replacedElsewhere" })));
+    await press("Keep mine");
+    await until(alpha, runtime, Editor, (s) => s.kept && s.banner === "NoBanner");
+    expect(localStorage.getItem(key)).toContain("Mine");
+  });
+
   it("Search my events and choose which calendars I see (spec/app/calendar/index.md, \"Story: Search my events and choose which calendars I see\")", async () => {
     const { alpha, runtime, world } = await onBrowserCalendar();
     await widen(alpha, runtime);

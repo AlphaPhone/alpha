@@ -114,11 +114,12 @@ export effect function kept(day: number, owner: number): Fields!!(KeyValueStore.
 
 // spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
 /** Keep `fields` on the phone in `owner`'s slot; whether the phone kept them. A slot the phone cannot read is never written over. */
-effect function keep(fields: Fields, owner: number): boolean!!KeyValueStore.KeyValueStore {
+effect function keep(fields: Fields, owner: number, current?: boolean!!): boolean!!KeyValueStore.KeyValueStore {
   if (isolatedOwner(owner)) return false
   const store = try KeyValueStore.KeyValueStore
   return effect {
     if ((try unreadableText(store, owner)) !== undefined) return false
+    if (current !== undefined && !(try current)) return false
     try store.set(formKey(owner), JSON.stringify(fields))
     return true
   } catch () => false
@@ -163,6 +164,37 @@ export effect function typed(fields: Fields, edit: Event, current?: (state: Edit
   if (!Editor.enabled(state, edit) || (current !== undefined && !current(state))) return
   if (!state.unreadable && !(try keep(fields, state.owner))) try contained(editor.send({ type: "keepFailed" }), "saying the draft was not kept")
   try contained(editor.send(edit, current), "counting an edit of the event")
+}
+
+// spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"; spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
+service LiveDraft {
+  readonly owner: number
+  readonly fields: Fields
+  readonly current: (state: Editor.Editor) => boolean
+}
+
+export effect function keepShownDraft(choice: "retryKeeping" | "keepMyDraft", fields: Fields, before: Editor.Editor, mounted: () => boolean): boolean!!(Editor.Machine | View.Machine) {
+  const editor = try Editor.Machine
+  const view = try (try View.Machine).get()
+  if (!view.front || view.owner !== before.owner) return false
+  const current = (s: Editor.Editor) => mounted() && s.shown && !s.unreadable && s.owner === before.owner && s.form === before.form &&
+    s.target === before.target && s.day === before.day && s.revision === before.revision && s.write.id === before.write.id &&
+    s.draft.base === before.draft.base && s.draft.edits === before.draft.edits
+  return try contained(Effect.provideService(editor.send({ type: choice }, (s) => s.banner === before.banner && current(s)), LiveDraft, { owner: before.owner, fields, current }), "keeping the draft shown")
+}
+
+effect function keepRequestedDraft() {
+  const request = Context.getOption(try Effect.context<never>(), LiveDraft)
+  if (Option.isNone(request)) return
+  const { owner, fields, current } = request.value
+  const editor = try Editor.Machine
+  const view = try View.Machine
+  const active = effect {
+    const calendar = try view.get()
+    const state = try editor.get()
+    return calendar.front && calendar.owner === owner && current(state) && Editor.canDraftKept(state)
+  }
+  if ((try keep(fields, owner, active)) && (try active)) try contained(editor.send({ type: "draftKept" }, current), "acknowledging the kept draft")
 }
 
 // spec/app/calendar/editor.md, "When the event moved on, the owner keeps their changes or takes the saved ones"
@@ -844,12 +876,7 @@ function carry(fx: Out) {
       answer("reset", effect {
         return { type: "slotReset", ok: try resetSlot() } as Event
       }, { type: "slotReset", ok: false });
-    when { tag: "KeepDraft" }:
-      answer("keep", effect {
-        const who = try owner()
-        const maybe = try readKept(who)
-        return Option.isSome(maybe) && (try keep(maybe.value, who)) ? ({ type: "draftKept" } as Event) : ({ type: "keepFailed" } as Event)
-      }, { type: "keepFailed" });
+    when { tag: "KeepDraft" }: run("keep", keepRequestedDraft());
   }
 }
 
