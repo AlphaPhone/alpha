@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.StarBorder
@@ -169,7 +170,7 @@ internal fun InboxScreen(
     onRestore: (String) -> Unit,
     onUndoAction: () -> Unit,
     onClearPendingUndo: (Long) -> Unit,
-    onMarkUnread: (String) -> Unit,
+    onToggleRead: () -> Unit,
     onDownloadAttachment: (String, MailAttachment) -> Unit,
     onOpenCompose: () -> Unit,
     onOpenReply: (MailSummary, Boolean) -> Unit,
@@ -242,7 +243,7 @@ internal fun InboxScreen(
                 onTrash = onTrash,
                 onRestore = onRestore,
                 onToggleStar = onToggleStar,
-                onMarkUnread = onMarkUnread,
+                onToggleRead = onToggleRead,
                 onDownloadAttachment = onDownloadAttachment,
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
@@ -1014,6 +1015,18 @@ private fun MailThreadRow(
     }
 }
 
+// spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+@Composable
+internal fun InboxReadToggle(uiState: InboxUiState, onToggle: () -> Unit) {
+    val target = uiState.readTarget ?: return
+    IconButton(onClick = onToggle, modifier = Modifier.size(48.dp), enabled = !uiState.isOperating) {
+        Icon(
+            imageVector = if (target.isUnread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
+            contentDescription = if (target.isUnread) "Mark read" else "Mark unread",
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InboxMessageViewer(
@@ -1029,7 +1042,7 @@ private fun InboxMessageViewer(
     onTrash: (String) -> Unit,
     onRestore: (String) -> Unit,
     onToggleStar: (String) -> Unit,
-    onMarkUnread: (String) -> Unit,
+    onToggleRead: () -> Unit,
     onDownloadAttachment: (String, MailAttachment) -> Unit,
     onShowImages: (String) -> Unit,
     onOpenLink: (String) -> Unit,
@@ -1083,9 +1096,7 @@ private fun InboxMessageViewer(
                                     tint = if (activeSummary.isStarred) AlphaTheme.colors.warn else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
-                            IconButton(onClick = { onMarkUnread(activeSummary.id) }) {
-                                Icon(Icons.Outlined.MarkEmailUnread, contentDescription = "Mark unread")
-                            }
+                            InboxReadToggle(uiState, onToggleRead)
                             if (!inTrash) {
                                 IconButton(onClick = { onTrash(activeSummary.id) }, enabled = !uiState.isOperating) {
                                     Icon(Icons.Outlined.Delete, contentDescription = "Trash")

@@ -380,6 +380,7 @@ class InboxStore(
                     summary = summary,
                     bodyText = cachedBody.first,
                     attachments = cachedBody.second,
+                    previewOnly = true,
                 ),
             )
         } else {
@@ -427,7 +428,7 @@ class InboxStore(
                 val fallback = if (initialMessages.isNotEmpty()) {
                     initialMessages
                 } else {
-                    listOf(MailFullMessage(summary = summary, bodyText = summary.snippet))
+                    listOf(MailFullMessage(summary = summary, bodyText = summary.snippet, previewOnly = true))
                 }
                 _uiState.update {
                     it.copy(
@@ -872,6 +873,17 @@ class InboxStore(
         }
     }
 
+    // spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+    internal suspend fun toggleRead(shown: InboxUiState): Boolean {
+        if (shown !== _uiState.value || shown.isOperating) return false
+        val target = shown.readTarget ?: return false
+        val reader = threadRead
+        val listed = message(target.id)
+        return relabel(target, if (target.isUnread) LabelChange.READ else LabelChange.UNREAD) {
+            reader == threadRead && _uiState.value.readTarget == target && message(target.id) == listed
+        }
+    }
+
     suspend fun markReadState(messageId: String, unread: Boolean, silent: Boolean = false): Boolean =
         message(messageId)?.let { relabel(it, if (unread) LabelChange.UNREAD else LabelChange.READ, silent) } ?: false
 
@@ -881,7 +893,12 @@ class InboxStore(
             ?: state.threadMessages.firstOrNull { it.summary.id == id }?.summary
     }
 
-    private suspend fun relabel(target: MailSummary, kind: LabelChange, silent: Boolean = false): Boolean {
+    private suspend fun relabel(
+        target: MailSummary,
+        kind: LabelChange,
+        silent: Boolean = false,
+        current: () -> Boolean = { message(target.id) == target },
+    ): Boolean {
         val state = _uiState.value
         val account = state.activeAccount ?: return false
         val mark = when (kind) {
@@ -908,9 +925,10 @@ class InboxStore(
         var confirmedOutcome = false
         val res = try {
             cloudClient.relabelMessage(account.connectionId, kind.wire, target.id, target.historyId.orEmpty()) {
-                mailbox == visit && message(target.id) == target
+                mailbox == visit && current()
             }.also {
                 confirmedOutcome = it !is CloudCallResult.Failed || !it.unconfirmed
+                if (mark != null && kind == LabelChange.UNREAD && it is CloudCallResult.Ok) opened.add(mark)
             }
         } finally {
             if (mark != null) {
@@ -920,14 +938,15 @@ class InboxStore(
             if (mailbox == visit) _uiState.update { it.copy(isOperating = false) }
         }
         if (mailbox != visit) return false
+        if (res is CloudCallResult.ReauthRequired) return revokeAccess(notify = !silent)
+        if (!current()) return res is CloudCallResult.Ok
         if (res !is CloudCallResult.Ok) {
-            if (res is CloudCallResult.ReauthRequired) return revokeAccess(notify = !silent)
             if (mark != null && !confirmedOutcome && !silent) {
                 _uiState.update { it.copy(statusNotice = UNCONFIRMED_MARK_NOTICE) }
             } else if (!silent) handleOperationFailure(res)
             return false
         }
-        if (state.folder != _uiState.value.folder || message(target.id) != target) return true
+        if (state.folder != _uiState.value.folder) return true
         updateMessageInState(target.id) { msg ->
             when (kind) {
                 LabelChange.READ -> msg.copy(isUnread = false, labels = msg.labels - "UNREAD")

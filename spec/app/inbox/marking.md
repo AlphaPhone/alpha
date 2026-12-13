@@ -37,6 +37,7 @@ pure val initial: Marking = {
 
 pure val accountValues = Set(1, 2)
 pure val messageValues = Set(0, 1, 2)
+pure val messagesValues = Set(Set(1), Set(2), Set(1, 2))
 pure val attemptValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 pure val weight_marked = 3
 pure val weight_markLost = 2
@@ -72,8 +73,11 @@ A mark of another message in flight lets the opening pass unmarked.
 In standalone Inbox the message number belongs to its Gmail grant. Two
 accounts can have the same Gmail message ID. Changing folders, refreshing
 the list or switching accounts and back keeps the record of each automatic
-attempt for the session. Marking a message unread by hand keeps it unread
-when it is opened again.
+attempt for the session. After Gmail confirms **Mark unread**, the
+message stays unread on reopening, even if it was already read the
+first time the owner saw it. This applies to each confirmed message
+in a selection. Cancelling a review leaves the record unchanged. The
+owner can still choose **Mark read** on the opened message.
 
 ```quint
 pure def canOpenedUnread(s: Marking, access: Access, account: int, message: int): bool =
@@ -97,8 +101,18 @@ pure def concluding(ended: A::Attempt, s: Marking): Marking = {
     else if (ended.outcome == A::Confirmed) Marked
     else if (ended.outcome == A::Refused) NotMarked
     else Unconfirmed,
+  opened: if (s.unread and ended.outcome == A::Confirmed) s.opened.union(Set(s.message)) else s.opened,
   doubtful: if (ended.outcome == A::Unknown) s.doubtful.union(Set(s.message)) else s.doubtful,
 }
+
+pure def canBulkUnread(s: Marking, message: int, by: Actor): bool = by == World and message > 0
+
+pure def bulkUnread(s: Marking, message: int, by: Actor): Marking =
+  { ...s, opened: s.opened.union(Set(message)) }
+
+pure def lawConfirmedUnreadSurvivesReopening(s: Marking, access: Access): bool =
+  (s.unread and inFlight(s)) implies
+    not(canOpenedUnread(concluding(A::conclude(s.attempt, true, true), s), access, s.account, s.message))
 
 pure def canMarked(s: Marking, attempt: int): bool = A::canConclude(s.attempt, attempt)
 
@@ -139,7 +153,14 @@ or a cached result cannot settle this. A matching rejection lets the
 owner try again immediately. Neither outcome repeats an automatic mark.
 
 ```quint
-pure def refreshed(s: Marking): Marking = { ...s, doubtful: Set() }
+pure def canRefreshed(s: Marking, messages: Set[int], by: Actor): bool = by == World and messages.size() > 0
+
+pure def refreshed(s: Marking, messages: Set[int], by: Actor): Marking =
+  { ...s, doubtful: s.doubtful.exclude(messages) }
+
+pure def lawRefreshLeavesOtherMarksAlone(s: Marking, messages: Set[int], message: int): bool =
+  (s.doubtful.contains(message) and not(messages.contains(message))) implies
+    refreshed(s, messages, World).doubtful.contains(message)
 
 pure def canDismiss(s: Marking): bool = s.told != Quiet
 
