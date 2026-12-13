@@ -1591,6 +1591,8 @@ const filesHome: Matches = ({ has, fields }) => has("Files tools") && has("All f
   && fields.length === 0 && !has("Filter files") && !has("Close filter");
 const filesFilter = (query: string): Matches => ({ has, field }) => field?.description === "Search files"
   && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
+const renameDraft = (name: string): Matches => ({ has, field, fields }) => has("Rename") && has("Cancel")
+  && fields.length === 1 && field?.description === "Name" && field.text === name && field.attrs.includes('enabled="true"');
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1786,6 +1788,19 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Open breadcrumb in position 2", reply: /^Done\.$/u, after: firstFolders },
       { prompt: "Press Internal storage", reply: /^Done\.$/u,
         after: ({ has, fields }) => has("All files") && has("Internal storage") && has("Files options") && !has("Row 01") && !fields.length },
+    ],
+  },
+  {
+    id: "live-files-rename", app: "Files",
+    criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
+    initial: renameDraft("Row 01"),
+    steps: [
+      { prompt: "What controls are visible", reply: /^Rename\s+Visible controls include Name, Cancel\.$/u, after: renameDraft("Row 01") },
+      { prompt: "Fill Name with Orchard", reply: /^Filled the rename draft\.$/u, after: renameDraft("Orchard"),
+        review: { title: "Fill “Name”", detail: "Set the name to “Orchard”.\n\nFiles\n\nThis edits the draft only. Only you can confirm the rename." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u,
+        after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard"),
+        review: { title: "Press “Cancel”", detail: "Files\n\nCancel closes Rename and discards the unsaved name." } },
     ],
   },
   {

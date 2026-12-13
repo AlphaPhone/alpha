@@ -1606,6 +1606,17 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const root = liveStep("files-breadcrumbs");
   expect(root.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(root.after(liveUi(pkg, liveNode("All files") + liveNode("Internal storage") + liveNode("Files options")))).toBe(true);
+  const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")
+    + liveNode(text, `content-desc="${label}" enabled="true"`, "EditText"));
+  const readRename = liveStep("files-rename", 0);
+  expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel.")).toBe(true);
+  expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel, Rename.")).toBe(false);
+  expect(readRename.after(rename("Row 01"))).toBe(true);
+  const changeName = liveStep("files-rename", 1);
+  expect(changeName.after(rename("Row 01"))).toBe(false);
+  expect(changeName.after(rename("Orchard", "Folder name"))).toBe(false);
+  expect(changeName.after(rename("Orchard"))).toBe(true);
+  expect(liveStep("files-rename").after(folderList(1, 3, 0, 109))).toBe(true);
   const callIcon = '<node class="android.view.View" bounds="[2,4][12,16]" content-desc="Place call" enabled="true" clickable="false"/>';
   const call = (enabled: string, caption = callIcon) =>
     `<node class="android.view.View" bounds="[1,2][19,20]" clickable="true" ${enabled}>`
