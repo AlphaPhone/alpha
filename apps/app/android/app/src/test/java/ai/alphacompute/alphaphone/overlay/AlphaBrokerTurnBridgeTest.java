@@ -96,6 +96,34 @@ public final class AlphaBrokerTurnBridgeTest {
         new AlphaAgentService.Session(1L, "owner-alpha-1")
     );
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void reviewedCalendarReadsFollowTheCallerAndLiveTurnEvenWithDirectInputDisabled() {
+        var visible = new AtomicBoolean(true);
+        var sensitive = new AtomicBoolean();
+        var bridge = new AlphaBrokerTurnBridge(null, null, null, metadata -> sensitive.get(),
+            () -> () -> false, () -> () -> false, caller -> new AlphaHeadlessDeviceActionClient.CalendarReadSource(
+                visible::get, () -> AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE.equals(caller)));
+        assertNull(bridge.captureCalendarRead(DEFAULT_SCOPE, () -> true));
+        for (String caller : List.of(ASSISTANT_CALLER, AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE)) {
+            var scope = new AlphaBrokerTurnBridge.TurnScope(caller, DEFAULT_SCOPE.session(), caller, false);
+            var turn = bridge.beginChatTurn(scope, "POST", "/api/conversations/" + CONV_ID + "/messages", "current");
+            var read = bridge.captureCalendarRead(scope, turn.current());
+            assertNotNull(read);
+            assertTrue(read.current().getAsBoolean());
+            assertEquals(!ASSISTANT_CALLER.equals(caller), read.availability().getAsBoolean());
+            sensitive.set(true);
+            assertFalse(read.current().getAsBoolean());
+            assertNull(bridge.captureCalendarRead(scope, turn.current()));
+            sensitive.set(false);
+            visible.set(false);
+            assertFalse(read.current().getAsBoolean());
+            visible.set(true);
+            bridge.retireChatTurn(caller, "current", true);
+            assertFalse(read.current().getAsBoolean());
+            assertNull(bridge.captureCalendarRead(scope, turn.current()));
+        }
+    }
+
     // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
     @Test public void onlyAnOwnerMarkedPlainRequestFromItsOwnClientCanOpenCalendarDirectly() throws Exception {
         for (String caller : List.of(ASSISTANT_CALLER, "ai.alphacompute.os.overlay")) {
