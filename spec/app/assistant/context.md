@@ -1221,14 +1221,19 @@ thinking about a spoken turn cancel that reply and are sent as the next turn.
 Spoken words are never sent over a draft the owner typed, an owner review, an
 app's request to use the screen or a screen focus yield: they are added after
 the typed draft in the message box, unsent, and the sheet says so, asking the
-owner to answer a waiting review first. A turn joins the conversation a native
-Alpha app handed over while the agent still lists it; with none handed over it
-continues the agent's most recently updated conversation, the one every Alpha
-surface continues, and starts a new one only when the agent lists none, after
-a fork, when the owner requests a new chat or confirms Clear chat, or when
-the agent no longer has the conversation.
-When the
-owner types **Fill Message Alpha with** and a value into the eligible Core
+owner to answer a waiting review first.
+
+A native app can hand over a specific conversation. If Alpha cannot open
+that conversation, the owner can choose New chat. Alpha never redirects
+the turn to another conversation. With no handoff or selection, a turn
+continues the most recently updated chat. An empty list allows a new
+chat. A missing or malformed list does not. A fork, New chat or confirmed
+Clear chat also starts a new conversation. Once a message has been posted,
+a timeout, connection loss or missing route cannot authorize another post.
+Only a refusal known to precede delivery can allow a single retry for the
+same destination while the same owner and screen context remain current.
+
+When the owner types **Fill Message Alpha with** and a value into the eligible Core
 sheet and submits it, the phone replaces that exact command in the same
 composer with the literal value. It confirms only after reading that value
 back from the mounted composer. Turning off See screen, covering or retiring

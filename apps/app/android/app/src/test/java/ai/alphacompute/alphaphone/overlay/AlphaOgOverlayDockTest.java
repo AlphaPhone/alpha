@@ -2115,6 +2115,77 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/index.md, "Story: Stop a reply"
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void stopKeepsOnlyShownTextAndRejectsQueuedAndLateReplies() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            View sheet = controller.debugSheetWindowRoot();
+            View transcript = sheet.findViewById(R.id.alpha_overlay_messages);
+            View send = sheet.findViewById(R.id.alpha_overlay_send);
+            String notice = "Couldn’t confirm the reply stopped. Check this chat later.";
+
+            controller.beginAssistantTurnForTest();
+            controller.onAssistantProgress("Checking the calendar", List.of());
+            drainFrame();
+            assertEquals("Checking the calendar", controller.activeAssistantBubbleTextForTest());
+            controller.onAssistantDone("Queued result from the first turn", false);
+            send.performClick();
+            assertFalse(controller.isTurnInFlight());
+            var stopped = collectAllTextViews(transcript);
+            assertEquals(1, stopped.size());
+            assertFalse(stopped.get(0) instanceof AlphaShimmerLabelView);
+            assertEquals(notice, stopped.get(0).getText().toString());
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, stopped.get(0).getAccessibilityLiveRegion());
+            assertFalse(stopped.get(0).isClickable());
+
+            controller.beginAssistantTurnForTest();
+            assertNull(stopped.get(0).getParent());
+            drainFrame();
+            assertTrue(controller.isTurnInFlight());
+            assertEquals("Thinking", controller.activeAssistantBubbleTextForTest());
+            controller.onAssistantDelta("**First line.**\n<tool_call>unsettled");
+            drainFrame();
+            assertEquals("First line.", controller.activeAssistantBubbleTextForTest().trim());
+            controller.onAssistantDelta("Queued extension");
+            controller.onAssistantDone("Queued result", false);
+            send.performClick();
+            assertFalse(controller.isTurnInFlight());
+            controller.onAssistantDelta("Late extension");
+            controller.onAssistantProgress("Late progress", List.of());
+            controller.onAssistantDone("Late result", false);
+            controller.onAssistantError("Late failure");
+            drainFrame();
+            var retained = collectAllTextViews(transcript);
+            assertEquals(2, retained.size());
+            assertTrue(retained.get(0) instanceof AlphaShimmerLabelView);
+            assertFalse(((AlphaShimmerLabelView) retained.get(0)).isShimmerActive());
+            assertEquals("First line.", retained.get(0).getText().toString().trim());
+            assertEquals(notice, retained.get(1).getText().toString());
+            assertFalse(controller.isTurnInFlight());
+            assertEquals("Talk", send.getContentDescription());
+        } finally {
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test
     public void liveProgressPillsStaySeparateFromReplyTextAndCollapseOnFirstDelta() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);

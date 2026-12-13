@@ -361,15 +361,16 @@ object BinderJsonCodec {
         }
     }
 
-    fun extractConversationId(json: String?): String? {
+    fun extractConversationId(json: String?, creating: Boolean = false): String? {
         if (json.isNullOrBlank()) return null
         val root = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return null
         val conversation = when {
+            creating && root.has("conversations") -> return null
             root.has("conversation") -> root.optJSONObject("conversation")
             root.has("conversations") -> root.optJSONArray("conversations")?.optJSONObject(0)
             else -> root
         }
-        return (conversation?.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        return (conversation?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
     }
 
     fun buildChatRequestBody(
@@ -535,6 +536,18 @@ object AntiSlopGuard {
     }
 }
 
+// spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+enum class AssistantSendProblem(val explanation: String, val canReview: Boolean) {
+    OFFLINE("Alpha Core is offline. Reconnect before sending.", true),
+    UNAVAILABLE("Could not open this conversation. No message was sent to another chat.", true),
+    REFUSED("Alpha could not accept this message. Review it before sending again.", true),
+    BUSY("Alpha is busy. Wait a moment before trying again.", true),
+    SIGN_IN("Sign in to Alpha to continue.", false),
+    UNKNOWN("Alpha couldn’t confirm the outcome. Check this chat before trying again.", false),
+}
+
+class AssistantSendFailure(val problem: AssistantSendProblem) : IllegalStateException(problem.explanation)
+
 /**
  * Pure-Kotlin interface for all flagship apps to speak independently to the background Alpha agent.
  */
@@ -566,6 +579,7 @@ interface AlphaAgentTransport {
         images: List<ChatImageAttachment>,
         attachments: List<String> = emptyList(),
         route: ConversationRoute = ConversationRoute.Latest,
+        admitDestination: (String?) -> Boolean = { true },
     ): AssistantAgentReply {
         check(ownerSession.value === session)
         return if (images.isEmpty() && attachments.isEmpty()) sendAssistantPrompt(prompt, threadId)
@@ -725,17 +739,20 @@ class ResilientAlphaAgentTransport(
         images: List<ChatImageAttachment>,
         attachments: List<String>,
         route: ConversationRoute,
+        admitDestination: (String?) -> Boolean,
     ): AssistantAgentReply {
         if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
             val sender = when {
                 session != null -> probe.forSession(session)
                 ownerSession === ResidentSession.unavailable -> probe
-                else -> throw IllegalStateException("Alpha is still connecting to your account.")
+                else -> throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
             }
             val askBeforeActing = askBeforeActingProvider()
-            trySendViaConversations(sender, session, route, prompt, threadId, attachments, images, askBeforeActing)?.let { return it }
-            if (route != ConversationRoute.Latest) {
-                throw IllegalStateException("Could not open this conversation. No message was sent to another chat.")
+            trySendViaConversations(
+                sender, session, route, prompt, threadId, attachments, images, askBeforeActing, admitDestination,
+            )?.let { return it }
+            if (route != ConversationRoute.Latest || !admitDestination(null)) {
+                throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
             }
             val frame = BrokerRequestFrame(
                 callId = nextCallId("chat"),
@@ -744,10 +761,10 @@ class ResilientAlphaAgentTransport(
                 bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
             )
             val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-                ?: throw IllegalStateException("Alpha Core did not confirm the outcome. Check before trying again.")
+                ?: throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
             return requireLiveConversationReply(frame.callId, response)
         }
-        throw IllegalStateException("Alpha Core is offline. Reconnect to send this message.")
+        throw AssistantSendFailure(AssistantSendProblem.OFFLINE)
     }
 
     private suspend fun trySendViaConversations(
@@ -759,12 +776,14 @@ class ResilientAlphaAgentTransport(
         attachments: List<String>,
         images: List<ChatImageAttachment>,
         askBeforeActing: Boolean,
+        admitDestination: (String?) -> Boolean,
     ): AssistantAgentReply? {
         val convId = when (route) {
-            ConversationRoute.Latest -> resolveConversationId(sender, session)
-            is ConversationRoute.New -> createConversation(sender, session)
-            is ConversationRoute.Existing -> route.id.takeIf { it.isNotBlank() }
+            ConversationRoute.Latest -> resolveConversationId(sender, admitDestination)
+            is ConversationRoute.New -> createConversation(sender)
+            is ConversationRoute.Existing -> route.id.takeIf(AlphaIpcContract::isConversationId)
         } ?: return null
+        if (!admitDestination(convId)) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
         cachedConversation = session to convId
         val history = (route as? ConversationRoute.New)?.earlierTurns.orEmpty()
         val wirePrompt = if (history.isBlank()) prompt else "Earlier in this chat:\n$history\n\n$prompt"
@@ -776,33 +795,7 @@ class ResilientAlphaAgentTransport(
             bodyJson = BinderJsonCodec.buildConversationMessageBody(wirePrompt, threadId, attachments, images, askBeforeActing),
         )
         val response = sender.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-        if (response == null) {
-            throw IllegalStateException("Alpha Core did not respond before timing out.")
-        }
-        if (response.status == 404) {
-            cachedConversation = null
-            if (route != ConversationRoute.Latest) return null
-            val refreshed = resolveConversationId(sender, session, forceRefresh = true)
-            if (refreshed != null && refreshed != convId) {
-                val retryEncoded = java.net.URLEncoder.encode(refreshed, "UTF-8").replace("+", "%20")
-                val retryFrame = BrokerRequestFrame(
-                    callId = nextCallId("msg"),
-                    method = "POST",
-                    path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$retryEncoded/messages",
-                    bodyJson = BinderJsonCodec.buildConversationMessageBody(wirePrompt, threadId, attachments, images, askBeforeActing),
-                )
-                val retryResp = sender.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
-                    ?: throw IllegalStateException("Alpha Core did not respond before timing out.")
-                if (!isRouteUnsupported(retryResp)) {
-                    return requireLiveConversationReply(retryFrame.callId, retryResp).copy(conversationId = refreshed)
-                }
-            }
-            return null
-        }
-        if (isRouteUnsupported(response)) {
-            cachedConversation = null
-            return null
-        }
+        if (response == null) throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
         return requireLiveConversationReply(frame.callId, response).copy(conversationId = convId)
     }
 
@@ -810,48 +803,48 @@ class ResilientAlphaAgentTransport(
         callId: String,
         response: BrokerResponseFrame,
     ): AssistantAgentReply {
-        if (response.errorCode != null) {
-            val detail = response.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Alpha Core could not complete the request (${response.errorCode})."
-            throw IllegalStateException(detail)
+        if (response.isSuccess) {
+            return parseLiveAssistantReply(callId, response)
+                ?: throw AssistantSendFailure(AssistantSendProblem.UNKNOWN)
         }
-        if (response.status !in 200..299) {
-            val errorDetail = BinderJsonCodec.extractStringField(response.bodyJson, "error", "message")
-            val detail = if (!errorDetail.isNullOrBlank()) {
-                "Alpha Core returned HTTP ${response.status} ($errorDetail)."
-            } else {
-                "Alpha Core returned HTTP ${response.status}."
-            }
-            throw IllegalStateException(detail)
+        val problem = when {
+            response.errorCode != null -> AssistantSendProblem.UNKNOWN
+            response.status == 401 -> AssistantSendProblem.SIGN_IN
+            response.status == 429 -> AssistantSendProblem.BUSY
+            response.status == 503 &&
+                BinderJsonCodec.extractStringField(response.bodyJson, "error") == "vision_busy" -> AssistantSendProblem.BUSY
+            response.status == 400 || response.status == 413 || response.status == 422 -> AssistantSendProblem.REFUSED
+            else -> AssistantSendProblem.UNKNOWN
         }
-        return parseLiveAssistantReply(callId, response)
-            ?: throw IllegalStateException("Alpha Core returned an empty response.")
+        throw AssistantSendFailure(problem)
     }
 
     private suspend fun resolveConversationId(
         sender: BinderBrokerProbe,
-        session: ResidentSession?,
-        forceRefresh: Boolean = false,
+        admitDestination: (String?) -> Boolean,
     ): String? {
-        if (!forceRefresh) {
-            conversationId?.takeIf { it.isNotBlank() }?.let { return it }
-        }
+        conversationId?.takeIf { it.isNotBlank() }?.let { return it }
         val listResp = sender.request(
             BrokerRequestFrame(
                 callId = nextCallId("conv-list"),
                 method = "GET",
                 path = AlphaBinderContract.PATH_CONVERSATIONS,
             ),
-        ) ?: return null
-        if (!listResp.isSuccess) return null
-        BinderJsonCodec.extractConversationId(listResp.bodyJson)?.let { existing ->
-            cachedConversation = session to existing
-            return existing
+        ) ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (listResp.errorCode == null && (listResp.status == 404 || listResp.status == 405)) return null
+        if (!listResp.isSuccess) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        val entries = runCatching { org.json.JSONObject(listResp.bodyJson.orEmpty()).getJSONArray("conversations") }.getOrNull()
+            ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (entries.length() == 0) {
+            if (!admitDestination(null)) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+            return createConversation(sender)
         }
-        return createConversation(sender, session)
+        val existing = (entries.optJSONObject(0)?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
+            ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        return existing
     }
 
-    private suspend fun createConversation(sender: BinderBrokerProbe, session: ResidentSession?): String? {
+    private suspend fun createConversation(sender: BinderBrokerProbe): String {
         val createResp = sender.request(
             BrokerRequestFrame(
                 callId = nextCallId("conv-new"),
@@ -859,14 +852,11 @@ class ResilientAlphaAgentTransport(
                 path = AlphaBinderContract.PATH_CONVERSATIONS,
                 bodyJson = BinderJsonCodec.buildConversationCreateBody(),
             ),
-        ) ?: return null
-        if (!createResp.isSuccess) return null
-        return BinderJsonCodec.extractConversationId(createResp.bodyJson)?.also { cachedConversation = session to it }
-    }
-
-    private fun isRouteUnsupported(response: BrokerResponseFrame): Boolean {
-        val code = response.errorCode.orEmpty().uppercase()
-        return response.status == 404 || response.status == 405 || code == "ROUTE_REFUSED" || code == "ROUTEREFUSED"
+        ) ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        if (!createResp.isSuccess) throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        val created = BinderJsonCodec.extractConversationId(createResp.bodyJson, creating = true)
+            ?: throw AssistantSendFailure(AssistantSendProblem.UNAVAILABLE)
+        return created
     }
 
     private fun parseLiveAssistantReply(

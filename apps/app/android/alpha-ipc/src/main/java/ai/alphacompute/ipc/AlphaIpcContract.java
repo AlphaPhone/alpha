@@ -131,6 +131,12 @@ public final class AlphaIpcContract {
     public static final String SECURE_DENIED = "denied";
     public static final String SECURE_UNAVAILABLE = "unavailable";
 
+    private static final Pattern CONVERSATION_ID = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}");
+
+    public static boolean isConversationId(String id) {
+        return id != null && CONVERSATION_ID.matcher(id).matches();
+    }
+
     private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
         "(?i)(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen"
             + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"

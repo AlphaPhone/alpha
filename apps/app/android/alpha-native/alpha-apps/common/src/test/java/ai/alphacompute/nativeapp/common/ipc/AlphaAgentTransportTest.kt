@@ -150,6 +150,7 @@ class AlphaAgentTransportTest {
             statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
             handler = { frame ->
                 when (frame.path) {
+                    AlphaBinderContract.PATH_CONVERSATIONS -> BrokerResponseFrame(frame.callId, 405, "")
                     AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
@@ -201,7 +202,8 @@ class AlphaAgentTransportTest {
             bindSucceeds = true,
             statusJson = """{"model":"Gemma 4 E2B"}""",
             handler = { frame ->
-                BrokerResponseFrame(
+                if (frame.path == AlphaBinderContract.PATH_CONVERSATIONS) BrokerResponseFrame(frame.callId, 404, "")
+                else BrokerResponseFrame(
                     callId = frame.callId,
                     status = 200,
                     bodyJson = """{"reply":"On it. Checking right now!"}""",
@@ -256,6 +258,8 @@ class AlphaAgentTransportTest {
         assertEquals("chat", BinderJsonCodec.extractConversationId("""{"owner":{"id":"actor"},"conversations":[{"id":"chat"}]}"""))
         assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversations":[],"id":"unrelated"}"""))
         assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversation":{"id":42}}"""))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"conversations":[{"id":"wrong"}]}""", creating = true))
+        assertEquals(null, BinderJsonCodec.extractConversationId("""{"id":" wrong "}""", creating = true))
 
         val largeBase64 = "B".repeat(80_000)
         val largeDataUrl = "data:image/jpeg;base64,$largeBase64"
@@ -279,6 +283,24 @@ class AlphaAgentTransportTest {
 
         val noteReq = BinderJsonCodec.buildNoteAskRequestBody("List", "Line1", listOf("Buy \"milk\"", "Eggs"))
         assertEquals(listOf("Buy \"milk\"", "Eggs"), BinderJsonCodec.extractStringArrayField(noteReq, "uncheckedItems"))
+    }
+
+    @Test
+    fun onlyAnExplicitlyEmptyListCanCreateAndAFailedCreationNeverPostsToLegacyChat() = runTest {
+        for (body in listOf(null, "bad", "{}", """{"conversations":[{}]}""", """{"conversations":[{"id":" x"}]}""", """{"conversations":[]}""")) {
+            val probe = FakeBinderProbe(bindSucceeds = true, handler = { frame ->
+                if (frame.method == "GET") body?.let { BrokerResponseFrame(frame.callId, 200, it) }
+                else BrokerResponseFrame(frame.callId, 503, "")
+            })
+            val transport = ResilientAlphaAgentTransport(probe)
+            transport.connect()
+            val failure = runCatching { transport.sendAssistantPrompt("Only here") }.exceptionOrNull()
+            assertTrue(failure is AssistantSendFailure)
+            val expected = if (body == """{"conversations":[]}""") listOf("GET", "POST") else listOf("GET")
+            assertEquals(expected, probe.capturedRequests.map { it.method })
+            assertTrue(probe.capturedRequests.all { it.path == AlphaBinderContract.PATH_CONVERSATIONS })
+            transport.disconnect()
+        }
     }
 
     @Test
