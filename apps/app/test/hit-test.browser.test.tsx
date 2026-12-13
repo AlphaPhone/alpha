@@ -6579,7 +6579,7 @@ describe("Browser hit-test", () => {
       expect(thinBridge()?.status(success)).toBe("pending");
       // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
       const credits = page.getByRole("button", { name: "Map credits", exact: true });
-      await expect.element(credits).not.toBeInTheDocument();
+      expect(credits.query()).toBeNull();
       drawn.resolve(mapStyle());
       await expect.poll(() => thinBridge()?.status(success)).toBe("applied");
       await expect.element(retry).not.toBeInTheDocument();
