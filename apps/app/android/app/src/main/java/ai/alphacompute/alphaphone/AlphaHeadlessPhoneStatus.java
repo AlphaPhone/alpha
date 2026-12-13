@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.alphaphone.overlay.AlphaDisplayRequest;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCustody;
@@ -38,6 +39,8 @@ public final class AlphaHeadlessPhoneStatus {
             if (volumes != null && volumes.length() > 0) {
                 status.put("volumes", volumes);
             }
+            int size = AlphaDisplayRequest.readTextSize(appContext);
+            if (size > 0) status.put("textSize", size);
             String appearance = readAppearance(appContext);
             if (appearance != null) {
                 status.put("appearance", appearance);
@@ -208,7 +211,8 @@ public final class AlphaHeadlessPhoneStatus {
 
     private static String readAppearance(Context appContext) {
         try {
-            String raw = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_APPEARANCE);
+            String raw = BuildConfig.ALPHA_CORE_HEADLESS ? AlphaDisplayRequest.readTheme(appContext)
+                : AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_APPEARANCE);
             return mapAppearance(raw);
         } catch (RuntimeException ignored) {
             return null;

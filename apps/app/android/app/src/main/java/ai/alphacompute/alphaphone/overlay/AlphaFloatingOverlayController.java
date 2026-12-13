@@ -890,6 +890,22 @@ public final class AlphaFloatingOverlayController implements
     private int controlMaxOps;
     private boolean screenReceiverRegistered;
     private boolean themeObserverRegistered;
+    private boolean textObserverRegistered;
+    private float textFactor = 1f;
+    private final ContentObserver textObserver = new ContentObserver(mainHandler) {
+        @Override public void onChange(boolean selfChange) {
+            updateTextSize();
+        }
+    };
+
+    private void updateTextSize() {
+        int percent = AlphaDisplayRequest.readTextSize(appContext);
+        textFactor = percent > 0 ? percent / 100f : 1f;
+        if (inputField != null) inputField.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP * textFactor);
+        if (sheetSearchInput != null) sheetSearchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP * textFactor);
+        if (voiceInterimBubble != null) voiceInterimBubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * textFactor);
+        for (MessageEntry row : messageEntries) row.bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * textFactor);
+    }
     private final ContentObserver setupObserver = new ContentObserver(mainHandler) {
         @Override public void onChange(boolean selfChange) {
             if (fallbackServiceHost != null && accessibilityHost == null) refreshFallbackSurface();
@@ -939,8 +955,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void onDisplayConfigurationChanged() {
         refreshThemePalette();
-        if (inputField != null) inputField.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP);
-        if (sheetSearchInput != null) sheetSearchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP);
+        updateTextSize();
         if (rootView == null || mode == Mode.SHEET) return;
         updatePillAppearance(false);
         updateWindowParamsForCurrentMode(false);
@@ -5491,7 +5506,7 @@ public final class AlphaFloatingOverlayController implements
         input.setHint("Message Alpha");
         input.setHintTextColor(activePalette.secondary());
         input.setTextColor(activePalette.ink());
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, COMPOSER_SP * textFactor);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(INLINE_EDITOR | EditorInfo.IME_ACTION_SEND);
@@ -5604,7 +5619,7 @@ public final class AlphaFloatingOverlayController implements
         searchInput.setHint("Search messages...");
         searchInput.setHintTextColor(activePalette.secondary());
         searchInput.setTextColor(activePalette.ink());
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, SEARCH_SP * textFactor);
         searchInput.setSingleLine(true);
         searchInput.setBackgroundColor(Color.TRANSPARENT);
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -7660,7 +7675,7 @@ public final class AlphaFloatingOverlayController implements
         }
         if (voiceInterimBubble == null) {
             TextView interim = new TextView(messagesList.getContext());
-            interim.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            interim.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * textFactor);
             interim.setTextColor(activePalette.onAlphaBlue());
             interim.setPadding(dp(14), dp(10), dp(14), dp(10));
             interim.setBackground(userBubbleRect(activePalette.alphaBlue(), dp(20), dp(6)));
@@ -8551,7 +8566,7 @@ public final class AlphaFloatingOverlayController implements
 
         AlphaShimmerLabelView bubble = new AlphaShimmerLabelView(ctx);
         bubble.setText(safeText);
-        bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * textFactor);
         bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.secondary());
 
         if (user) {
@@ -10368,6 +10383,15 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void registerThemeObserver() {
+        if (!textObserverRegistered) {
+            try {
+                appContext.getContentResolver().registerContentObserver(
+                    AlphaIpcContract.preferenceKeyUri(AlphaIpcContract.KEY_TEXT_SCALE), false, textObserver);
+                textObserverRegistered = true;
+            } catch (RuntimeException unavailable) {
+            }
+        }
+        updateTextSize();
         if (themeObserverRegistered) return;
         if (!AlphaIpcContract.hasCoreSignature(appContext, NATIVE_SETTINGS_PACKAGE)) return;
         try {

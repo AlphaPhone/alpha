@@ -126,14 +126,14 @@ public final class AlphaHeadlessOgParityActionsTest {
         }
 
         @Override public AlphaHeadlessDeviceActionClient.SystemAppearanceResult applySystemAppearance(
-            AlphaHeadlessDeviceActionClient.SystemAppearanceOperation op
+            AlphaHeadlessDeviceActionClient.SystemAppearanceOperation op, long epoch, java.util.function.BooleanSupplier current
         ) {
             calls.add("system_appearance:" + op.theme());
             return new AlphaHeadlessDeviceActionClient.SystemAppearanceResult(true, op.theme());
         }
 
         @Override public AlphaHeadlessDeviceActionClient.SystemTextSizeResult applySystemTextSize(
-            AlphaHeadlessDeviceActionClient.SystemTextSizeOperation op
+            AlphaHeadlessDeviceActionClient.SystemTextSizeOperation op, long epoch, java.util.function.BooleanSupplier current
         ) {
             calls.add("system_text_size:" + op.change() + ":" + op.percent());
             int pct = op.percent() != null ? op.percent() : ("larger".equals(op.change()) ? 115 : 85);

@@ -63,6 +63,9 @@ public final class AlphaIpcContract {
     public static final String PREF_RESULT_OK = "ok";
     public static final String PREF_RESULT_SNAPSHOT = "snapshot";
 
+    public static final String APPEARANCE_APPLY = "applyReviewedAppearance";
+    public static final String APPEARANCE_CLAIM = "appearanceClaim";
+    public static final String APPEARANCE_CONFIRMED = "confirmedTheme";
     public static final String KEY_APPEARANCE = "alpha.appearance";
     public static final String KEY_PREFERENCES = "alpha.preferences";
     public static final String KEY_TEXT_SCALE = "alpha.textScale";
