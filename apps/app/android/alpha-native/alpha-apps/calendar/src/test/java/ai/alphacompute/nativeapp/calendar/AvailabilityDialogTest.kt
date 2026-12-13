@@ -1,3 +1,4 @@
+// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 package ai.alphacompute.nativeapp.calendar
 
 import android.view.View
@@ -27,7 +28,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")

@@ -21,6 +21,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -310,7 +312,7 @@ internal fun NotesScreen(
     onDismissAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
     onAppendAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
     onToggleVoiceRecording: (String) -> Unit = {},
-    onCancelVoiceRecording: () -> Unit = {},
+    onRecordingAction: (VoiceRecordingUiState, RecordingAction) -> Unit = { _, _ -> },
     onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit = {},
     onSeekVoiceClip: (String, Long) -> Unit = { _, _ -> },
     onTranscribeVoiceClip: (String, String) -> Unit = { _, _ -> },
@@ -393,7 +395,7 @@ internal fun NotesScreen(
                 onDismissAlphaAnalysis = { ready?.let(onDismissAlphaAnalysis) },
                 onAppendAlphaAnalysis = { ready?.let(onAppendAlphaAnalysis) },
                 onToggleVoiceRecording = { onToggleVoiceRecording(editingNote.id) },
-                onCancelVoiceRecording = onCancelVoiceRecording,
+                onRecordingAction = onRecordingAction,
                 onTogglePlayVoiceClip = onTogglePlayVoiceClip,
                 onSeekVoiceClip = onSeekVoiceClip,
                 onTranscribeVoiceClip = { clipId -> onTranscribeVoiceClip(editingNote.id, clipId) },
@@ -1849,7 +1851,7 @@ private fun NoteEditorScreen(
     onDismissAlphaAnalysis: () -> Unit,
     onAppendAlphaAnalysis: () -> Unit,
     onToggleVoiceRecording: () -> Unit,
-    onCancelVoiceRecording: () -> Unit,
+    onRecordingAction: (VoiceRecordingUiState, RecordingAction) -> Unit,
     onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit,
     onSeekVoiceClip: (String, Long) -> Unit,
     onTranscribeVoiceClip: (String) -> Unit,
@@ -1866,6 +1868,7 @@ private fun NoteEditorScreen(
             NotesScreenControl.BODY -> "body"
             NotesScreenControl.MOVE_CHIP -> "note-folder-pill"
             NotesScreenControl.ADD_ITEM -> "add-checklist-item"
+            NotesScreenControl.KEEP_RECORDING, NotesScreenControl.STOP_RECORDING -> "voice-recording-banner"
             is NotesScreenControl.ChecklistField -> control.itemId
             is NotesScreenControl.ChecklistToggle -> control.itemId
             else -> null
@@ -2016,7 +2019,7 @@ private fun NoteEditorScreen(
                                     color = palette.divider,
                                     modifier = Modifier.padding(vertical = 4.dp),
                                 )
-                                NotesOverflowMenuItem(
+                                if (!isRecordingThisNote) NotesOverflowMenuItem(
                                     label = "Delete",
                                     icon = Icons.Outlined.Delete,
                                     palette = palette,
@@ -2284,7 +2287,8 @@ private fun NoteEditorScreen(
                         recording = activeRecording,
                         palette = palette,
                         onStopAndSave = onToggleVoiceRecording,
-                        onCancel = onCancelVoiceRecording,
+                        onAction = { onRecordingAction(activeRecording, it) },
+                        onControlPlaced = onControlPlaced,
                     )
                 }
             }
@@ -2832,12 +2836,16 @@ private fun ChecklistEditorRow(
     }
 }
 
+// spec/app/notes/recording.md, "Story: Record a voice note"
+// spec/app/notes/recording.md, "Story: Discard a recording"
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceRecordingBanner(
     recording: VoiceRecordingUiState,
     palette: NotesPalette,
     onStopAndSave: () -> Unit,
-    onCancel: () -> Unit,
+    onAction: (RecordingAction) -> Unit,
+    onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -2864,10 +2872,10 @@ private fun VoiceRecordingBanner(
                         modifier = Modifier
                             .size(9.dp)
                             .clip(CircleShape)
-                            .background(palette.danger),
+                            .background(if (recording.paused) palette.muted else palette.danger),
                     )
                     Text(
-                        text = "Recording",
+                        text = if (recording.paused) "Paused" else "Recording",
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.foreground,
@@ -2882,24 +2890,38 @@ private fun VoiceRecordingBanner(
             }
 
             VoiceWaveformStrip(
-                levels = recording.levels,
+                levels = if (recording.paused) recording.levels.map { 0.08f } else recording.levels,
                 palette = palette,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(34.dp),
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onCancel) {
-                    Text("Discard", color = palette.muted)
+            if (recording.discardReview != null) {
+                Text("Discard this recording?", color = palette.foreground, fontWeight = FontWeight.Medium)
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = { onAction(RecordingAction.KEEP) },
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.KEEP_RECORDING, it) },
+                    ) { Text("Keep", color = palette.accent) }
+                    TextButton(onClick = { onAction(RecordingAction.DISCARD) }) {
+                        Text("Discard", color = palette.danger)
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+            }
+            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (recording.discardReview == null) {
+                    TextButton(onClick = { onAction(RecordingAction.REVIEW) }) {
+                        Text("Discard", color = palette.muted)
+                    }
+                }
+                TextButton(
+                    enabled = !recording.resumeBlocked,
+                    onClick = { onAction(if (recording.paused) RecordingAction.RESUME else RecordingAction.PAUSE) },
+                ) { Text(if (recording.paused) "Resume" else "Pause") }
                 Button(
                     onClick = onStopAndSave,
+                    modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.STOP_RECORDING, it) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
                         contentColor = palette.onAccent,
@@ -2912,7 +2934,7 @@ private fun VoiceRecordingBanner(
                         modifier = Modifier.size(17.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save clip")
+                    Text("Stop recording")
                 }
             }
         }

@@ -14,7 +14,9 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.RemoteViews;
 import android.widget.TextView;
@@ -25,6 +27,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
@@ -57,6 +60,63 @@ public final class AlphaWidgetProvidersTest {
         AlphaDayWidgetProvider.updateSummary(app, "", null);
         assertFalse(cache.contains("day_summary_title"));
         assertFalse(cache.contains("day_summary_subtitle"));
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    @Config(qualifiers = "mdpi")
+    public void smallestSearchWidgetKeepsVoiceAndAskSeparatelyReachable() {
+        for (int direction : new int[]{View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL}) {
+            ViewGroup widget = (ViewGroup) AlphaSearchWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+            measureWidget(widget, direction, 250, 52);
+            View ask = widget.findViewById(R.id.alpha_search_widget_root);
+            View voice = widget.findViewById(R.id.alpha_search_widget_mic);
+            assertTrue(ask.hasOnClickListeners());
+            assertTrue(voice.hasOnClickListeners());
+            assertEquals(app.getString(R.string.alpha_search_widget_prompt), ask.getContentDescription());
+            assertEquals(app.getString(R.string.alpha_search_widget_voice_desc), voice.getContentDescription());
+            Rect mic = bounds(widget, voice);
+            assertTrue(mic.toString(), mic.width() >= 48 && mic.height() >= 48);
+            assertFalse(Rect.intersects(mic, bounds(widget, widget.findViewById(R.id.alpha_search_widget_label))));
+        }
+    }
+
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    @Config(qualifiers = "mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void resizedClockLeavesRoomForTimerEvenWithLongTimeAndTitle() {
+        String title = "Espresso timer with a very long name";
+        AlphaClockWidgetProvider.updateSummary(app, "8m 15s left", title);
+        for (int direction : new int[]{View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL}) {
+            ViewGroup widget = (ViewGroup) AlphaClockWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+            TextView clock = widget.findViewById(R.id.alpha_clock_time);
+            TextView status = widget.findViewById(R.id.alpha_clock_status);
+            clock.setText("11:59 PM");
+            measureWidget(widget, direction, 110, 48);
+            Rect time = bounds(widget, clock);
+            Rect timer = bounds(widget, status);
+            assertFalse(Rect.intersects(time, timer));
+            assertTrue(time.toString(), clock.getPaint().measureText("11:59 PM") <= time.width() + 1);
+            assertTrue(timer.toString(), status.getPaint().measureText("8m 15s") <= timer.width() + 1);
+            assertEquals("8m 15s left - " + title, status.getText().toString());
+        }
+    }
+
+    private static void measureWidget(ViewGroup widget, int direction, int width, int height) {
+        widget.setLayoutDirection(direction);
+        widget.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        widget.layout(0, 0, width, height);
+    }
+
+    private static Rect bounds(ViewGroup widget, View child) {
+        Rect bounds = new Rect();
+        child.getDrawingRect(bounds);
+        widget.offsetDescendantRectToMyCoords(child, bounds);
+        assertFalse(bounds.toString(), bounds.isEmpty());
+        assertTrue(bounds.toString(), new Rect(0, 0, widget.getWidth(), widget.getHeight()).contains(bounds));
+        return bounds;
     }
 
     @Test
