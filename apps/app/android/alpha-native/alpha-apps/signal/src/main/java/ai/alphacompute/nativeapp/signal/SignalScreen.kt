@@ -1447,7 +1447,7 @@ private fun SignalChatsListScreen(
                     } else {
                         EmptyCenterMessage(
                             title = "No chats on this device",
-                            subtitle = "Sync asks your phone for contacts and groups. It doesn’t transfer old messages.",
+                            subtitle = "Sync contacts from your phone. Old messages stay on your phone.",
                             icon = Icons.Rounded.ChatBubbleOutline,
                             action = {
                                 FilledTonalButton(

@@ -364,8 +364,23 @@ or unlinking.
 
 **Sync from phone** is a manual request on a linked device. The broker
 requires the same active owner, session and connection. It limits requests
-to one attempt every 15 seconds. An accepted request confirms dispatch,
-not arrival of the contacts, groups, configuration or blocked list.
+to one attempt every 15 seconds. Acceptance confirms dispatch of requests
+for contacts, configuration and the blocked list. Signal reserves the old
+groups request type. Older incoming group records remain readable. Phone
+sync does not transfer conversation history.
+
+Within one bounded contact sync, complementary rows for one unambiguous
+Signal account ID may supply the inbox position, name and photo. A phone
+number alone cannot supply fields for that ID. Conflicting bindings and
+conflicting labels or pictures must not choose a winner by row order.
+Service IDs are never names. A later sync can remove a contact photo.
+
+A missing group context means a direct message. An invalid or repeated
+group context must be rejected before routing received messages, edits
+or linked-device copies. A read mirrored from a linked device may mark
+only the thread containing the unique incoming message for that sender
+and timestamp. Missing or ambiguous targets leave every thread alone.
+
 On a primary device or when the host lacks this route, Signal refreshes
 local chats and explains that phone sync is unavailable. A response from
 a retired account or chat visit cannot change the current view.

@@ -950,6 +950,43 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     record ReadReceipt(int marked, int unread) {}
 
+    void applySyncedReads(AccountState expected, List<SignalProtoWire.SyncReadReceipt> reads) {
+        if (reads == null || reads.isEmpty()) return;
+        // A linked-device receipt identifies an author and instant, never a conversation.
+        // Each match starts unset. An empty value permanently disqualifies an ambiguous pair.
+        Map<Long, Map<String, String>> targets = new LinkedHashMap<>();
+        for (var read : reads) {
+            if (read == null) continue;
+            String sender = contactAci(read.senderAci());
+            if (sender == null || read.timestamp() <= 0L) continue;
+            targets.computeIfAbsent(read.timestamp(), at -> new LinkedHashMap<>()).put(sender, null);
+        }
+        if (targets.isEmpty()) return;
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return;
+            for (var entry : messagesByChat.entrySet()) {
+                String id = entry.getKey();
+                ChatRecord chat = chats.get(id);
+                for (var message : entry.getValue()) {
+                    var authors = targets.get(message.timestamp());
+                    if (authors == null || !"inbound".equals(message.direction())) continue;
+                    String sender = contactAci(message.senderId());
+                    if (!authors.containsKey(sender)) continue;
+                    boolean usable = chat != null && id.equals(message.chatId()) && id.equals(chat.id())
+                        && ("group".equals(chat.type()) || ("direct".equals(chat.type())
+                            && (chat.aci() == null || sender.equals(contactAci(chat.aci())))))
+                        && !message.deletedForMe() && !message.deletedForEveryone();
+                    authors.put(sender, usable && authors.get(sender) == null ? id : "");
+                }
+            }
+            Map<String, Long> through = new LinkedHashMap<>();
+            targets.forEach((at, authors) -> authors.values().forEach(id -> {
+                if (id != null && !id.isEmpty()) through.merge(id, at, Math::max);
+            }));
+            through.forEach(this::markChatRead);
+        }
+    }
+
     public int markChatRead(String chatId, long upToTimestamp) {
         return markChatReadWithReceipt(chatId, upToTimestamp).marked();
     }
@@ -1157,6 +1194,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     private static final Pattern BARE_ACI = Pattern.compile(
         "(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}");
+    // Placeholder labels can contain other namespaces and the nil UUID. They are never contact bindings.
+    private static final Pattern SERVICE_LABEL = Pattern.compile(
+        "(?i)(?:(?:aci|pni|uuid):\\s*)?" + BARE_ACI.pattern());
     private static final Pattern E164 = Pattern.compile("[+][1-9][0-9]{6,14}");
 
     private static String contactAci(String value) {
@@ -1215,6 +1255,66 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return key;
     }
 
+    /** Combine sparse entries only within this sync and only for one unambiguous account ID. */
+    private static SignalProtoWire.ContactDetails combineContact(
+        String aci, String number, List<SignalProtoWire.ContactDetails> rows
+    ) {
+        Set<String> names = new LinkedHashSet<>();
+        Map<String, SignalThumbnail> photos = new LinkedHashMap<>();
+        int timer = 0;
+        boolean archived = false;
+        boolean blocked = false;
+        Integer position = null;
+        for (var row : rows) {
+            if (!isRawIdentifierTitle(row.name(), aci, null, null, aci, number, null)) names.add(row.name().trim());
+            if (row.thumbnail() != null) photos.put(row.thumbnail().encoded, row.thumbnail());
+            if (row.hasInboxPosition() && (position == null || row.inboxPosition() < position)) {
+                position = row.inboxPosition();
+            }
+            if (row.expireTimer() > 0 && (timer == 0 || row.expireTimer() < timer)) timer = row.expireTimer();
+            archived |= row.archived();
+            blocked |= row.blocked();
+        }
+        return new SignalProtoWire.ContactDetails(aci, number, names.size() == 1 ? names.iterator().next() : null,
+            timer, blocked, position == null ? 0 : position, archived, position != null,
+            photos.size() == 1 ? photos.values().iterator().next() : null);
+    }
+
+    private static List<SignalProtoWire.ContactDetails> contactBatch(
+        List<SignalProtoWire.ContactDetails> contacts, int count
+    ) {
+        Map<String, String> pairs = new LinkedHashMap<>();
+        Map<String, List<SignalProtoWire.ContactDetails>> byAccount = new LinkedHashMap<>();
+        List<SignalProtoWire.ContactDetails> phones = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            var contact = contacts.get(i);
+            if (contact == null) continue;
+            String aci = contactAci(contact.aci());
+            if (aci == null && contact.aci() != null && !contact.aci().isBlank()) continue;
+            String number = contact.number() == null || contact.number().isBlank() ? null : contact.number().trim();
+            if (number != null && !E164.matcher(number).matches()) continue;
+            if (aci == null) {
+                if (number != null) phones.add(contact);
+                continue;
+            }
+            if (number != null) {
+                bindAddress(pairs, number, aci);
+                bindAddress(pairs, aci, number);
+            }
+            byAccount.computeIfAbsent(aci, ignored -> new ArrayList<>()).add(contact);
+        }
+        List<SignalProtoWire.ContactDetails> batch = new ArrayList<>();
+        byAccount.forEach((aci, rows) -> {
+            String number = pairs.get(aci);
+            if (number == null || (!number.isEmpty() && aci.equals(pairs.get(number)))) {
+                batch.add(combineContact(aci, number, rows));
+            }
+        });
+        // A number-only row cannot supply fields for an account that claims the same number.
+        for (var phone : phones) if (!pairs.containsKey(phone.number().trim())) batch.add(phone);
+        return batch;
+    }
+
     /**
      * Upserts a bounded batch of contacts received from a {@code SyncMessage.Contacts} stream in a single
      * atomic encrypted-store write, enriching existing direct chats and inserting only contacts the primary
@@ -1228,29 +1328,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String cleanSelfAci = contactAci(expected.aci());
             Map<String, String> addresses = new LinkedHashMap<>();
             for (ChatRecord row : chats.values()) indexChat(addresses, row);
-            int count = Math.min(maxContacts, contacts.size());
-            Map<String, String> pairs = new LinkedHashMap<>();
-            for (int i = 0; i < count; i++) {
-                var contact = contacts.get(i);
-                if (contact == null || contact.number() == null) continue;
-                String aci = contactAci(contact.aci());
-                String number = contact.number().trim();
-                if (aci != null && E164.matcher(number).matches()) {
-                    bindAddress(pairs, number, aci);
-                    bindAddress(pairs, aci, number);
-                }
-            }
             Map<String, ChatRecord> originals = new LinkedHashMap<>();
             Map<String, SignalThumbnail> images = new LinkedHashMap<>();
-            for (int index = 0; index < count; index++) {
-                SignalProtoWire.ContactDetails contact = contacts.get(index);
-                if (contact == null) continue;
+            for (var contact : contactBatch(contacts, Math.min(maxContacts, contacts.size()))) {
                 String cleanAci = contactAci(contact.aci());
-                if (cleanAci == null && contact.aci() != null && !contact.aci().isBlank()) continue;
                 String cleanNumber = contact.number() == null ? null : contact.number().trim();
-                if (cleanNumber != null && cleanNumber.isEmpty()) cleanNumber = null;
-                if (cleanNumber != null && !E164.matcher(cleanNumber).matches()) continue;
-                if ("".equals(pairs.get(cleanAci)) || "".equals(pairs.get(cleanNumber))) continue;
                 String chatId = contactChatId(addresses, cleanAci, cleanNumber);
                 if (chatId == null || originals.containsKey(chatId)) continue;
                 ChatRecord prior = chats.get(chatId);
@@ -1431,7 +1513,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         if (candidate == null) return true;
         String trimmed = candidate.trim();
         if (trimmed.isEmpty()) return true;
-        if (contactAci(trimmed) != null || E164.matcher(trimmed).matches()) return true;
+        if (SERVICE_LABEL.matcher(trimmed).matches() || E164.matcher(trimmed).matches()) return true;
         if (chatId != null && trimmed.equalsIgnoreCase(chatId.trim())) return true;
         if (priorAci != null && trimmed.equalsIgnoreCase(priorAci.trim())) return true;
         if (priorNumber != null && trimmed.equals(priorNumber.trim())) return true;

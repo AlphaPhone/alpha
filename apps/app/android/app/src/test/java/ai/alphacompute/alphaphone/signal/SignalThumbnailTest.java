@@ -63,8 +63,12 @@ public class SignalThumbnailTest {
     }
 
     private static byte[] picture(int width) {
+        return picture(width, 0xff00aa22);
+    }
+
+    private static byte[] picture(int width, int color) {
         Bitmap image = Bitmap.createBitmap(width, 96, Bitmap.Config.ARGB_8888);
-        image.eraseColor(0xff00aa22);
+        image.eraseColor(color);
         var bytes = new ByteArrayOutputStream();
         assertTrue(image.compress(Bitmap.CompressFormat.JPEG, 90, bytes));
         image.recycle();
@@ -124,6 +128,51 @@ public class SignalThumbnailTest {
         byte[] reply = new JSONObject().put("chats", new JSONArray().put(row)).toString().getBytes(StandardCharsets.UTF_8);
         return new JSONObject(new String(store.nativeChatList(account, reply), StandardCharsets.UTF_8))
             .getJSONArray("chats").getJSONObject(0);
+    }
+
+    @Test public void splitContactFieldsSurviveBothOrdersWithoutUsingConflictingBindings() throws Exception {
+        String id = new UUID(42L, 7L).toString();
+        var owner = new SignalEncryptedStore.AccountState(
+            UUID.randomUUID().toString(), null, null, 2, "Fixture", "test", null, 123, 123, "YWJj", null, 1L);
+        var thumb = SignalProtoWire.decodeContactDetailsStream(record(false, picture(96)), 1).get(0).thumbnail();
+        assertNotNull(thumb);
+        var listed = new SignalProtoWire.ContactDetails(id, null, "pni:" + id, 0, false, 0, false);
+        var named = new SignalProtoWire.ContactDetails("aci:" + id, "+12025550123", "River", 0,
+            false, 0, false, false, thumb);
+        var other = new SignalProtoWire.ContactDetails(id, "+12025550124", "Someone else", 0, false);
+        var different = new SignalProtoWire.ContactDetails(id, null, "Another name", 0, true);
+        for (var rows : List.of(List.of(named, listed), List.of(listed, named))) {
+            var file = temp.newFolder().toPath().resolve("contacts.enc");
+            var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+            var store = new SignalEncryptedStore(file, cipher);
+            store.saveAccount(owner);
+            assertEquals(0, store.upsertSyncedContacts(owner, List.of(named, listed), 1));
+            assertEquals(0, store.upsertSyncedContacts(owner, List.of(named, listed, other), 3));
+            assertEquals(1, store.upsertSyncedContacts(owner, rows, 2));
+            store = new SignalEncryptedStore(file, cipher);
+            assertEquals(1, store.listChats(10).size());
+            var chat = store.findChat(id);
+            assertEquals("River", chat.title());
+            assertEquals("+12025550123", chat.number());
+            assertTrue(chat.hasInboxPosition());
+            assertEquals(0, chat.inboxPosition());
+            var route = new JSONObject().put("chat", id);
+            assertEquals(thumb.encoded, nativeRow(store, owner, route).getString("nativeContactThumbnail"));
+            var red = SignalThumbnail.decode(picture(96, 0xffaa0022));
+            assertNotNull(red);
+            var newPhoto = new SignalProtoWire.ContactDetails(id, null, "River", 0, false, 0, false, false, red);
+            assertEquals(1, store.upsertSyncedContacts(owner, List.of(named, newPhoto, named), 3));
+            assertFalse(nativeRow(store, owner, route).has("nativeContactThumbnail"));
+            var phoneOnly = new SignalProtoWire.ContactDetails(null, "+12025550123", "Wrong", 0, false, 0, false);
+            assertEquals(1, store.upsertSyncedContacts(owner, List.of(phoneOnly, listed, named), 3));
+            assertEquals("River", store.findChat(id).title());
+            assertEquals(thumb.encoded, nativeRow(store, owner, route).getString("nativeContactThumbnail"));
+            assertEquals(1, store.upsertSyncedContacts(owner, List.of(different, listed, named), 3));
+            assertEquals("River", store.findChat(id).title());
+            assertTrue(store.findChat(id).blocked());
+            assertEquals(1, store.upsertSyncedContacts(owner, List.of(listed), 1));
+            assertFalse(nativeRow(store, owner, route).has("nativeContactThumbnail"));
+        }
     }
 
     @Test public void onlyOneCurrentDirectAciMayConfirmAnExistingNativeTitleWithoutAnImage() throws Exception {
