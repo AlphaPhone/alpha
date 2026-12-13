@@ -6109,6 +6109,20 @@ describe("Browser hit-test", () => {
     return { mapsSearch, searchSheet, kinds };
   }
 
+  async function openSavedMap(maps: ReturnType<typeof scene>) {
+    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
+    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
+    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
+    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
+    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
+    if (disclosure.query() !== null) {
+      expect(thinOffer()).toBeUndefined();
+      await disclosure.click();
+    }
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    return { savedKey, savedName, savedPlaces, mapsView };
+  }
+
   it('Gets directions to a saved place and returns to search (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
@@ -6122,16 +6136,7 @@ describe("Browser hit-test", () => {
       cloudRoute("scenic", originPoint, destination, 950, 4),
       cloudRoute("longer", originPoint, destination, 1350, 5),
     ];
-    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
-    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
-    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
-    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
-    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
-    if (disclosure.query() !== null) {
-      expect(thinOffer()).toBeUndefined();
-      await disclosure.click();
-    }
-    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    const { savedKey, savedName, savedPlaces, mapsView } = await openSavedMap(maps);
     await expect.poll(() => [...maps.maps.watches]).toHaveLength(1);
     const quietWatch = [...maps.maps.watches];
     await page.getByRole("button", { name: savedName, exact: true }).click();
@@ -6305,6 +6310,16 @@ describe("Browser hit-test", () => {
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
+    await actThin("Search");
+    await expect.element(mapSearchControls().kinds).toBeVisible();
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    await mapsView.close();
+  }, 30_000);
+
+  it('Clears a map search in place (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    await page.viewport(390, 844);
+    const maps = { ...scene(), phone: true };
+    const { savedKey, savedPlaces, mapsView } = await openSavedMap(maps);
     await actThin("Search");
     const { mapsSearch, searchSheet, kinds } = mapSearchControls();
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });

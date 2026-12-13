@@ -76,6 +76,10 @@ internal fun AvailabilityContent(review: AvailabilityReview, shown: Availability
                 )
                 when (shown) {
                     AvailabilityStep.Waiting, AvailabilityStep.Loading -> Text("Checking calendars…")
+                    AvailabilityStep.NeedsAccess -> {
+                        Text(review.range)
+                        Text("Calendar needs permission to read events. If you allow access, ask Alpha again.")
+                    }
                     is AvailabilityStep.Choosing -> {
                         Text(review.range)
                         Text("Choose up to 16 calendars. Calendar names, accounts and event titles stay on this phone.")
@@ -110,6 +114,9 @@ internal fun AvailabilityContent(review: AvailabilityReview, shown: Availability
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
                     TextButton(onClick = review::cancel) { Text("Cancel") }
+                    if (shown === AvailabilityStep.NeedsAccess) {
+                        Button(onClick = review::requestAccess) { Text("Request access") }
+                    }
                     if (shown is AvailabilityStep.Choosing) {
                         Button(onClick = { review.check(shown) }, enabled = shown.canCheck) { Text("Check") }
                     }
