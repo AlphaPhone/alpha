@@ -39,6 +39,107 @@ class ClockLogicTest {
         assertEquals(4, changes)
     }
 
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun fullOpenAndBootMoveOnlyFutureWallAlarmsAfterARecordedZoneChange() {
+        val now = java.time.Instant.parse("2026-07-01T05:00:00Z").toEpochMilli()
+        val west = ZoneId.of("America/Los_Angeles")
+        val legacy = AlarmRecord("wake", 7, 0, nextTriggerEpochMs = now + 3_600_000L)
+        val snoozed = legacy.copy(id = "later", nextTriggerEpochMs = now + 120_000L)
+        val due = legacy.copy(id = "due", nextTriggerEpochMs = now)
+        val ringing = due.copy(id = "ring", isRinging = true)
+        for (boot in listOf(false, true)) {
+            val disk = InMemoryClockPersistence()
+            val original = listOf(legacy, snoozed, due, ringing)
+            original.forEach(disk::upsertAlarm)
+            disk.putMeta(snoozeKey(snoozed.id), snoozed.nextTriggerEpochMs.toString())
+            ClockStore(disk, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC })
+            ClockStore(disk, wallClockMs = { now }, zoneProvider = { west }, advanceTimersOnOpen = false)
+            assertEquals(original, disk.loadAlarms())
+            val moved = legacy.copy(nextTriggerEpochMs = now + 9 * 3_600_000L)
+            if (boot) {
+                disk.loadAlarmsInZone(now, west)
+            } else {
+                val armed = mutableListOf<AlarmRecord>()
+                val scheduler = object : ClockAlertScheduler by NoOpClockAlertScheduler {
+                    override fun scheduleAlarm(alarm: AlarmRecord) { armed += alarm }
+                }
+                ClockStore(disk, scheduler, wallClockMs = { now }, zoneProvider = { west })
+                assertEquals(listOf(moved), armed)
+            }
+            assertEquals(listOf(moved, snoozed, due, ringing), disk.loadAlarms())
+        }
+    }
+
+    private class MovedZoneScheduler(private val changedAt: Long) : ClockAlertScheduler by NoOpClockAlertScheduler {
+        val armed = mutableListOf<AlarmRecord>()
+        override fun zoneChangedAt(zone: ZoneId) = changedAt
+        override fun scheduleAlarm(alarm: AlarmRecord) { armed += alarm }
+        override fun cancelAlarm(alarmId: String) { armed.removeAll { it.id == alarmId } }
+    }
+
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun ownerUnavailableAtTheChangeRearmsOnceInsteadOfRingingInTheOldZone() {
+        val old = java.time.Instant.parse("2026-07-01T07:00:00Z").toEpochMilli()
+        val west = ZoneId.of("America/Los_Angeles")
+        val change = old - 3_600_000L
+        val scheduler = MovedZoneScheduler(change)
+        val wake = AlarmRecord("wake", 7, 0, nextTriggerEpochMs = old)
+        val alreadyDue = wake.copy(id = "due", nextTriggerEpochMs = change)
+        val snoozed = wake.copy(id = "snoozed")
+        val disk = InMemoryClockPersistence()
+        listOf(wake, alreadyDue, snoozed).forEach(disk::upsertAlarm)
+        disk.putMeta(snoozeKey(snoozed.id), old.toString())
+        disk.loadAlarmsInZone(change - 1, ZoneOffset.UTC)
+        val other = InMemoryClockPersistence()
+        other.upsertAlarm(wake)
+        other.loadAlarmsInZone(change, west, scheduler)
+        assertTrue(scheduler.armed.isEmpty())
+        val moved = wake.copy(nextTriggerEpochMs = old + 7 * 3_600_000L)
+        fun delivery(id: String, now: Long) = ClockAlarmReceiver.alarmForDelivery(disk, scheduler, id, now, west)
+        repeat(2) {
+            assertEquals(moved, delivery("wake", old))
+            assertFalse(ClockAlarmReceiver.shouldFireAlarm(moved, old))
+        }
+        assertEquals(alreadyDue, delivery("due", old))
+        assertEquals(snoozed, delivery("snoozed", old))
+        assertTrue(ClockAlarmReceiver.shouldFireAlarm(delivery("wake", moved.nextTriggerEpochMs), moved.nextTriggerEpochMs))
+        assertEquals(listOf(moved), scheduler.armed)
+        val fresh = InMemoryClockPersistence()
+        fresh.upsertAlarm(wake)
+        fresh.loadAlarmsInZone(change + 1, ZoneOffset.UTC)
+        assertEquals(wake, ClockAlarmReceiver.alarmForDelivery(fresh, scheduler, "wake", old, west))
+        assertEquals(listOf(moved), scheduler.armed)
+    }
+
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun verifiedOpenKeepsTheMovedOccurrenceIfDueAndSettlesItIfMissed() {
+        val due = java.time.Instant.parse("2026-07-01T07:00:00Z").toEpochMilli()
+        val change = due - 3_600_000L
+        val west = ZoneId.of("America/Los_Angeles")
+        val wake = AlarmRecord("wake", 7, 0, nextTriggerEpochMs = due + 7 * 3_600_000L)
+        for (delay in listOf(60_000L, ClockStore.MAX_RINGING_AGE_MS)) {
+            val disk = InMemoryClockPersistence()
+            val scheduler = MovedZoneScheduler(change)
+            disk.upsertAlarm(wake)
+            disk.loadAlarmsInZone(change - 1, west)
+            val now = due + delay
+            val store = ClockStore(disk, scheduler, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC })
+            val alarm = store.uiState.value.alarms.single()
+            if (delay < ClockStore.MAX_RINGING_AGE_MS) {
+                assertEquals(due, alarm.nextTriggerEpochMs)
+                assertTrue(ClockAlarmReceiver.shouldFireAlarm(alarm, now))
+                assertEquals(listOf(alarm), scheduler.armed)
+            } else {
+                assertTrue(alarm.missed)
+                assertFalse(alarm.enabled)
+                assertTrue(scheduler.armed.isEmpty())
+            }
+        }
+    }
+
     @Test
     fun rebootRearmsRecentInterruptionsWithoutReplayingStaleOneShots() {
         val now = 1_800_000_000_000L
@@ -84,6 +185,10 @@ class ClockLogicTest {
         fun trigger(hour: Int, from: Long) = AlarmScheduleCalculator.computeNextTriggerEpochMs(hour, 30, 0, from, zone)
         assertEquals(spring.withHour(3).withMinute(30).toInstant().toEpochMilli(), trigger(2, spring.toInstant().toEpochMilli()))
         assertEquals(fall.withLaterOffsetAtOverlap().toInstant().toEpochMilli(), trigger(1, fall.toInstant().toEpochMilli()))
+        val gap = trigger(2, spring.toInstant().toEpochMilli())
+        assertTrue(AlarmScheduleCalculator.matchesWall(2, 30, 1, gap, zone))
+        assertFalse(AlarmScheduleCalculator.matchesWall(2, 30, 2, gap, zone))
+        assertTrue(AlarmScheduleCalculator.matchesWall(1, 30, 1, fall.withLaterOffsetAtOverlap().toInstant().toEpochMilli(), zone))
     }
 
     // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"

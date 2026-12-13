@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,7 +45,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
@@ -92,6 +95,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -392,12 +396,13 @@ internal fun ClockScreen(
     val alarmDraft = uiState.alarmDraft
     val picker = uiState.cityPicker
 
+    BackHandler(enabled = ringing != null && uiState.hasOpenEditor) {}
+
     when {
         ringing != null -> RingingAlertScreen(
             alert = if (privateRing) ringing.copy(
                 title = if (ringing.kind == RingingAlert.Kind.ALARM) "Alpha alarm" else "Alpha timer",
             ) else ringing,
-            palette = palette,
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
         )
@@ -2753,97 +2758,98 @@ private fun AddWorldCitySheetOverlay(
     }
 }
 
+// spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
 @Composable
-private fun RingingAlertScreen(
+internal fun RingingAlertScreen(
     alert: RingingAlert,
-    palette: OgClockPalette,
     onDismiss: () -> Unit,
     onSnooze: () -> Unit,
-) {
-    Surface(
-        color = Color.Black,
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
+) = key(alert.kind, alert.id, alert.occurrenceMs) {
+    Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+                .displayCutoutPadding()
+                .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF151515)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.NotificationsActive,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-                Text(
-                    text = alert.subtitle,
-                    fontSize = 52.sp,
-                    fontWeight = FontWeight.Light,
-                    color = Color.White,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = alert.title,
-                    fontFamily = FontFamily.Default,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 20.sp,
-                    letterSpacing = (-0.2).sp,
-                    color = Color(0xFF9A9A9A),
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            val compact = maxHeight < 400.dp
+            val showIcon = !compact && maxHeight >= 420.dp * LocalDensity.current.fontScale
+            val padding = if (maxWidth < 380.dp) 16.dp else 28.dp
+            val gap = if (compact) 8.dp else 12.dp
+            val actions: @Composable (Modifier) -> Unit = { modifier ->
+                val button = modifier.heightIn(min = 54.dp)
+                val inset = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 Button(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaElectricBlue,
-                        contentColor = Color.White,
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = AlphaElectricBlue, contentColor = Color.White),
                     shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
+                    contentPadding = inset,
+                    modifier = button,
                 ) {
                     Text(DISMISS_ALERT_LABEL, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = onSnooze,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF151515),
-                        contentColor = Color.White,
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF151515), contentColor = Color.White),
                     shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
+                    contentPadding = inset,
+                    modifier = button,
                 ) {
                     Text(
                         text = if (alert.kind == RingingAlert.Kind.ALARM) SNOOZE_ALERT_LABEL else "+1 min",
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+            }
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = padding, vertical = if (compact) 8.dp else 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    if (showIcon) {
+                        Box(
+                            modifier = Modifier.size(84.dp).clip(CircleShape).background(Color(0xFF151515)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
+                    BasicText(
+                        text = alert.subtitle,
+                        style = TextStyle(fontWeight = FontWeight.Light, color = Color.White, fontFeatureSettings = "tnum"),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = if (compact) 28.sp else 52.sp),
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = alert.title,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 20.sp,
+                        letterSpacing = (-0.2).sp,
+                        textAlign = TextAlign.Center,
+                        color = Color(0xFF9A9A9A),
+                    )
+                }
+                if (compact) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        actions(Modifier.weight(1f))
+                    }
+                } else {
+                    actions(Modifier.fillMaxWidth())
                 }
             }
         }

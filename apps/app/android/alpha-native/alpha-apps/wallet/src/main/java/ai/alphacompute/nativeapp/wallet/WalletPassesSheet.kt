@@ -75,6 +75,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1099,7 +1101,7 @@ internal fun PassDetailSheetContent(
     onClose: () -> Unit,
     errorMessage: String?,
     onCoverChanged: (Any, Boolean) -> Unit,
-    copiedCode: String?,
+    copyStatus: WalletCopy,
     palette: WalletOgPalette,
     onToggleBrightness: () -> Unit,
     onCopyCode: (String) -> Unit,
@@ -1288,10 +1290,12 @@ internal fun PassDetailSheetContent(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        val isCopied = copiedCode == pass.barcodeValue
+                        val isCopied = copyStatus == WalletCopy.COPIED
                         IconButton(
                             onClick = { onCopyCode(pass.barcodeValue) },
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(32.dp).semantics {
+                                if (isCopied) stateDescription = "Code copied"
+                            },
                         ) {
                             Icon(
                                 imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
@@ -1303,6 +1307,8 @@ internal fun PassDetailSheetContent(
                     }
                 }
             }
+
+            if (copyStatus == WalletCopy.FAILED) Text("Couldn’t copy code. Try again.", color = WalletErrorRed)
 
             Surface(
                 onClick = onToggleBrightness,

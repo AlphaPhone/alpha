@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeipc
 
+import ai.alphacompute.control.AppFunctionsBridge
 import ai.alphacompute.control.AvfTerminalBridge
 import ai.alphacompute.control.ReversibleProfileController.SettingKey
 import ai.alphacompute.control.ReversibleProfileController.SettingStore
@@ -26,6 +27,51 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AlphaOsClientEnginesTest {
+
+    @Test
+    fun phoneUseListsOnlyVerifiedLiveActionsAndClearsThemOnFailedRefresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = AlphaOsClient(dispatcher = dispatcher, ioDispatcher = dispatcher)
+        fun phone() = client.state.value.phoneUse
+        fun action(id: String, enabled: Boolean) = AppFunctionsBridge.FunctionSchema(
+            id, "org.mozilla.firefox", "", "", "", "", enabled, emptyList(),
+        )
+        try {
+            assertFalse(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+            client.refreshAppFunctions { AppFunctionsBridge.DiscoveryOutcome.success(36, "", emptyList()) }
+            advanceUntilIdle()
+            assertTrue(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+
+            client.refreshAppFunctions {
+                AppFunctionsBridge.DiscoveryOutcome.success(36, "", listOf(action("open", true), action("remove", false)))
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("open"), phone().discoveredFunctions.map { it.displayName })
+            assertTrue(phone().controlTierLabel.contains("AppFunctions"))
+            client.refreshAppFunctions { AppFunctionsBridge.DiscoveryOutcome.refused("APP_FUNCTIONS_DENIED", 36, "") }
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            advanceUntilIdle()
+            assertFalse(phone().appFunctionsAvailable)
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+
+            var superseded = false
+            client.refreshAppFunctions {
+                superseded = true
+                AppFunctionsBridge.DiscoveryOutcome.success(36, "", listOf(action("stale", true)))
+            }
+            client.refreshAppFunctions { throw SecurityException() }
+            advanceUntilIdle()
+            assertFalse(superseded)
+            assertFalse(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+        } finally {
+            client.close()
+        }
+    }
 
     @Test
     fun accessibilityStartsUnconfirmedAndRejectsUnrelatedServices() = runTest {
@@ -662,6 +708,7 @@ class AlphaOsClientEnginesTest {
         val tokenRotated = "tok_rotated_fedcba0987654321"
         var running = false
         var currentToken = tokenInitial
+        var duringScriptRead: () -> Unit = {}
 
         val client = AlphaOsClient(
             context = null,
@@ -684,6 +731,7 @@ class AlphaOsClientEnginesTest {
                         """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","bearerToken":"$currentToken"}"""
                     }
                     AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT -> {
+                        duringScriptRead()
                         val escaped = scriptBody.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
                         """{"ok":true,"asset":"alpha-cli.sh","script":"$escaped"}"""
                     }
@@ -739,7 +787,10 @@ class AlphaOsClientEnginesTest {
             assertFalse(setup.toString().contains(tokenRotated))
             assertFalse(setup.toString().contains(expectedEncoded))
 
-            client.stopLinuxBridge()
+            duringScriptRead = client::stopLinuxBridge
+            val retired = client.prepareLinuxBridgeSetupCommand()
+            assertFalse(retired.ok)
+            assertNull(retired.command)
             advanceUntilIdle()
             val stopped = client.state.value.linuxBridge
             assertFalse(stopped.running)
@@ -752,6 +803,7 @@ class AlphaOsClientEnginesTest {
                     AlphaOsClient.CMD_LINUX_BRIDGE_START,
                     AlphaOsClient.CMD_LINUX_BRIDGE_ROTATE_TOKEN,
                     AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT,
+                    AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT,
                     AlphaOsClient.CMD_LINUX_BRIDGE_STOP,
                 ),
                 commands,
@@ -759,6 +811,77 @@ class AlphaOsClientEnginesTest {
         } finally {
             client.close()
         }
+    }
+
+    @Test
+    fun linuxOwnerChangesRetirePendingReadsAndCredentialsFromOtherEndpoints() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var port = 41234
+        var urlPort = port
+        val commands = mutableListOf<String>()
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = { command ->
+                commands += command
+                when (command) {
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STOP -> """{"ok":true,"running":false}"""
+                    else -> """{"ok":true,"running":true,"port":$port,"baseUrl":"http://127.0.0.1:$urlPort","bearerToken":"test_token"}"""
+                }
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            client.startLinuxBridge()
+            advanceUntilIdle()
+            assertTrue(client.state.value.linuxBridge.hasSessionToken)
+            port++
+            urlPort = port
+            val changed = requireNotNull(client.refreshLinuxBridgeStatus()).await()
+            assertEquals(port, changed?.port)
+            assertFalse(requireNotNull(changed).hasSessionToken)
+            assertNull(client.prepareLinuxBridgeSetupCommand().command)
+            val pending = requireNotNull(client.refreshLinuxBridgeStatus())
+            client.rotateLinuxBridgeToken()
+            advanceUntilIdle()
+            assertTrue(pending.isCancelled)
+            assertTrue(client.state.value.linuxBridge.hasSessionToken)
+            val skipped = requireNotNull(client.refreshLinuxBridgeStatus())
+            client.stopLinuxBridge()
+            advanceUntilIdle()
+            assertTrue(skipped.isCancelled)
+            assertEquals(AlphaOsClient.CMD_LINUX_BRIDGE_STOP, commands.last())
+            assertFalse(client.state.value.linuxBridge.running)
+            urlPort++
+            client.startLinuxBridge()
+            advanceUntilIdle()
+            assertFalse(client.state.value.linuxBridge.hasSessionToken)
+            assertNull(requireNotNull(client.refreshLinuxBridgeStatus()).await())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun lateLinuxSessionReplyCannotPublishCredentialsAfterClientClose() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        lateinit var client: AlphaOsClient
+        client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = {
+                client.close()
+                """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","bearerToken":"retired_token"}"""
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        client.startLinuxBridge()
+        advanceUntilIdle()
+        assertFalse(client.state.value.linuxBridge.hasSessionToken)
+        assertFalse(client.state.value.linuxBridge.running)
+        assertNull(client.prepareLinuxBridgeSetupCommand().command)
     }
 
     @Test

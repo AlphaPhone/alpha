@@ -334,10 +334,26 @@ describe("Clock journeys", () => {
     // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
     await press("+1:00");
     await waitFor(Timers.Machine, (s) => s.items[0]?.status === "Running");
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"; spec/app/clock/index.md, "Back closes an open sheet before leaving Clock"
+    await clickTab("Alarms");
+    await press("Add alarm");
+    await fill("Alarm label", "Morning swim");
     await advance(60_000);
     await waitFor(Timers.Machine, (s) => s.items[0]?.status === "Ringing");
+    const countdown = host.alerts().find((item) => item.kind === "timer" && item.id === 1);
+    if (!countdown) throw new Error("Extended countdown was not scheduled");
+    await drawn(() => host.tap({ kind: "timer", remoteId: countdown.remoteId, token: "extended-countdown" }));
+    await expect.poll(() => host.pending()).toBeUndefined();
+    await drawn(() => alpha.back());
+    expect(await runtime.runPromise(ClockView.Machine.use((m) => m.get()))).toMatchObject({
+      ringingTimer: 1, sheet: { tag: "NewAlarm" }, tab: "Alarms",
+    });
     await press("Stop");
     await waitFor(Timers.Machine, (s) => s.items[0]?.status === "Ready");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Alarm label"]')?.value).toBe("Morning swim");
+    await drawn(() => alpha.back());
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet" && s.tab === "Alarms");
+    await clickTab("Timers");
     await expect.poll(() => host.alerts().map(({ id }) => id)).toEqual([2]);
 
     await press("Start 1m timer");

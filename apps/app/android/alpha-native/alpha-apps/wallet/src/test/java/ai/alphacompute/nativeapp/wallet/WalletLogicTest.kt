@@ -958,6 +958,51 @@ class WalletLogicTest {
         }
     }
 
+    // spec/app/wallet/index.md, "Story: Receive"
+    @Test
+    fun onlyTheDisplayedAddressCanBeCopiedAndARejectedRetryRetiresSuccess() = runTest {
+        val broker = FakeWalletAgentBroker()
+        val store = WalletStore(BinderWalletApiClient(broker), FakeBiometric())
+        store.refresh()
+        store.openReceiveSheet(WalletFamily.EVM)
+        val first = store.uiState.value
+        val evm = requireNotNull(first.receiveAccount).address
+        store.selectReceiveFamily(WalletFamily.SOLANA)
+        val shown = store.uiState.value
+        val solana = requireNotNull(shown.receiveAccount).address
+        val writes = mutableListOf<String>()
+        val write: (String) -> Boolean = { writes.add(it) }
+        store.copyShown(first, evm, { true }, write)
+        store.copyShown(shown, evm, { true }, write)
+        val owner = walletOwner()
+        var resident = owner
+        val current = { shown.isForeground(true, owner, resident, store.uiState.value) }
+        store.copyShown(shown, solana, current) {
+            resident = walletOwner(epoch = 8)
+            true
+        }
+        assertEquals(WalletCopy.READY, store.uiState.value.copyStatus)
+        store.copyShown(shown, solana, current, write)
+        assertTrue(writes.isEmpty())
+        store.copyShown(shown, solana, { true }, write)
+        assertEquals(listOf(solana), writes)
+        assertEquals(WalletCopy.COPIED, store.uiState.value.copyStatus)
+        store.copyShown(store.uiState.value, solana, { true }) { throw SecurityException() }
+        assertEquals(WalletCopy.FAILED, store.uiState.value.copyStatus)
+        store.hideReceive()
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        store.openReceiveSheet(WalletFamily.SOLANA)
+        store.copyShown(shown, solana, { true }, write)
+        assertEquals(listOf(solana), writes)
+        assertEquals(WalletCopy.READY, store.uiState.value.copyStatus)
+        val reopened = store.uiState.value
+        broker.custody = "none"
+        store.refresh()
+        store.copyShown(reopened, solana, { true }, write)
+        assertEquals(listOf(solana), writes)
+        assertTrue(store.uiState.value.accounts.isEmpty())
+    }
+
     @Test
     fun onlyTheCurrentForegroundWalletCanDescribeItsLandingAndReviewConcealsCounts() {
         val owner = walletOwner()

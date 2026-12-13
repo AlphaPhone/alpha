@@ -88,7 +88,7 @@ val AlphaBrandBlue: Color = Color(0xFF0000FF)
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 @Composable
-fun Modifier.ownerSearchField(label: String): Modifier {
+fun Modifier.ownerTextField(label: String): Modifier {
     val window = LocalWindowInfo.current
     var focused by remember { mutableStateOf(false) }
     return focusProperties { canFocus = focused || window.isWindowFocused }

@@ -4,7 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.showsItem
-import ai.alphacompute.nativeapp.common.ui.ownerSearchField
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
@@ -693,7 +693,7 @@ private fun FloatingSearchBar(
                         },
                     ),
                     modifier = Modifier.fillMaxWidth()
-                        .ownerSearchField(MAPS_SEARCH_LABEL)
+                        .ownerTextField(MAPS_SEARCH_LABEL)
                         .onGloballyPositioned {
                             placement.field = it
                             reportPlacement(mount, true)

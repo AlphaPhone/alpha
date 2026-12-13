@@ -120,6 +120,7 @@ class ClockActivityTest {
             val activity = controller.get()
             val store = activity.clockTask().storage.value.store
             val draft = requireNotNull(store.uiState.value.alarmDraft)
+            val tab = store.uiState.value.selectedTab
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
             assertTrue(activity.onBackPressedDispatcher.hasEnabledCallbacks())
             AlphaClockDatabase(activity.clockTask().getApplication<Application>()).use { database ->
@@ -131,7 +132,17 @@ class ClockActivityTest {
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
                     assertEquals(alarm.id, store.uiState.value.ringingAlert?.id)
                     assertEquals(draft, store.uiState.value.alarmDraft)
-                    assertFalse(activity.onBackPressedDispatcher.hasEnabledCallbacks())
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    assertFalse(activity.isFinishing)
+                    assertEquals(alarm.id, store.uiState.value.ringingAlert?.id)
+                    assertTrue(store.respondToRing(store.uiState.value.ringingAlert, false))
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    assertNull(store.uiState.value.ringingAlert)
+                    assertEquals(tab, store.uiState.value.selectedTab)
+                    assertEquals(draft, store.uiState.value.alarmDraft)
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    assertNull(store.uiState.value.alarmDraft)
                 } finally {
                     disk.deleteAlarm(alarm.id)
                 }

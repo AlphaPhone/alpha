@@ -132,13 +132,17 @@ pure def alwaysApprovedViewIsShown(s: Capture): bool =
 
 ### The agent withdraws a request not yet shot, Camera blocks one for a cause it names, and the Approvals area expires one
 
-A request that waits on the owner expires. The phone keeps the time:
-it gives Camera `waitMs`, 90 seconds, to show the viewfinder for a
-request, and the owner 90 seconds from each change of what they are shown
-to answer it; so the rules let the phone expire a request at any moment
-while it is asked, and never once the owner has approved it. Once the
-owner approves, Camera waits for the shutter’s own outcome. A changed view
-that needs the owner’s approval starts a new review.
+The Approvals area allows Camera `waitMs`, 90 seconds, to show the
+viewfinder. Each change of view starts a new review and gives the owner
+90 seconds to answer. Only a request still waiting for approval can expire.
+
+Standalone Android Camera also checks the signed handoff. Its 15 seconds
+start at dispatch and include opening Camera, showing the view and returning
+the result. A change of view cannot extend that deadline. After the shutter
+fires, losing the handoff or reaching its deadline before confirmation
+makes the outcome uncertain. Camera retires the unfinished capture before
+accepting another shutter. A late answer cannot change the next capture
+or send photo data to Alpha.
 
 ```quint
 pure val waitMs = 90000

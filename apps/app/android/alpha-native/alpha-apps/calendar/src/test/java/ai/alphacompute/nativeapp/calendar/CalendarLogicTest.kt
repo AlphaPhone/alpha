@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import androidx.compose.ui.unit.LayoutDirection
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -240,6 +241,26 @@ class CalendarLogicTest {
         assertEquals(LocalDate.of(2026, 12, 7), CalendarDateMath.startDate(sameInstant, west))
         assertTrue(CalendarDateMath.eventsOnDate(events, LocalDate.of(2026, 12, 9), utc).isEmpty())
         assertEquals(setOf(LocalDate.of(2026, 12, 8)), CalendarDateMath.datesWithEventsInMonth(events, month, utc))
+    }
+
+    // spec/app/calendar/index.md, "Story: Move through the days"
+    @Test
+    fun swipingTowardTheStartAdvancesOneWeekInEitherLayout() {
+        val thursday = LocalDate.of(2026, 12, 31)
+        for ((direction, forward) in listOf(LayoutDirection.Ltr to -120f, LayoutDirection.Rtl to 120f)) {
+            val store = CalendarStore(zoneProvider = { utc }, todayProvider = { thursday })
+            fun swipe(dragPx: Float) {
+                weekSwipeDate(store.uiState.value.selectedDate, dragPx, direction)?.let(store::selectDate)
+            }
+            swipe(8f)
+            assertEquals(thursday, store.uiState.value.selectedDate)
+            swipe(forward)
+            assertEquals(LocalDate.of(2027, 1, 7), store.uiState.value.selectedDate)
+            assertEquals(YearMonth.of(2027, 1), store.uiState.value.visibleMonth)
+            swipe(-forward)
+            assertEquals(thursday, store.uiState.value.selectedDate)
+            assertEquals(YearMonth.of(2026, 12), store.uiState.value.visibleMonth)
+        }
     }
 
     // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
@@ -688,6 +709,11 @@ class CalendarLogicTest {
         assertEquals(true, press(NEXT_PERIOD_LABEL))
         assertEquals(false, actions.perform(caller, mounted, oldMonth, ScreenInput.Press))
         assertEquals(fixedToday.plusMonths(1), store.uiState.value.selectedDate)
+        days = setOf(fixedToday.plusDays(1))
+        assertEquals(true, press(PREV_PERIOD_LABEL))
+        assertEquals(fixedToday, store.uiState.value.selectedDate)
+        days = setOf(fixedToday.plusMonths(1).plusDays(1))
+        assertEquals(true, press(NEXT_PERIOD_LABEL))
         val beforeManualChange = offer().targets.single { it.label == "Choose day 9" }.id
         store.shiftMonthPicker(-1)
         assertEquals(false, actions.perform(caller, mounted, beforeManualChange, ScreenInput.Press))

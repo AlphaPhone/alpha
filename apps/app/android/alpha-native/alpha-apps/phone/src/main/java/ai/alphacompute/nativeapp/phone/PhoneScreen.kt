@@ -15,6 +15,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
+import ai.alphacompute.nativeapp.common.ui.rememberAppBarOwnerInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
@@ -39,6 +40,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +50,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -54,6 +58,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -110,6 +115,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,6 +130,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -187,12 +194,13 @@ internal fun PhoneScreen(
     onUnblockNumber: (String) -> Unit = {},
     onDismissStatusMessage: () -> Unit = {},
 ) {
-    var callOverlayMinimized by remember(uiState.activeCall?.phoneNumber) { mutableStateOf(false) }
+    val call = uiState.activeCall
+    var callOverlayMinimized by remember(call?.token) { mutableStateOf(false) }
 
     val hasModalSheet = uiState.contactDetail != null ||
         uiState.newContactDraft != null ||
         uiState.showBlockedNumbersSheet
-    val canMinimizeCall = uiState.activeCall != null && !callOverlayMinimized
+    val canMinimizeCall = call != null && !callOverlayMinimized
     val canCollapseRecent = !hasModalSheet && uiState.selectedTab == PhoneTab.RECENTS && uiState.expandedRecentId != null
     val canClearSearch = !hasModalSheet && uiState.showsPhoneSearch && uiState.searchQuery.isNotEmpty()
 
@@ -204,6 +212,24 @@ internal fun PhoneScreen(
         }
     }
 
+    if (call != null && !callOverlayMinimized) {
+        val context = LocalContext.current
+        key(call.token) {
+            ActiveCallOverlay(
+                callState = call,
+                onToggleMute = onToggleMute,
+                onToggleSpeaker = onToggleSpeaker,
+                onNotes = {
+                    callOverlayMinimized = true
+                    openCallNotes(context, call.displayName)
+                },
+                onAnswerCall = onAnswerCall,
+                onEndCall = onEndCall,
+            )
+        }
+        return
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -213,8 +239,7 @@ internal fun PhoneScreen(
                     .fillMaxWidth()
                     .statusBarsPadding(),
             ) {
-                val activeCall = uiState.activeCall
-                if (activeCall != null && callOverlayMinimized) {
+                if (call != null) {
                     Surface(
                         color = AlphaBrandBlue,
                         contentColor = Color.White,
@@ -230,7 +255,7 @@ internal fun PhoneScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Active call \u00B7 ${activeCall.displayName}",
+                                text = "Active call \u00B7 ${call.displayName}",
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -495,19 +520,6 @@ internal fun PhoneScreen(
             onDrawn = onContactDraftDrawn,
             onRemoved = onContactDraftRemoved,
         )
-    }
-
-    uiState.activeCall?.let { callState ->
-        if (!callOverlayMinimized) {
-            ActiveCallOverlay(
-                callState = callState,
-                onToggleMute = onToggleMute,
-                onToggleSpeaker = onToggleSpeaker,
-                onMinimize = { callOverlayMinimized = true },
-                onAnswerCall = onAnswerCall,
-                onEndCall = onEndCall,
-            )
-        }
     }
 }
 
@@ -2128,11 +2140,10 @@ private fun ActiveCallOverlay(
     callState: ActiveCallState,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
-    onMinimize: () -> Unit,
+    onNotes: () -> Unit,
     onAnswerCall: () -> Unit,
     onEndCall: () -> Unit,
 ) {
-    val context = LocalContext.current
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val answerGreenBg = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E)
     val answerGreenFg = if (darkTheme) Color(0xFF0A3818) else Color(0xFFFFFFFF)
@@ -2161,100 +2172,128 @@ private fun ActiveCallOverlay(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .displayCutoutPadding()
+                .windowInsetsPadding(rememberAppBarOwnerInsets(callState.token))
                 .navigationBarsPadding()
-                .padding(start = 32.dp, end = 32.dp, top = 48.dp, bottom = 156.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                ContactPhotoAvatar(
-                    name = callState.displayName,
-                    size = 84.dp,
-                    phoneNumber = callState.phoneNumber,
-                    preferHighRes = true,
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                Text(
-                    text = callState.displayName,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "${callState.phoneNumber} - $statusText",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(28.dp),
-            ) {
-                if (!callState.isIncomingRinging) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                        CallToggleCircle(
-                            icon = Icons.Rounded.MicOff,
-                            label = "Mute",
-                            active = callState.isMuted,
-                            onClick = onToggleMute,
+            val sideBySide = maxWidth >= 480.dp && maxHeight < 400.dp
+            val compact = maxHeight < 224.dp
+            val showLabels = maxHeight >= 148.dp
+            val showAvatar = maxHeight >= 400.dp
+            val caller: @Composable (Modifier) -> Unit = { panel ->
+                Column(
+                    modifier = panel.verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                ) {
+                    if (showAvatar) {
+                        ContactPhotoAvatar(
+                            name = callState.displayName,
+                            size = 84.dp,
+                            phoneNumber = callState.phoneNumber,
+                            preferHighRes = true,
                         )
-                        CallToggleCircle(
-                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                            label = "Speaker",
-                            active = callState.isSpeakerOn,
-                            onClick = onToggleSpeaker,
-                        )
-                        CallToggleCircle(
-                            icon = Icons.AutoMirrored.Outlined.Message,
-                            label = "Notes",
-                            active = false,
-                            onClick = {
-                                onMinimize()
-                                openCallNotes(context, callState.displayName)
-                            },
+                    }
+                    Text(
+                        text = statusText,
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = callState.displayName,
+                        textAlign = TextAlign.Center,
+                        style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (callState.phoneNumber.isNotBlank() && callState.phoneNumber != callState.displayName) {
+                        Text(
+                            text = callState.phoneNumber,
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    if (callState.isIncomingRinging || callState.isHeld) {
+            }
+            val actions: @Composable (Modifier) -> Unit = { panel ->
+                Column(
+                    modifier = panel,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 20.dp, Alignment.CenterVertically),
+                ) {
+                    if (!callState.isIncomingRinging) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            CallControl(
+                                Icons.Rounded.MicOff, "Mute", showLabels, Modifier.weight(1f),
+                                active = callState.isMuted, onClick = onToggleMute,
+                            )
+                            CallControl(
+                                Icons.AutoMirrored.Rounded.VolumeUp, "Speaker", showLabels, Modifier.weight(1f),
+                                active = callState.isSpeakerOn, onClick = onToggleSpeaker,
+                            )
+                            CallControl(
+                                Icons.AutoMirrored.Outlined.Message, "Notes", showLabels, Modifier.weight(1f),
+                                active = null, onClick = onNotes,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        val button = Modifier.size(width = 88.dp, height = if (compact) 48.dp else 60.dp)
+                        if (callState.isIncomingRinging || callState.isHeld) {
+                            FilledIconButton(
+                                onClick = onAnswerCall,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = answerGreenBg,
+                                    contentColor = answerGreenFg,
+                                ),
+                                modifier = button,
+                                shape = CircleShape,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Call,
+                                    contentDescription = if (callState.isHeld) "Resume call" else "Answer call",
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                        }
                         FilledIconButton(
-                            onClick = onAnswerCall,
+                            onClick = onEndCall,
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = answerGreenBg,
-                                contentColor = answerGreenFg,
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
                             ),
-                            modifier = Modifier.size(width = 88.dp, height = 60.dp),
+                            modifier = button,
                             shape = CircleShape,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Call,
-                                contentDescription = if (callState.isHeld) "Resume call" else "Answer call",
+                                imageVector = Icons.Rounded.CallEnd,
+                                contentDescription = if (callState.isIncomingRinging) "Decline call" else "End call",
                                 modifier = Modifier.size(28.dp),
                             )
                         }
                     }
-
-                    FilledIconButton(
-                        onClick = onEndCall,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                        modifier = Modifier.size(width = 88.dp, height = 60.dp),
-                        shape = CircleShape,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CallEnd,
-                            contentDescription = if (callState.isIncomingRinging) "Decline call" else "End call",
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
+                }
+            }
+            if (sideBySide) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    caller(Modifier.weight(1f).fillMaxHeight())
+                    actions(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    caller(Modifier.weight(1f).fillMaxWidth())
+                    actions(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -2262,36 +2301,45 @@ private fun ActiveCallOverlay(
 }
 
 @Composable
-private fun CallToggleCircle(
+private fun CallControl(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    active: Boolean,
+    showLabel: Boolean,
+    modifier: Modifier,
+    active: Boolean?,
     onClick: () -> Unit,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val action = if (active == null) Modifier.clickable(role = Role.Button, onClick = onClick)
+    else Modifier.toggleable(value = active, role = Role.Switch) { onClick() }
+    Column(
+        modifier = modifier.then(action).semantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Box(
             modifier = Modifier
-                .size(58.dp)
+                .size(if (showLabel) 56.dp else 48.dp)
                 .clip(CircleShape)
                 .background(
-                    if (active) MaterialTheme.colorScheme.primaryContainer
+                    if (active == true) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-                .clickable(onClick = onClick),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
-                tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                contentDescription = null,
+                tint = if (active == true) MaterialTheme.colorScheme.onPrimaryContainer
                 else MaterialTheme.colorScheme.onSurface,
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (showLabel) {
+            Text(
+                text = label,
+                modifier = Modifier.clearAndSetSemantics {},
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

@@ -1067,6 +1067,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Rename place is open in Maps. I can see Cancel." },
         { view: "photos", layer: "photos-photo-info", title: "Photo info", button: "Close photo info",
           reply: "Photo info is open in Photos. I can see Close photo info." },
+        { view: "photos", layer: "photos-video-viewer", title: "Video viewer", button: "Close video",
+          reply: "Video viewer is open in Photos. I can see Close video." },
         { view: "photos", layer: "photos-video-info", title: "Video info", button: "Close video info",
           reply: "Video info is open in Photos. I can see Close video info." },
         { view: "settings", layer: "settings-activity", title: "Agent activity", button: "Back to About",

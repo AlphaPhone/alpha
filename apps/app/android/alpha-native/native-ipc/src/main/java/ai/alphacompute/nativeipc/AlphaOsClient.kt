@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -138,6 +139,7 @@ class AlphaOsClient(
     private var platformServiceBound: Boolean = false
     private val platformRecovery = BrokerReconnect(scope)
     private val agentRecovery = BrokerReconnect(scope)
+    private var appFunctionsJob: Job? = null
     private var playJob: Job? = null
     private var avfLaunchJob: Job? = null
     private var linuxBridgeJob: Job? = null
@@ -227,6 +229,9 @@ class AlphaOsClient(
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             agentRecovery.cancel()
             val proxy = IAlphaAgentBroker.Stub.asInterface(service)
+            if (agentBroker != null && agentBroker !== proxy) {
+                applyAgentDisconnected("Resident agent service changed.")
+            }
             agentBroker = proxy
             _state.update { current ->
                 current.copy(
@@ -258,13 +263,13 @@ class AlphaOsClient(
     }
 
     private fun recoverAgentConnection() {
-        linuxBridgeJob?.cancel()
         applyAgentDisconnected("Resident agent service disconnected.")
         val ctx = context?.applicationContext ?: return
         agentRecovery.disconnected { if (agentBroker == null) bindAgentBroker(ctx) }
     }
 
     private fun applyAgentDisconnected(message: String) {
+        linuxBridgeJob?.cancel()
         agentBroker = null
         activeLinuxBridgeToken = null
         _state.update { current ->
@@ -308,14 +313,12 @@ class AlphaOsClient(
             }
             schedulePlatformBindTimeout()
         }
+        refreshAppFunctions { AppFunctionsBridge(ctx).discover("") }
         scope.launch(Dispatchers.IO) {
             val bridgeConnected = runCatching {
                 controlBridgeClient?.connect(600L) ?: false
             }.getOrDefault(false)
             val vdSupported = bridgeConnected && (controlBridgeClient?.supportsVirtualDisplay() == true)
-            val appFunctionsBridge = runCatching { AppFunctionsBridge(ctx) }.getOrNull()
-            val appFunctionsLive = appFunctionsBridge?.isAvailable() ?: (Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API)
-            val appFunctions = discoverAppFunctions(appFunctionsBridge)
 
             // Real Phase 1 AlphaPlayBridge audit against live PackageManager.
             readPlayAudit()
@@ -338,14 +341,14 @@ class AlphaOsClient(
                         meetsLocalRamGuardrail = NotificationPolicyEngine.meetsLocalModelRamGuardrail(liveRam),
                     ),
                     phoneUse = current.phoneUse.copy(
-                        appFunctionsAvailable = appFunctionsLive,
                         controlBridgeV2Connected = bridgeConnected,
                         virtualDisplaySupported = vdSupported,
                         virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                         liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                         liveOsWritePermissionsGranted = hasWritePerms,
-                        controlTierLabel = buildControlTierLabel(appFunctionsLive, vdSupported, current.phoneUse.accessibilityActive),
-                        discoveredFunctions = appFunctions,
+                        controlTierLabel = buildControlTierLabel(
+                            current.phoneUse.discoveredFunctions.isNotEmpty(), vdSupported, current.phoneUse.accessibilityActive,
+                        ),
                         currentSettingValues = liveSettings,
                     ),
                     notifications = notificationEngine.currentState(),
@@ -422,7 +425,7 @@ class AlphaOsClient(
                     val phone = current.phoneUse
                     current.copy(phoneUse = phone.copy(
                         accessibilityActive = enabled,
-                        controlTierLabel = buildControlTierLabel(phone.appFunctionsAvailable, phone.virtualDisplaySupported, enabled),
+                        controlTierLabel = buildControlTierLabel(phone.discoveredFunctions.isNotEmpty(), phone.virtualDisplaySupported, enabled),
                     ))
                 }
             }
@@ -689,84 +692,58 @@ class AlphaOsClient(
 
     fun refreshLinuxBridgeStatus(): Deferred<LinuxCliBridgeState?>? {
         if (linuxBridgeJob?.isActive == true) return null
-        val refresh = scope.async(ioDispatcher) {
-            refreshLinuxBridgeStatusSync()
-        }
-        linuxBridgeJob = refresh
-        return refresh
+        return scope.async {
+            linuxBridgeCall(CMD_LINUX_BRIDGE_STATUS)?.let { applyLinuxBridgeStatusReply(it, overrideMessage = null) }
+        }.also { linuxBridgeJob = it }
     }
 
-    fun startLinuxBridge() {
-        if (linuxBridgeJob?.isActive == true) return
-        _state.update { current ->
-            current.copy(
-                linuxBridge = current.linuxBridge.copy(
-                    busy = true,
-                    errorMessage = null,
-                ),
-            )
-        }
-        linuxBridgeJob = scope.launch(ioDispatcher) {
-            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_START)) {
-                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
-                is BrokerCallOutcome.Ok -> applyLinuxBridgeSessionReply(
-                    rawJson = outcome.rawJson,
-                    rotated = false,
-                )
-            }
-        }
-    }
+    fun startLinuxBridge() = changeLinuxBridge(CMD_LINUX_BRIDGE_START)
 
-    fun stopLinuxBridge() {
-        if (linuxBridgeJob?.isActive == true) return
+    fun stopLinuxBridge() = changeLinuxBridge(CMD_LINUX_BRIDGE_STOP)
+
+    fun rotateLinuxBridgeToken() = changeLinuxBridge(CMD_LINUX_BRIDGE_ROTATE_TOKEN)
+
+    private fun changeLinuxBridge(command: String) {
+        if (_state.value.linuxBridge.busy) return
+        linuxBridgeJob?.cancel()
         activeLinuxBridgeToken = null
         _state.update { current ->
             current.copy(
                 linuxBridge = current.linuxBridge.copy(
                     busy = true,
                     hasSessionToken = false,
+                    statusMessage = null,
                     errorMessage = null,
                 ),
             )
         }
-        linuxBridgeJob = scope.launch(ioDispatcher) {
-            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STOP)) {
-                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
-                is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
-                    rawJson = outcome.rawJson,
-                    overrideMessage = "Loopback bridge stopped.",
-                )
+        linuxBridgeJob = scope.launch {
+            val reply = linuxBridgeCall(command) ?: return@launch
+            if (command == CMD_LINUX_BRIDGE_STOP) {
+                applyLinuxBridgeStatusReply(reply, overrideMessage = "Loopback bridge stopped.")
+            } else {
+                applyLinuxBridgeSessionReply(reply, rotated = command == CMD_LINUX_BRIDGE_ROTATE_TOKEN)
             }
         }
     }
 
-    fun rotateLinuxBridgeToken() {
-        if (linuxBridgeJob?.isActive == true) return
-        _state.update { current ->
-            current.copy(
-                linuxBridge = current.linuxBridge.copy(
-                    busy = true,
-                    errorMessage = null,
-                ),
-            )
+    private suspend fun linuxBridgeCall(command: String): String? {
+        val broker = agentBroker
+        val outcome = withContext(ioDispatcher) { invokeBrokerLifecycle(command, broker) }
+        currentCoroutineContext().ensureActive()
+        if (agentBroker !== broker) return null
+        when (outcome) {
+            is BrokerCallOutcome.Ok -> return outcome.rawJson
+            is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
+            is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
         }
-        linuxBridgeJob = scope.launch(ioDispatcher) {
-            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_ROTATE_TOKEN)) {
-                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
-                is BrokerCallOutcome.Ok -> applyLinuxBridgeSessionReply(
-                    rawJson = outcome.rawJson,
-                    rotated = true,
-                )
-            }
-        }
+        return null
     }
 
     suspend fun prepareLinuxBridgeSetupCommand(): LinuxCliSetupResult = withContext(ioDispatcher) {
+        val broker = agentBroker
         val current = _state.value.linuxBridge
-        if (!current.running || current.baseUrl.isNullOrBlank()) {
+        if (!current.brokerConnected || current.busy || !current.running || current.baseUrl.isNullOrBlank()) {
             return@withContext LinuxCliSetupResult(
                 ok = false,
                 errorMessage = "Start the Linux CLI bridge first.",
@@ -779,7 +756,11 @@ class AlphaOsClient(
                 errorMessage = "Tap Rotate token to issue a fresh session credential for Debian setup.",
             )
         }
-        when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_CLI_SCRIPT)) {
+        val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_CLI_SCRIPT, broker)
+        if (agentBroker !== broker || activeLinuxBridgeToken != token || _state.value.linuxBridge !== current) {
+            return@withContext LinuxCliSetupResult(ok = false, errorMessage = "The Linux bridge session changed.")
+        }
+        when (outcome) {
             is BrokerCallOutcome.Disconnected -> LinuxCliSetupResult(
                 ok = false,
                 errorMessage = "Resident agent service is disconnected.",
@@ -805,26 +786,6 @@ class AlphaOsClient(
                     cliScript = script,
                 )
             }
-        }
-    }
-
-    private fun refreshLinuxBridgeStatusSync(): LinuxCliBridgeState? {
-        val broker = agentBroker
-        val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STATUS)
-        if (onLifecycleCommand == null && broker !== agentBroker) return null
-        return when (outcome) {
-            is BrokerCallOutcome.Disconnected -> {
-                applyLinuxBridgeDisconnected()
-                null
-            }
-            is BrokerCallOutcome.Failed -> {
-                applyLinuxBridgeError(outcome.message)
-                null
-            }
-            is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
-                rawJson = outcome.rawJson,
-                overrideMessage = null,
-            )
         }
     }
 
@@ -870,7 +831,7 @@ class AlphaOsClient(
         val running = parsed.optBoolean("running", false)
         val port = if (running) parsed.optInt("port", 0) else 0
         val rawUrl = if (running && !parsed.isNull("baseUrl")) parsed.optString("baseUrl", "").trim() else null
-        val validUrl = rawUrl?.takeIf { LinuxBridgeSetupCommand.isValidLoopbackUrl(it) }
+        val validUrl = rawUrl?.takeIf { LinuxBridgeSetupCommand.matchesEndpoint(it, port) }
         val cliAsset = parsed.optString("cliAsset", "alpha-cli.sh").ifBlank { "alpha-cli.sh" }
         val cliAvailable = parsed.optBoolean("cliAvailable", false)
         if (running && validUrl == null) {
@@ -892,9 +853,9 @@ class AlphaOsClient(
             }
             return null
         }
-        if (!running) {
-            activeLinuxBridgeToken = null
-        }
+        val previous = _state.value.linuxBridge
+        val changed = previous.baseUrl != validUrl || previous.port != port
+        if (!running || changed) activeLinuxBridgeToken = null
         val hasToken = running && validUrl != null && !activeLinuxBridgeToken.isNullOrBlank()
         return _state.updateAndGet { current ->
             current.copy(
@@ -907,7 +868,11 @@ class AlphaOsClient(
                     cliAvailable = cliAvailable,
                     hasSessionToken = hasToken,
                     busy = false,
-                    statusMessage = overrideMessage ?: current.linuxBridge.statusMessage,
+                    statusMessage = when {
+                        !running -> overrideMessage
+                        changed -> null
+                        else -> current.linuxBridge.statusMessage
+                    },
                     errorMessage = null,
                 ),
             )
@@ -950,7 +915,7 @@ class AlphaOsClient(
         val port = parsed.optInt("port", 0)
         val baseUrl = if (!parsed.isNull("baseUrl")) parsed.optString("baseUrl", "").trim() else null
         val token = if (!parsed.isNull("bearerToken")) parsed.optString("bearerToken", "").trim() else null
-        if (!running || port !in 1..65535 || !LinuxBridgeSetupCommand.isValidLoopbackUrl(baseUrl) ||
+        if (!running || !LinuxBridgeSetupCommand.matchesEndpoint(baseUrl, port) ||
             !LinuxBridgeSetupCommand.isValidBearerToken(token)
         ) {
             activeLinuxBridgeToken = null
@@ -980,7 +945,10 @@ class AlphaOsClient(
         }
     }
 
-    private fun invokeBrokerLifecycle(command: String): BrokerCallOutcome {
+    private fun invokeBrokerLifecycle(
+        command: String,
+        broker: IAlphaAgentBroker? = agentBroker,
+    ): BrokerCallOutcome {
         val hook = onLifecycleCommand
         if (hook != null) {
             return try {
@@ -996,7 +964,7 @@ class AlphaOsClient(
                 BrokerCallOutcome.Failed("Resident agent service unavailable.")
             }
         }
-        val broker = agentBroker ?: return BrokerCallOutcome.Disconnected
+        if (broker == null) return BrokerCallOutcome.Disconnected
         return try {
             val raw = broker.lifecycleCommand(command)
             if (raw.isNullOrBlank()) {
@@ -1552,20 +1520,13 @@ class AlphaOsClient(
                 meetsLocalRamGuardrail = meetsGuardrail,
             ),
             phoneUse = PhoneUseState(
-                appFunctionsAvailable = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
                 accessibilityActive = false,
                 controlBridgeV2Connected = false,
                 virtualDisplaySupported = false,
                 virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                 liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                 liveOsWritePermissionsGranted = ReversibleProfileManager.hasLiveOsWritePermissions(context),
-                controlTierLabel = buildControlTierLabel(
-                    appFunctionsReady = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
-                    bridgeV2 = false,
-                    accessibility = false,
-                ),
                 executionMode = savedExecutionMode,
-                discoveredFunctions = defaultDiscoveredAppFunctions(),
                 takeoverGuards = PhoneUseState.defaultTakeoverGuards(),
                 currentSettingValues = activeProfileManager.currentValues(),
             ),
@@ -1601,26 +1562,44 @@ class AlphaOsClient(
             Context.BIND_AUTO_CREATE
         }
 
-    private fun discoverAppFunctions(bridge: AppFunctionsBridge?): List<DiscoveredAppFunction> {
-        val discovered = runCatching {
-            val outcome = bridge?.discover("")
-            if (outcome != null && outcome.ok && outcome.functions.isNotEmpty()) {
-                outcome.functions.map { fn ->
-                    DiscoveredAppFunction(
-                        functionId = fn.functionId,
-                        packageName = fn.packageName,
-                        appLabel = fn.packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() },
-                        displayName = fn.displayName.ifBlank { fn.functionId },
-                        description = fn.description.ifBlank { "Structured Android 17 AppFunction" },
-                        parameters = fn.parameterNames,
-                        enabled = fn.enabled,
-                    )
-                }
-            } else {
-                emptyList()
+    internal fun refreshAppFunctions(discover: () -> AppFunctionsBridge.DiscoveryOutcome) {
+        appFunctionsJob?.cancel()
+        publishAppFunctions(null)
+        appFunctionsJob = scope.launch {
+            val outcome = try {
+                runInterruptible(ioDispatcher, discover)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-        }.getOrDefault(emptyList())
-        return discovered.ifEmpty { defaultDiscoveredAppFunctions() }
+            currentCoroutineContext().ensureActive()
+            publishAppFunctions(outcome)
+        }
+    }
+
+    private fun publishAppFunctions(outcome: AppFunctionsBridge.DiscoveryOutcome?) {
+        val verified = outcome?.takeIf { it.ok }
+        val actions = verified?.functions.orEmpty().filter { it.enabled }.map { fn ->
+            DiscoveredAppFunction(
+                functionId = fn.functionId,
+                packageName = fn.packageName,
+                appLabel = fn.packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() },
+                displayName = fn.displayName.ifBlank { fn.functionId },
+                description = fn.description,
+                parameters = fn.parameterNames,
+            )
+        }
+        _state.update { current ->
+            val phone = current.phoneUse
+            current.copy(phoneUse = phone.copy(
+                appFunctionsAvailable = verified != null,
+                discoveredFunctions = actions,
+                controlTierLabel = buildControlTierLabel(
+                    actions.isNotEmpty(), phone.virtualDisplaySupported, phone.accessibilityActive,
+                ),
+            ))
+        }
     }
 
     private fun queryInstalledLauncherApps(ctx: Context): List<InstalledAppDescriptor> {
@@ -1663,39 +1642,4 @@ class AlphaOsClient(
             NotificationPolicyEngine.bytesToRamGb(info.totalMem)
         }.getOrDefault(8.0)
     }
-
-    private fun defaultDiscoveredAppFunctions(): List<DiscoveredAppFunction> = listOf(
-        DiscoveredAppFunction(
-            functionId = "calendar.createEvent",
-            packageName = "ai.alphacompute.calendar",
-            appLabel = "Calendar",
-            displayName = "Create calendar event",
-            description = "Schedule an event directly via structured AppFunction schema.",
-            parameters = listOf("title", "startTime", "durationMin"),
-        ),
-        DiscoveredAppFunction(
-            functionId = "notes.appendChecklist",
-            packageName = "ai.alphacompute.native.notes",
-            appLabel = "Notes",
-            displayName = "Add checklist item",
-            description = "Append an item to a pinned note without UI tapping.",
-            parameters = listOf("noteId", "itemText"),
-        ),
-        DiscoveredAppFunction(
-            functionId = "messages.draftReply",
-            packageName = "ai.alphacompute.native.messages",
-            appLabel = "Messages",
-            displayName = "Draft message reply",
-            description = "Prepare an SMS/RCS draft for owner review before sending.",
-            parameters = listOf("threadId", "body"),
-        ),
-        DiscoveredAppFunction(
-            functionId = "media.togglePlayback",
-            packageName = "com.android.music",
-            appLabel = "Media",
-            displayName = "Control media playback",
-            description = "Play, pause, or skip active audio sessions.",
-            parameters = listOf("command"),
-        ),
-    )
 }

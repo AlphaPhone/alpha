@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.assistant
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -192,7 +192,7 @@ object AssistantRichTextParser {
 
     fun launchCardAction(context: Context, card: AssistantCardSpec) {
         if (card.isMapsCard || card.mapsQuery.isNotBlank() || (card.latitude != null && card.longitude != null)) {
-            val uri = Uri.parse(buildMapsUriString(card))
+            val uri = buildMapsUriString(card).toUri()
             val targeted = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage(NATIVE_MAPS_PACKAGE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -211,7 +211,7 @@ object AssistantRichTextParser {
         }
         val uriText = card.webUri.trim()
         if (uriText.startsWith("https://", ignoreCase = true)) {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uriText)).apply {
+            val webIntent = Intent(Intent.ACTION_VIEW, uriText.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { context.startActivity(webIntent) }

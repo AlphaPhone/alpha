@@ -14,6 +14,7 @@ import ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import android.content.Intent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -75,6 +76,53 @@ class AssistantScreenshotPromptTest {
         assertNotNull(selfBlocked)
         assertTrue(selfBlocked!!.blockedSelfCapture)
         assertTrue(selfBlocked.imageUris.isEmpty())
+    }
+
+    @Test
+    fun aRestoredOrHistoricalLaunchCannotStartAnotherHandoff() {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
+        assertTrue(AssistantActivity.shouldConsumeLaunch(flags))
+        assertFalse(AssistantActivity.shouldConsumeLaunch(flags, restored = true))
+        val history = flags or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY
+        assertFalse(AssistantActivity.shouldConsumeLaunch(history))
+        assertFalse(AssistantActivity.shouldConsumeLaunch(history, restored = true))
+    }
+
+    @Test
+    fun eitherSelfCaptureSourceBlocksTheWholeShareEvenWithAConflictingAlias() {
+        val sources = listOf(
+            "ai.alphacompute.native.assistant" to "com.android.settings",
+            "com.android.settings" to " ai.alphacompute.os.overlay ",
+        )
+        val actions = listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT)
+        for (action in actions) {
+            for ((source, legacy) in sources) {
+                val blocked = requireNotNull(AssistantShareIntentParser.extractSharePayload(
+                    action = action,
+                    mimeType = "image/png",
+                    subject = "Private title",
+                    text = "Private caption",
+                    streamUris = listOf("content://media/external/images/media/99"),
+                    sourcePackage = source,
+                    legacySourcePackage = legacy,
+                ))
+                assertTrue(blocked.blockedSelfCapture)
+                assertEquals("", blocked.draftText)
+                assertNull(blocked.suggestedDisplayName)
+                assertTrue(blocked.imageUris.isEmpty() && blocked.nonImageUris.isEmpty())
+
+                val owner = MutableStateFlow<ResidentSession?>(null)
+                val store = attachmentStore(owner)
+                val unsafe = blocked.copy(draftText = "Must not appear")
+                assertFalse(store.stageShare(unsafe, 10L, coldStart = true))
+                owner.value = resident()
+                store.replaceOwner(InMemoryAssistantPersistence())
+                assertFalse(store.stageShare(unsafe, 11L, coldStart = false))
+                assertNull(store.takeShare(12L, unlocked = true))
+                assertEquals("", store.uiState.value.composerText)
+                assertNull(store.uiState.value.attachmentRead)
+            }
+        }
     }
 
     @Test
