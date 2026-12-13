@@ -160,6 +160,39 @@ class DriveTest {
         assertTrue(runCatching { cloud.api.verify(account) }.exceptionOrNull() is DriveFailure)
     }
 
+    @Test fun entryDistinguishesMissingCoreFromMissingReadAccessAndKeepsUnconfirmedChangesVisible() {
+        assertEquals(DriveAccessPrompt("Connecting to Alpha…", true), driveAccessPrompt(null, true))
+        assertEquals(DriveAccessPrompt("Couldn’t reach Alpha.", false), driveAccessPrompt(null, false))
+        assertEquals(DriveAccessPrompt("Checking Drive access…", true), driveAccessPrompt(DriveState(busy = true), false))
+        val failure = "Change unconfirmed. Refresh and check Drive before trying again."
+        assertEquals(DriveAccessPrompt(failure, false), driveAccessPrompt(DriveState(message = failure), false))
+        assertNull(driveAccessPrompt(DriveState(accounts = listOf(account, other)), false))
+        assertNull(driveAccessPrompt(DriveState(account = other, busy = true), false))
+    }
+
+    @Test fun entryRequiresExplicitReadAccessAndRecoversWithAReadOnlyAccount() = runTest {
+        val cloud = Cloud()
+        cloud.roster = JSONArray()
+            .put(grant().put("grantedCapabilities", JSONArray().put("google.drive.write")))
+            .put(grant(other).put("configured", false))
+        val store = connect(cloud)
+        assertEquals(
+            DriveAccessPrompt("Allow Drive to read files from your Google account.", false),
+            driveAccessPrompt(store.state.value, false),
+        )
+        assertEquals(listOf("$google/accounts"), cloud.sent.map { it.path })
+        cloud.roster = JSONArray().put(grant(other))
+        cloud.current = grant(other)
+        store.connect()
+        assertTrue(requireNotNull(driveAccessPrompt(store.state.value, false)).loading)
+        runCurrent()
+        assertEquals(other, store.state.value.account)
+        assertNull(driveAccessPrompt(store.state.value, false))
+        assertFalse(store.state.value.canSelect)
+        assertTrue(cloud.writes.isEmpty())
+        store.close()
+    }
+
     @Test fun routesUseOwnerGrantAndSubjectWithoutRawQueries() = runTest {
         val cloud = Cloud()
         val phrase = "O'Brien & q=trashed"
