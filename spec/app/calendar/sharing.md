@@ -46,10 +46,19 @@ pure def lawABusyIntervalIsNeverFree(everyChosenIsLocal: bool, busyIntervals: in
 ### A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive
 
 Anywhere else nothing is asked and nothing is read; Android's access is
-asked next, and a refusal reads nothing.
+asked next, and a refusal reads nothing. On the split phone, if Calendar
+does not have read access, the owner can ask Android for read access alone.
+This closes the review before the Android prompt opens. Even if access is
+granted, the owner must ask again. A late grant never resumes the old request.
 
 ```quint
 pure def availabilityAdmitted(homeOrCalendar: bool, sensitive: bool, shown: bool): bool = homeOrCalendar and not(sensitive) and shown
+
+pure def splitSelectionAllowed(admitted: bool, alreadyGranted: bool, grantReturned: bool): bool =
+  admitted and alreadyGranted and not(grantReturned)
+
+pure def lawPermissionDoesNotResumeTheOldRequest(admitted: bool, alreadyGranted: bool): bool =
+  not(splitSelectionAllowed(admitted, alreadyGranted, true)) and not(splitSelectionAllowed(admitted, false, false))
 
 pure def lawElsewhereOrUnseenChecksNothing(sensitive: bool, shown: bool): bool =
   not(availabilityAdmitted(false, sensitive, shown)) and not(availabilityAdmitted(true, true, shown)) and not(availabilityAdmitted(true, sensitive, false))

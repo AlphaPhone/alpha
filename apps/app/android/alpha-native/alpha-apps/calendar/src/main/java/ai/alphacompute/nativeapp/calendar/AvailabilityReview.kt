@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.ipc.AlphaCalendarAvailability
 import ai.eliza.plugins.calendar.read.SelectedCalendarReader.AVAILABILITY_SELECTED
+import android.Manifest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,7 @@ import kotlinx.coroutines.runInterruptible
 // spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 internal sealed interface AvailabilityStep {
     data object Waiting : AvailabilityStep
+    data object NeedsAccess : AvailabilityStep
     data object Loading : AvailabilityStep
     class Choosing(val offered: List<AvailabilityChoice>, val ticked: Set<Long> = emptySet()) : AvailabilityStep {
         val canCheck get() = ticked.size in 1..AVAILABILITY_SELECTED
@@ -30,11 +32,9 @@ internal class AvailabilityReview(
     val window: AlphaCalendarAvailability,
     val source: AvailabilityReader,
     val current: () -> Boolean,
-    private val io: CoroutineDispatcher,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val requestRead: ((String) -> Unit)? = null,
 ) {
-    constructor(window: AlphaCalendarAvailability, source: CalendarAvailabilitySource, current: () -> Boolean) :
-        this(window, source, current, Dispatchers.IO)
-
     val range = availabilityRange(window)
     private val step = MutableStateFlow<AvailabilityStep>(AvailabilityStep.Waiting)
     val state = step.asStateFlow()
@@ -51,7 +51,14 @@ internal class AvailabilityReview(
     fun open(dialogFocused: () -> Boolean) {
         if (step.value !== AvailabilityStep.Waiting) return
         focused = dialogFocused
-        move(AvailabilityStep.Waiting, AvailabilityStep.Loading)
+        move(AvailabilityStep.Waiting, if (requestRead == null) AvailabilityStep.Loading else AvailabilityStep.NeedsAccess)
+    }
+
+    fun requestAccess() {
+        val launch = requestRead ?: return
+        if (step.value !== AvailabilityStep.NeedsAccess) return
+        if (!live()) return cancel()
+        if (close()) launch(Manifest.permission.READ_CALENDAR)
     }
 
     fun toggle(shown: AvailabilityStep.Choosing, choice: AvailabilityChoice) {
@@ -101,7 +108,8 @@ internal class AvailabilityReview(
         if (started) return null
         started = true
         try {
-            if (step.first { it !== AvailabilityStep.Waiting } !== AvailabilityStep.Loading) return null
+            val ready = step.first { it !== AvailabilityStep.Waiting && it !== AvailabilityStep.NeedsAccess }
+            if (ready !== AvailabilityStep.Loading) return null
             val offered = read { source.calendars()?.toList() }
             if (offered.isNullOrEmpty() || offered.distinctBy { it.id }.size != offered.size) {
                 return unavailable(AvailabilityStep.Loading, "No calendars could be verified.")
