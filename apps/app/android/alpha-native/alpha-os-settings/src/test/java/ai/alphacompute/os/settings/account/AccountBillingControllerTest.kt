@@ -565,6 +565,93 @@ class AccountBillingControllerTest {
     }
 
     @Test
+    fun googleControlsWaitForTheActiveCredentialAndKnownAccountList() {
+        val ready = AccountBillingUiState(
+            loaded = true, platformConnected = true, googleAccountsKnown = true,
+            signIn = SignInAccountInfo(signedIn = true, credentialId = "fixture"),
+        )
+        assertTrue(ready.canConnectGoogle)
+        for (blocked in listOf(
+            ready.copy(loading = true), ready.copy(busyAction = "connect-google"),
+            ready.copy(loaded = false), ready.copy(platformConnected = false),
+            ready.copy(signIn = ready.signIn.copy(credentialId = null)),
+            ready.copy(signIn = ready.signIn.copy(signedIn = false)),
+        )) {
+            assertFalse(blocked.canEditGoogle)
+            assertFalse(blocked.canConnectGoogle)
+        }
+        assertFalse(ready.copy(googleAccountsKnown = false).canConnectGoogle)
+        assertFalse(ready.copy(googleLeaseUpgradeNeeded = true).canConnectGoogle)
+        assertFalse(ready.copy(awaitingGoogleReturn = true).canConnectGoogle)
+        assertTrue(ready.copy(googleLeaseUpgradeNeeded = true).canEditGoogle)
+    }
+
+    @Test
+    fun accountSummarySeparatesDriveAvailabilityFromScopeAndMailDraftsFromManagement() {
+        fun account(vararg caps: String, side: String = "owner", subject: String = "fixture") =
+            AccountBillingController.parseGoogleAccounts(
+                """[{"configured":true,"connected":true,"side":"$side","provider":"google","connectionId":"g",
+                    "identity":{"email":"owner@example.invalid","id":"$subject"},
+                    "grantedCapabilities":${SettingsJson.stringArray(caps.toList())}}]""",
+            ).singleOrNull()
+        val editor = requireNotNull(account("google.drive.read", "google.drive.write", "google.gmail.mailbox", "google.gmail.send"))
+        assertTrue(editor.canDisconnect)
+        assertFalse(editor.copy(grantId = "invalid grant").canDisconnect)
+        assertTrue(editor.driveAvailable)
+        assertTrue(editor.canModifyMail)
+        assertEquals(listOf("Gmail · Read, manage and send", "Drive · Read and manage"), editor.permissionLines)
+        val reader = requireNotNull(account("google.drive.read", "google.gmail.drafts", "google.calendar.read"))
+        assertTrue(reader.driveAvailable)
+        assertFalse(reader.canModifyMail)
+        assertEquals(listOf("Gmail · Drafts", "Calendar · Read only", "Drive · Read only"), reader.permissionLines)
+        val incomplete = requireNotNull(account("google.drive.write"))
+        assertTrue(incomplete.canReadDrive)
+        assertFalse(incomplete.driveAvailable)
+        assertEquals(listOf("Drive · Access unverified"), incomplete.permissionLines)
+        assertFalse(requireNotNull(account("google.drive.read", subject = "")).driveAvailable)
+        assertNull(account("google.drive.read", side = "agent"))
+    }
+
+    @Test
+    fun driveConnectFailureIsLocalToItsActionAndNeverDisplaysServerDetails() = runTest {
+        assertTrue(AccountBillingController.isMailLeaseRefusal(SettingsBrokerReply(errorCode = "mail-lease-upgrade-required")))
+        assertFalse(AccountBillingController.isMailLeaseRefusal(SettingsBrokerReply(403, """{"message":"Please try again"}""")))
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { _, _ ->
+                """{"ok":true,"signedIn":true,"credentialId":"fixture","account":{"signedIn":true,"credentialId":"fixture","userId":"a","organizationId":"b"}}"""
+            }
+            cloudHandler = { _, path, _, _, _ ->
+                when (path) {
+                    "/api/v1/user" -> SettingsBrokerReply(200, """{"data":{"id":"a","email":"reader@example.invalid"}}""")
+                    AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(200, "[]")
+                    AccountBillingController.PATH_GOOGLE_STATUS -> SettingsBrokerReply(200, """{"connected":false}""")
+                    AccountBillingController.PATH_GOOGLE_CONNECT_INITIATE -> SettingsBrokerReply(
+                        400, """{"error":"invalid_request","message":"private fixture detail"}""",
+                    )
+                    else -> SettingsBrokerReply(200, "{}")
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.start()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.googleAccountsKnown)
+        controller.connectGoogleAccount(GoogleDriveAccess.READ)
+        advanceUntilIdle()
+        val failed = controller.state.value
+        val issue = requireNotNull(failed.googleError)
+        assertEquals(GoogleStep.DRIVE, issue.step)
+        assertTrue(issue.message.contains("Google"))
+        assertFalse(issue.message.contains("invalid_request") || issue.message.contains("private fixture detail"))
+        assertNull(failed.errorMessage)
+        assertFalse(failed.awaitingGoogleReturn)
+        assertFalse(failed.agentDriveChangesAllowed)
+        controller.clearFeedback()
+        assertNull(controller.state.value.googleError)
+        controller.close()
+    }
+
+    @Test
     fun driveConsentIsScopedToTheReviewedCredentialAndIgnoresLateSuccess() = runTest {
         var current = "owner-a"
         val bridge = FakeSettingsPlatformBridge().apply {
