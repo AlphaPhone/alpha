@@ -179,7 +179,8 @@ public final class AlphaHeadlessBridgeTest {
     public void localTimeChangeRetiresBothOldReadsWithoutClearingOtherSummaries() {
         var duringRead = new AtomicReference<Runnable>();
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
-            if (path.equals("/api/lifeops/calendar/feed")) return ok("{\"events\":[]}");
+            if (path.startsWith("/api/lifeops/calendar/feed?timeMin=") && path.contains("&timeMax=")
+                && path.contains("&timeZone=")) return ok("{\"state\":\"complete\",\"events\":[]}");
             if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
             if (!path.equals("/api/alpha/clock")) throw new AssertionError(path);
             var change = duringRead.getAndSet(null);
@@ -394,7 +395,7 @@ public final class AlphaHeadlessBridgeTest {
         assertEquals("Tea", prefs.getString("clock_active_detail", ""));
         response.set("{\"error\":\"unavailable\"}");
         assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
-        assertFalse(prefs.contains("clock_active_summary"));
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
         assertFalse(prefs.contains("clock_active_detail"));
     }
 
