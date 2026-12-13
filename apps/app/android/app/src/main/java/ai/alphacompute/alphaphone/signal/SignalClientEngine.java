@@ -282,7 +282,6 @@ public final class SignalClientEngine {
         private static final int MAX_SYNC_GROUPS = 200;
         static final int[] INITIAL_SYNC_REQUEST_TYPES = new int[] {
             SignalProtoWire.SYNC_REQUEST_CONTACTS,
-            SignalProtoWire.SYNC_REQUEST_GROUPS,
             SignalProtoWire.SYNC_REQUEST_CONFIGURATION,
             SignalProtoWire.SYNC_REQUEST_BLOCKED
         };
@@ -1124,13 +1123,7 @@ public final class SignalClientEngine {
             String normalizedSelf = normalizeAciServiceId(acct.aci());
             String normalizedSender = normalizeAciServiceId(senderId);
             if (normalizedSelf == null || !normalizedSelf.equalsIgnoreCase(normalizedSender)) return;
-            if (decoded.syncReadReceipts() != null && !decoded.syncReadReceipts().isEmpty()) {
-                for (SignalProtoWire.SyncReadReceipt rr : decoded.syncReadReceipts()) {
-                    if (rr.senderAci() != null && !rr.senderAci().isBlank() && rr.timestamp() > 0L) {
-                        store.markChatRead(store.directThread(rr.senderAci(), null), rr.timestamp());
-                    }
-                }
-            }
+            store.applySyncedReads(acct, decoded.syncReadReceipts());
 
             if (decoded.syncContacts() != null && !scheduler.isShutdown()) {
                 SignalProtoWire.AttachmentPointer contactsBlob = decoded.syncContacts().blob();
@@ -1985,7 +1978,6 @@ public final class SignalClientEngine {
                         SignalProtoWire.encodeSyncRequestContent(type), timestamp, true, current);
                     SyncStage stage = accepted ? SyncStage.TRANSPORT_ACCEPTED : SyncStage.TRANSPORT_UNCONFIRMED;
                     if (type == SignalProtoWire.SYNC_REQUEST_CONTACTS) markSync(SyncPart.CONTACTS, stage);
-                    if (type == SignalProtoWire.SYNC_REQUEST_GROUPS) markSync(SyncPart.GROUPS, stage);
                     return accepted;
                 }));
             };

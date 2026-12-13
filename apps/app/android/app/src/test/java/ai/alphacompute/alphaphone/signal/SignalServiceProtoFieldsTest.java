@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -110,6 +111,159 @@ public class SignalServiceProtoFieldsTest {
         assertEquals(1_765_000_050_000L, parsedRaw.dataMessage().delete().targetSentTimestamp());
     }
 
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    public void mirroredReadFollowsOneInboundMessageAcrossChatsAndKeepsLaterArrivals() throws Exception {
+        Path dir = Files.createTempDirectory("signal-read-target");
+        try {
+            var file = dir.resolve("store.enc");
+            var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+            var store = new SignalEncryptedStore(file, cipher);
+            var self = new SignalEncryptedStore.AccountState(
+                UUID.randomUUID().toString(), null, null, 2, "Fixture", "test", null, 1, 2, "YWJj", null, 1L);
+            store.saveAccount(self);
+            String peer = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb";
+            String alias = "ACI:" + peer.toUpperCase(java.util.Locale.ROOT);
+            String other = UUID.randomUUID().toString();
+            String group = "group:fixture";
+            store.recordMessage(peer, "direct", "Peer", null, peer, "dm", peer, "Peer", "inbound", "Private", 100L, false);
+            store.recordMessage(group, "group", "Team", null, null, "a", other, "Other", "inbound", "First", 200L, false);
+            store.recordMessage(group, "group", null, null, null, "b", alias, "Peer", "inbound", "Target", 300L, false);
+            store.recordMessage(group, "group", null, null, null, "c", peer, "Peer", "inbound", "Later", 301L, false);
+            store.recordMessage("group:other", "group", "Other", null, null, "d", other, "Other", "inbound", "Same time", 300L, false);
+            var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient() {
+                @Override public byte[] download(int n, String key, long id, int limit) {
+                    throw new AssertionError("No downloads");
+                }
+                @Override public UploadResult upload(UploadForm form, byte[] bytes) {
+                    throw new AssertionError("No uploads");
+                }
+            });
+            try {
+                var decoded = SignalProtoWire.decodeContent(SignalProtoWire.encodeSyncReadContent(List.of(
+                    new SignalProtoWire.SyncReadReceipt(peer, 300L), new SignalProtoWire.SyncReadReceipt(alias, 300L),
+                    new SignalProtoWire.SyncReadReceipt(other, 200L))));
+                engine.ingestDecodedContent(self, decoded, other, null, "foreign", 400L);
+                assertEquals(5, store.totalUnreadCount());
+                engine.ingestDecodedContent(self, decoded, "aci:" + self.aci(), null, "own", 401L);
+                engine.ingestDecodedContent(self, decoded, self.aci(), null, "repeat", 402L);
+            } finally {
+                engine.close();
+            }
+            var saved = new SignalEncryptedStore(file, cipher);
+            assertEquals(3, saved.totalUnreadCount());
+            assertEquals(1, saved.findChat(group).unreadCount());
+            assertTrue(saved.findMessage(group, 200L).read());
+            assertTrue(saved.findMessage(group, 300L).read());
+            assertFalse(saved.findMessage(group, 301L).read());
+            assertFalse(saved.findMessage(peer, 100L).read());
+            assertFalse(saved.findMessage("group:other", 300L).read());
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    public void mirroredReadsRejectMissingUnrelatedUnsupportedAndAmbiguousTargets() throws Exception {
+        Path dir = Files.createTempDirectory("signal-read-ambiguous");
+        try {
+            var store = new SignalEncryptedStore(dir.resolve("store.enc"), SignalEncryptedStore.aesGcmCipher(new byte[32]));
+            var self = new SignalEncryptedStore.AccountState(
+                UUID.randomUUID().toString(), null, null, 2, "Fixture", "test", null, 1, 2, "YWJj", null, 1L);
+            store.saveAccount(self);
+            String peer = UUID.randomUUID().toString();
+            String group = "group:fixture";
+            store.recordMessage(peer, "direct", "Peer", null, peer, "dm", peer, "Peer", "inbound", "Keep", 100L, false);
+            store.recordMessage(peer, "direct", "Peer", null, peer, "duplicate", peer, "Peer", "inbound", "Seen", 200L, true);
+            store.recordMessage(group, "group", "Team", null, null, "a", "aci:" + peer, "Peer", "inbound", "Dupe", 200L, false);
+            for (String id : List.of("b", "c")) {
+                store.recordMessage(group, "group", null, null, null, id, peer, "Peer", "inbound", "Dupe", 300L, false);
+            }
+            store.recordMessage(group, "group", null, null, null, "d", self.aci(), "You", "outbound", "Sent", 400L, false);
+            store.recordMessage(group, "group", null, null, null, "e", "PNI:" + peer, "Peer", "inbound", "PNI", 500L, false);
+            store.recordMessage(group, "group", null, null, null, "f", peer, "Peer", "inbound", "Removed", 600L, false);
+            assertNotNull(store.applyDelete(group, 600L, peer, true));
+            var stale = new SignalEncryptedStore.AccountState(
+                self.aci(), null, null, 3, "Fixture", "other", null, 3, 4, "YWJj", null, 1L);
+            store.applySyncedReads(stale, List.of(new SignalProtoWire.SyncReadReceipt(peer, 100L)));
+            store.applySyncedReads(self, List.of(
+                new SignalProtoWire.SyncReadReceipt(null, 100L),
+                new SignalProtoWire.SyncReadReceipt("+14155550101", 100L),
+                new SignalProtoWire.SyncReadReceipt(UUID.randomUUID().toString(), 100L),
+                new SignalProtoWire.SyncReadReceipt(peer, 0L),
+                new SignalProtoWire.SyncReadReceipt(peer, 150L),
+                new SignalProtoWire.SyncReadReceipt(peer, 200L),
+                new SignalProtoWire.SyncReadReceipt(peer, 300L),
+                new SignalProtoWire.SyncReadReceipt(self.aci(), 400L),
+                new SignalProtoWire.SyncReadReceipt("PNI:" + peer, 500L),
+                new SignalProtoWire.SyncReadReceipt(peer, 600L)));
+            assertEquals(1, store.findChat(peer).unreadCount());
+            assertEquals(4, store.findChat(group).unreadCount());
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static byte[] nested(int field, byte[]... parts) {
+        var value = new ByteArrayOutputStream();
+        for (byte[] part : parts) value.write(part, 0, part.length);
+        var out = new ByteArrayOutputStream();
+        writeBytes(out, field, value.toByteArray());
+        return out.toByteArray();
+    }
+
+    @Test
+    public void groupRoutingSurvivesReceivedEditsAndSentCopies() throws Exception {
+        for (byte[] group : new byte[][] { null, new byte[32] }) {
+            int revision = group == null ? 0 : 7;
+            var data = new SignalProtoWire.DataMessage(
+                "Hello", 43L, group, List.of(), 0, 0, null, null, null, revision
+            );
+            var received = SignalProtoWire.decodeContent(SignalProtoWire.encodeDataContent(data));
+            var edit = SignalProtoWire.decodeContent(SignalProtoWire.encodeEditContent(42L, data));
+            String destination = group == null ? "+14155550100" : null;
+            var sent = SignalProtoWire.decodeContent(SignalProtoWire.encodeSyncSentContent(null, destination, 43L, data));
+            for (var decoded : List.of(received.dataMessage(), edit.editMessage().dataMessage(), sent.syncSentMessage().message())) {
+                assertEquals("Hello", decoded.body());
+                assertArrayEquals(group, decoded.groupMasterKey());
+                assertEquals(revision, decoded.groupRevision());
+            }
+        }
+    }
+
+    @Test
+    public void unusableGroupContextsNeverBecomeDirectMessagesOrPickTheLastGroup() {
+        byte[] first = nested(1, new byte[32]);
+        byte[] other = first.clone();
+        other[other.length - 1] = 1;
+        for (byte[] bad : List.of(
+            new byte[] { 120, 1 }, // DataMessage field 15 encoded as a varint
+            nested(15), nested(15, new byte[] { 16, 1 }), // empty or revision only
+            nested(15, nested(1)), nested(15, nested(1, new byte[31])), nested(15, nested(1, new byte[33])),
+            nested(15, new byte[] { 8, 1 }, first), // wrong identity wire type followed by a valid identity
+            nested(15, first, other)
+        )) {
+            assertInvalidGroupRoute(bad);
+        }
+        assertInvalidGroupRoute(nested(15, first), nested(15, other));
+    }
+
+    private static void assertInvalidGroupRoute(byte[]... contexts) {
+        var data = new ByteArrayOutputStream();
+        writeString(data, 1, "Must not reach a direct chat");
+        for (byte[] context : contexts) data.write(context, 0, context.length);
+        byte[] body = data.toByteArray();
+        byte[] edit = nested(11, new byte[] { 8, 42 }, nested(2, body));
+        var sentCopy = new ByteArrayOutputStream();
+        writeString(sentCopy, 1, "+14155550100");
+        writeVarint(sentCopy, 2, 43L);
+        writeBytes(sentCopy, 3, body);
+        byte[] sent = nested(2, nested(1, sentCopy.toByteArray()));
+        for (byte[] content : List.of(nested(1, body), edit, sent)) {
+            assertThrows(IOException.class, () -> SignalProtoWire.decodeContent(content));
+        }
+    }
+
     @Test
     public void syncReadUsesField5AndSyncRequestUsesField4() throws Exception {
         String senderAci = "22222222-3333-4444-8555-666666666666";
@@ -129,7 +283,6 @@ public class SignalServiceProtoFieldsTest {
 
         int[] requestTypes = new int[] {
             SignalProtoWire.SYNC_REQUEST_CONTACTS,
-            SignalProtoWire.SYNC_REQUEST_GROUPS,
             SignalProtoWire.SYNC_REQUEST_BLOCKED,
             SignalProtoWire.SYNC_REQUEST_CONFIGURATION,
             SignalProtoWire.SYNC_REQUEST_KEYS
@@ -152,7 +305,6 @@ public class SignalServiceProtoFieldsTest {
         assertArrayEquals(
             new int[] {
                 SignalProtoWire.SYNC_REQUEST_CONTACTS,
-                SignalProtoWire.SYNC_REQUEST_GROUPS,
                 SignalProtoWire.SYNC_REQUEST_CONFIGURATION,
                 SignalProtoWire.SYNC_REQUEST_BLOCKED
             },
@@ -274,7 +426,8 @@ public class SignalServiceProtoFieldsTest {
                 new SignalProtoWire.ContactDetails(alias, phone, null, 0, false, 0, false)), 1));
             assertEquals(aci, store.findChat(phone).aci());
             store = new SignalEncryptedStore(file, cipher);
-            for (String placeholder : List.of(aci, alias, phone)) {
+            for (String placeholder : List.of(aci, alias, phone, "pni:" + aci, "UUID:" + aci,
+                "00000000-0000-0000-0000-000000000000")) {
                 assertEquals(1, store.upsertSyncedContacts(account, List.of(
                     new SignalProtoWire.ContactDetails(alias, null, placeholder, 0, false, 0, false)), 1));
                 assertEquals(1, store.listChats(10).size());

@@ -118,7 +118,7 @@ public final class SignalProtoWire {
     /** Signal SyncMessage.Request types from SignalService.proto. */
     public static final int SYNC_REQUEST_UNKNOWN = 0;
     public static final int SYNC_REQUEST_CONTACTS = 1;
-    public static final int SYNC_REQUEST_GROUPS = 2;
+    // Request type 2 (GROUPS) is reserved. Continue to accept legacy inbound group records.
     public static final int SYNC_REQUEST_BLOCKED = 3;
     public static final int SYNC_REQUEST_CONFIGURATION = 4;
     public static final int SYNC_REQUEST_KEYS = 5;
@@ -1028,15 +1028,13 @@ public final class SignalProtoWire {
                     }
                 }
                 case 15 -> {
-                    if (wire == WIRE_LENGTH_DELIMITED) {
-                        GroupV2Context gv2 = decodeGroupV2Context(reader.readBytes());
-                        if (gv2 != null) {
-                            groupMasterKey = gv2.masterKey;
-                            groupRevision = gv2.revision;
-                        }
-                    } else {
-                        reader.skip(wire);
+                    // Only an absent group context may fall back to the direct conversation.
+                    if (wire != WIRE_LENGTH_DELIMITED || groupMasterKey != null) {
+                        throw new IOException("Invalid or repeated Signal group context");
                     }
+                    GroupV2Context gv2 = decodeGroupV2Context(reader.readBytes());
+                    groupMasterKey = gv2.masterKey;
+                    groupRevision = gv2.revision;
                 }
                 case 16 -> {
                     if (wire == WIRE_LENGTH_DELIMITED) {
@@ -1134,7 +1132,10 @@ public final class SignalProtoWire {
             int tag = (int) reader.readVarint();
             int field = tag >>> 3;
             int wire = tag & 0x07;
-            if (field == 1 && wire == WIRE_LENGTH_DELIMITED) {
+            if (field == 1) {
+                if (wire != WIRE_LENGTH_DELIMITED || masterKey != null) {
+                    throw new IOException("Invalid or repeated Signal group identity");
+                }
                 masterKey = reader.readBytes();
             } else if (field == 2 && wire == WIRE_VARINT) {
                 revision = (int) reader.readVarint();
@@ -1142,7 +1143,10 @@ public final class SignalProtoWire {
                 reader.skip(wire);
             }
         }
-        return masterKey == null ? null : new GroupV2Context(masterKey, revision);
+        if (masterKey == null || masterKey.length != SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+            throw new IOException("Missing or invalid Signal group identity");
+        }
+        return new GroupV2Context(masterKey, revision);
     }
 
     private static final class SyncPayload {

@@ -596,11 +596,11 @@ public final class AlphaSignalBridgeTest {
             sent.add(type);
             return stamps.add(ts);
         }));
-        assertEquals(List.of(SignalProtoWire.SYNC_REQUEST_CONTACTS, SignalProtoWire.SYNC_REQUEST_GROUPS,
+        assertEquals(List.of(SignalProtoWire.SYNC_REQUEST_CONTACTS,
             SignalProtoWire.SYNC_REQUEST_CONFIGURATION, SignalProtoWire.SYNC_REQUEST_BLOCKED), sent);
         assertEquals(SignalDeviceSync.Result.BUSY, gate.request(linked, true, interval - 1, () -> true, unexpected));
         assertEquals(SignalDeviceSync.Result.UNCONFIRMED, gate.request(linked, true, interval, () -> true,
-            (type, ts) -> type != SignalProtoWire.SYNC_REQUEST_GROUPS));
+            (type, ts) -> type != SignalProtoWire.SYNC_REQUEST_CONTACTS));
         assertEquals(SignalDeviceSync.Result.UNCONFIRMED, gate.request(linked, true, 2 * interval, () -> true,
             (type, ts) -> { throw new IOException("transport failed"); }));
         var active = new AtomicBoolean(true);
