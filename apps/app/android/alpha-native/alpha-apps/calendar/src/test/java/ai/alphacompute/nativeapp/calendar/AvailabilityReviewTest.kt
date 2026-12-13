@@ -1,6 +1,8 @@
+// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.ipc.AlphaCalendarAvailability
+import android.Manifest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -47,10 +49,47 @@ internal class AvailabilityFixture : AvailabilityReader {
     }
 }
 
-// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 @OptIn(ExperimentalCoroutinesApi::class)
 class AvailabilityReviewTest {
     private fun AvailabilityReview.offering() = state.value as AvailabilityStep.Choosing
+
+    @Test
+    fun onlyAFocusedCurrentRequestCanAskForReadAndItRetiresBeforeThePrompt() = runTest {
+        for (reason in listOf("prompt", "focus", "owner", "cancel")) {
+            val source = AvailabilityFixture()
+            val requests = mutableListOf<String>()
+            var focused = true
+            var current = true
+            val review = AvailabilityReview(source.window, source, { current }, StandardTestDispatcher(testScheduler)) {
+                assertEquals(1, source.retired)
+                requests.add(it)
+            }
+            val result = async { review.awaitAnswer() }
+            review.requestAccess()
+            review.open { focused }
+            runCurrent()
+            assertSame(AvailabilityStep.NeedsAccess, review.state.value)
+            assertTrue(requests.isEmpty())
+            assertEquals(0, source.listings)
+            when (reason) {
+                "focus" -> focused = false
+                "owner" -> current = false
+                "cancel" -> review.cancel()
+            }
+            review.requestAccess()
+            focused = true
+            current = true
+            review.open { true }
+            review.requestAccess()
+            assertNull(reason, result.await())
+            assertSame(AvailabilityStep.Closed, review.state.value)
+            val expected = if (reason == "prompt") listOf(Manifest.permission.READ_CALENDAR) else emptyList()
+            assertEquals(reason, expected, requests)
+            assertEquals(0, source.listings)
+            assertTrue(source.reads.isEmpty())
+            assertEquals(1, source.retired)
+        }
+    }
 
     @Test
     fun onlyTheCurrentSelectionCanBeCheckedAndOnlyTheShownAnswerCanBeSharedOnce() = runTest {

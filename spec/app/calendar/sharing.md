@@ -46,10 +46,19 @@ pure def lawABusyIntervalIsNeverFree(everyChosenIsLocal: bool, busyIntervals: in
 ### A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive
 
 Anywhere else nothing is asked and nothing is read; Android's access is
-asked next, and a refusal reads nothing.
+asked next, and a refusal reads nothing. On the split phone, if Calendar
+does not have read access, the owner can ask Android for read access alone.
+This closes the review before the Android prompt opens. Even if access is
+granted, the owner must ask again. A late grant never resumes the old request.
 
 ```quint
 pure def availabilityAdmitted(homeOrCalendar: bool, sensitive: bool, shown: bool): bool = homeOrCalendar and not(sensitive) and shown
+
+pure def splitSelectionAllowed(admitted: bool, alreadyGranted: bool, grantReturned: bool): bool =
+  admitted and alreadyGranted and not(grantReturned)
+
+pure def lawPermissionDoesNotResumeTheOldRequest(admitted: bool, alreadyGranted: bool): bool =
+  not(splitSelectionAllowed(admitted, alreadyGranted, true)) and not(splitSelectionAllowed(admitted, false, false))
 
 pure def lawElsewhereOrUnseenChecksNothing(sensitive: bool, shown: bool): bool =
   not(availabilityAdmitted(false, sensitive, shown)) and not(availabilityAdmitted(true, true, shown)) and not(availabilityAdmitted(true, sensitive, false))
@@ -300,12 +309,37 @@ permission. Opening Calendar never grants permission to save.
 Opening the editor can itself take focus away from chat. Once Calendar
 has taken the approved request, only its own confirmed result can finish
 that attempt. A form that opened needs no extra answer. Otherwise the
-phone asks once for the answer to that request. It checks the signed-in
+phone asks for one answer to that request. It checks the signed-in
 owner, the running agent session, the calling app, the conversation and
 both the submitted and recorded message identifiers. A missing, changed
 or redacted question or answer cannot be used to add an answer.
 
-On return to the same conversation, chat checks the most recent twelve
+Each routed question has space for one Calendar answer. If two or more
+pending Calendar checks or edits compete to answer that same question,
+the phone starts none of them. A proposal for a different question does
+not interfere.
+
+If the connection breaks while collecting an answer, the phone can ask
+once more for the same answer with the identical completion request.
+The owner, app, session, enrollment, question and permission must still
+match, the phone must be unlocked, and the agent must still show that
+exact operation, attempt and applied receipt within the time limit.
+A refusal, a missing receipt or a changed result stops recovery. The
+phone never repeats a Calendar operation, approval, claim or receipt to
+obtain an answer. The agent can return the answer it already kept.
+
+In the resident Ask Alpha dock, an availability check also needs the
+same visible Home or signed Calendar window throughout review, until
+Calendar takes the approved request. The dock always asks for review.
+It checks the answer against both messages in the agent's history and
+adds it once as plain text to the retained exchange. A collapsed dock
+stays collapsed. A later question, draft or voice session stays as it
+was. If the exchange is gone, the screen is protected or locked, or the
+owner, session or conversation changed, the dock adds nothing. The
+answer already saved by the agent stays in its original conversation.
+
+On return to the same conversation, chat in the separate Assistant and
+Ask Alpha activities checks the most recent twelve
 eligible exchanges for a waiting answer. It stores the answer as plain
 text under the original exchange, even if the owner has since asked
 something else there. It leaves the current draft, voice, navigation and

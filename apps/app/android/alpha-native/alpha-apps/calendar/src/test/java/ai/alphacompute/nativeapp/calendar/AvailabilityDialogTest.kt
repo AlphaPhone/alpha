@@ -1,3 +1,4 @@
+// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 package ai.alphacompute.nativeapp.calendar
 
 import android.view.View
@@ -19,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,7 +28,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-// spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
@@ -37,6 +38,40 @@ class AvailabilityDialogTest {
         config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
 
     private fun SemanticsNode.tap() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
+
+    private fun ComponentActivity.render(review: AvailabilityReview): List<SemanticsNode> {
+        val view = ComposeView(this)
+        setContentView(view)
+        val shown = review.state.value
+        view.setContent { AvailabilityContent(review, shown) }
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, 320, 640)
+        return (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+    }
+
+    @Test
+    fun requestAccessIsTheOnlyWayForwardWithoutCalendarReadPermission() = runTest {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val source = AvailabilityFixture()
+            val requests = mutableListOf<String>()
+            val review = AvailabilityReview(source.window, source, { true }, StandardTestDispatcher(testScheduler)) {
+                requests.add(it)
+            }
+            val result = async { review.awaitAnswer() }
+            review.open { true }
+            runCurrent()
+            val actions = controller.get().render(review)
+            assertFalse(actions.any { it.has("Check") || it.has("Share") })
+            assertFalse(actions.any { it.config.getOrNull(SemanticsProperties.Role) == Role.Checkbox })
+            actions.single { it.has("Request access") }.tap()
+            assertEquals(listOf(android.Manifest.permission.READ_CALENDAR), requests)
+            assertNull(result.await())
+            assertEquals(0, source.listings)
+        }
+    }
 
     @Test
     fun tickThenCheckShowsTheExactBusyAnswerBeforeShareAndKeepsLabelsLocal() = runTest {
@@ -51,21 +86,9 @@ class AvailabilityDialogTest {
             source.answer = { AvailabilityAnswer(busy, summary) }
             val review = AvailabilityReview(window, source, { true }, StandardTestDispatcher(testScheduler))
             val result = async { review.awaitAnswer() }
-            fun render(): List<SemanticsNode> {
-                val view = ComposeView(controller.get())
-                controller.get().setContentView(view)
-                val shown = review.state.value
-                view.setContent { AvailabilityContent(review, shown) }
-                view.measure(
-                    View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
-                )
-                view.layout(0, 0, 320, 640)
-                return (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
-            }
             review.open { true }
             runCurrent()
-            val initial = render()
+            val initial = controller.get().render(review)
             assertTrue(initial.any { it.has(availabilityRange(window)) })
             assertTrue(initial.single { it.has("Check") }.config.contains(SemanticsProperties.Disabled))
             assertFalse(initial.any { it.has("Share") })
@@ -74,11 +97,11 @@ class AvailabilityDialogTest {
             assertEquals(ToggleableState.Off, calendar.config[SemanticsProperties.ToggleableState])
             assertTrue(calendar.touchBoundsInRoot.height >= 48)
             calendar.tap()
-            val picked = render()
+            val picked = controller.get().render(review)
             assertFalse(picked.any { it.has("Share") })
             picked.single { it.has("Check") }.tap()
             runCurrent()
-            val preview = render()
+            val preview = controller.get().render(review)
             assertTrue(preview.any { it.has(summary) })
             assertFalse(preview.any { it.has(source.local.label) || it.has(source.local.account) })
             assertFalse(result.isCompleted)

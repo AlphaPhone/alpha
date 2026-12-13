@@ -6109,6 +6109,73 @@ describe("Browser hit-test", () => {
     return { mapsSearch, searchSheet, kinds };
   }
 
+  async function openSavedMap(maps: ReturnType<typeof scene>) {
+    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
+    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
+    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
+    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
+    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
+    if (disclosure.query() !== null) {
+      expect(thinOffer()).toBeUndefined();
+      await disclosure.click();
+    }
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    return { savedKey, savedName, savedPlaces, mapsView };
+  }
+
+  // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+  it('Confirms one delayed place resize only when the original sheet settles (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    await page.viewport(390, 844);
+    const maps = { ...scene(), phone: true };
+    maps.maps.here = undefined;
+    maps.platform.network.failing = true;
+    const { savedName, mapsView } = await openSavedMap(maps);
+    await expect.poll(() => [...maps.maps.watches]).toHaveLength(1);
+    await page.getByRole("button", { name: savedName, exact: true }).click();
+    const place = page.getByRole("region", { name: "Place details", exact: true });
+    const grabber = place.getByRole("button", { name: "Resize place sheet", exact: true });
+    await expect.element(grabber).toBeEnabled();
+    await expect.element(place).toHaveAttribute("data-alpha-thin-ready", "Half");
+    const pane = place.element();
+    const parent = pane.parentElement;
+    if (parent === null) throw new Error("Place details must be mounted in Maps");
+    const settled = () => Math.abs(pane.getBoundingClientRect().bottom - parent.getBoundingClientRect().bottom) <= 1;
+    const handle = () => thinOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id;
+    await expect.poll(() => settled() ? handle() : undefined, { timeout: 4_000 }).toBeDefined();
+    const id = handle() ?? "";
+    expect(id).not.toBe("");
+    const button = grabber.element();
+    const bottom = pane.style.bottom;
+    let presses = 0;
+    const hold = () => {
+      presses += 1;
+      pane.style.bottom = "-12px";
+    };
+    button.addEventListener("click", hold);
+    try {
+      const requests = maps.maps.asked.slice();
+      try {
+        expect(thinBridge()?.perform(id)).toBe("pending");
+        const pressed = performance.now();
+        await expect.element(place).toHaveAttribute("data-alpha-thin-ready", "Full");
+        await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_300);
+        expect(settled()).toBe(false);
+        expect(thinBridge()?.status(id)).toBe("pending");
+      } finally {
+        pane.style.bottom = bottom;
+      }
+      await expect.poll(() => thinBridge()?.status(id), { timeout: 4_000 }).toBe("applied");
+      expect(place.element()).toBe(pane);
+      expect(settled()).toBe(true);
+      expect(thinBridge()?.perform(id)).toBe("refused");
+      expect(presses).toBe(1);
+      expect(maps.maps.asked).toEqual(requests);
+    } finally {
+      button.removeEventListener("click", hold);
+      await mapsView.close();
+    }
+  }, 15_000);
+
   it('Gets directions to a saved place and returns to search (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
@@ -6122,16 +6189,7 @@ describe("Browser hit-test", () => {
       cloudRoute("scenic", originPoint, destination, 950, 4),
       cloudRoute("longer", originPoint, destination, 1350, 5),
     ];
-    const { savedKey, savedName, savedPlaces } = seedSavedPlace();
-    const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
-    await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
-    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
-    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
-    if (disclosure.query() !== null) {
-      expect(thinOffer()).toBeUndefined();
-      await disclosure.click();
-    }
-    await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    const { savedKey, savedName, savedPlaces, mapsView } = await openSavedMap(maps);
     await expect.poll(() => [...maps.maps.watches]).toHaveLength(1);
     const quietWatch = [...maps.maps.watches];
     await page.getByRole("button", { name: savedName, exact: true }).click();
@@ -6305,6 +6363,16 @@ describe("Browser hit-test", () => {
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");
+    await actThin("Search");
+    await expect.element(mapSearchControls().kinds).toBeVisible();
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    await mapsView.close();
+  }, 30_000);
+
+  it('Clears a map search in place (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    await page.viewport(390, 844);
+    const maps = { ...scene(), phone: true };
+    const { savedKey, savedPlaces, mapsView } = await openSavedMap(maps);
     await actThin("Search");
     const { mapsSearch, searchSheet, kinds } = mapSearchControls();
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });

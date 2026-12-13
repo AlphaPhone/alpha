@@ -55,6 +55,7 @@ export interface MapsScene {
   networkAnswer?: Promise<void>;
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
+  permissionRead?: () => Promise<void>;
   /** When set, Android's location prompt stays open until it settles. */
   answer?: Promise<void>;
   /** How precisely Android lets Alpha locate the phone, once location is allowed. */
@@ -300,7 +301,11 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
       scene.listeners.delete(told);
     });
     return {
-      checkPermissions: () => Promise.resolve({ location: scene.allowed, accuracy: scene.precision }),
+      checkPermissions: async () => {
+        const answer = { location: scene.allowed, accuracy: scene.precision };
+        if (scene.permissionRead) await scene.permissionRead();
+        return answer;
+      },
       requestPermissions: async () => {
         await scene.answer;
         if (scene.allowed === "prompt") scene.allowed = "granted";

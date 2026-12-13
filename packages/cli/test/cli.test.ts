@@ -1479,6 +1479,20 @@ sys.exit(2)
       }
       execFileSync("zip", ["-q", archive, ...files], { cwd: directory });
       await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
+      const overlay = "VENDOR/overlay/KeyboardTheme/KeyboardTheme.apk";
+      const built = path.join(out, "vendor/overlay/KeyboardTheme/KeyboardTheme.apk");
+      fs.mkdirSync(path.dirname(path.join(directory, overlay)), { recursive: true });
+      fs.writeFileSync(path.join(directory, overlay), "light");
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.mkdirSync(path.dirname(built), { recursive: true });
+      fs.writeFileSync(built, "dark");
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+      execFileSync("zip", ["-qd", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.copyFileSync(built, path.join(directory, overlay));
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
       fs.writeFileSync(path.join(out, "system/app/LatinIME/LatinIME.apk"), "different keyboard");
       await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
       fs.writeFileSync(path.join(directory, "PRODUCT/HeliBoard.apk"), "competing first-boot keyboard");

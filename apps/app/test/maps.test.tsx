@@ -852,6 +852,31 @@ describe("Maps in a browser", () => {
     await until(second.alpha, again, Screen, (s) => s.directions);
     await fill("Starting point", "Off");
     expect([document.querySelector("input[aria-label='Starting point']")?.getAttribute("placeholder"), Boolean(button("From Office"))]).toEqual(["My location", true]);
+    const office = { latitude: 43.7401, longitude: 7.4262 };
+    const route = cloudRoute("to-gallery", office, gallery.coordinate, 600, 3);
+    world.maps.routes = [route];
+    await press("From Office");
+    await until(second.alpha, again, Screen, (s) => s.trip.route !== 0);
+    const shared: ShareData[] = [];
+    const previousShare = Object.getOwnPropertyDescriptor(navigator, "share");
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: (data: ShareData) => { shared.push(data); return Promise.resolve(); },
+    });
+    onTestFinished(() => {
+      if (previousShare) Object.defineProperty(navigator, "share", previousShare);
+      else Reflect.deleteProperty(navigator, "share");
+    });
+    await press("Share route");
+    const arrival = new Date(world.now + route.durationSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    await expect.poll(() => shared).toEqual([{ title: "Arrival time", text: `Arriving around ${arrival}` }]);
+
+    const galleryTrip = await again.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    world.maps.routes = [cloudRoute("to-office", gallery.coordinate, office, 600, 3)];
+    await press("Swap starting point and destination");
+    await until(second.alpha, again, Screen, (s) => s.place === galleryTrip.startPlace && s.trip.route !== 0);
+    await press("Share route");
+    await expect.poll(() => shared[1]).toEqual({ title: "Office", text: `On my way to Office, arriving around ${arrival}` });
   });
 
   it("A dropped pin is named before it is saved, and a place found never offers Rename (spec/app/maps/index.md, \"Story: Look at a place\")", async () => {
@@ -1228,9 +1253,12 @@ describe("Maps in a browser", () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await startHarbourGuidance(world);
     expect(button("Share arrival")).toBeDefined();
-
-    const stepOne = world.maps.routes[0]?.steps[1]?.coordinate;
-    if (!stepOne) throw new Error("missing route step");
+    const route = world.maps.routes[0];
+    const stepOne = route?.steps[1]?.coordinate;
+    if (!route || !stepOne) throw new Error("missing route step");
+    await press("Share arrival");
+    const arrival = new Date(world.now + route.durationSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    await expect.poll(() => navigator.clipboard.readText()).toBe(`On my way to ${harbour.name}, arriving around ${arrival}`);
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => s.trip.turn === 1);
     expect(document.body.textContent).toMatch(/(?:400 m|0\.2 mi)/);
@@ -1568,6 +1596,14 @@ describe("Maps in a browser", () => {
     await until(cold.alpha, coldRuntime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
     expect((await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Granted", asked: false });
     expect(coldWorld.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    const other = { ...cafe, providerPlaceId: gallery.id, name: gallery.name, coordinates: gallery.coordinate };
+    const preview = await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect(await askFrom(coldRuntime, { kind: "start", request: { destination: other, travelMode: "drive" } })).toMatchObject({
+      failed: { code: "MAPS_DEVICE_UNAVAILABLE" },
+    });
+    expect(await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
+      place: preview.place, trip: { route: preview.trip.route }, question: "StartTrip", review: preview.review,
+    });
     await cold.close();
 
     // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends": re-entering Maps from Home after Android grants location observes it without prompting
@@ -1594,6 +1630,30 @@ describe("Maps in a browser", () => {
       status: { state: "awaiting-location", placeName: "Harbour Cafe" },
     });
     expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+
+    // spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance": a permission read cannot carry the agent's destination across accounts
+    const reading = Promise.withResolvers<void>();
+    const permission = Promise.withResolvers<void>();
+    onTestFinished(() => permission.resolve());
+    promptWorld.maps.allowed = "granted";
+    promptWorld.maps.permissionRead = () => {
+      reading.resolve();
+      return permission.promise;
+    };
+    const late = unaskedRuntime.runPromise(navigated({ kind: "start", request: { destination: other, travelMode: "drive" } }, true));
+    await reading.promise;
+    delete promptWorld.maps.permissionRead;
+    promptWorld.maps.allowed = "prompt";
+    promptWorld.signedIn = false;
+    await hardware("home");
+    await until(unasked.alpha, unasked.alpha.runtime, Shell, (s) => s.trail.length === 0);
+    await showMaps(unasked.alpha);
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.link.account === 0 && !s.trip.away);
+    permission.resolve();
+    expect(await late).toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    expect(await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
+      place: 0, question: "NoQuestion", link: { location: { grant: "Unasked" } },
+    });
     await unasked.close();
   });
 

@@ -217,6 +217,59 @@ class ClockAlarmForegroundServiceTest {
         }
     }
 
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun fallbackNoticesWithCollidingIdsStayIndependentWithinAndAcrossKinds() {
+        val alarm = requireNotNull(ClockUiState(alarms = listOf(wake)).ringingAlert).audioRequest(null)
+        val timer = requireNotNull(ClockUiState(timers = listOf(tea)).ringingAlert).audioRequest(null)
+        withService {
+            val manager = requireNotNull(getSystemService(NotificationManager::class.java))
+            val scheduler = AndroidClockAlertScheduler(this)
+            fun titles() = manager.activeNotifications.map {
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+            }.sorted()
+            assertEquals("Aa".hashCode(), "BB".hashCode())
+            try {
+                for (id in listOf("Aa", "BB")) {
+                    ClockAlarmNotificationFactory.postFallbackNotification(this, alarm.copy(id = id, title = "Alarm $id"))
+                    ClockAlarmNotificationFactory.postFallbackNotification(this, timer.copy(id = id, title = "Timer $id"))
+                }
+                assertEquals(listOf("Alarm Aa", "Alarm BB", "Timer Aa", "Timer BB"), titles())
+                scheduler.cancelTimer("Aa")
+                scheduler.cancelAlarm("BB")
+                assertEquals(listOf("Alarm Aa", "Timer BB"), titles())
+            } finally {
+                manager.cancelAll()
+            }
+        }
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    @Test
+    fun promotingAnAlarmRemovesOnlyItsOwnFallback() {
+        val alarm = requireNotNull(ClockUiState(alarms = listOf(wake)).ringingAlert).audioRequest(null)
+        withService {
+            val manager = requireNotNull(getSystemService(NotificationManager::class.java))
+            AlphaClockDatabase(this).use { database ->
+                val disk = SqliteClockPersistence(database)
+                disk.upsertAlarm(wake)
+                try {
+                    ClockAlarmNotificationFactory.postFallbackNotification(this, alarm)
+                    ClockAlarmNotificationFactory.postFallbackNotification(this, alarm.copy(id = "second", title = "Later"))
+                    assertEquals(2, manager.activeNotifications.count { it.tag != null })
+                    start(alarm)
+                    assertShowing(alarm)
+                    val remaining = manager.activeNotifications.single { it.tag != null }.notification
+                    assertEquals("Later", remaining.extras.getCharSequence(Notification.EXTRA_TITLE))
+                } finally {
+                    stop(alarm)
+                    disk.deleteAlarm(wake.id)
+                    manager.cancelAll()
+                }
+            }
+        }
+    }
+
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun aLegacyTimerNoticeCanBeRemovedWithoutRemovingAnAlarmWithItsId() {
@@ -230,13 +283,21 @@ class ClockAlarmForegroundServiceTest {
                 manager.notify(legacyId, ClockAlarmNotificationFactory.build(this, request, ClockAlertContract.CHANNEL_ALARM_RINGING))
             }
             post(timer)
+            scheduler.cancelAlarm(wake.id)
             assertTrue(manager.activeNotifications.any { it.id == legacyId })
             scheduler.cancelTimer(tea.id)
             assertFalse(manager.activeNotifications.any { it.id == legacyId })
             post(alarm)
             scheduler.cancelTimer(tea.id)
             assertTrue(manager.activeNotifications.any { it.id == legacyId })
-            manager.cancel(legacyId)
+            scheduler.cancelAlarm(wake.id)
+            assertFalse(manager.activeNotifications.any { it.id == legacyId })
+
+            val timerId = AndroidClockAlertScheduler.prepareNotificationId(this, timer.id, timer.kind)
+            manager.notify(timerId, ClockAlarmNotificationFactory.build(this, timer, ClockAlertContract.CHANNEL_ALARM_RINGING))
+            assertTrue(manager.activeNotifications.any { it.id == timerId })
+            scheduler.cancelTimer(tea.id)
+            assertFalse(manager.activeNotifications.any { it.id == timerId })
         }
     }
 }

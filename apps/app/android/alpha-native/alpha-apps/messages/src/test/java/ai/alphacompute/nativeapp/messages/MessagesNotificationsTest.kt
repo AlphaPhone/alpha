@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -272,6 +273,41 @@ class MessagesNotificationsTest {
         threadId, "Maya", address, MessageTransportKind.SMS, 120L, "Now", rows.size,
         messages = rows.map { MessageBubble(it.messageId, false, "Hey", "Now", unread = true, notice = it) },
     )
+
+    // spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"
+    @Test
+    fun readingAnIncomingRowWhileItIsBeingDeliveredCancelsOnlyAfterItsPost() = runTest {
+        for (mms in listOf(false, true)) {
+            val notice = MessageNotice(mms, 42, 24_000)
+            val address = "+14155550142"
+            val thread = unreadThread("sys-thread-31", address, notice)
+            val provider = NotificationTestSmsProvider(threads = listOf(thread))
+            val sink = RecordingNotificationSink()
+            val notifications = MessagesNotificationHelper(sink, { true }, { null }, { 1 })
+            val store = MessagesStore(provider, notificationController = notifications)
+            store.refreshFromSystemTelephony()
+            store.openThread(thread.id)
+            val read = withContext(providerWrites) {
+                val pending = this@runTest.async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    store.acknowledgeShown(store.uiState.value, setOf(notice.messageId))
+                }
+                assertTrue(sink.cancelled.isEmpty())
+                if (mms) {
+                    notifications.notifyIncomingMedia(address, notice.atMs, notice)
+                } else {
+                    notifications.notifyIncomingMessages(
+                        listOf(SmsPersistenceRecord(address, "Hello", notice.atMs, 1, 0, 0, notice)),
+                    )
+                }
+                pending
+            }
+            read.await()
+            assertEquals(notice, sink.posted.single().notice)
+            assertEquals(listOf(thread.id), provider.markedRead)
+            assertEquals(listOf(notice), sink.cancelled)
+            assertEquals(0, store.uiState.value.activeThread?.unreadCount)
+        }
+    }
 
     @Test
     fun privateTapUsesExactReceivedMessageEvenForDuplicateSenderOrGroup() = runTest {

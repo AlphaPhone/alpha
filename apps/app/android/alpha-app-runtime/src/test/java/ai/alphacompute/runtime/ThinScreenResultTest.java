@@ -144,6 +144,40 @@ public final class ThinScreenResultTest {
         assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, cancel, false, false));
     }
 
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    @Test public void onlyTheMapsResizeButtonsWaitForTheSameSheetWithoutRepeatingThePress() {
+        var maps = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        var other = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
+        for (String sheet : List.of("place", "directions")) {
+            String layer = "maps-" + sheet;
+            String resize = "Resize " + sheet + " sheet";
+            String ordinary = sheet.equals("place") ? "Close place" : "Steps";
+            var offer = ThinNotesObservation.offer(maps, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"%s","revision":1,
+                 "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"%s"},
+                             {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"%s"}]}
+                """.formatted(layer, resize, ordinary));
+            long expiry = AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getFirst(), false, false);
+            assertEquals(ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getLast(), false, false));
+            assertFalse(ThinNotesObservation.resizesMapsSheet(other, layer, "button", resize));
+            assertFalse(ThinNotesObservation.resizesMapsSheet(maps, layer, "field", resize));
+            assertFalse(ThinNotesObservation.resizesMapsSheet(maps, "maps-browse", "button", resize));
+            var pending = new WebViewBoundary();
+            pending.start(expiry);
+            pending.respond(0, "\"pending\"");
+            while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+            pending.respond(pending.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("applied"), pending.replies);
+            assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+            var late = new WebViewBoundary();
+            late.start(expiry);
+            late.now = expiry;
+            late.respond(0, "\"applied\"");
+            assertEquals(List.of("uncertain"), late.replies);
+        }
+    }
+
     private static final class WebViewBoundary {
         private record Evaluation(String javascript, Consumer<String> callback) {}
 

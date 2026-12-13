@@ -4,7 +4,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val storageSources = rootProject.file("../../../../.eliza/packages/os/android/filesystem/src/main/java")
+val browser = "ai/eliza/plugins/filesystem/browser/StorageBrowser.java"
+val stagedStorage = layout.buildDirectory.dir("staged-src/files")
+val stageStorage by tasks.registering(Sync::class) {
+    from(storageSources) { include(browser) }
+    into(stagedStorage)
+    inputs.file(storageSources.resolve(browser)).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 android {
+    sourceSets.getByName("main").java.srcDir(stagedStorage)
     namespace = "ai.alphacompute.nativeapp.files"
     compileSdk = 36
 
@@ -35,6 +45,9 @@ android {
         unitTests.isIncludeAndroidResources = true
     }
 }
+
+tasks.named("preBuild") { dependsOn(stageStorage) }
+tasks.withType<JavaCompile>().configureEach { dependsOn(stageStorage) }
 
 kotlin {
     compilerOptions {
