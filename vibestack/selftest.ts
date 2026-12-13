@@ -729,7 +729,10 @@ it.effect("a till", effect () => {
     if (process.env.TURBO_HASH && hostedCachedFixture()) await installChromium("full");
     const remember: Parameters<typeof explore>[1] = (_fingerprint, run) => run();
     const page = (script: string) => `<!doctype html><html><head><title>Page</title></head><body><button>Go</button>${script}</body></html>`;
-    const silentOnIpv6 = net.createServer((socket) => socket.unref());
+    const silentOnIpv6 = net.createServer((socket) => {
+      socket.on("error", (error: NodeJS.ErrnoException) => assert.equal(error.code, "ECONNRESET"));
+      socket.unref();
+    });
     try {
       const port = await new Promise<number>((resolve) => silentOnIpv6.once("error", () => resolve(0)).listen({ host: "::1", port: 0, ipv6Only: true }, () => resolve((silentOnIpv6.address() as net.AddressInfo).port)));
       silentOnIpv6.unref();
@@ -798,8 +801,8 @@ import(${JSON.stringify(fixtureModule)}).then(({ explored }) => {
 `, { mode: 0o755 });
       const { explore: fixtureExplore }: { explore: typeof explore } = await import(fixtureModule);
       const fixed = await fixtureExplore(root, remember);
-      assert.equal(read("explore-budget", root), normalBudget);
       assert.deepEqual(fixed.map((r) => r.slice(0, 2)), [[true, "explore"], [true, "explore"]], fixed.map((r) => r.join("\n")).join("\n"));
+      assert.equal(read("explore-budget", root), normalBudget);
       assert.match(fixed[1][2], /\b[1-9]\d* actions in \d+ s broke no property/);
       assert.match(fixed[0][2], /the replay of test\/__traces__\/bombadil (breaks nothing now|no longer applies to the page), so it was removed/);
       assert.ok(!fs.existsSync(saved));
