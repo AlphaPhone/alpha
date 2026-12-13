@@ -1043,6 +1043,17 @@ class AssistantStateTest {
 
     // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
     @Test
+    fun historyCloudCodeAloneHidesTheProviderDiagnostic() = runTest {
+        val owner = session('a', 1)
+        val broker = NoticeBroker(owner)
+        broker.history = """{"messages":[{"id":"${broker.message}","role":"assistant",
+            "cloudCode":"allowance_exhausted","text":"private diagnostic"}]}"""
+        val store = createStore(probe = broker)
+        assertTrue(AssistantAgentOpenHandler.open(store, broker.tap(), broker, owner) { true })
+        assertEquals(AssistantSendProblem.ACCOUNT.explanation, store.uiState.value.visibleTurns.single().text)
+    }
+
+    @Test
     fun failedHistoryRowsKeepTheirMessageTargetWithoutExposingRawProviderDetails() = runTest {
         val owner = session('a', 1)
         val broker = NoticeBroker(owner)
@@ -1091,6 +1102,91 @@ class AssistantStateTest {
             if (case == "draft" || case == "extras") assertTrue(broker.calls.isEmpty())
             if (case == "unlisted") assertEquals(1, broker.calls.size)
             assertTrue(broker.calls.all { it.method == "GET" })
+        }
+    }
+
+    @Test
+    fun confirmedEffectSurvivesAConversationReloadWithoutAnInventedReceipt() = runTest {
+        val probe = object : BinderBrokerProbe by CalendarBroker() {
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val body = if (frame.method == "GET") {
+                    """{"conversations":[{"id":"one"}]}"""
+                } else {
+                    """{"failureKind":"timeout","cutOffEffect":"applied","actionResults":[],"fullText":"private diagnostic"}"""
+                }
+                return BrokerResponseFrame(frame.callId, 200, body)
+            }
+        }
+        val persistence = InMemoryAssistantPersistence()
+        val store = createStore(persistence = persistence, probe = probe)
+        store.submitPrompt(explicitPrompt = "Reschedule")
+        assertNull(store.uiState.value.retryablePrompt)
+        val restored = createStore(persistence = persistence, probe = probe).uiState.value.visibleTurns.last()
+        assertEquals("Done · reply cut off", restored.text)
+        assertTrue(restored.receipts.isEmpty())
+    }
+
+    @Test
+    fun typedFailuresNeverSpeakDiagnosticsOrReplayAnUnconfirmedTurn() = runTest {
+        val cases = listOf(
+            """{"failureKind":"credential_invalid","fullText":"private diagnostic"}""" to AssistantSendProblem.SIGN_IN,
+            """{"reply":{"type":"error","text":"private diagnostic"},"message":"private diagnostic"}""" to AssistantSendProblem.UNKNOWN,
+            """{"planAction":"funding","reply":"private diagnostic"}""" to AssistantSendProblem.ACCOUNT,
+            """{"error":"insufficient_credits","text":"private diagnostic"}""" to AssistantSendProblem.ACCOUNT,
+            """{"error":"private diagnostic","reply":{"cloudCode":"allowance_exhausted"}}""" to AssistantSendProblem.ACCOUNT,
+            """{"failureKind":"provider_issue","error":{"code":"out_of_funds"}}""" to AssistantSendProblem.ACCOUNT,
+            """{"code":"auth_required","message":"private diagnostic"}""" to AssistantSendProblem.SIGN_IN,
+            """{"error":"private diagnostic","reply":{"failureKind":"no_provider"}}""" to AssistantSendProblem.NO_PROVIDER,
+            """{"failureKind":"aborted","effectReceipts":[{"outcome":"applied"}]}""" to AssistantSendProblem.UNKNOWN,
+            """{"failureKind":"timeout","cutOffEffect":"applied","text":"private diagnostic","receipts":[
+                {"id":"calendar-7","title":"Calendar","detail":"Moved","verified":true,"readbackSnapId":7},
+                {"title":"private diagnostic","detail":"bad","verified":true,"readbackSnapId":"8"},
+                {"title":"private diagnostic","detail":"bad","verified":true},
+                {"title":"private diagnostic","detail":"bad","verified":"true","readbackSnapId":8}
+            ]}""" to AssistantSendProblem.APPLIED,
+        )
+        for ((body, problem) in cases) {
+            val posted = mutableListOf<BrokerRequestFrame>()
+            val probe = object : BinderBrokerProbe by CalendarBroker() {
+                override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                    if (frame.method == "GET") {
+                        return BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"visible"}]}""")
+                    }
+                    posted += frame
+                    return BrokerResponseFrame(frame.callId, 200, body)
+                }
+            }
+            val spoken = mutableListOf<String>()
+            val speech = object : AssistantSpeechOutput {
+                override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
+                    spoken += text
+                    onDone()
+                }
+                override fun stop() = true
+                override fun release() = Unit
+            }
+            val transport = ResilientAlphaAgentTransport(probe = probe).apply { connect() }
+            val store = AssistantStore(transport, InMemoryAssistantPersistence(), FakeVoiceBridge(), speechOutput = speech)
+            store.openVoiceSheet { _, _ -> }
+            store.submitPrompt(explicitPrompt = "Check calendar", fromVoice = true)
+            val state = store.uiState.value
+            assertTrue(spoken.isEmpty())
+            assertEquals(VoiceUiPhase.MUTED, state.voicePhase)
+            assertFalse(state.visibleTurns.toString().contains("private diagnostic"))
+            if (problem == AssistantSendProblem.APPLIED) {
+                val turn = state.visibleTurns.last()
+                assertEquals("Done · reply cut off", turn.text)
+                assertEquals("calendar-7", turn.receipts.single().id)
+                assertTrue(turn.receipts.single().verified)
+                assertNull(state.lastError)
+            } else {
+                assertEquals(problem.explanation, state.lastError)
+                assertEquals(TurnAuthor.USER, state.visibleTurns.single().author)
+            }
+            assertNull(state.retryablePrompt)
+            store.retryLastPrompt()
+            assertEquals(1, posted.size)
+            assertEquals("applied", org.json.JSONObject(posted.single().headersJson).getString("x-eliza-device-cut-off-effect"))
         }
     }
 

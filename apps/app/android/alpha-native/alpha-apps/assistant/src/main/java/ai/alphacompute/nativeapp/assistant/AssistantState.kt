@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AssistantReplyEnvelope
 import ai.alphacompute.nativeapp.common.ipc.AssistantSendFailure
 import ai.alphacompute.nativeapp.common.ipc.AssistantSendProblem
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
@@ -1180,12 +1181,30 @@ class AssistantStore(
             throw e
         } catch (t: Throwable) {
             if (!isCurrent()) return
-            val problem = (t as? AssistantSendFailure)?.problem ?: AssistantSendProblem.UNKNOWN
+            val failure = t as? AssistantSendFailure
+            val problem = failure?.problem ?: AssistantSendProblem.UNKNOWN
+            val interrupted = failure?.receipts?.takeIf { it.isNotEmpty() || problem == AssistantSendProblem.APPLIED }?.let {
+                AssistantTurn(
+                    id = "a-${UUID.randomUUID()}",
+                    author = TurnAuthor.ASSISTANT,
+                    text = problem.explanation,
+                    timestampLabel = "Now",
+                    receipts = it,
+                )
+            }
+            if (interrupted != null) {
+                runCatching { sendingPersistence.appendTurn(threadId, interrupted, assistantSeq) }
+                if (!isCurrent()) return
+            }
+            val review = interrupted == null && problem.canReview
             _uiState.update { state ->
                 state.stopSending().copy(
-                    lastError = problem.explanation,
-                    failedTurnId = userTurn.id.takeIf { problem.canReview },
-                    failedQuote = currentState.replyingToTurn.takeIf { problem.canReview && explicitPrompt == null },
+                    threads = if (interrupted == null) state.threads else state.threads.map { thread ->
+                        if (thread.id == threadId) thread.copy(turns = thread.turns + interrupted) else thread
+                    },
+                    lastError = problem.explanation.takeIf { interrupted == null },
+                    failedTurnId = userTurn.id.takeIf { review },
+                    failedQuote = currentState.replyingToTurn.takeIf { review && explicitPrompt == null },
                 )
             }
             handedOffReply = null
@@ -1540,8 +1559,9 @@ object AssistantAgentOpenHandler {
             return if ((cause == "runtime" || cause == "restart") && text.isNotBlank()) "$text\n\n$notice" else notice
         }
         if (!cause.isNullOrBlank()) return null
-        if (kind.isNullOrBlank()) return text
-        if (!item.isNull("cloudCode")) return "Cloud access is unavailable. Check your account in Alpha Settings."
+        val problem = AssistantReplyEnvelope(item).problem
+        if (problem == AssistantSendProblem.ACCOUNT || problem == AssistantSendProblem.APPLIED) return problem.explanation
+        if (kind.isNullOrBlank()) return problem?.explanation ?: text
         return when (kind) {
             "limit_reached", "rate_limited" -> "Too many requests right now. Wait a moment and try again."
             "insufficient_credits" -> "Cloud access is unavailable. Check your account in Alpha Settings."

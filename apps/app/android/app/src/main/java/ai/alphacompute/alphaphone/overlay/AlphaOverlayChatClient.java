@@ -4600,7 +4600,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return classifyErrorMessage(message);
     }
 
-    // spec/app/assistant/reply.md, "A missing conversation after posting never redirects the message to another chat"
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
     static TurnError classifyHttpStatusError(int status, byte[] replyBody) {
         if (status == 404) return UNCONFIRMED;
         return classifyErrorMessage(formatHttpStatusError(status, replyBody));

@@ -187,6 +187,9 @@ class AlphaAgentTransportTest {
 
         val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
         assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
+        val posts = probe.capturedRequests.filter { it.path == AlphaBinderContract.PATH_CHAT }
+        assertEquals("applied", org.json.JSONObject(posts.single().headersJson).getString("x-eliza-device-cut-off-effect"))
+        assertTrue(probe.capturedRequests.filterNot { it in posts }.all { !it.headersJson.contains("cut-off-effect") })
         assertEquals(1, chatReply.receipts.size)
         assertEquals(ToolReceiptCategory.CALENDAR, chatReply.receipts.first().category)
         assertTrue(probe.capturedRequests.any { it.method == "POST" && it.path == AlphaBinderContract.PATH_CHAT && it.bodyJson!!.contains("thread-today") })
@@ -205,7 +208,9 @@ class AlphaAgentTransportTest {
     fun rejectedMessageReplyRetiresTheReadWithoutRetrying() = runTest {
         val read = CompletableDeferred<String?>()
         val probe = FakeBinderProbe(true, """{"ready":true}""") { frame ->
-            BrokerResponseFrame(frame.callId, 200, """{"reply":"On it."}""").apply { reviewedRead = read }
+            BrokerResponseFrame(frame.callId, 200,
+                """{"reply":"On it.","actionResults":[{"action":"PROPOSE_DEVICE_ACTION"}]}""",
+            ).apply { reviewedRead = read }
         }
         val transport = ResilientAlphaAgentTransport(probe)
         transport.connect()
@@ -217,6 +222,39 @@ class AlphaAgentTransportTest {
         assertTrue(failure.exceptionOrNull() is IllegalStateException)
         assertEquals(listOf("/api/conversations/conv-1/messages"), probe.capturedRequests.map { it.path })
         assertFalse(read.complete("late answer"))
+    }
+
+    @Test
+    fun chatUsesOnlyTheReplyFieldsAndHonorsHttpAccountRefusals() = runTest {
+        val cases = listOf(
+            402 to AssistantSendProblem.ACCOUNT,
+            403 to AssistantSendProblem.SIGN_IN,
+            200 to null,
+        )
+        for ((status, expected) in cases) {
+            val probe = FakeBinderProbe(
+                bindSucceeds = true,
+                statusJson = """{"ready":true}""",
+                handler = { frame ->
+                    if (frame.method == "GET") BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"one"}]}""")
+                    else BrokerResponseFrame(frame.callId, status, """{
+                        "actionResults":[{"data":{"fullText":"private diagnostic","toolTitle":"fake","toolSummary":"fake"}}],
+                        "reply":{"text":"Calendar checked."}
+                    }""")
+                },
+            )
+            val transport = ResilientAlphaAgentTransport(probe)
+            transport.connect()
+            val result = runCatching { transport.sendAssistantPrompt("Check calendar", threadId = "today") }
+            if (expected == null) {
+                assertEquals("Calendar checked.", result.getOrThrow().text)
+                assertTrue(result.getOrThrow().receipts.isEmpty())
+            } else {
+                val failure = result.exceptionOrNull() as AssistantSendFailure
+                assertEquals(expected, failure.problem)
+                assertFalse(failure.problem.canReview)
+            }
+        }
     }
 
     @Test

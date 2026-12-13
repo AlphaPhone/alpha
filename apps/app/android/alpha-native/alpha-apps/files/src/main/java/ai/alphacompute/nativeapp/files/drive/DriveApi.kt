@@ -328,16 +328,18 @@ private fun JSONObject.googleLink(): GoogleLink? {
     if (opt("connected") != true || opt("configured") != true) return null
     require(opt("side") == "owner" && opt("provider") == "google")
     val caps = strings("grantedCapabilities")
-    // An incomplete non-Drive identity cannot label this screen or block another valid connection.
-    if (READ !in caps && (optJSONObject("identity")?.opt("email") !is String ||
-        optJSONObject("identity")?.opt("id") !is String || opt("connectionId") !is String)) return null
-    val identity = getJSONObject("identity")
-    val grant = get("connectionId") as String
-    val subject = identity.get("id") as String
-    val email = identity.get("email") as String
-    require(listOf(grant, subject, email).all { value ->
-        value.isNotBlank() && value.trim() == value && value.length <= 512 && value.none(Char::isISOControl)
-    })
+    fun value(raw: Any?): String? = (raw as? String)?.takeIf {
+        it.isNotBlank() && it.trim() == it && it.length <= 512 && it.none(Char::isISOControl)
+    }
+    val identity = optJSONObject("identity")
+    val grant = value(opt("connectionId"))
+    val subject = value(identity?.opt("id"))
+    val email = value(identity?.opt("email"))
+    if (grant == null || subject == null || email == null) {
+        // A Gmail-only grant may omit its verified email. Never use it as a Drive identity.
+        require(READ !in caps)
+        return null
+    }
     return GoogleLink(grant, subject, email, caps)
 }
 
