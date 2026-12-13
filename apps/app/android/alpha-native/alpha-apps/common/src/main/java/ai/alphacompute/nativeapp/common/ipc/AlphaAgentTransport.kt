@@ -155,6 +155,22 @@ data class BrokerRequestFrame(
     fun inlineBodyBytes(): ByteArray = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
 }
 
+// spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+internal fun BrokerRequestFrame.withReadSubscription(): Pair<String, BrokerRequestFrame> {
+    val body = try {
+        JSONObject(bodyJson ?: "")
+    } catch (_: org.json.JSONException) {
+        throw AssistantSendFailure(AssistantSendProblem.REFUSED)
+    }
+    if (body.has("clientMessageId")) {
+        val saved = body.opt("clientMessageId") as? String
+        if (saved == null || !calendarRequestKey.matches(saved)) throw AssistantSendFailure(AssistantSendProblem.REFUSED)
+        return "assistant-read-$saved" to this
+    }
+    val id = UUID.randomUUID().toString()
+    return "assistant-read-$id" to copy(bodyJson = body.put("clientMessageId", id).toString())
+}
+
 internal suspend fun BrokerRequestFrame.exchangeAgentFrame(
     timeoutMs: Long,
     sessions: StateFlow<ResidentSession?>,
@@ -1331,9 +1347,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         if (chat == null || frame.bodyJson == null) return executeTransact(binder, frame, timeoutMs, session)
 
         // Only this exact message request can receive the late result. Leave the unary callback single-use.
-        val request = UUID.randomUUID().toString()
-        val sub = "assistant-read-$request"
-        val scoped = frame.copy(bodyJson = org.json.JSONObject(frame.bodyJson).put("clientMessageId", request).toString())
+        val (sub, scoped) = frame.withReadSubscription()
         val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return null
         val result = CompletableDeferred<String?>()
         val callback = object : IAlphaEventCallback.Stub() {
