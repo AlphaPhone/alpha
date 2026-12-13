@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -526,7 +527,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 store.setOpenDocumentMode(true)
             }
             is ParsedFilesIntent.ViewDocument -> {
-                val uri = runCatching { Uri.parse(parsed.uriString) }.getOrNull() ?: return
+                val uri = runCatching { parsed.uriString.toUri() }.getOrNull() ?: return
                 openUriInFiles(uri, parsed.mimeType)
             }
             null -> Unit

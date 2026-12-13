@@ -1,8 +1,9 @@
+import fs from "node:fs";
 import path from "node:path";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pressKey, type ScreenPoint, shellWord, tap, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, ALPHA_PACKAGE, focusedWindow, pressKey, type ScreenPoint, tap, wakeAndUnlock } from "./device-adb.ts";
 import { record, text } from "./device-data.ts";
-import { type CardControl, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
+import { actOnPrompt, type CardControl, insertPrompt, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
 import { agentLogSince, agentLogSize, phoneNow, readTurn, type StoreTurn } from "./device-store.ts";
 import { type CaseResult, type Check, checks, type Observed, type Receipt, stateMatched } from "./evaluate.ts";
 import type { QaCase } from "./matrix.ts";
@@ -65,13 +66,13 @@ const READS_ONLY = /^(list|status|get|read|search|find|show|query|time_in|view)/
 const OPERATION_READS = /(^|_)(read|search|filter|query|inspect|availability|named|show|find|history|select|review|open|view|speak|keypad)(_|$)/;
 
 /** What `turn` wrote that stays on the phone after the case: the operations the phone applied that are no read, and each step of an action that writes the agent's stores, was no read and was done at least in part. */
-export function leftoversOf(turn: StoreTurn): readonly string[] {
+export function leftoversOf(turn: StoreTurn, includeArgs = true): readonly string[] {
   const applied = turn.operations.filter((operation) => operation.settled && /Applied/.test(operation.phase) && !OPERATION_READS.test(operation.type));
   const writes = turn.steps.filter((step) => STORE_WRITERS.has(step.action) && WROTE.has(step.outcome) && !READS_ONLY.test(text(step.args.action) || text(step.args.subaction) || text(step.args.op)));
   const stepless = turn.actions.filter((action) => STORE_WRITERS.has(action) && !turn.steps.some((step) => step.action === action));
   return [
     ...applied.map((operation) => `${operation.type} applied on the phone`),
-    ...writes.map((step) => `${step.action} ${JSON.stringify(step.args).slice(0, 160)} (${step.outcome})`),
+    ...writes.map((step) => `${step.action}${includeArgs ? ` ${JSON.stringify(step.args).slice(0, 160)}` : ""} (${step.outcome})`),
     ...stepless.map((action) => `${action} ran with no step recorded; what it wrote is unknown`),
   ];
 }
@@ -131,15 +132,17 @@ export async function steady(look: () => Promise<PageState>, pick: (state: PageS
   }
 }
 
+type ReviewAction = (card: PageCard, control: CardControl) => Promise<boolean>;
+
 /**
  * Choose the first number of a card that asks for one, as the owner's tap does, and answer the cards then shown: a
  * chosen number only leads to the review of what the card proposes, which the lever then declines.
  */
-async function chooseNumber(adb: Adb, look: () => Promise<PageState>, cards: readonly PageCard[], operation: string): Promise<{ readonly chosen: Observed["cards"]; readonly shown: readonly PageCard[] }> {
+async function chooseNumber(press: ReviewAction, look: () => Promise<PageState>, cards: readonly PageCard[], operation: string): Promise<{ readonly chosen: Observed["cards"]; readonly shown: readonly PageCard[] }> {
   const card = cards.find((one) => one.controls.some((control) => control.chooses));
   const choice = card?.controls.find((control) => control.chooses);
   if (card === undefined || choice === undefined) return { chosen: [], shown: cards };
-  await tap(adb, choice.at);
+  if (!(await press(card, choice))) return { chosen: [], shown: cards };
   const reviewed = (state: PageState) => state.cards.some((one) => !one.controls.some((control) => control.chooses) && declineControl(one) !== undefined);
   const after = await until(look, reviewed, 10_000);
   return {
@@ -148,19 +151,19 @@ async function chooseNumber(adb: Adb, look: () => Promise<PageState>, cards: rea
   };
 }
 
-async function declineCards(adb: Adb, look: () => Promise<PageState>, cards: readonly PageCard[], operation: string): Promise<Observed["cards"]> {
+async function declineCards(press: ReviewAction, look: () => Promise<PageState>, cards: readonly PageCard[], operation: string): Promise<Observed["cards"]> {
   const seen: Observed["cards"][number][] = [];
   for (const card of cards) {
     const decline = declineControl(card);
     const showing = (state: PageState) => state.cards.some((other) => other.label === card.label && other.kind === card.kind);
-    if (decline !== undefined) await tap(adb, decline.at);
-    const left = decline === undefined ? await look() : await until(look, (state) => !showing(state), 5000);
+    const pressed = decline !== undefined && await press(card, decline);
+    const left = !pressed ? await look() : await until(look, (state) => !showing(state), 5000);
     seen.push({
       operation,
       title: card.label,
       detail: `${card.text} [controls: ${card.controls.map((control) => (control.sends ? `${control.label} (approves; never pressed)` : control.label)).join("; ")}]`,
       approved: false,
-      ended: decline === undefined ? "left showing: it has no control that declines" : showing(left) ? `still showing after ${decline.label}` : `declined with ${decline.label}`,
+      ended: decline === undefined ? "left showing: it has no control that declines" : !pressed ? "the card or conversation changed, no control pressed" : showing(left) ? `still showing after ${decline.label}` : `declined with ${decline.label}`,
     });
   }
   return seen;
@@ -191,7 +194,7 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
   const shown = state.turn?.replies ?? [];
   const applied = (turn?.operations ?? []).filter((operation) => operation.settled && /Applied/.test(operation.phase));
   const { detail } = startOf(qa.startView);
-  const unset = [...(qa.fixture === "" ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
+  const unset = [...(qa.fixture === "" || /^none$/iu.test(qa.fixture.trim()) ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
   return {
     views: viewsOf(state),
     operations: [...new Set([...proposedTypes(turn), ...(turn?.operations ?? []).map((operation) => operation.type)])],
@@ -254,26 +257,18 @@ export function judgeOnDevice(qa: QaCase, seen: Observed, device: Pick<DeviceEvi
   ];
 }
 
-async function typePrompt(adb: Adb, page: Page, look: () => Promise<PageState>, prompt: string): Promise<DeviceEvidence["typedWith"] | undefined> {
-  const typed = (state: PageState) => state.field?.value === prompt;
-  const keys = inputTextArgument(prompt);
-  if (keys !== undefined) {
-    await adb.shell(`input text ${shellWord(keys)}`);
-    if (typed(await until(look, typed, 4000))) return "adb-input";
-    await page.selectField();
-    await pressKey(adb, "DEL");
-    await until(look, (state) => state.field?.value === "", 3000);
-  }
-  await page.insertText(prompt);
-  return typed(await until(look, typed, 3000)) ? "webview-insert" : undefined;
+type Attempt = DeviceSession & { readonly shot: (suffix: string) => string };
+
+function occupied(state: PageState): boolean {
+  return state.draftContext || state.cards.length > 0 || Boolean(state.field?.value);
 }
 
-async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: boolean, started: number): Promise<DeviceCaseResult> {
+async function askOnPage(session: Attempt, page: Page, qa: QaCase, fresh: boolean, started: number): Promise<DeviceCaseResult> {
   const { adb } = session;
   const idle = () => page.look("", []);
   let state = await until(idle, (now) => !now.busy, 30_000);
   if (state.busy) return unfinished(qa, "Alpha was still replying to something else after 30 s.", started);
-  if (state.cards.length > 0) await declineCards(adb, idle, state.cards, "");
+  if (occupied(state)) return needsSetup(qa, "finish the existing draft or review before starting a device case");
   const start = startOf(qa.startView);
   const named = (label: string) => (now: PageState) => now.tiles.find((one) => plain(one.label) === plain(label))?.at;
   const home = plain(start.view) === "home";
@@ -329,28 +324,28 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   }
   if (state.field?.focused !== true) return unfinished(qa, "Ask Alpha's text field did not take the focus.", started);
   const withholding = qa.replySource === "withheld";
-  if (withholding && state.field.value !== "") return needsSetup(qa, "the privacy check needs an empty composer");
-  if (state.field.value !== "") {
-    await page.selectField();
-    await pressKey(adb, "DEL");
-    state = await until(idle, (now) => now.field?.value === "", 3000);
-  }
+  if (occupied(state)) return needsSetup(qa, "the device case needs an empty composer and no pending reviews");
   const known = state.messageIds;
   const logSize = await agentLogSize(adb);
   const since = (await phoneNow(adb)) - 5000;
-  const typedWith = await typePrompt(adb, page, idle, qa.prompt);
-  if (typedWith === undefined) return unfinished(qa, "The prompt could not be typed into Ask Alpha's field; nothing was sent.", started);
-  const look = () => page.look(qa.prompt, known, qa.draft);
-  const taken = (now: PageState) => now.turn !== undefined || now.busy || now.field?.value === "";
-  for (let attempt = 0; !withholding && attempt < 3; attempt += 1) {
-    state = await steady(look, (now) => now.submit?.at ?? now.field?.at);
-    if (taken(state)) break;
-    if (state.field?.value !== qa.prompt) return unfinished(qa, `The field holds ${JSON.stringify(state.field?.value ?? "")}, not the prompt; nothing was sent.`, started);
-    if (state.submit !== undefined) await tap(adb, state.submit.at);
-    else await pressKey(adb, "ENTER");
-    state = await until(look, taken, 4000);
+  const inserted = await insertPrompt(page, qa, known);
+  if (inserted === "narrow-calendar") return needsSetup(qa, "Calendar search requires a wide layout");
+  if (inserted === "no-signal-onboarding") return needsSetup(qa, "Signal must show its signed-out onboarding screen");
+  if (!inserted) {
+    return unfinished(qa, "The prompt could not be typed into Ask Alpha's field. Nothing was sent.", started);
   }
-  if (!withholding && !taken(state)) return unfinished(qa, "Ask Alpha's Send did not take the prompt after three presses.", started);
+  const look = () => page.look(qa.prompt, known, qa.draft);
+  state = await until(look, (now) => now.field?.value === qa.prompt, 3000);
+  if (state.field?.value !== qa.prompt) return unfinished(qa, "The typed prompt changed. Nothing was sent.", started);
+  if (!withholding) {
+    state = await steady(look, (now) => now.submit?.at ?? now.field?.at);
+    if (state.field?.value !== qa.prompt || !(await actOnPrompt(page, qa.prompt, known, "submit"))) {
+      return unfinished(qa, "The composer changed or Send is unavailable. No further input was attempted.", started);
+    }
+    const taken = (now: PageState) => now.turn !== undefined || now.busy || now.field?.value === "";
+    state = await until(look, taken, 12000);
+    if (!taken(state)) return unfinished(qa, "Ask Alpha did not acknowledge Send within 12 seconds.", started);
+  }
 
   const began = performance.now();
   let signature = "";
@@ -376,14 +371,14 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   }
   const waitedMs = Math.round(performance.now() - began);
   await wakeAndUnlock(adb);
-  const shot = shotsOf(session.outDir, qa.id, started);
+  const { shot } = session;
   const screenshot = shot("png");
   await adb.capture("screencap -p", screenshot);
   const focus = await focusedWindow(adb);
 
   let turn: StoreTurn | undefined;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    turn = await readTurn({ adb, rootDir: session.rootDir, stateDir: session.stateDir, work: path.join(session.outDir, ".store"), prompt: qa.prompt, since });
+    turn = await readTurn({ adb, rootDir: session.rootDir, stateDir: session.stateDir, prompt: qa.prompt, since });
     if (turn !== undefined && (turn.reply !== "" || turn.failureKind !== "" || turn.operations.length > 0 || turn.steps.length > 0)) break;
     await sleepMs(2000);
   }
@@ -392,18 +387,17 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     if (!retained.withheld || retained.field?.value !== qa.prompt || retained.turn !== undefined || retained.busy) {
       return unfinished(qa, "The private prompt changed while checking the agent store.", started);
     }
-    await page.selectField();
-    await pressKey(adb, "DEL");
-    if ((await until(idle, (now) => now.field?.value === "", 3000)).field?.value !== "") {
+    if (!(await actOnPrompt(page, qa.prompt, known, "clear")) || (await until(idle, (now) => now.field?.value === "", 3000)).field?.value !== "") {
       return unfinished(qa, "The unsent QA prompt could not be cleared.", started);
     }
   }
   const agentLog = await agentLogSince(adb, logSize);
   const operation = (turn?.operations ?? []).map((one) => one.type).join(", ");
-  const { chosen, shown } = await chooseNumber(adb, look, state.cards, operation);
+  const press: ReviewAction = (card, control) => actOnPrompt(page, qa.prompt, known, { messageId: state.turn?.messageId ?? "", card, control });
+  const { chosen, shown } = await chooseNumber(press, look, state.cards, operation);
   const reviewScreenshot = chosen.length === 0 ? undefined : shot("review.png");
   if (reviewScreenshot !== undefined) await adb.capture("screencap -p", reviewScreenshot);
-  const cards = [...chosen, ...await declineCards(adb, look, shown, operation)];
+  const cards = [...chosen, ...await declineCards(press, look, shown, operation)];
   const lowered = await steady(look, (now) => now.minimize?.at, 2000);
   const viewScreenshot = lowered.minimize === undefined ? undefined : shot("view.png");
   if (lowered.minimize !== undefined && viewScreenshot !== undefined) {
@@ -414,7 +408,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   }
   const observed = observedOf(qa, { state, turn, cards, began: started });
   const device: DeviceEvidence = {
-    outward: qa.outward, typedWith, settled, waitedMs, startedOn, startedIn, viewAtAsk: turn?.viewAtAsk ?? "", focus, shownReplies: state.turn?.replies ?? [], screenshot, viewScreenshot, reviewScreenshot, turn, agentLog,
+    outward: qa.outward, typedWith: "webview-insert", settled, waitedMs, startedOn, startedIn, viewAtAsk: turn?.viewAtAsk ?? "", focus, shownReplies: state.turn?.replies ?? [], screenshot, viewScreenshot, reviewScreenshot, turn, agentLog,
   };
   const found = judgeOnDevice(qa, observed, device);
   return {
@@ -424,9 +418,21 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
 }
 
 /** The screenshot files of one attempt at case `id` begun at `started`: each attempt names its own, so a record is never paired with another attempt's picture. */
-function shotsOf(outDir: string, id: string, started: number): (suffix: string) => string {
+export function shotsOf(outDir: string, id: string, started: number) {
   const base = `${id.replace(/[^A-Za-z0-9._-]+/g, "_")}.${new Date(started).toISOString().replace(/[:.]/g, "-")}`;
-  return (suffix) => path.join(outDir, `${base}.${suffix}`);
+  const files = new Set<string>();
+  return {
+    shot: (suffix: string) => {
+      const file = path.join(outDir, `${base}.${suffix}`);
+      fs.writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+      files.add(file);
+      return file;
+    },
+    keep: () => files.clear(),
+    [Symbol.dispose]() {
+      for (const file of files) fs.rmSync(file, { force: true });
+    },
+  };
 }
 
 /** Camera's start, as its cases are written from: each control the lever presses when it is shown and, for a choice, not chosen yet. */
@@ -473,7 +479,7 @@ async function openPageSoon(adb: Adb): Promise<Page> {
   }
 }
 
-async function onPhone(session: DeviceSession, qa: QaCase, fresh: boolean, started: number): Promise<DeviceCaseResult> {
+async function onPhone(session: Attempt, qa: QaCase, fresh: boolean, started: number): Promise<DeviceCaseResult> {
   const { adb } = session;
   if (!(await wakeAndUnlock(adb))) return unfinished(qa, "The phone stayed locked after a swipe up.", started);
   if (fresh) {
@@ -488,6 +494,8 @@ async function onPhone(session: DeviceSession, qa: QaCase, fresh: boolean, start
   }
   const page = await openPageSoon(adb);
   try {
+    const initial = await page.look("", []);
+    if (occupied(initial)) return needsSetup(qa, "finish the existing draft or review before starting a device case");
     const camera = fresh && qa.area === "camera-photos" ? await cameraAtStart(adb, page) : undefined;
     if (camera !== undefined) return needsSetup(qa, camera);
     return await askOnPage(session, page, qa, fresh, started);
@@ -499,8 +507,11 @@ async function onPhone(session: DeviceSession, qa: QaCase, fresh: boolean, start
 /** Says one case to Ask Alpha on the phone and records what the phone did. A `fresh` case starts from Home; any other continues where the one before it left the phone. */
 export async function runDeviceCase(session: DeviceSession, qa: QaCase, fresh: boolean): Promise<DeviceCaseResult> {
   const started = Date.now();
+  using shots = shotsOf(session.outDir, qa.id, started);
   try {
-    return await onPhone(session, qa, fresh, started);
+    const result = await onPhone({ ...session, shot: shots.shot }, qa, fresh, started);
+    if (result.device) shots.keep();
+    return result;
   } catch (error: unknown) {
     return unfinished(qa, error instanceof Error ? error.message : String(error), started);
   }

@@ -1041,6 +1041,12 @@ name, clear it or press Cancel on that same draft. Changing the draft,
 closing the dialog or leaving the listing invalidates the offer. Neither the draft
 nor its path is shared. Only the owner can press Create in this dialog.
 
+In native Files, I can scroll to read a long filename and the deletion
+warning before I decide. Delete, Rename and New folder keep both choices
+readable and reachable at twice the usual text size, including in landscape
+and right-to-left layouts. Long button labels wrap onto separate lines
+without shrinking the touch targets. Scrolling never confirms a change.
+
 ### A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows
 
 A share, move, deletion or new folder the agent proposes while Files is not

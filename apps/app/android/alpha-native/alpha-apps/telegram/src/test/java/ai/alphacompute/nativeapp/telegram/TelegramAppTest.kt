@@ -656,6 +656,9 @@ class TelegramAppTest {
         assertEquals("Private message", last.telegramListPreview(row.chat))
         assertEquals("Private message", requireNotNull(state.searchResults).messages.single().telegramListPreview())
         assertEquals("Private message", message.copy(chat = "user:777000", text = "12345").telegramListPreview())
+        assertEquals("Private message", message.copy(text = "Verification code\nA1B2C3").telegramListPreview())
+        val promo = "Your promo code is A1B2C3"
+        assertEquals(promo, message.copy(text = promo).telegramListPreview())
         assertEquals("Private message", message.copy(out = true, text = "tg://login?token=synthetic").telegramListPreview())
         val file = TelegramMessageMedia("file", "media", "text/plain", name = login.text)
         assertEquals("Private message", message.copy(text = "", media = file).telegramListPreview())

@@ -17,9 +17,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import androidx.core.net.toUri
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
@@ -514,7 +514,7 @@ class AndroidSettingsPlatformBridge(
     }
 
     override fun openExternalUrl(url: String): Boolean {
-        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val parsed = runCatching { url.toUri() }.getOrNull() ?: return false
         if (!"https".equals(parsed.scheme, ignoreCase = true) || parsed.host.isNullOrBlank()) {
             return false
         }

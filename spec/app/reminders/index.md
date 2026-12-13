@@ -211,6 +211,8 @@ reminder records intact. Clear completed stays in the app.
 In the standalone overview, Ask Alpha can fill Search reminders and press
 the visible Clear button. It confirms the search after the current query's
 results draw on the same loaded overview. Clear restores its smart lists.
+At the 200-reminder limit, New reminder stays disabled. The standalone app
+still offers search, Clear and fully visible results to Ask Alpha.
 The query and matching reminders stay on the phone, with the reminder
 records and schedules intact.
 
@@ -288,6 +290,10 @@ the visible **New list** heading without reading the draft or other lists.
 change to the name, color or icon invalidates that approval, as does
 reopening the editor. Closing returns to the overview without a write.
 Only the owner saves, edits an existing list or uses a list menu.
+Screen readers identify the selected list color and icon by name in
+separate groups.
+With large type, list dialogs keep their action labels readable and
+allow scrolling to both choices when deleting a list with reminders.
 
 In the standalone Reminders app, Ask Alpha can press the current list
 editor's close button while no save is underway. This dismisses the
@@ -361,11 +367,23 @@ In a new or edited reminder, the owner reviews a request to switch
 changes the draft. These presses apply only to the same visit and day.
 Turning Date off also clears the draft's time, repeat and alert.
 Ask Alpha can choose a fully visible Priority, Repeat or Alert option
-and checks the setting when the same draft returns. Android pickers
-and the choice of list stay with the owner. **Back** from
+and checks the setting when the same draft returns, even on the first edit.
+In List, Ask Alpha can choose a fully visible list by position after review,
+even without a date. The position counts from the start of this list picker.
+Only the position is shared. Changing the lists or leaving the picker retires
+the offer. Android date and time pickers stay with the owner. **Back** from
 one of those pages returns to the same draft. **Back** from the form or
 a list waits for the owner's review because it can discard edits. The
 owner uses Reminders to add, save, complete or delete an item.
+
+In standalone Reminders, screen readers announce each Date or Time row
+and its pill as one labelled switch with its current value. They announce
+which presets are selected and the checked state of each reminder and
+subtask. Pressing a checkbox toggles only its own item without opening
+the editor. In Priority, Repeat, Alert and List, each choice keeps its name
+when selected and reports its selection independently of the check mark.
+A long list name leaves its field label visible. Back and forward arrows
+follow the reading direction, and Save and Delete fit the owner's text size.
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 

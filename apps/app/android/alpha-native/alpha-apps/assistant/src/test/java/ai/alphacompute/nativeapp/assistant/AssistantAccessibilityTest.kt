@@ -6,7 +6,10 @@ import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -17,6 +20,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModelProvider
 import java.time.Duration
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -91,6 +95,69 @@ class AssistantAccessibilityTest {
             old.change(editing.copy(selection = TextRange(0)))
             frame()
             assertEquals(TextFieldValue("draft", TextRange(5)), current.value)
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-mdpi")
+    fun landscapeActionsKeepOnlySearchOfferedWhileTheOwnerScrollsToFiles() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            val state = AssistantUiState(isAttachSheetOpen = true)
+            val navigation = AssistantScreenNavigation({ state }, {}, { _, _ -> false }, { true }, { null }, {})
+            navigation.committed(state, { AssistantPanel.ATTACH }) { false }
+            val actions = mutableListOf<String>()
+            screen.setContent {
+                AssistantAttachmentActions(
+                    navigation = navigation,
+                    onPhotoLibrary = { actions.add("photos") },
+                    onTakePhoto = { actions.add("camera") },
+                    onFiles = { actions.add("files") },
+                    onCaptureScreenshot = { actions.add("screenshot") },
+                    onSearchChat = { actions.add("search") },
+                )
+            }
+            screen.measure(
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.AT_MOST),
+            )
+            screen.layout(0, 0, screen.measuredWidth, screen.measuredHeight)
+            val root = screen.getChildAt(0) as ViewRootForTest
+            fun button(label: String) = root.semanticsOwner.rootSemanticsNode.walk().single {
+                it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == label
+            }
+            val search = AssistantNavigationControl.OPEN_SEARCH
+            val target = button(search.label).boundsInRoot
+            assertTrue(target.height >= 48f && target.bottom <= screen.height)
+            assertEquals(setOf(search), navigation.current()?.controls)
+            val scroll = root.semanticsOwner.unmergedRootSemanticsNode.walk().single {
+                it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            }
+            val range = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
+            val distance = range.maxValue()
+            assertTrue(distance > 0f)
+            val clock = object : MonotonicFrameClock {
+                var frame = 0L
+                override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                    check(++frame <= 180) { "Scroll did not settle" }
+                    return onFrame(frame * 16_666_667L)
+                }
+            }
+            val scrollBy = scroll.config[SemanticsActions.ScrollByOffset]
+            runBlocking(clock) { scrollBy(Offset(0f, distance)) }
+            Snapshot.sendApplyNotifications()
+            root.measureAndLayoutForTest()
+            assertEquals(distance, range.value(), 0f)
+            assertTrue(actions.isEmpty())
+            assertEquals(target, button(search.label).boundsInRoot)
+            assertEquals(setOf(search), navigation.current()?.controls)
+            val files = button("Files")
+            assertTrue(files.boundsInRoot.height >= 48f && files.boundsInRoot.bottom <= target.top)
+            assertTrue(files.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(button(search.label).config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(listOf("files", "search"), actions)
         }
     }
 

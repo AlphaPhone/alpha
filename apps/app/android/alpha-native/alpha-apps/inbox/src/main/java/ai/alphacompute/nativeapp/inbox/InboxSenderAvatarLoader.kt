@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.ContactsContract
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.Locale
@@ -365,7 +366,7 @@ internal class InboxSenderAvatarLoader(
                     if (!hasReadContactsPermission()) return@use null
                     val thumbUriText = match.thumbnail?.takeIf { it.isNotBlank() }
                     if (thumbUriText != null) {
-                        val thumbBytes = appContext.contentResolver.openInputStream(Uri.parse(thumbUriText))
+                        val thumbBytes = appContext.contentResolver.openInputStream(thumbUriText.toUri())
                             ?.use { stream -> readBoundedContactStream(stream) }
                         if (thumbBytes != null) {
                             remoteImageLoader.decodeAvatarBitmap(thumbBytes)?.let { return@use it }

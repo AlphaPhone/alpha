@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -211,6 +212,143 @@ class InboxLogicTest {
         assertNull(actions.offer(assistant, landing()))
     }
 
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeExpiryIncludesBindingTimeAndCannotReopenOnALateConnection() = runTest {
+        val ended = mutableListOf<Boolean>()
+        val waiting = InboxNoticeOpening(this, "first", 1L) { _, unavailable -> ended.add(unavailable) }
+        delay(29_999L)
+        assertTrue(ended.isEmpty())
+        delay(2L)
+        assertEquals(listOf(true), ended)
+        waiting.start { error("Expired tap opened") }
+        waiting.cancelOpening()
+        val blocked = InboxNoticeOpening(this, "second", 2L) { _, unavailable -> ended.add(unavailable) }
+        delay(20_000L)
+        val gate = CompletableDeferred<Unit>()
+        var cancelled = false
+        blocked.start {
+            try {
+                gate.await()
+                error("Stalled tap resumed")
+            } finally {
+                cancelled = true
+            }
+        }
+        delay(10_001L)
+        assertTrue(cancelled)
+        gate.complete(Unit)
+        assertEquals(listOf(true, true), ended)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeCancellationReplacementAndBindFailureFinishOnlyTheirOwnOpening() = runTest {
+        val ended = mutableListOf<Pair<String, Boolean>>()
+        fun opening(receipt: String) = InboxNoticeOpening(this, receipt, 1L) { tap, unavailable ->
+            ended.add(tap.receipt to unavailable)
+        }
+        val previous = opening("previous")
+        previous.cancelOpening()
+        previous.start { error("Previous session opened") }
+        opening("refused").cancelOpening(unavailable = true)
+        val current = opening("current")
+        var opens = 0
+        current.start { opens++ }
+        current.start { opens++ }
+        delay(30_001L)
+        assertEquals(1, opens)
+        assertEquals(listOf("previous" to false, "refused" to true, "current" to false), ended)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun rejectedTapLoadsTheColdMailboxOnceWithoutOpeningAMessage() = runTest {
+        val accounts = CompletableDeferred<Unit>()
+        val probe = FakeCloudProbe { frame ->
+            accounts.await()
+            CloudResponseFrame(frame.callId, 200, "[]")
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        var failures = 0
+        val tap = InboxNoticeOpening(this, "receipt", store.noticeVisit) { _, unavailable ->
+            if (unavailable) failures++
+        }
+        tap.start { tap.reject() }
+        delay(1L)
+        assertEquals(1, failures)
+        val recovery = async(start = CoroutineStart.UNDISPATCHED) { store.noticeUnavailable() }
+        store.noticeUnavailable()
+        accounts.complete(Unit)
+        recovery.await()
+        assertEquals(listOf(AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS), probe.requests.map { it.path })
+        assertEquals(InboxConnectionStatus.UNLINKED, store.uiState.value.connectionStatus)
+        assertFalse(store.uiState.value.isLoadingList)
+        assertNotNull(store.uiState.value.statusNotice)
+        assertNull(store.uiState.value.selectedMessageId)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun aMessageQuotingAGoogleErrorIsNotARevokedGrant() {
+        val message = CloudResponseFrame("read", 200, """{"bodyText":"google_reauth_required"}""")
+        assertFalse(message.isReauthError)
+        assertFalse(message.copy(bodyJson = """{"messages":[{"error":"google_reauth_required"}]}""").isReauthError)
+        assertFalse(message.copy(status = 503).isReauthError)
+        val denied = message.copy(bodyJson = """{"error":"google_reauth_required"}""")
+        assertTrue(denied.isReauthError)
+        assertEquals(CloudCallResult.ReauthRequired, denied.labelFailure())
+        assertTrue(message.copy(status = 403).isReauthError)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeReauthClearsOnlyTheCurrentMailboxAndKeepsTheReconnectMessage() = runTest {
+        val tap = InboxNotice("token", "a", "same", "t", question = false)
+        val cache = InMemoryInboxCachePersistence()
+        val account = GoogleMailAccount("a", "", true, listOf("google.gmail.triage"))
+        cache.saveAccounts(listOf(account))
+        var denyAccounts = false
+        val probe = FakeCloudProbe { frame ->
+            if (frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS && !denyAccounts) {
+                CloudResponseFrame(frame.callId, 200,
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage"]}]""")
+            } else CloudResponseFrame(frame.callId, 401, "{}")
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        var checks = 0
+        assertNull(store.openNotice(tap) { ++checks < 3 })
+        assertEquals(listOf(account), cache.loadAccounts())
+        assertNull(store.openNotice(tap) { true })
+        assertTrue(cache.loadAccounts().isEmpty())
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+        store.noticeUnavailable()
+        assertTrue(store.uiState.value.statusNotice.orEmpty().contains("Reconnect"))
+        denyAccounts = true
+        val cold = InboxStore(InboxCloudClient(probe), cache)
+        assertNull(cold.openNotice(tap) { true })
+        assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, cold.uiState.value.connectionStatus)
+        assertEquals(5, probe.requests.size)
+    }
+
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
+    @Test
+    fun noticeClaimCannotOverrideAMailboxChangeEvenAfterSwitchingBack() = runTest {
+        val store = MarkingMailbox().session()
+        assertTrue(store.refreshAll())
+        val opening = store.noticeVisit
+        val tap = InboxNotice("token", "a", "same", "t", question = true)
+        store.selectAccount("b")
+        assertNull(store.openNotice(tap, opening) { true })
+        assertEquals("b", store.uiState.value.activeAccountId)
+        assertNull(store.uiState.value.selectedMessageId)
+        store.selectAccount("a")
+        assertNull(store.openNotice(tap, opening) { true })
+        assertNull(store.uiState.value.selectedMessageId)
+        assertNotNull(store.openNotice(tap, store.noticeVisit) { true })
+        assertEquals("same", store.uiState.value.selectedMessageId)
+    }
+
     @Test
     fun notificationSelectsItsExactGrantAndMessageEvenOutsideTheLoadedList() = runTest {
         val key = "1478b1e8-10d9-4ab2-aa42-0d6bef545961"
@@ -385,6 +523,282 @@ class InboxLogicTest {
         assertTrue(store.uiState.value.messages.isEmpty())
         assertTrue(probe.requests.any { it.path.endsWith("/dispatch") && it.bodyJson!!.contains("\"kind\":\"send\"") })
         assertTrue(probe.requests.any { it.path.endsWith("/dispatch") && it.bodyJson!!.contains("\"kind\":\"archive\"") })
+    }
+
+    private class MarkingMailbox {
+        val prepared = mutableListOf<String>()
+        val dispatched = mutableListOf<String>()
+        var outcome: String? = "succeeded"
+        var digest = "review"
+        var unread = true
+        var listedUnread = true
+        var prepare: suspend () -> Unit = {}
+        var list: suspend () -> Boolean = { true }
+        var dispatch: suspend () -> Unit = {}
+
+        private val probe = FakeCloudProbe { frame ->
+            val body = when {
+                frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.manage"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.manage"]}]"""
+                frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
+                    if (!list()) return@FakeCloudProbe CloudResponseFrame(frame.callId, 503, "{}")
+                    """{"messages":[{"id":"same","threadId":"t","isUnread":$listedUnread}],"nextPageToken":"more"}"""
+                }
+                frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
+                    """{"messages":[{"message":{"id":"same","threadId":"t","isUnread":$unread},"bodyText":"Mail"}]}"""
+                frame.method == "POST" -> {
+                    val payload = org.json.JSONObject(requireNotNull(frame.bodyJson))
+                    val id = payload.getString("requestId")
+                    val proposal = payload.getJSONObject("proposal")
+                    val kind = proposal.getString("kind")
+                    val operation = "${payload.getString("grantId")}/$kind"
+                    assertEquals("same", proposal.getString("messageId"))
+                    val preparing = frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS
+                    if (preparing) {
+                        prepared.add(operation)
+                        prepare()
+                    } else {
+                        assertEquals(AlphaCloudBrokerContract.dispatchOperationPath(id), frame.path)
+                        dispatched.add(operation)
+                        dispatch()
+                        if (outcome == null) return@FakeCloudProbe null
+                    }
+                    val state = if (preparing) "prepared" else outcome
+                    val review = if (preparing) "review" else digest
+                    """{"receipt":{"requestId":"$id","kind":"$kind","reviewDigest":"$review","state":"$state"}}"""
+                }
+                else -> error("Unexpected request ${frame.path}")
+            }
+            CloudResponseFrame(frame.callId, 200, body)
+        }
+
+        fun session() = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+    }
+
+    // spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+    @Test
+    fun readerTogglesTheShownMessageAndRejectsAnOldClickEvenWhenAnotherGrantHasTheSameId() = runTest {
+        val mail = MarkingMailbox().apply {
+            listedUnread = false
+            unread = false
+        }
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        val first = store.uiState.value
+        assertTrue(store.toggleRead(first))
+        val unread = store.uiState.value
+        assertTrue(unread.messages.single().isUnread)
+        assertTrue(requireNotNull(unread.readTarget).isUnread)
+        assertFalse(store.toggleRead(first))
+        assertTrue(store.toggleRead(unread))
+        val read = store.uiState.value
+        assertFalse(read.messages.single().isUnread)
+        assertFalse(requireNotNull(read.readTarget).isUnread)
+        store.selectAccount("b")
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.toggleRead(read))
+        assertTrue(store.toggleRead(store.uiState.value))
+        assertEquals(listOf("a/mark-unread", "a/mark-read", "b/mark-unread"), mail.prepared)
+        assertEquals(mail.prepared, mail.dispatched)
+    }
+
+    // spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+    @Test
+    fun closingAndReopeningTheSameMessageDuringPrepareRetiresItsToggle() = runTest {
+        val mail = MarkingMailbox().apply {
+            listedUnread = false
+            unread = false
+        }
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        val first = store.uiState.value
+        val prepared = CompletableDeferred<Unit>()
+        mail.prepare = { prepared.await() }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { store.toggleRead(first) }
+        assertEquals(listOf("a/mark-unread"), mail.prepared)
+        assertFalse(store.toggleRead(store.uiState.value))
+        store.closeMessage()
+        assertTrue(store.openMessage("same"))
+        prepared.complete(Unit)
+        assertFalse(pending.await())
+        assertFalse(store.toggleRead(first))
+        assertTrue(mail.dispatched.isEmpty())
+        assertNull(store.uiState.value.statusNotice)
+        assertTrue(store.toggleRead(store.uiState.value))
+        assertEquals(listOf("a/mark-unread"), mail.dispatched)
+    }
+
+    // spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
+    @Test
+    fun markingAnInitiallyReadMessageUnreadPreventsASilentReadOnReopen() = runTest {
+        val mail = MarkingMailbox().apply {
+            listedUnread = false
+            unread = false
+        }
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.uiState.value.messages.single().isUnread)
+        assertTrue(mail.prepared.isEmpty())
+        assertTrue(store.markReadState("same", unread = true))
+        store.closeMessage()
+        mail.listedUnread = true
+        mail.unread = true
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        assertTrue(store.uiState.value.messages.single().isUnread)
+        assertTrue(store.uiState.value.threadMessages.single().summary.isUnread)
+        assertEquals(listOf("a/mark-unread"), mail.prepared)
+        assertEquals(mail.prepared, mail.dispatched)
+    }
+
+    // spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
+    @Test
+    fun aLateUnreadConfirmationProtectsOnlyTheGrantThatAskedForIt() = runTest {
+        val mail = MarkingMailbox().apply {
+            listedUnread = false
+            unread = false
+        }
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        val dispatch = CompletableDeferred<Unit>()
+        mail.dispatch = { dispatch.await() }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { store.markReadState("same", unread = true) }
+        assertEquals(listOf("a/mark-unread"), mail.dispatched)
+        mail.listedUnread = true
+        mail.unread = true
+        store.selectAccount("b")
+        dispatch.complete(Unit)
+        assertFalse(pending.await())
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.uiState.value.messages.single().isUnread)
+        store.selectAccount("a")
+        assertTrue(store.openMessage("same"))
+        assertTrue(store.uiState.value.messages.single().isUnread)
+        assertEquals(listOf("a/mark-unread", "b/mark-read"), mail.prepared)
+        assertEquals(mail.prepared, mail.dispatched)
+    }
+
+    // spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
+    @Test
+    fun oneAutomaticReadPerGrantSurvivesAnExplicitUnreadRefreshAndMailboxRoundTrip() = runTest {
+        val mail = MarkingMailbox()
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        mail.unread = false
+        assertTrue(store.openMessage("same"))
+        assertTrue(mail.prepared.isEmpty())
+        store.closeMessage()
+        mail.unread = true
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.uiState.value.messages.single().isUnread)
+        assertTrue(store.markReadState("same", unread = true))
+        store.closeMessage()
+        assertTrue(store.openMessage("same"))
+        assertTrue(store.uiState.value.messages.single().isUnread)
+        store.closeMessage()
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        store.selectAccount("b")
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.uiState.value.messages.single().isUnread)
+        store.selectAccount("a")
+        assertTrue(store.openMessage("same"))
+        assertTrue(store.uiState.value.messages.single().isUnread)
+        assertEquals(listOf("a/mark-read", "a/mark-unread", "b/mark-read"), mail.prepared)
+        val next = mail.session()
+        assertTrue(next.refreshAll())
+        assertTrue(next.openMessage("same"))
+        assertEquals(4, mail.prepared.size)
+        assertEquals(mail.prepared, mail.dispatched)
+    }
+
+    // spec/app/inbox/marking.md, "A list read afresh lets unconfirmed marks be tried again, and the owner can put the message away"
+    @Test
+    fun aLostDispatchNeedsAFreshListFromItsOwnGrantAndNeverRetriesOnOpen() = runTest {
+        val mail = MarkingMailbox()
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        mail.outcome = null
+        assertTrue(store.openMessage("same"))
+        assertNull(store.uiState.value.statusNotice)
+        store.closeMessage()
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.markReadState("same", unread = false))
+        assertTrue(store.uiState.value.statusNotice.orEmpty().contains("Refresh"))
+        assertTrue(store.refreshFolderList(loadMore = true))
+        assertFalse(store.markReadState("same", unread = false))
+        store.selectAccount("b")
+        mail.list = { false }
+        store.selectAccount("a")
+        assertFalse(store.markReadState("same", unread = false))
+        mail.list = { true }
+        assertTrue(store.refreshAll())
+        assertTrue(store.openMessage("same"))
+        assertEquals(listOf("a/mark-read"), mail.prepared)
+        mail.outcome = "succeeded"
+        assertTrue(store.markReadState("same", unread = false))
+        assertFalse(store.uiState.value.messages.single().isUnread)
+        assertEquals(2, mail.dispatched.size)
+    }
+
+    // spec/app/inbox/marking.md, "The answer to the mark in flight ends it; a reply that does not match the mark asked, or none, leaves it unconfirmed, and the owner is told to refresh before trying again"
+    @Test
+    fun onlyAMatchingRejectionAllowsImmediateRetryAndAnOlderReadCannotSettleAnUnconfirmedMark() = runTest {
+        val mail = MarkingMailbox()
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        mail.outcome = "rejected"
+        assertFalse(store.markReadState("same", unread = false))
+        mail.digest = "another-review"
+        val dispatch = CompletableDeferred<Unit>()
+        mail.dispatch = { dispatch.await() }
+        val marking = async(start = CoroutineStart.UNDISPATCHED) { store.markReadState("same", unread = false) }
+        assertEquals(2, mail.dispatched.size)
+        val response = CompletableDeferred<Boolean>()
+        mail.list = { response.await() }
+        val earlierRead = async(start = CoroutineStart.UNDISPATCHED) { store.refreshFolderList() }
+        dispatch.complete(Unit)
+        assertFalse(marking.await())
+        response.complete(true)
+        assertTrue(earlierRead.await())
+        assertFalse(store.markReadState("same", unread = true))
+        assertTrue(store.openMessage("same"))
+        assertEquals(2, mail.prepared.size)
+        assertTrue(store.refreshFolderList())
+        mail.digest = "review"
+        mail.outcome = "succeeded"
+        assertTrue(store.markReadState("same", unread = false))
+        assertEquals(3, mail.dispatched.size)
+    }
+
+    // spec/app/inbox/marking.md, "A mark needs the consent to change the mailbox of the message's account, and goes out at once, recorded first, one at a time"
+    @Test
+    fun aPendingMarkDoesNotSpendAnotherGrantsOpeningAndCancellationLeavesTheOriginalUnconfirmed() = runTest {
+        val mail = MarkingMailbox()
+        val store = mail.session()
+        assertTrue(store.refreshAll())
+        val dispatch = CompletableDeferred<Unit>()
+        mail.dispatch = { dispatch.await() }
+        val first = async(start = CoroutineStart.UNDISPATCHED) { store.openMessage("same") }
+        assertEquals(listOf("a/mark-read"), mail.dispatched)
+        store.selectAccount("b")
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.markReadState("same", unread = false))
+        assertEquals(mail.dispatched, mail.prepared)
+        first.cancelAndJoin()
+        mail.dispatch = {}
+        store.closeMessage()
+        assertTrue(store.openMessage("same"))
+        assertFalse(store.uiState.value.messages.single().isUnread)
+        mail.list = { false }
+        store.selectAccount("a")
+        assertFalse(store.markReadState("same", unread = false))
+        assertEquals(listOf("a/mark-read", "b/mark-read"), mail.prepared)
     }
 
     // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"

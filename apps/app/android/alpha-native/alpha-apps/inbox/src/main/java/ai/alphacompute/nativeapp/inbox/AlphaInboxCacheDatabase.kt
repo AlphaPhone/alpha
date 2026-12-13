@@ -6,6 +6,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 object InboxCacheSchema {
     const val DB_NAME = "alpha_inbox_cache.db"
@@ -161,8 +162,7 @@ class SqliteInboxCachePersistence(
 
     override fun saveAccounts(accounts: List<GoogleMailAccount>) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(InboxCacheSchema.TABLE_ACCOUNTS, null, null)
             for (acc in accounts) {
                 val cv = ContentValues().apply {
@@ -173,9 +173,6 @@ class SqliteInboxCachePersistence(
                 }
                 db.insertWithOnConflict(InboxCacheSchema.TABLE_ACCOUNTS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -219,8 +216,7 @@ class SqliteInboxCachePersistence(
 
     override fun saveFolderMessages(accountId: String, folder: MailFolder, messages: List<MailSummary>) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(
                 InboxCacheSchema.TABLE_MESSAGES,
                 "account_id = ? AND folder = ?",
@@ -249,9 +245,6 @@ class SqliteInboxCachePersistence(
                 }
                 db.insertWithOnConflict(InboxCacheSchema.TABLE_MESSAGES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -297,14 +290,10 @@ class SqliteInboxCachePersistence(
 
     override fun clearAll() {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(InboxCacheSchema.TABLE_ACCOUNTS, null, null)
             db.delete(InboxCacheSchema.TABLE_MESSAGES, null, null)
             db.delete(InboxCacheSchema.TABLE_BODIES, null, null)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 }

@@ -292,6 +292,13 @@ pure def alwaysReceiveShowsAnAccount(w: Wallet): bool =
 
 ### Copy puts one of the wallet's own addresses on the clipboard, one copy at a time, and says whether it was copied
 
+On the standalone phone, Copy address uses the network shown in the
+current owner's foreground Receive sheet. A changed account, network or
+screen visit retires the old button. Hiding Wallet closes Receive. Android
+gets a sensitive clip. Wallet confirms that copy by its fresh label without
+reading clipboard text. If the write fails or cannot be confirmed, the
+button offers another try and clears any previous success.
+
 ```quint
 pure def canCopyAddress(w: Wallet, address: str): bool =
   w.receiving and w.copy.status != R::Loading and w.accounts.some(a => a.address == address)
