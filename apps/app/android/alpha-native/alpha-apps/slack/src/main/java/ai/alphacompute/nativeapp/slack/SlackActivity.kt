@@ -164,6 +164,10 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
             }
 
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeUnless { uiState.checkingIdentity }) {
+                store === residentStore && activeSession != null && activeSession === agentClient.ownerSession.value
+            }
+
             if (uiState.checkingIdentity) {
                 androidx.compose.material3.TextButton(
                     enabled = !uiState.loadingAccounts,
@@ -172,14 +176,6 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     androidx.compose.material3.Text(if (uiState.loadingAccounts) "Checking Slack account…" else "Reconnect Slack")
                 }
                 return@AlphaCommsTheme
-            }
-
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && store === residentStore &&
-                    activeSession != null && activeSession === agentClient.ownerSession.value
-                ) {
-                    contextPublisher.publish(contextSnapshot)
-                }
             }
 
             BackHandler(enabled = uiState.activeChannelId != null) {

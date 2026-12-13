@@ -200,11 +200,10 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             val uiState by store.uiState.collectAsState()
             val contextSnapshot = remember(uiState) { WalletContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, topResumed, uiState) {
-                if (session === activeSession && uiState.isForeground(
-                        topResumed && isActivityResumed, session, transport.ownerSession.value, store.uiState.value,
-                    )
-                ) contextPublisher.publish(contextSnapshot) else contextPublisher.clear()
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot, uiState) {
+                session === activeSession && uiState.isForeground(
+                    topResumed && isActivityResumed, session, transport.ownerSession.value, store.uiState.value,
+                )
             }
 
             LaunchedEffect(isActivityResumed, uiState.passBrightnessBoosted) {

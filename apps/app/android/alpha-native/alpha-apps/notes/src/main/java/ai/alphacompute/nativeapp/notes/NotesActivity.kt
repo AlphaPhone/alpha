@@ -205,10 +205,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && session != null && session === transport.ownerSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                session != null && session === transport.ownerSession.value
             }
 
             LaunchedEffect(isActivityResumed, uiState.agentLive) {

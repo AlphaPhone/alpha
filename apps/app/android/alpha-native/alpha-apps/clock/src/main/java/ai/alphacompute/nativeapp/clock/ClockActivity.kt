@@ -187,10 +187,8 @@ class ClockActivity : ScreenActionActivity<ClockScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { ClockContextBuilder.fromState(uiState) }
 
-            LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && source?.resident != null && source == brokerProbe.alertSession.value) {
-                    contextPublisher.publish(contextSnapshot)
-                }
+            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                source?.resident != null && source == brokerProbe.alertSession.value
             }
 
             LaunchedEffect(isActivityResumed, uiState.agentLive) {

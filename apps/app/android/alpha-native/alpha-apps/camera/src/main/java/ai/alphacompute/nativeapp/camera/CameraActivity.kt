@@ -188,11 +188,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                     }
                 }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed && !uiState.launchMode.isSecure) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
+                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeUnless { uiState.launchMode.isSecure })
 
                 LaunchedEffect(uiState.detectedCode?.detectedAtMs) {
                     val code = uiState.detectedCode ?: return@LaunchedEffect
