@@ -2610,7 +2610,7 @@ internal fun SignalMessageBubble(
                         )
                         Column {
                             Text(
-                                text = quote.author,
+                                text = signalPersonLabel(quote.author),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = contentColor,

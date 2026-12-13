@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.ChatMessageBubble
+import ai.alphacompute.nativeapp.chatkit.JsonParser
 import android.content.ClipboardManager
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -92,6 +93,50 @@ class SignalAccessibilityTest {
                 assertTrue(row.config[SemanticsActions.OnLongClick].action!!.invoke())
             }
             assertEquals(listOf("2", "2", "1", "1"), actions)
+        }
+    }
+
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    fun nestedAndLegacyQuotesHideServiceIdsButKeepNamesAndText() {
+        val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val authors = listOf(id, "ACI:$id", "pni:$id", "Mina")
+        val messages = authors.mapIndexed { index, author ->
+            val json = if (index < 2) {
+                """{"id":${index + 2},"text":"Reply $index","quote":{"id":1,"author":"$author","text":"Quote $index"}}"""
+            } else {
+                """{"id":${index + 2},"text":"Reply $index","replyTo":1,"quoteAuthor":"$author","quoteText":"Quote $index"}"""
+            }
+            val row = requireNotNull(JsonParser.parseObjectOrNull(json))
+            requireNotNull(SignalApiClient.parseMessage(row, fallbackChatId = "group:fixture"))
+        }
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            view.setContent {
+                Column {
+                    for (message in messages) {
+                        SignalMessageBubble(
+                            message, quote = message.quote, senderName = null, timeLabel = "",
+                            groupedWithPrev = false, groupedWithNext = false, showMeta = false,
+                            onLongPress = {}, onTapReaction = {},
+                        )
+                    }
+                }
+            }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 320, 640)
+            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+            assertEquals(authors, messages.map { it.quoteAuthor })
+            for ((index, author) in authors.withIndex()) {
+                val row = nodes.single { it.shows("Reply $index") }
+                assertTrue(row.shows("Quote $index"))
+                assertTrue(row.shows(if (author == "Mina") author else "Signal contact"))
+                assertTrue(row.config[SemanticsProperties.Text].none { id in it.text })
+            }
         }
     }
 
