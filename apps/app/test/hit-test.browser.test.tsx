@@ -32,6 +32,7 @@ import { closeAll, coverLifted, later, only, open, openOver, until } from "./alp
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
+import { plugins } from "./fakes/plugins.ts";
 import { cloudRoute } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
@@ -5764,6 +5765,109 @@ describe("Browser hit-test", () => {
       .toEqual({ reads: [], people, placed: [], dialed: [], sent: [], editors: [] });
   }, 30_000);
 
+  it('Waits for Core before opening standalone Contacts or the call stage (spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    const device = plugins(world, services(world)).AlphaDevice;
+    const first = Promise.withResolvers<{ admitted: boolean }>();
+    const replacement = Promise.withResolvers<{ admitted: boolean }>();
+    let reading = first;
+    const imageProvisioning = vi.fn(() => reading.promise);
+    const AlphaDevice: Faked = (emit, cleanup) => ({ ...device?.(emit, cleanup), imageProvisioning });
+    const opened: string[] = [];
+    const mounts = only("view:Contacts", "phone/stage").map((mount) => ({
+      ...mount, heavy: true as const, load: () => { opened.push(mount.at); return mount.load(); },
+    }));
+    const opening = openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), mounts, { world, surface: { mode: "app", view: "Contacts" } });
+    try {
+      await expect.element(page.getByRole("status", { name: "Loading Alpha" })).toBeVisible();
+      await expect.poll(() => imageProvisioning.mock.calls.length).toBeGreaterThan(0);
+      const initialReads = imageProvisioning.mock.calls.length;
+      reading = replacement;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      await expect.poll(() => imageProvisioning.mock.calls.length).toBeGreaterThan(initialReads);
+      first.resolve({ admitted: true });
+      await expect.element(page.getByRole("status", { name: "Loading Alpha" })).toBeVisible();
+      expect(thinBridge()).toBeUndefined();
+      expect(opened).toEqual([]);
+    } finally {
+      first.resolve({ admitted: false });
+      replacement.resolve({ admitted: false });
+      await opening;
+    }
+    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-image-unavailable", controls: [] });
+    expect(opened).toEqual([]);
+    expect(world.telephony.contactPermissionRequests).toBe(0);
+  }, 30_000);
+
+  // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"
+  it('Withholds new Contacts controls until the latest Core read admits them (spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    const device = plugins(world, services(world)).AlphaDevice;
+    const check = () => Promise.withResolvers<{ admitted: boolean }>();
+    const earlier = check(), latest = check(), foreground = check(), silent = check();
+    let next: ReturnType<typeof check> | undefined;
+    let read: typeof next;
+    const AlphaDevice: Faked = (emit, cleanup) => ({
+      ...device?.(emit, cleanup),
+      imageProvisioning: () => {
+        read = next;
+        return next?.promise ?? Promise.resolve({ admitted: true });
+      },
+    });
+    const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }),
+      only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const open = () => thinOffer()?.controls.find(({ label }) => label === "Open contact in position 1")?.id;
+    try {
+      await expect.poll(open).toBeDefined();
+      const before = open();
+      next = earlier;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      expect(thinBridge()?.perform(before ?? "")).toBe("refused");
+      expect(thinBridge()?.read()).toBeNull();
+      await expect.poll(() => read === earlier).toBe(true);
+      next = latest;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      earlier.resolve({ admitted: true });
+      await expect.poll(() => read === latest).toBe(true);
+      expect(thinBridge()?.read()).toBeNull();
+      latest.resolve({ admitted: true });
+      await expect.poll(open).toBeDefined();
+      expect(open()).not.toBe(before);
+      const priorVisit = open();
+      next = foreground;
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        visibility.mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        visibility.mockReturnValue("visible");
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(thinBridge()?.perform(priorVisit ?? "")).toBe("refused");
+        expect(thinBridge()?.read()).toBeNull();
+        await expect.poll(() => read === foreground).toBe(true);
+        expect(thinBridge()?.read()).toBeNull();
+        foreground.resolve({ admitted: true });
+        await expect.poll(open).toBeDefined();
+        expect(open()).not.toBe(priorVisit);
+      } finally {
+        visibility.mockRestore();
+      }
+      next = silent;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      await expect.poll(() => read === silent).toBe(true);
+      expect(thinBridge()?.read()).toBeNull();
+      await later(alpha, 5_001);
+      await expect.poll(thinOffer).toMatchObject({ layer: "contacts-image-unavailable", controls: [] });
+      silent.resolve({ admitted: true });
+      await later(alpha, 1);
+      expect(thinOffer()).toMatchObject({ layer: "contacts-image-unavailable", controls: [] });
+    } finally {
+      for (const held of [earlier, latest, foreground, silent]) held.resolve({ admitted: false });
+    }
+  }, 30_000);
+
   // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
   // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
   it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
@@ -5809,6 +5913,7 @@ describe("Browser hit-test", () => {
     expect(previous).toBeDefined();
     world.image = false;
     window.dispatchEvent(new Event("alpha-image-provisioning"));
+    expect(thinBridge()?.perform(previous ?? "")).toBe("refused");
     await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-image-unavailable", controls: [] });
     await expect.element(maya).not.toBeInTheDocument();
     expect(thinBridge()?.perform(previous ?? "")).toBe("refused");

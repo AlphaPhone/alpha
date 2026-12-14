@@ -8,7 +8,7 @@ import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
 import { useMachine } from "../gen/app__shell.react.ts";
-import { type Shell, type View, adjacentAskSheet, available } from "../gen/app__shell.ts";
+import { type Shell, type View, adjacentAskSheet, available, initial as initialShell } from "../gen/app__shell.ts";
 import { useMachineSelector as useCanvas } from "../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useLayers } from "../gen/app__shell__layers.react.ts";
@@ -569,7 +569,7 @@ async function handleAppViewIntent(
 /** Standalone single-view surface packaged inside a thin Alpha app APK. */
 function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: View }) {
   const { state, cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
-  const unavailable = state !== undefined && !available(state, view);
+  const unavailable = !available(state ?? initialShell, view);
   const comms = !unavailable && isCommsView(view);
   const inert = cause !== undefined || (layers !== undefined && layers.pageInert);
   const hasStepBack = cause === undefined && layers !== undefined && layers.takesBack;
@@ -641,6 +641,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       stopChrome();
     };
   }, [alpha, phone, send, unavailable, view]);
+  if (unavailable && state === undefined && cause === undefined) return <StartupMark className="fixed inset-0 z-sheet" />;
   return (
     <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
       <main
