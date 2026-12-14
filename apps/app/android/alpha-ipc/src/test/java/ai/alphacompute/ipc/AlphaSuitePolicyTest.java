@@ -1033,6 +1033,13 @@ public final class AlphaSuitePolicyTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-library-grid","revision":2,"controls":[]}
             """;
         assertEquals(new ThinNotesObservation.Offer(2, "photos-library-grid", List.of(), "Photos"), ThinNotesObservation.offer(photos, library));
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        String wrongApp = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"contacts-image-unavailable","revision":4,
+            "controls":[{"role":"button","label":"Alarms","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        assertNull(ThinNotesObservation.offer(clock, wrongApp));
+        assertNull(ThinNotesObservation.offer(clock, wrongApp.replace("contacts-image-unavailable", "clock-image-unavailable")));
         for (String view : List.of("Phone", "Messages", "Contacts", "Camera", "Photos", "Files")) {
             var app = policy.ruleForView(view);
             var profile = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);

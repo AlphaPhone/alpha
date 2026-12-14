@@ -600,16 +600,19 @@ public final class ThinNotesObservation {
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
             if (profile.cameraCapture() || cameraCaptureLayer(layer)) return cameraCaptureOffer(profile, revision.longValue(), layer, controls);
+            if (layer.endsWith("-image-unavailable")) {
+                return APP_ACTION.equals(profile.carrier()) && profile.app().imageOnly()
+                    && layer.equals(profile.app().id() + "-image-unavailable") && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), profile.app().view() + " unavailable on this device") : null;
+            }
             String notice = switch (layer) {
                 case "camera-access" -> "Camera off";
                 case "files-access" -> "Allow all files access";
                 case "photos-access" -> "Photos access needed";
-                case "phone-image-unavailable", "messages-image-unavailable", "contacts-image-unavailable" ->
-                    profile.app().imageOnly() ? profile.app().view() + " unavailable on this device" : null;
                 default -> null;
             };
             if (notice != null) {
-                return APP_ACTION.equals(profile.carrier()) && layer.startsWith(profile.app().id() + "-") && controls.length() == 0
+                return APP_ACTION.equals(profile.carrier()) && layer.equals(profile.app().id() + "-access") && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), notice) : null;
             }
             if (filesMediaLayer(layer)) return filesMediaOffer(profile, revision.longValue(), layer, controls);
