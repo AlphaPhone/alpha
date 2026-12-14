@@ -649,8 +649,9 @@ cannot open. Only ordinary conversations from the phone's allowed
 message list qualify. The press opens the exact drawn row without marking
 messages read or sending anything and confirms when its conversation
 draws. The screen offer and the context of that opening share no sender,
-address, thread identifier or message content. Verification conversations
-stay hidden. Back from that opening confirms after the conversation
+address, thread identifier or message content. Conversations with
+verification codes, account credentials or private financial alerts stay
+hidden. Back from that opening confirms after the conversation
 closes and the same filtered list draws again.
 Native Messages can offer **Load earlier conversations** on the list
 and **Load earlier messages** in a read conversation. The whole button
@@ -1004,8 +1005,8 @@ standalone conversation with an ordinary single
 phone recipient, the app can report the fixed Conversation title. Back can
 return to the same conversation list while the mounted reply is empty and
 settled. Displayed address, name, messages, and composer contents stay on
-the phone. An incomplete or verification-code conversation withholds its
-offer. A reply, attachment, send in progress or open message menu retires
+the phone. An incomplete conversation or a conversation with verification
+codes, account credentials or private financial alerts withholds its offer. A reply, attachment, send in progress or open message menu retires
 the Back offer. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's

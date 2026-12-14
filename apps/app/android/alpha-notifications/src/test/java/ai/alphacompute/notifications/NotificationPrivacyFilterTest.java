@@ -33,6 +33,29 @@ public final class NotificationPrivacyFilterTest {
         }
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    @Test
+    public void paymentAmountsStayPrivateWhileDurationsRemainReadable() {
+        for (String body : new String[] {
+                "Spent $5", "Spent $54.20", "Charged $84.13", "Charge of $67.45",
+                "Transfer of $1,980", "Your balance is -$14.20", "Deposited 750",
+                "Withdrawn $90", "Balance is £-35.00", "Spent €91.50",
+                "Charged\u200b₹ ९९०", "Transfer of ￥１２３４", "Balance is $80 today"}) {
+            var input = new NotificationPrivacyFilter.NotificationInput(
+                    "com.example.messages", "Message", "", body, "msg",
+                    NotificationPrivacyFilter.VISIBILITY_PUBLIC, false, true);
+            var decision = NotificationPrivacyFilter.evaluate(input);
+            check(!decision.allowed && decision.sensitivity == NotificationPrivacyFilter.Sensitivity.FINANCIAL,
+                    "The digest must not show a payment amount: " + body);
+            check(NotificationPrivacyFilter.isSensitiveText(body), "The same preview must stay private: " + body);
+        }
+        for (String body : new String[] {
+                "Spent 45 minutes writing", "Spent 1.5 hours at the park",
+                "Spent all day outside", "A transfer of ideas", "Charged the phone to 90%"}) {
+            check(!NotificationPrivacyFilter.isSensitiveText(body), "Ordinary update hidden: " + body);
+        }
+    }
+
     /** Verifies fail-closed privacy redaction across OTP, credentials, financial, lockscreen, and opt-out rules. */
     @Test
     public void testFailClosedPrivacyRedaction() {

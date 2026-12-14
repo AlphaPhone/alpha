@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.maps
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -71,29 +72,53 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private var lastRerouteMs: Long? = null
     private var awaitingOwner: Job? = null
     private var binding = false
+    private val window = MapsGuidanceWindow { AlphaCrossAppIntents.isUnlocked(application) }
+    private var journey: MapsJourney? = null
+    private var arrival: MapsJourney? = null
+    private var pendingGuide: Pair<MapsVisits.Visit, RoutePlan>? = null
+    private var notificationAnswered = false
     var pendingIntent: Intent? = null
         private set
     var permissionVisit: MapsVisits.Visit? = null
-    val permissionPending get() = permissionVisit != null
+    val permissionPending get() = permissionVisit != null || pendingGuide != null
     var recenterAfterGrant = false
 
     init {
         viewModelScope.launch {
             combine(sessions, custody) { _, _ -> Unit }.collect { refreshOwner() }
         }
+        viewModelScope.launch {
+            store.uiState.collect { state ->
+                val live = journey ?: return@collect
+                if (state.isNavigating) {
+                    live.update(instruction(state))
+                } else {
+                    retireJourney()
+                    if (!window.showing) stopWork(keepDirections = true)
+                }
+            }
+        }
     }
 
     private fun refreshOwner(leaving: Boolean = false) {
         val running = scope != null
-        if (!visits.refresh(store, leaving, ::stopWork)) return
+        val guiding = store.uiState.value.isNavigating
+        if (!visits.refresh(store, leaving) { stopWork() }) return
+        pendingGuide = null
+        arrival?.clearArrival()
+        arrival = null
         recenterAfterGrant = false
-        if (running && scope == null && !leaving) startWork()
+        if (guiding && !store.uiState.value.isNavigating) {
+            store.showStatusMessage("The Maps account changed. Navigation ended.")
+        }
+        if (running && scope == null && window.showing && !leaving) startWork()
     }
 
     fun start() {
         binding = runCatching { probe.tryBind({}, {}) }.getOrDefault(false)
         refreshOwner()
-        if (scope == null) startWork()
+        if (scope == null) startWork() else tiles.start()
+        journey?.check()
     }
 
     private fun startWork() {
@@ -128,8 +153,10 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         if (!current()) return
         val current = scope ?: return
         waiting?.cancel()
-        val offRoute = store.onUserLocationUpdated(fix.point, fix.accuracyMeters, fix.isApproximate, fix.capturedAtMs)
-        if (store.uiState.value.userFix != fix) return
+        val offRoute = store.onUserLocationUpdated(fix.point, fix.accuracyMeters, fix.isApproximate, fix.capturedAtMs) { place ->
+            journey?.let { if (it.arrive(place.name)) arrival = it }
+        }
+        if (scope !== current || store.uiState.value.userFix != fix) return
         expiry?.cancel()
         expiry = current.launch {
             delay((fix.capturedAtMs + MAPS_MAX_FIX_AGE_MS + 1 - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
@@ -143,10 +170,16 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     private fun locationLost() {
+        val guiding = store.uiState.value.isNavigating
+        retireJourney()
         expiry?.cancel()
         waiting?.cancel()
         tracker.stop()
         store.setLocationPermissionGranted(false)
+        if (guiding) {
+            store.showStatusMessage("Location unavailable. Navigation ended.")
+            if (!window.showing) stopWork()
+        }
     }
 
     fun hasPermission() = tracker.hasLocationPermission()
@@ -194,11 +227,77 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         scope?.launch { store.requestDirectionsToSelected(mode) }
     }
 
-    fun guide(route: RoutePlan?) {
-        if (syncLocation()) store.startNavigation(route)
+    // spec/app/maps/index.md, "The phone guides with the screen off only for the journey that just started"
+    fun guide(visit: MapsVisits.Visit, route: RoutePlan?, taskId: Int, ask: (() -> Unit)? = null) {
+        if (!window.showing || permissionPending || !visits.accepts(visit) || !syncLocation() || route == null) return
+        val state = store.uiState.value
+        if (state.activeRoute !== route || state.isNavigating || state.isLoadingRoute) return
+        if (ask != null && visit.session != null && !MapsJourney.permitted(getApplication()) &&
+            route.supportsGuidance && state.routeFromFix && store.guidanceLocation() != null
+        ) {
+            pendingGuide = visit to route
+            notificationAnswered = false
+            ask()
+            return
+        }
+        if (!store.startNavigation(route)) return
+        val live = MapsJourney(getApplication(), taskId, window, {
+            scope != null && visits.accepts(visit) && tracker.hasFineLocationPermission() &&
+                tracker.isLocationEnabled() && store.uiState.value.isNavigating
+        }, ::serviceEnded)
+        arrival?.clearArrival()
+        arrival = null
+        if (visit.session != null && tracker.start() && live.start(instruction(store.uiState.value))) {
+            journey = live
+            scope?.launch {
+                delay(5_000L)
+                if (journey === live && live.service == null) live.end(false)
+            }
+        } else store.showStatusMessage(ON_SCREEN_ONLY)
+    }
+
+    fun resumeGuide(taskId: Int, answered: Boolean = false, resumed: Boolean = true) {
+        val pending = pendingGuide ?: return
+        if (answered) notificationAnswered = true
+        if (!notificationAnswered || !resumed) return
+        pendingGuide = null
+        guide(pending.first, pending.second, taskId)
+    }
+
+    private fun instruction(state: MapsUiState) =
+        if (store.guidanceLocation() == null) MapsStore.PRECISE_GUIDANCE_MESSAGE
+        else state.currentNavigationStep?.instruction ?: "Navigation in progress"
+
+    private fun retireJourney() {
+        val live = journey ?: return
+        journey = null
+        live.end()
+    }
+
+    private fun serviceEnded(fromNotice: Boolean) {
+        journey = null
+        if (!current()) {
+            refreshOwner()
+            return
+        }
+        if (!tracker.hasFineLocationPermission() || !tracker.isLocationEnabled()) {
+            locationLost()
+            return
+        }
+        val away = !window.showing
+        if (!store.uiState.value.isNavigating) {
+            if (away) stopWork(keepDirections = true)
+            return
+        }
+        if (fromNotice || away) {
+            store.stopNavigation()
+            if (away) stopWork(keepDirections = true)
+            store.showStatusMessage(if (fromNotice) "Navigation stopped from the notification." else PAUSED)
+        } else store.showStatusMessage(ON_SCREEN_ONLY)
     }
 
     fun offer(intent: Intent?) {
+        pendingGuide = null
         awaitingOwner?.cancel()
         pendingIntent?.let { AlphaNativeAgentOpenActivity.consumeHandoff(it)?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY) }
         pendingIntent = intent
@@ -248,33 +347,60 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun resume() {
+        window.resumed = true
+        if (scope == null) startWork() else syncLocation()
+    }
+
     fun pause() {
+        window.resumed = false
+        if (journey == null && store.uiState.value.isNavigating) tracker.stop()
         awaitingOwner?.cancel()
     }
 
     fun stop() {
+        window.resumed = false
         offer(null)
-        stopWork()
+        if (journey?.check() == true) {
+            waiting?.cancel()
+            tracker.cancelFreshFixRequests()
+            tiles.stop()
+            return
+        }
+        val guiding = store.uiState.value.isNavigating
+        if (guiding) store.stopNavigation()
+        stopWork(keepDirections = guiding)
         refreshOwner(leaving = true)
+        if (guiding) store.showStatusMessage(PAUSED)
     }
 
-    private fun stopWork() {
+    private fun stopWork(keepDirections: Boolean = false) {
+        retireJourney()
         if (scope == null) return
         scope?.cancel()
         scope = null
         lastRerouteMs = null
         store.retireRequest()
-        locationLost()
+        tracker.stop()
+        if (keepDirections) store.releaseGuidanceFix() else store.setLocationPermissionGranted(false)
         tiles.stop()
         remote.disconnect()
     }
 
     override fun onCleared() {
-        stop()
+        window.resumed = false
+        offer(null)
+        stopWork()
+        arrival?.clearArrival()
         probe.unbind()
         tracker.close()
         tiles.close()
         database.close()
+    }
+
+    private companion object {
+        const val ON_SCREEN_ONLY = "Navigation can continue only while Maps is on screen."
+        const val PAUSED = "Navigation paused while the app is in the background. Tap Start to resume."
     }
 }
 
@@ -298,6 +424,12 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private val searchPills = SearchPillFrames<MapsUiState> { it.searchQuery }
     private val placements = MapsPlacements { currentScreen() }
     private val mounted = MutableStateFlow<MapsScreenFrame?>(null)
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        task.resumeGuide(taskId, answered = true, resumed = isActivityResumed)
+    }
 
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -413,6 +545,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     } else LaunchedEffect(editor) { dismiss() }
                 }
                 val shownRoute = uiState.activeRoute
+                fun sameGuidance() = active() && shownRoute != null && shown.isNavigating &&
+                    store.uiState.value.let { it.activeRoute === shownRoute && it.isNavigating }
                 MapsScreen(
                     uiState = uiState,
                     tileLoader = task.tiles,
@@ -455,9 +589,13 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         ) store.deleteSavedPlace(it)
                     },
                     onRequestDirections = { if (active()) task.directions(activePlace, it) },
-                    onStartNavigation = { if (active()) task.guide(shownRoute) },
-                    onAdvanceNavigationStep = { if (active()) store.advanceNavigationStep() },
-                    onStopNavigation = { if (active()) store.stopNavigation() },
+                    onStartNavigation = { if (placeActions()) startGuidance(visit, shownRoute) },
+                    onAdvanceNavigationStep = {
+                        if (sameGuidance() && shown.activeStepIndex == store.uiState.value.activeStepIndex) {
+                            store.advanceNavigationStep()
+                        }
+                    },
+                    onStopNavigation = { if (sameGuidance()) store.stopNavigation() },
                     onClearDirections = { if (active()) store.clearDirections() },
                     onCloseSheet = { if (active()) store.setActiveSheet(MapsSheet.NONE) },
                     onShareSelectedPlace = { if (mayExport()) shareSelectedPlace() },
@@ -495,7 +633,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        task.syncLocation()
+        task.resume()
+        task.resumeGuide(taskId)
         if (task.recenterAfterGrant) {
             task.recenterAfterGrant = false
             if (task.hasPermission()) task.recenter()
@@ -581,6 +720,19 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         locationPermissionLauncher.launch(
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
         )
+    }
+
+    private fun startGuidance(visit: MapsVisits.Visit, route: RoutePlan?) {
+        if (Build.VERSION.SDK_INT >= 33 && !access.getBoolean("askedNavigation", false)) {
+            task.guide(visit, route, taskId) {
+                access.edit { putBoolean("askedNavigation", true) }
+                try {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (_: RuntimeException) {
+                    task.resumeGuide(taskId, answered = true, resumed = isActivityResumed)
+                }
+            }
+        } else task.guide(visit, route, taskId)
     }
 
     private fun shareSelectedPlace() {

@@ -228,6 +228,59 @@ class MessagesNotificationsTest {
         assertEquals(offer, sink.posted.last().body)
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    @Test
+    fun financialAlertsStayPrivateWithoutBecomingVerificationCodesOrDisablingNormalConversations() {
+        val phone = "+14155550142"
+        val alert = "Charged $84.13"
+        val ordinary = "Spent 45 minutes writing"
+        val sink = RecordingNotificationSink()
+        val helper = MessagesNotificationHelper(sink, { true }, { alert }, { 2 })
+        helper.notifyIncomingMessages(listOf(SmsPersistenceRecord(phone, alert, 1L, 1, 0, 0)))
+        helper.notifyIncomingMedia(phone, 2L)
+        assertTrue(sink.posted.all { it.title == "New message" })
+        assertEquals("Private message", sink.posted.first().body)
+
+        val normal = MessageThread(
+            id = "sys-thread-749", senderName = "Maya", phoneNumber = phone,
+            transport = MessageTransportKind.SMS, lastUpdatedEpochSec = 20L, timeLabel = "Now", unreadCount = 0,
+            messages = listOf(MessageBubble("in", false, ordinary, "Now")),
+        )
+        val mounts = MessagesScreenMounts { 800f }
+        for (thread in listOf(
+            normal.copy(senderName = alert),
+            normal.copy(notificationDigestHint = "Payment received"),
+            normal.copy(phoneNumber = "55311", messages = listOf(MessageBubble("in", false, "Transfer of $1980", "Now"))),
+            normal.copy(messages = listOf(MessageBubble("prior", false, alert, "Earlier")) + normal.messages),
+            normal.copy(messages = listOf(MessageBubble("alert", false, alert, "Earlier")) +
+                List(MessagesReplyDraftCodec.MAX_TURNS) { normal.messages.single().copy(id = "recent-$it") }),
+        )) {
+            assertFalse(MessagesOrganizer.looksLikeSensitiveOtp(thread))
+            assertFalse(thread.canOpenReadConversation())
+            assertFalse(MessagesReplyDraftCodec.canDraftForThread(thread))
+            val summary = MessagesOrganizer.buildGroupedNotificationSummary(listOf(thread.copy(unreadCount = 1)))
+            assertEquals("1 unread · Private message", summary)
+            val store = MessagesStore(initialThreads = listOf(thread))
+            store.openThread(thread.id)
+            val shown = store.uiState.value
+            assertEquals(thread, shown.activeThread)
+            assertNull(store.messagesScreenSurface(requireNotNull(mounts.frame(shown)), mounts))
+            val context = MessagesContextBuilder.fromState(shown)
+            assertTrue(context.sensitive)
+            assertNull(context.focusedEntityId)
+            assertEquals("/messages/thread/redacted", context.route)
+            assertEquals("Private conversation", context.summary)
+        }
+        assertTrue(normal.canOpenReadConversation())
+        assertTrue(MessagesReplyDraftCodec.canDraftForThread(normal))
+        val store = MessagesStore(initialThreads = listOf(normal))
+        store.openThread(normal.id)
+        val shown = store.uiState.value
+        assertTrue(store.messagesScreenSurface(requireNotNull(mounts.frame(shown)), mounts) != null)
+        assertFalse(MessagesContextBuilder.fromState(shown).sensitive)
+        assertEquals("1 unread · Maya: $ordinary", MessagesOrganizer.buildGroupedNotificationSummary(listOf(normal.copy(unreadCount = 1))))
+    }
+
     @Test
     fun multimediaAndTextShareBadgeButKeepDistinctReadReceiptsAndRedactCodes() {
         val sink = RecordingNotificationSink()

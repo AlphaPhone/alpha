@@ -323,6 +323,62 @@ class MapsGuidanceTest {
         assertFalse(state.isNavigating)
     }
 
+    // spec/app/maps/index.md, "Arriving with Maps away is told once on the phone"
+    @Test
+    fun staleFixWaitsWithoutAdvancingAndOnlyTheFirstPreciseArrivalCanNotify() = runTest {
+        preview()
+        assertTrue(store.startNavigation())
+        val arrivals = mutableListOf<MapPlace>()
+        val destination = requireNotNull(state.selectedPlace)
+        now += 30_001L
+        store.expireFix()
+        assertTrue(state.isNavigating)
+        assertNull(state.userLocation)
+        assertEquals(route, state.activeRoute)
+        assertEquals(0, state.activeStepIndex)
+        assertEquals(MapsStore.PRECISE_GUIDANCE_MESSAGE, state.statusMessage)
+        store.onUserLocationUpdated(end, 31f) { arrivals += it }
+        assertTrue(arrivals.isEmpty())
+        store.onUserLocationUpdated(end, 5f) {
+            assertTrue(state.isNavigating)
+            arrivals += it
+        }
+        store.onUserLocationUpdated(end, 5f) { arrivals += it }
+        assertEquals(listOf(destination), arrivals)
+        assertFalse(state.isNavigating)
+    }
+
+    // spec/app/maps/index.md, "The phone guides with the screen off only for the journey that just started"
+    @Test
+    fun retirementDuringArrivalDoesNotWriteTheFixOrDestinationIntoANewVisit() = runTest {
+        preview()
+        assertTrue(store.startNavigation())
+        store.onUserLocationUpdated(end, 5f) { store.forgetVisit() }
+        assertNull(state.userLocation)
+        assertNull(state.selectedPlace)
+        assertNull(state.activeRoute)
+        assertNull(state.statusMessage)
+    }
+
+    @Test
+    fun leavingWithoutServiceReleasesTheFixAndRequiresAnExplicitStartOnReturn() = runTest {
+        preview()
+        assertTrue(store.startNavigation())
+        store.stopNavigation()
+        store.releaseGuidanceFix()
+        assertFalse(state.isNavigating)
+        assertNull(state.userLocation)
+        assertEquals(route, state.activeRoute)
+        assertFalse(store.startNavigation())
+        store.onUserLocationUpdated(start, 10f)
+        assertFalse(state.isNavigating)
+        assertTrue(store.startNavigation())
+        store.setLocationPermissionGranted(false)
+        assertNull(state.activeRoute)
+        assertNull(state.userLocation)
+        assertFalse(state.isNavigating)
+    }
+
     @Test
     fun fixesRequireFreshMonotonicAccuratePositionsAtStartAtRerouteAndWhenFollowing() = runTest {
         preview()

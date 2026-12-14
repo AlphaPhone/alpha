@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.chatkit
 
 import ai.alphacompute.notifications.NotificationPrivacyFilter
-import ai.alphacompute.notifications.NotificationPrivacyFilter.Sensitivity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -78,10 +77,7 @@ object OtpRedactionGuard {
         "auth",
     )
 
-    private fun protectedContent(text: String): Boolean = when (NotificationPrivacyFilter.classifyText(text)) {
-        Sensitivity.OTP_CODE, Sensitivity.CREDENTIAL -> true
-        else -> false
-    }
+    private fun protectedContent(text: String): Boolean = NotificationPrivacyFilter.isSensitiveText(text)
 
     private fun hasNumericCodeHint(body: String): Boolean {
         val remaining = ordinaryCode.replace(body, " ")
