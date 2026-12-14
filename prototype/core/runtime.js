@@ -778,6 +778,7 @@ function bootPrototype(config = {}) {
   function screenControls() {
     if (S.view === "Drive" || (P.nativeSuite && !S.sys.privacy.seeScreen)) return;
     const native = P.nativeSuite && signedViews.has(S.view);
+    const fixed = native || S.view === "Browser";
     const phone = root.querySelector(".phone-main");
     if (!phone || S.shadeOpen || S.sharePanel || S.confirmDialog || S.assistant.composerMode === "sensitive" ||
         (S.view === "Signal" && !native) || !askAlphaDrawn(S)) return;
@@ -810,7 +811,7 @@ function bootPrototype(config = {}) {
       const field = chooser || el.matches("input,textarea,select");
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
       if (!action || action === "noop" || /^(?:asst|voice|dictation|pw|startup|approval|proto|signal-alpha)-/.test(action)) continue;
-      if (native && !el.dataset.nativeControl) continue;
+      if (fixed && !el.dataset.nativeControl) continue;
       if (alarm?.id && action === "clk-alarm-ed-save" && alarm.label !== alarm.original.label) continue;
       if (!native && S.view === "Wallet" && !["wallet-tab", "wallet-open-receive"].includes(action)) continue;
       if (el.closest('[inert],[hidden],[aria-hidden="true"],[data-secret],[data-screen-withheld]') ||
@@ -818,6 +819,15 @@ function bootPrototype(config = {}) {
           !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
       const bounds = el.getBoundingClientRect();
       if (!fullyPlaced(el, viewport, bounds)) continue;
+      let browserTab;
+      if (action === "br-switch-tab") {
+        browserTab = P.captureBrowserTab(S, el, () => {
+          const card = el.closest(".mw-tab-card");
+          return card && !el.disabled && !el.closest('[inert],[hidden],[aria-hidden="true"],[data-screen-withheld]') &&
+            fullyPlaced(card, viewport, card.getBoundingClientRect()) && fullyPlaced(el, viewport, el.getBoundingClientRect());
+        });
+        if (!browserTab) continue;
+      }
       let clockRow;
       if (native && el.dataset.clockRow !== undefined) {
         const item = el.closest(".list-row,.clk-timer-card");
@@ -831,7 +841,7 @@ function bootPrototype(config = {}) {
       const row = native && / in position (.*)$/s.exec(el.dataset.nativeControl);
       if (row && (field || !/^[1-9][0-9]{0,8}$/.test(row[1]) || ++placedRows > rowLimit)) continue;
       const labelled = (el.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => document.getElementById(id)?.textContent).join(" ").trim();
-      const name = native ? el.dataset.nativeControl : (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
+      const name = fixed ? el.dataset.nativeControl : (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
       const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]') || el.closest("[data-screen-observe-only]") !== null;
@@ -841,14 +851,14 @@ function bootPrototype(config = {}) {
       const checked = native && action === "rem-quick-day" ? el.getAttribute("aria-pressed") : choice && el.getAttribute("aria-checked");
       const selected = choice && el.getAttribute("aria-pressed") === "true" || el.dataset.choiceReturn && el.getAttribute("aria-selected") === "true";
       const detail = chooser ? el.value : checked === "true" ? "on" : checked === "false" ? "off" : selected ? "selected" : "";
-      controls.push({ el, name, field, chooser, disabled, detail, clockRow });
+      controls.push({ el, name, field, chooser, disabled, detail, clockRow, browserTab });
     }
     const names = new Set(controls.map(control => control.name.toLowerCase()));
     const assigned = new Set();
     for (const control of controls) {
       let label = control.name;
       if (assigned.has(label.toLowerCase())) {
-        if (native) return;
+        if (fixed) return;
         let i = 2;
         do label = control.name + " (" + i++ + ")";
         while (names.has(label.toLowerCase()) || assigned.has(label.toLowerCase()));
@@ -856,9 +866,9 @@ function bootPrototype(config = {}) {
       assigned.add(label.toLowerCase());
       control.label = label;
     }
-    const title = native ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
+    const title = fixed ? fixedTitle || (S.view === "Wallet" && !front ? "Wallet sections" : S.view)
       : S.view === "Wallet" ? "Wallet sections" : front?.getAttribute("aria-label") || page.querySelector("h1")?.innerText || S.view;
-    if (native && !controls.length && !fixedTitle) return;
+    if (fixed && !controls.length && !fixedTitle) return;
     if (native && S.view === "Clock" && title === "Snooze duration" && !assigned.has("close snooze duration")) return;
     return { page, title, controls, native };
   }
@@ -899,7 +909,7 @@ function bootPrototype(config = {}) {
     if (seen.native && S.view === "Wallet" && fill && !P.acceptWalletFill?.(target.label, value)) {
       return "That value isn’t available for this pass field.";
     }
-    if (seen.native && S.view === "Browser" && fill && !P.acceptBrowserFill?.(target.label, value)) {
+    if (S.view === "Browser" && fill && !P.acceptBrowserFill?.(target.label, value)) {
       return "That value isn’t available for this Browser field.";
     }
     if (seen.native && S.view === "Workflows" && fill && !P.acceptWorkflowFill?.(target.label, value)) {
@@ -909,7 +919,7 @@ function bootPrototype(config = {}) {
         (value.length > 255 || ["", ".", ".."].includes(value.trim()) || /[\\/\p{Cc}]/u.test(value))) {
       return "That value doesn’t fit this field.";
     }
-    const apply = ({ el, label, chooser, clockRow }) => {
+    const apply = ({ el, label, chooser, clockRow, browserTab }) => {
       S.assistantDetent = "Bar";
       if (press) {
         const before = seen.page.innerHTML;
@@ -917,8 +927,10 @@ function bootPrototype(config = {}) {
         const resume = el.dataset.act === "cal-draft-resume";
         const resumed = resume && P.captureCalendarResume(S, el);
         if (resume && !resumed) return "The screen changed. Ask again.";
-        el.click();
+        if (browserTab) browserTab.press();
+        else el.click();
         const after = screenControls();
+        if (browserTab && !browserTab.arrived(after)) return "I couldn’t confirm that action.";
         if (resumed && !resumed(after?.page)) return "I couldn’t confirm that action.";
         if (el.dataset.act === "cal-search-reset") {
           return !el.isConnected && after?.page.querySelector('[data-input="cal-search"]')?.value === ""

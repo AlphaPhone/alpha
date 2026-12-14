@@ -61,6 +61,10 @@ internal class BrowserTabVisit private constructor(
         }
     }
 
+    fun addressChanged(tabId: String) {
+        if (frame.visit.tabId == tabId || prepared?.destination?.id == tabId) spent = true
+    }
+
     fun change(
         store: BrowserStore,
         current: BrowserScreenFrame?,
