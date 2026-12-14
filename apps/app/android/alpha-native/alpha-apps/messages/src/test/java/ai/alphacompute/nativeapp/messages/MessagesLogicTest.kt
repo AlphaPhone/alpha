@@ -24,6 +24,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessagesLogicTest {
+    // spec/app/messages/index.md, "A tap toggles message actions and a stationary hold opens them"
+    @Test fun onlyTheTappedWebLinkLeavesMessages() {
+        val first = "https://example.org/A_(B)"
+        val second = "HTTP://example.org/path?q=1&y=2"
+        val body = "See ($first), or $second! No https://user:pass@example.org https://bad:70000/ file:///private"
+        val opened = mutableListOf<String>()
+        val shown = messageLinks(body) { opened.add(it) }
+        assertEquals(body, shown.text)
+        val links = shown.getLinkAnnotations(0, shown.length)
+        assertEquals(listOf(first, second), links.map { body.substring(it.start, it.end) })
+        assertTrue(opened.isEmpty())
+        val link = links.last().item as androidx.compose.ui.text.LinkAnnotation.Clickable
+        requireNotNull(link.linkInteractionListener).onClick(link)
+        assertEquals(listOf(second), opened)
+        for (invalid in listOf("https://", "http://@example.org", "https://evil.org\\@other.org", "https://example.org/\u202efile")) {
+            assertTrue(messageLinks(invalid) { error("wrong URL") }.getLinkAnnotations(0, invalid.length).isEmpty())
+        }
+    }
+
 
     private class FakeSmsSystemProvider(
         var perms: SmsPermissionsSnapshot,
