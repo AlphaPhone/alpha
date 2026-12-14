@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
   aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseAaptAttributeValue, parseArgs, parseXmlTree,
-  prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
+  prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, systemUpdaterVersionCode, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
 import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, resolveAapt2Path, type CheckedPlatformModule } from "@repo/cli";
@@ -347,7 +347,8 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   }
   const reviewed = yield* attempt(() => found.values.purpose === "qualification" ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app));
   const buildDate = found.values["updater-build-date-utc"] === undefined ? Math.floor(Date.now() / 1000) : Number(found.values["updater-build-date-utc"]);
-  if (!Number.isSafeInteger(buildDate) || buildDate <= 0) return yield* new UsageError({ message: "The updater needs a positive OS build date in UTC seconds" });
+  const updaterVersion = systemUpdaterVersionCode(buildDate);
+  if (updaterVersion === undefined) return yield* new UsageError({ message: "The OS build date must produce a supported Android updater version" });
   const production = stage.mode === "Production" || listenerImage(stage);
   const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [sdkSourcePatch("soong-app-native")]),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
@@ -408,8 +409,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
       updaterBuildDateUtc: buildDate,
     };
     const product = yield* composeProduct(composition);
-    if (product.systemUpdater === null || !("versionCode" in product.systemUpdater) ||
-        typeof product.systemUpdater.versionCode !== "number" || !Number.isSafeInteger(product.systemUpdater.versionCode) || product.systemUpdater.versionCode <= 0) {
+    if (product.systemUpdater?.versionCode !== updaterVersion) {
       return yield* new UsageError({ message: "The staged Alpha OS needs a system updater version bound to its build date" });
     }
     const launcherPolicy = yield* refuseUnheldLauncher(output, launcherApk, source, aapt, launcher.packageName);

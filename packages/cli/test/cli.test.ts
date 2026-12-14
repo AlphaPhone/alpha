@@ -1382,6 +1382,7 @@ sys.exit(2)
     const certificateSha256 = createHash("sha256").update(cert).digest("hex");
     const stable = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
     const lab = "https://pixel-lab.example.test/alpha-os-update.json";
+    const labHosts = ["pixel-lab.example.test"];
     const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
     const product = "alpha_stallion_phone", device = "stallion";
     const build = (manifestUrl: string, hosts: readonly string[], options: { readonly enabled?: boolean; readonly product?: string; readonly device?: string; readonly version?: string; readonly major?: string } = {}) => {
@@ -1392,7 +1393,7 @@ sys.exit(2)
       const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
       execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
       execFileSync(aapt2, ["link", "--version-code", options.version ?? "219148658", ...(options.major === undefined ? [] : ["--version-code-major", options.major]), "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
-      return () => verifyCompiledUpdater(eliza, apk, directory, { manifestUrl, certificateSha256, versionCode: 219148658, hosts: manifestUrl === stable ? github : ["pixel-lab.example.test"], product, device });
+      return () => verifyCompiledUpdater(eliza, apk, directory, { manifestUrl, certificateSha256, versionCode: 219148658, hosts: manifestUrl === stable ? github : labHosts, product, device });
     };
     try {
       fs.mkdirSync(xml, { recursive: true });
@@ -1406,38 +1407,38 @@ sys.exit(2)
       expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow();
       const store = path.join(directory, "test-updater.p12");
       execFileSync("keytool", ["-genkeypair", "-alias", "updater", "-keyalg", "RSA", "-dname", "CN=Test updater", "-keystore", store, "-storetype", "PKCS12", "-storepass", "fixture-only", "-keypass", "fixture-only"], { stdio: "pipe" });
-      execFileSync(path.join(tools, "apksigner"), ["sign", "--ks", store, "--ks-pass", "pass:fixture-only", apk]);
       const signer = createHash("sha256").update(execFileSync("keytool", ["-exportcert", "-alias", "updater", "-keystore", store, "-storepass", "fixture-only"])).digest("hex");
-      expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 219148658, signerSha256: signer });
-      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
       const entry = "SYSTEM/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk";
-      const output = path.join(directory, "verified-updater.apk");
       fs.mkdirSync(path.dirname(path.join(directory, entry)), { recursive: true });
-      fs.copyFileSync(apk, path.join(directory, entry));
-      const image = (dates: readonly number[], expectedIncremental = "alpha.901.1") => {
-        const archive = path.join(directory, "target-files.zip");
-        const properties = [...dates.map(date => "ro.build.date.utc=" + date), "ro.build.version.incremental=alpha.901.1"];
-        fs.writeFileSync(path.join(directory, "SYSTEM/build.prop"), properties.join("\n") + "\n");
-        fs.rmSync(archive, { force: true });
-        execFileSync("zip", ["-q", archive, "SYSTEM/build.prop", entry], { cwd: directory });
-        return verifyImageUpdater({ archive, work: directory, expectedIncremental, output,
-          profile: { manifestUrl: stable, hosts: github, certificateSha256, product, device } });
-      };
       const buildDate = 1796985458;
-      if ("systemUpdaterVersionCode" in eliza) {
-        await expect(image([buildDate, buildDate])).rejects.toThrow("strictly ordered");
-        await expect(image([buildDate + 1])).rejects.toThrow("package version differs");
-        await expect(image([buildDate], "alpha.901.2")).rejects.toThrow("qualification build number");
+      for (const [manifestUrl, hosts, incremental] of [[stable, github, "alpha.901.1"], [lab, labHosts, "alpha.qual.901.1"]] as const) {
+        expect(build(manifestUrl, hosts)).not.toThrow();
+        execFileSync(path.join(tools, "apksigner"), ["sign", "--ks", store, "--ks-pass", "pass:fixture-only", apk]);
+        expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 219148658, signerSha256: signer });
+        expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
+        fs.copyFileSync(apk, path.join(directory, entry));
+        const output = path.join(directory, incremental + "-updater.apk");
+        const image = (dates: readonly number[], expectedIncremental?: string, channel = manifestUrl) => {
+          const archive = path.join(directory, "target-files.zip");
+          const properties = [...dates.map(date => "ro.build.date.utc=" + date), "ro.build.version.incremental=" + incremental];
+          fs.writeFileSync(path.join(directory, "SYSTEM/build.prop"), properties.join("\n") + "\n");
+          fs.rmSync(archive, { force: true });
+          execFileSync("zip", ["-q", archive, "SYSTEM/build.prop", entry], { cwd: directory });
+          return verifyImageUpdater({ archive, work: directory, output,
+            ...(expectedIncremental === undefined ? {} : { expectedIncremental }),
+            profile: { manifestUrl: channel, hosts, certificateSha256, product, device } });
+        };
+        const expected = manifestUrl === lab ? incremental : undefined;
+        await expect(image([buildDate, buildDate], expected)).rejects.toThrow("strictly ordered");
+        await expect(image([buildDate + 1], expected)).rejects.toThrow("package version differs");
+        await expect(image([buildDate], incremental + "2")).rejects.toThrow("qualification build number");
+        await expect(image([buildDate], expected, manifestUrl === lab ? stable : lab)).rejects.toThrow("different channel");
         expect(fs.existsSync(output)).toBe(false);
-        await expect(image([buildDate])).resolves.toBe(entry);
+        await expect(image([buildDate], expected)).resolves.toBe(entry);
         expect(fs.readFileSync(output)).toEqual(fs.readFileSync(apk));
-      } else {
-        await expect(image([buildDate])).rejects.toThrow("pinned @elizaos/os cannot verify");
-        expect(fs.existsSync(output)).toBe(false);
       }
       expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
-      expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
       expect(build(lab, github)).toThrow("different download host list");
       expect(build(stable, github, { enabled: false })).toThrow("must be enabled");
       expect(build(stable, github, { product: "other" })).toThrow("different channel");
