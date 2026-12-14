@@ -388,7 +388,9 @@ function useBrowserThinBindings({
   const surfaceSource = surface && JSON.stringify([surface.visit, session, loadedPage?.revision, tabs.layer, tabs.issued]);
   const menuInFront = surface !== undefined && tabs.layer === "Menu" && browserCan({ type: "cover", layer: "Library" });
   const libraryInFront = surface !== undefined && tabs.layer === "Library" && libraryState?.confirming === false;
-  const loadedLayer = findPage !== undefined ? "browser-find" : addressPage !== undefined ? "browser-loaded-address"
+  const loading = available && native && !screenWithheld && tabs.hydrated && tabs.erasing === "Kept" && tabs.layer === "Uncovered"
+    && state.phase === "Loading" && nativePage?.private === false && nativePage.loading;
+  const loadedLayer = loading ? "browser-loading" : findPage !== undefined ? "browser-find" : addressPage !== undefined ? "browser-loaded-address"
     : libraryInFront ? "browser-library"
     : failed && tabs.layer === "Uncovered" ? "browser-failed" : !loadedControls ? undefined
     : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher" : undefined;
@@ -737,6 +739,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   return (
     <div ref={browserRootRef} data-screen-withheld-view={screenWithheld ? "" : undefined}
       data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer ?? retainedLayer}
+      data-alpha-thin-describe={loadedLayer === "browser-loading" ? "" : undefined}
       data-alpha-thin-ready={surface?.visit ?? loadedVisit ?? retainedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">

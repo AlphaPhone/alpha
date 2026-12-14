@@ -1629,6 +1629,13 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     { role: "field", label: "Title", consequence: "outward", id: expect.any(String) as unknown },
     { role: "field", label: "Note", consequence: "outward", id: expect.any(String) as unknown },
   ] });
+  const priorTitle = offered("Title")?.id ?? "";
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await expect.poll(read).toMatchObject({ offer: { layer: "notes-editor-actions", controls: [] } });
+  expect(host.alphaThinScreen?.perform(priorTitle, "No longer in front", true)).toBe("refused");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => offered("Title")?.id).toBeDefined();
+  await expect.element(title).toHaveValue("");
   for (const character of ["\n", "\t"]) {
     const target = offered("Title")?.id ?? "";
     expect(host.alphaThinScreen?.perform(target, `First${character}second`, true)).toBe("refused");

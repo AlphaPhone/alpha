@@ -964,16 +964,21 @@ function MediaViewerOpen({
   });
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
-  const thinStillAllowed = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera
+  const libraryViewer = stillScreenAllowed && !state.secure && !inTrash && !backToCamera
     && state.openedBy === "Owner" && state.origin === "LibraryItem" && !state.info;
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/photos/viewer.md, "Story: Look at a photo or video"
+  const viewerStatus = standalone && gridBack !== undefined && libraryViewer && state.visible && !state.gone && !state.editing && !state.cropping
+    ? state.read.status === "Loading" ? "photos-viewer-loading" : state.read.status === "Failed" ? "photos-viewer-failed"
+      : !chrome ? "photos-viewer-hidden" : undefined
+    : undefined;
+  const thinStillAllowed = showing && state.kind === "Still" && libraryViewer;
   const thinStill = thinStillAllowed && !state.cropping ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
   const itemVisit = `${state.open}:${state.read.ticket}:${state.revision}`;
   const stillOriginal = `${itemVisit}:viewer`;
   const stillPreview = (revision: number, look: Look, turns: number) => `${itemVisit}:${revision}:${look}:${turns}`;
   const stillSource = state.editing ? edited?.image : current.uri;
   const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
-  const gridItem = privateScreenDetails && showing && stillScreenAllowed && current.item !== undefined && !inTrash && !state.secure
-    && !state.info && !state.editing && !state.cropping && state.openedBy === "Owner" && state.origin === "LibraryItem"
+  const gridItem = privateScreenDetails && showing && libraryViewer && current.item !== undefined && !state.editing && !state.cropping
     && (thinClip === "photos-clip-viewer" || thinStill === "photos-still-viewer");
   const gridDecoded = gridItem && (state.kind === "Clip" ? decoding?.loaded : decodedSource)
     ? `${state.open}:${state.read.ticket}:${state.revision}` : undefined;
@@ -1048,9 +1053,10 @@ function MediaViewerOpen({
     ? <PlayClipButton state={state} chrome={chrome} replay={replay} canPlayOrPause={canPlayOrPause} originalPlaybackRef={originalPlaybackRef} ownerPlayback={ownerPlayback} /> : undefined;
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={thinClip ?? thinStill ?? borrowedStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-thin-layer={viewerStatus ?? thinClip ?? thinStill ?? borrowedStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-screen-withheld={viewerStatus === undefined ? undefined : ""}
       data-alpha-photo-grid-decoded={gridDecoded}
-      data-alpha-thin-describe={borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
+      data-alpha-thin-describe={viewerStatus !== undefined || borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
       data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>

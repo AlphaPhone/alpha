@@ -30,9 +30,9 @@ export type SettingsGeneralPageProps = SettingsAndroidProps &
     /** Goes back to the first page. */
     onBack?: () => void;
     /** Opens a page that hangs from this one. */
-  onOpen?: (page: SettingsPageName) => void;
-  /** Binds the mounted Display row at its focused slot. */
-  displayRef?: (row: number) => SettingsPageProps["backRef"];
+    onOpen?: (page: SettingsPageName) => void;
+    /** Binds a row to the mounted page it opens and its place on return. */
+    generalOpen?: (name: "display" | "phone", row: number) => SettingsPageProps["backRef"];
     /** Alpha runs on the phone itself, so Android settings and Erase all data can be offered here. */
     onPhone?: boolean;
     /** Whether Carrier & SIM setup is shown on this host. */
@@ -65,10 +65,12 @@ const themes = { system: "System", light: "Light", dark: "Dark" } as const;
  * Rows are numbered by slot, as on the first page.
  * @model spec/app/settings/index.md
  */
-export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts, image = false, told, onBack, onOpen, displayRef, onPhone = false, showCarrier = true, reviewing, onErase, home, assistant, requestingHome, onRequestHome, said, updates, starting, onAndroid, place, onPlace, actions }: SettingsGeneralPageProps) {
+export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts, image = false, told, onBack, onOpen, generalOpen, onPhone = false, showCarrier = true, reviewing, onErase, home, assistant, requestingHome, onRequestHome, said, updates, starting, onAndroid, place, onPlace, actions }: SettingsGeneralPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   const displayRow = 0;
-  const displayButton = displayRef?.(displayRow);
+  const displayButton = generalOpen?.("display", displayRow);
+  const phoneRow = 4;
+  const phoneButton = image ? generalOpen?.("phone", phoneRow) : undefined;
   const android = { starting, onAndroid };
   return (
     <SettingsPage title="General" told={told} onBack={onBack} backLabel="Back to Settings" backLayer="settings-top" actions={actions}>
@@ -112,7 +114,8 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
       ) : null}
       {image ? (
         <ListGroup>
-          <SettingsNavRow title="Phone" icon={<Phone />} onOpen={onOpen && (() => onOpen("phone"))} {...at(4)} />
+          <SettingsNavRow title="Phone" icon={<Phone />} ref={phoneButton} data-alpha-thin-control={phoneButton ? "settings-phone" : undefined}
+            onOpen={onOpen && (() => onOpen("phone"))} {...at(phoneRow)} />
         </ListGroup>
       ) : null}
     </SettingsPage>

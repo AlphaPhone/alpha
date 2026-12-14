@@ -396,6 +396,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const videoShutter = (state.film.stage === "Running" && can({ type: "stopRecording", now: untimed })) || can({ type: "startRecording", sound: true });
   const overlayShown = (state.showing && (!allows(state.permission) || state.phase === "Failed" || !port.present || (video && !allows(state.mic) && !inProgress))) || (active && state.agent.stage === "Asked");
   const thinViewfinder = active && !overlayShown && !inProgress;
+  const recordingVideo = standalone && active && !overlayShown && state.film.stage === "Running";
   const thinModes = thinViewfinder && allows(state.mic);
   const thinLight = thinViewfinder && native && lens?.flash === true;
   const alternate = !port.nativePreview || lens?.alternate === "Available";
@@ -457,7 +458,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
-      data-alpha-thin-layer={viewfinderLayer}
+      data-alpha-thin-layer={recordingVideo ? "camera-recording" : viewfinderLayer}
+      data-alpha-thin-describe={recordingVideo ? "" : undefined}
       data-alpha-thin-ready={thinLight && video ? lightSetting : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
