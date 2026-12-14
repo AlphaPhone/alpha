@@ -145,6 +145,7 @@ describe('QA telemetry and unexpected tools (spec/agent/index.md, "Story: Run Al
           complete: true,
           messages: 4,
           tools: 16,
+          required: true,
           called: ["CLOCK_ALARM"],
           args: [],
           said: "Alarm set.",
@@ -191,6 +192,7 @@ describe('QA telemetry and unexpected tools (spec/agent/index.md, "Story: Run Al
       };
     };
     expect(writtenA.model.calls[0]?.headersMs).toBe(120);
+    expect(writtenA.model.calls[0]).toMatchObject({ required: true, called: ["CLOCK_ALARM"] });
     expect(writtenA.model.calls[0]?.firstMs).toBe(240);
     expect(writtenA.model.calls[0]?.usage?.promptTokens).toBe(2000);
     expect(writtenA.model.telemetry.ttftMs).toBe(240);

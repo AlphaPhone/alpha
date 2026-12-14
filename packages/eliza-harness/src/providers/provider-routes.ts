@@ -234,20 +234,19 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
     outgoing.writeHead(answer.statusCode ?? 502, { "content-type": answer.headers["content-type"] ?? "application/json", "cache-control": "no-store", ...(wait === undefined ? {} : { "retry-after": wait }) }).flushHeaders();
     pipeline(answer, outgoing, () => undefined);
   });
+  const declared = tools === undefined ? undefined : uniformTools(tools);
+  const payload = { ...input, model: real.model, tools: local && real.key === null ? declared?.map(loopbackTool) : declared };
   const timing = process.env.ALPHA_MODEL_TIMING_LOG;
-  const heard = timing
-    ? noted(timing, input, startedAt, upstream, trajectories)
-    : trajectories !== undefined
-      ? noted(os.devNull, input, startedAt, upstream, trajectories)
-      : undefined;
+  const heard = timing || trajectories
+    ? noted(timing || os.devNull, payload, startedAt, upstream, trajectories)
+    : undefined;
   upstream.on("error", (cause) => {
     if (outgoing.destroyed) return;
     if (outgoing.headersSent) return void outgoing.destroy();
     outgoing.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "upstream_unreachable", message: cause.message } }));
   });
   outgoing.on("close", () => upstream.destroy());
-  const declared = tools === undefined ? undefined : uniformTools(tools);
-  upstream.end(JSON.stringify({ ...input, model: real.model, tools: local && real.key === null ? declared?.map(loopbackTool) : declared }));
+  upstream.end(JSON.stringify(payload));
 }
 
 function stripeProduct(plan: (typeof plans)[keyof typeof plans]) {

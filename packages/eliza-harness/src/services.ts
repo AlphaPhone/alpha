@@ -713,7 +713,8 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   );
   const decisionChildEnv = collectDecisionChildEnv(process.env, devOptions);
   const envAdditions: Record<string, string> = {
-    ...(cloud.localInference && { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: cloud.localInference }),
+    ALPHA_AI_MODE: cloud.localInference ? "local" : "cloud",
+    ...(cloud.localInference && { ALPHA_LOCAL_LLM_URL: cloud.localInference }),
     ...(browserNotesSpeech === undefined ? {} : { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech }),
     ...(devOptions?.decisionProvider === undefined ? {} : { ALPHA_DECISION_PROVIDER: devOptions.decisionProvider }),
   };
@@ -725,7 +726,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
     model: { backend: "cloud", cloudBaseUrl: cloud.api, smallModel: cloud.model, largeModel: cloud.model, imageModel: cloud.model },
     account: { userId: key.accountId, organizationId: key.organizationId },
     embeddings: "none", persistMemory: persist, callerRole: "owner",
-    ...(Object.keys(envAdditions).length === 0 ? {} : { environment: envAdditions }),
+    environment: envAdditions,
     ...(timeZone === undefined ? {} : { timeZone }),
     ...(pack.hostContextRevision === undefined ? {} : { hostContextRevision: pack.hostContextRevision }),
     ...(pack.views === undefined ? {} : { views: pack.views }),

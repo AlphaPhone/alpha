@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { coverage, coverageLines, deviceReports, readQaList } from "../src/commands/qa/coverage.ts";
 import type { Serial } from "../src/commands/qa/device-adb.ts";
 import { actOnPrompt, insertPrompt, openPage, pageReader } from "../src/commands/qa/device-page.ts";
@@ -829,6 +829,18 @@ describe("pnpm cli qa story-driven commands", () => {
     bump("vibestack/redact.ts", 1_700_000_030);
     const afterRedact = builtFrom(root);
     expect(afterRedact).not.toBe(afterEmu);
+    try {
+      vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("ALPHA_DEV_TRAJECTORIES", "1");
+      const recording = builtFrom(root);
+      vi.stubEnv("NODE_ENV", "production");
+      expect(builtFrom(root)).not.toBe(recording);
+      vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("ALPHA_DEV_TRAJECTORIES", undefined);
+      expect(builtFrom(root)).not.toBe(recording);
+    } finally {
+      vi.unstubAllEnvs();
+    }
 
     const matchingDir = makeTempDir("alpha-qa-device-");
     const unrelatedDir = makeTempDir("alpha-cli-other-");

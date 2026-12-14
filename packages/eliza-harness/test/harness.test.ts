@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { DevTrajectoryStore } from "../src/dev-trajectories.ts";
 import { alone, checkout, checkoutSource, installPinned, pinBranchMembership, prepared } from "../src/checkout.ts";
 import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry, workflowWorkers } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
@@ -288,7 +289,8 @@ describe("the eliza harness", () => {
       for (const invalid of ["http://example.org:8080/v1", "http://owner@127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1?key=value"]) {
         expect(() => realModel(`${invalid}#${model}`)).toThrow();
       }
-      const local = await startProvider(key, realModel(`${upstream.baseUrl}#${model}`), undefined, undefined);
+      const trajectories = new DevTrajectoryStore();
+      const local = await startProvider(key, realModel(`${upstream.baseUrl}#${model}`), undefined, undefined, undefined, trajectories);
       try {
         const url = `${local.origin}/v1/chat/completions`;
         const request = question("caller-alias", [strictTool], true, "calculate");
@@ -321,6 +323,9 @@ describe("the eliza harness", () => {
           content: { type: "string", description: "Note body Maximum length: 20241 characters." },
           note: { anyOf: [{ ...note, description: "Maximum length: 20000 characters." }, { type: "null" }] },
         })] });
+        expect(trajectories.current()?.calls.at(-1)).toMatchObject({
+          model, toolsSha256: createHash("sha256").update(JSON.stringify(upstream.heard.at(-1)?.body.tools)).digest("hex"),
+        });
       } finally {
         await local.stop();
       }

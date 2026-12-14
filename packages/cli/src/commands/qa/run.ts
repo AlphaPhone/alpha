@@ -434,6 +434,7 @@ export function withModelCalls(
           complete: call.complete,
           messages: call.messages,
           tools: call.tools,
+          required: typeof call.required === "boolean" ? call.required : undefined,
           called: call.called,
           args: call.args,
           said: text(call.said).slice(0, 300),

@@ -49,7 +49,8 @@ export function builtFrom(root: string): string {
     (rel) => rel.endsWith(".ts") && !rel.startsWith("test/"),
   );
   const redact = mtime(path.join(root, "vibestack/redact.ts"));
-  return [cloudWorker, harness, emulate, redact, process.env.ALPHA_DEV_MODEL ?? ""].join("|");
+  return JSON.stringify([cloudWorker, harness, emulate, redact, process.env.ALPHA_DEV_MODEL,
+    process.env.ALPHA_DEV_TRAJECTORIES, process.env.NODE_ENV]);
 }
 
 function read(file: string): RunningServices | undefined {
