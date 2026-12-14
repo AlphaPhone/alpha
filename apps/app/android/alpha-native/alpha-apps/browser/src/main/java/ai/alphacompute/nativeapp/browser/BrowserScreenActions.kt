@@ -32,6 +32,7 @@ internal const val BROWSER_NEXT_MATCH = "Next match"
 internal enum class BrowserScreenLayer(val key: String) {
     HOME("browser-home"),
     PAGE("browser-page"),
+    FAILED("browser-failed"),
     ADDRESS("browser-address"),
     TABS("browser-tabs"),
     MENU("browser-menu"),
@@ -40,7 +41,11 @@ internal enum class BrowserScreenLayer(val key: String) {
     FIND("browser-find"),
 }
 
-internal data class BrowserVisit(val tabId: String, val committed: Long?)
+internal data class BrowserVisit(val tabId: String, val committed: Long?, val failed: Long? = null)
+
+private fun safeAddressDraft(value: String, failed: Boolean): Boolean =
+    !BrowserPageTextSanitizer.sensitiveDraft(value) &&
+        (!failed || "://" !in value || !BrowserUrlEngine.isSensitivePageUrl(value.trim()))
 
 internal data class RetainedPage(val view: Any, val navigation: Long)
 
@@ -192,10 +197,12 @@ internal class BrowserScreenFrames(
 
     private fun screenFrame(state: BrowserUiState): BrowserScreenFrame? {
         val tab = state.activeTab ?: return null
-        if (state.clearing || tab.isPrivate || tab.isLoading || tab.errorMessage != null || tab.pageTextSensitive ||
-            (!tab.isBlank && !tab.canAskAlpha) ||
+        val failed = tab.canEditFailedAddress
+        if (state.clearing || tab.isPrivate || tab.isLoading || tab.pageTextSensitive ||
+            (tab.errorMessage != null && !failed) || (!tab.isBlank && !failed && !tab.canAskAlpha) ||
+            (failed && (state.activeSheet != BrowserSheet.NONE || state.findState.active || state.statusBanner != null)) ||
             (state.activeSheet == BrowserSheet.TABS && (state.tabSwitcherPrivateFilter || state.privateTabs.isNotEmpty())) ||
-            (state.isEditingOmnibox && BrowserPageTextSanitizer.sensitiveDraft(state.omniboxText)) ||
+            (state.isEditingOmnibox && !safeAddressDraft(state.omniboxText, failed)) ||
             (state.findState.active && BrowserPageTextSanitizer.sensitiveDraft(state.findState.query)) ||
             (tab.isBlank && BrowserPageTextSanitizer.sensitiveDraft(tab.homeQuery))
         ) return null
@@ -206,6 +213,7 @@ internal class BrowserScreenFrames(
             BrowserSheet.HISTORY -> BrowserScreenLayer.HISTORY
             BrowserSheet.NONE -> when {
                 state.isEditingOmnibox -> BrowserScreenLayer.ADDRESS
+                failed -> BrowserScreenLayer.FAILED
                 state.findState.active -> BrowserScreenLayer.FIND
                 tab.isBlank -> BrowserScreenLayer.HOME
                 else -> BrowserScreenLayer.PAGE
@@ -214,7 +222,9 @@ internal class BrowserScreenFrames(
         val search = home.capture(state.takeIf { layer == BrowserScreenLayer.HOME && tab.id == homeTabId })
         val cards = cards(state)
         return mounted.value?.takeIf { it.state === state && it.search === search && it.cards == cards }
-            ?: BrowserScreenFrame(state, BrowserVisit(tab.id, tab.navigationGeneration.takeIf { tab.committed }), layer, search, cards)
+            ?: BrowserScreenFrame(state, BrowserVisit(
+                tab.id, tab.navigationGeneration.takeIf { tab.committed }, tab.failedLoadGeneration,
+            ), layer, search, cards)
     }
 }
 
@@ -266,6 +276,9 @@ internal fun BrowserStore.browserScreenSurface(
         else -> page
     }
     val controls: List<ScreenControl> = when (frame.layer) {
+        BrowserScreenLayer.FAILED -> listOf(
+            layerButton(BROWSER_EDIT_ADDRESS, BrowserScreenLayer.ADDRESS) { setEditingOmnibox(true) },
+        )
         BrowserScreenLayer.HOME, BrowserScreenLayer.PAGE -> buildList {
             add(layerButton(BROWSER_EDIT_ADDRESS, BrowserScreenLayer.ADDRESS) { setEditingOmnibox(true) })
             if (frame.state.privateTabs.isEmpty()) add(sheetButton(BROWSER_TABS, BrowserScreenLayer.TABS, BrowserSheet.TABS))
@@ -277,7 +290,7 @@ internal fun BrowserStore.browserScreenSurface(
         }
         BrowserScreenLayer.ADDRESS -> buildList {
             add(ScreenControl.Field(BROWSER_ADDRESS_FIELD) { value ->
-                if (!current() || BrowserPageTextSanitizer.sensitiveDraft(value)) return@Field false
+                if (!current() || !safeAddressDraft(value, frame.visit.failed != null)) return@Field false
                 updateOmniboxText(value)
                 confirm { it.layer == BrowserScreenLayer.ADDRESS && it.state.omniboxText == value }
             })
@@ -291,7 +304,7 @@ internal fun BrowserStore.browserScreenSurface(
             add(ScreenControl.Button(BROWSER_CANCEL_EDITING) {
                 if (!current()) return@Button false
                 setEditingOmnibox(false)
-                confirm { !it.state.isEditingOmnibox }
+                confirm { !it.state.isEditingOmnibox && (frame.visit.failed == null || it.layer == BrowserScreenLayer.FAILED) }
             })
         }
         BrowserScreenLayer.MENU -> buildList {

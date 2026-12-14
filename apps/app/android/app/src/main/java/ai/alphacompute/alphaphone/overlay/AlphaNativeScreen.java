@@ -368,6 +368,7 @@ final class AlphaNativeScreen {
     private static final App BROWSER = new App(BROWSER_ACTIVITY, "Browser", Map.of(
         "browser-home", withButtons(withField(BROWSER_CHROME, "Search Google or type a URL"), "Clear search"),
         "browser-page", BROWSER_CHROME,
+        "browser-failed", Set.of(new Control("button", "Edit address")),
         "browser-address", Set.of(new Control("field", "Address"), new Control("button", "Clear address"),
             new Control("button", "Cancel editing")),
         "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
@@ -1120,6 +1121,7 @@ final class AlphaNativeScreen {
                 case "calendar-event-detail" -> "Event details";
                 case "browser-home" -> "Browser home";
                 case "browser-page" -> "Browser page";
+                case "browser-failed" -> "Page unavailable";
                 case "browser-address" -> "Edit address";
                 case "browser-menu" -> "Browser menu";
                 case "browser-tabs" -> "Browser tabs";

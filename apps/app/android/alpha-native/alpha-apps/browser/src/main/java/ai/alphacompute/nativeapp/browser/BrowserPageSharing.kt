@@ -95,11 +95,17 @@ internal class BrowserPageSharing(
     fun permitsSelection(page: BrowserTab): Boolean =
         !page.isPrivate && pages.value.tabs.any { it === page } && approvedPage(page)
 
-    private fun approvedPage(page: BrowserTab): Boolean {
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    fun permitsScreen(page: BrowserTab): Boolean = permits(page) ||
+        (pages.value !== held && pages.value.activeTab === page && page.canEditFailedAddress && approvedNavigation(page))
+
+    private fun approvedPage(page: BrowserTab): Boolean = page.canReviewForChat && approvedNavigation(page)
+
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    private fun approvedNavigation(page: BrowserTab): Boolean {
         val owner = approved ?: return false
-        val previousNavigation = previousTabs[page.id]
-        return owner === sessions.value && page.canReviewForChat &&
-            (previousNavigation == null || !page.isPrivate && previousNavigation != page.navigationGeneration)
+        val previous = previousTabs[page.id]
+        return owner === sessions.value && (previous == null || !page.isPrivate && page.requestGeneration > previous)
     }
 
     suspend fun freshPage(
