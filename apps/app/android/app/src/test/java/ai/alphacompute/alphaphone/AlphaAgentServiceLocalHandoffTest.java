@@ -1330,6 +1330,25 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void classicRequiresOwnerStartAfterARejectedLocalPayload() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try (var page = new AlphaAgentService.ClassicLifecycle()) {
+            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.request(true, false)));
+            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.request(false, true)));
+            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.Start.RESTART));
+            assertEquals(epoch, runner.statusJson().getLong("epoch"));
+            assertEquals("payload", runner.statusJson().getString("failure"));
+            assertTrue(page.start(app, AlphaAgentService.ClassicLifecycle.request(true, true)));
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     // spec/app/account/index.md, "Story: Change what the agent runs on"
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
@@ -1367,6 +1386,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AlphaAgentService.ensureAgentStarted(app);
         assertTrue(runner.exhausted());
         assertEquals(epoch, runner.statusJson().getLong("epoch"));
+        try (var page = new AlphaAgentService.ClassicLifecycle()) {
+            assertFalse(page.start(app, AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC));
+            assertEquals(epoch, runner.statusJson().getLong("epoch"));
+        }
         assertTrue(app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().remove("device-owner").commit());
         AlphaAgentService.ensureAgentStarted(app);
         assertTrue(runner.matchesOwner(AlphaAgentCredentials.owner(app)));

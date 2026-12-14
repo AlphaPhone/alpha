@@ -633,7 +633,7 @@ public final class AlphaAgentService extends AgentService {
         if (classicChange != null || settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
             || !AlphaApplication.credentialsReady(context) || pausedForUpdate()) return false;
         if (request == Start.OWNER) clearOwnerStopped(context);
-        else if (isOwnerStopped(context)) return false;
+        else if (isOwnerStopped(context) || (exhaustedForOwner(context) && shouldUseLocalRunner(context))) return false;
         startConfigured(context, request == Start.RESTART);
         return true;
       }
@@ -684,6 +684,14 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  // spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+  private static boolean exhaustedForOwner(Context context) {
+    var runner = AlphaLocalAgentRunner.shared(context);
+    if (!runner.exhausted()) return false;
+    var owner = AlphaAgentCredentials.owner(context);
+    return owner == null || runner.matchesOwner(owner);
+  }
+
   public static void ensureAgentStarted(Context context) {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
@@ -691,11 +699,7 @@ public final class AlphaAgentService extends AgentService {
       TextSelection selected = textSelection(context);
       if (selected.missingKey()) return;
       if (selected.usesLocalRunner(context)) {
-        var runner = AlphaLocalAgentRunner.shared(context);
-        if (runner.exhausted()) {
-          var owner = AlphaAgentCredentials.owner(context);
-          if (owner == null || runner.matchesOwner(owner)) return;
-        }
+        if (exhaustedForOwner(context)) return;
       } else if (!hasCloudCredentials(context)) return;
       startConfigured(context, false);
     }
