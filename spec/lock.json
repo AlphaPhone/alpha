@@ -376,13 +376,13 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "d8f485c92dc3",
-        "d667138a8ed9",
+        "2e7af945b8e2",
+        "e0091d035fda",
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "4a0939fc03b3",
-        "d9d607fdaaf1"
+        "78bf32755ef1"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
         "22609fd5abbf",
@@ -539,12 +539,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -4239,7 +4239,7 @@
         "5dd4452ab7ff"
       ],
       "Story: Move between Home and the apps / On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": [
-        "fe2364fe6f12",
+        "00b49350c2b1",
         "7d4c1a6ae3f3",
         "bb4b9e4b38fc"
       ],
@@ -4324,6 +4324,11 @@
       "Story: Open each app in its own task / Android bringing an app's window forward shows that app, with Ask Alpha where it was": [
         "1d4be12fb555",
         "40dcac746f29",
+        "f348f948d16e"
+      ],
+      "Story: Open each app in its own task / A standalone task keeps only its own app in its trail": [
+        "fff24047a942",
+        "c516cfc6f9b9",
         "f348f948d16e"
       ],
       "Story: Open each app in its own task / The app drawn is the one whose window is in front": [
@@ -4458,7 +4463,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "571cfb6af9b7",
+        "20d376a320a1",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -4475,7 +4480,7 @@
         "0e14bcc1cc84"
       ],
       "Story: Keep reviewed email and voice-note context out of my request words / A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text": [
-        "c19ce8948e1c",
+        "76bb0b53a700",
         "7e1cf21f021c"
       ],
       "## Story: Let my agent see the Telegram or Slack chat I have open": [
@@ -4782,7 +4787,7 @@
         "1eed94348bb2"
       ],
       "Story: Find a setting and come back / A row opens only an admitted page that hangs from the page showing, at its top": [
-        "98d046a92384",
+        "0aaf72872c55",
         "e070f5bab3fd",
         "1eed94348bb2"
       ],
@@ -5317,7 +5322,7 @@
         "de409955c5d2"
       ],
       "Story: Understand why a reply did not finish / A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": [
-        "e169b052ab39",
+        "ddc24bddc35c",
         "f89ff2785dad",
         "ffffbe956537"
       ],
@@ -14556,7 +14561,7 @@
         "c86139d3696b"
       ],
       "Story: Move between the screen's modes / The sheet can be raised or lowered in search, on a place and on directions": [
-        "f13cf0bd3f19",
+        "297b25697ad9",
         "4573a0e747d1",
         "c86139d3696b"
       ],
@@ -25604,24 +25609,24 @@
         "66a38dc5c3ea"
       ],
       "Story: Change a workflow / A new name is typed in its editor, 1 to 80 characters, and every edit voids the review of it": [
-        "e3b0c44298fc",
-        "088f03747309",
+        "476f8b424a24",
+        "ef51a368bb19",
         "2b8d71120169"
       ],
       "Story: Change a workflow / Turning a schedule on, renaming, removing and restoring are reviewed first": [
-        "0261817e30dd",
-        "bd5e0b0f384a",
+        "c629a96f3a6b",
+        "67e999c1423c",
         "8589deb9ce33"
       ],
       "Story: Change a workflow / Confirming records the change shown, against the version shown, if it still fits": [
-        "92427d60c09c",
-        "d690e2630cab",
+        "6748a595624b",
+        "fef3a2d4c953",
         "715374c38407"
       ],
       "Story: Change a workflow / Turning a workflow off, or one with no schedule on, takes one tap": [
         "e3b0c44298fc",
         "bd2614f5e0c3",
-        "8d3187d552dc"
+        "5b6d24769cca"
       ],
       "Story: Change a workflow / A recorded change is sent to the agent once, naming its number, what it does, the version it was made on and the name reviewed": [
         "e3b0c44298fc",
@@ -25661,7 +25666,7 @@
       "Story: Change a workflow / Only the owner's tap records a change, and all but a plain on or off only after a confirmed review of what it names": [
         "e3b0c44298fc",
         "38eb9fc6b6cb",
-        "216b39a95e3f"
+        "362362e49c95"
       ],
       "Story: Change a workflow / The agent is asked only for the recorded change, once when it is first sent and once per confirmed resend": [
         "b7ebe3928c11",
