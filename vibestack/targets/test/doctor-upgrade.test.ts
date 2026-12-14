@@ -469,6 +469,31 @@ describe("initProject and upgradeProject on non-Node / polyglot repos", () => {
     return { dir, read };
   };
 
+  it("keeps hard-linked instructions and settings connected when upgrade replaces their sources", async () => {
+    const { dir, read } = setupClaudeCopy("vs-upgrade-hard-links-");
+    initProject(dir, { yes: true, warn: () => {} });
+    const pairs = [["AGENTS.md", "CLAUDE.md"], [".agents/claude-settings.json", ".claude/settings.json"]] as const;
+    for (const [source, alias] of pairs) {
+      fs.unlinkSync(path.join(dir, alias));
+      fs.linkSync(path.join(dir, source), path.join(dir, alias));
+    }
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), "<!-- vibestack:start -->\nOld instructions\n<!-- vibestack:end -->\n");
+    writeJson(path.join(dir, ".agents/claude-settings.json"), {});
+    const options = { from: VIBESTACK_PKG_DIR, force: true, warn: () => {} };
+    await upgradeProject(dir, { ...options, dryRun: true });
+    expect(read("CLAUDE.md")).toContain("Old instructions");
+    expect(read(".claude/settings.json")).toBe("{}\n");
+    const live = await upgradeProject(dir, options);
+    expect(live.updated).toContain(".agents/claude-settings.json");
+    expect(read("AGENTS.md")).not.toContain("Old instructions");
+    expect(read(".agents/claude-settings.json")).toContain("permissions");
+    for (const [source, alias] of pairs) {
+      expect(read(alias)).toBe(read(source));
+      expect(fs.lstatSync(path.join(dir, alias), { bigint: true }).ino).toBe(fs.statSync(path.join(dir, source), { bigint: true }).ino);
+      expect(read(".gitignore").split(/\r?\n/)).toContain(`/${alias}`);
+    }
+  });
+
   it("keeps a CLAUDE.md that copies AGENTS.md a copy through init and upgrade, without a stale copy plus an import", async () => {
     const { dir, read } = setupClaudeCopy("vs-upgrade-claude-copy-");
     const done = initProject(dir, { yes: true, warn: () => {} });
