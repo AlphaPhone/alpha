@@ -2700,6 +2700,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
+  // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
   it(`Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/sheet.md, "Story: See a workflow's history")`, async () => {
     await page.viewport(390, 844);
     const workflows = { ...scene(), phone: true };
@@ -2739,6 +2740,11 @@ describe("Browser hit-test", () => {
     await expect.element(monthly).toBeVisible();
     const back = page.getByRole("button", { name: "Back", exact: true });
     await expect.element(back).not.toBeInTheDocument();
+    workflows.launcher.refuseNextFinish = true;
+    await opened.alpha.back();
+    const afterRefusal = await opened.alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+    expect([workflows.launcher.refuseNextFinish, workflows.launcher.finishedTasks, afterRefusal.trail]).toEqual([false, 0, ["Workflows"]]);
+    await expect.element(monthly).toBeVisible();
     await opened.alpha.back();
     await expect.poll(() => workflows.launcher.finishedTasks).toBe(1);
     await actThin("Filter workflows");

@@ -588,10 +588,12 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const shell = yield* ShellMachine;
       const pages = yield* Pages.Machine;
       const bridge = yield* MessagingBridge;
-      if (phone) yield* taking(`standalone:${view}`, () => {
+      if (phone) yield* taking(`standalone:${view}`, async () => {
         const doc = node.ownerDocument;
-        return node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false"
-          ? finishAppTask() : Promise.resolve(false);
+        if (node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false") {
+          await finishAppTask();
+        }
+        return true;
       });
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);

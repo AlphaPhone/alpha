@@ -250,9 +250,10 @@ closes the app as the rule above says.
 In a standalone Android app, the header Back lets the current detail,
 sheet or assistant visit take its step first. The same is true of the
 system gesture, even before Home's first-run walkthrough is finished.
-At the app root it asks
-Android to leave that task while the app is still the active view. When
-the owner opens the app again, its rendered view and session agree.
+At the app root it asks Android to leave that task while the app is
+still the active view. If Android cannot leave the task, the same view
+stays active and the owner can try again. When the owner opens the app
+again, its rendered view and session agree.
 
 Phone, Messages and Contacts draw their first page the same way, as v119's
 telephony headers did: the Phone tabs (on Recents, Keypad, Voicemail and
