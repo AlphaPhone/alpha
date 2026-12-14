@@ -2276,6 +2276,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const report = evidenceFile("drill-report", { result: "test receipt" });
   const inputOn = (fingerprint: string, bootIdSha256: string) => ({
     schemaVersion: 1, stage: "public-launcher-ask-input", ok: true, fingerprint, bootIdSha256,
+    launcher: { versionCode: 1400, activeSha256: digest(fingerprint), productSha256: digest(fingerprint) },
     home: "ai.alphacompute.alphaphone/.MainActivity", conversationSheet: true, activeIme: "com.android.inputmethod.latin/.LatinIME",
     frame: [0, 1526, 1080, 2424], densityDpi: 420, keyboardHeightDp: 898 * 160 / 420, button: [916, 1354, 1034, 1475],
     keyboard: { theme: 4, width: 1080, height: 667 }, configuredTheme: 4, contactsNotice: false,
@@ -2302,15 +2303,34 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     sha256: digest("field installer"), bytes: 102400 };
   write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 }, signer: { platformCertificateSha256: updater.certificateSha256 } });
   const fieldPublication = evidenceFile("field-publication", { schema: "alpha-release-bundle/v1", version: 1400, pixel: { fingerprint: fieldTarget, buildNumber: "alpha.42.1" },
+    apk: { sha256: digest(fieldTarget) },
     ota: { sha256: digest("field target") }, signedRecord: { sha256: digest("signed record") }, systemUpdater: updater });
   const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
   const fieldObservation = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
     targetFingerprint: fieldTarget, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
     bootIdSha256: digest("field boot"), input: inputOn(fieldTarget, digest("field boot")) };
-  const stageField = (result: typeof fieldObservation) => write(directory, "aosp/pixel10a-field-update.json",
+  const stageField = (result: typeof fieldObservation & { laterLauncher?: ReturnType<typeof evidenceFile> }) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
   stageField(fieldObservation);
   expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  const laterApk = { ...fieldObservation.input.launcher, versionCode: 1401, activeSha256: digest("later launcher") };
+  const updated = { ...fieldObservation, input: { ...fieldObservation.input, launcher: laterApk } };
+  stageField(updated);
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  const offer = { schema: "alpha-update/v1", variant: "launcher", signerSha256: enrolledSigner.signerSha256,
+    versionCode: laterApk.versionCode, sha256: laterApk.activeSha256, apkUrl: apkUrl(laterApk.versionCode), sizeBytes: 18000 };
+  const laterLauncher = evidenceFile("later-launcher", offer);
+  stageField({ ...updated, laterLauncher });
+  expect(reviewedFieldUpdater(directory)?.offer.sources).toEqual([fieldSource]);
+  for (const launcher of [{ ...laterApk, activeSha256: digest("other") }, { ...laterApk, productSha256: digest("other") }, { ...laterApk, versionCode: 1400 }]) {
+    stageField({ ...updated, laterLauncher, input: { ...updated.input, launcher } });
+    expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  }
+  stageField({ ...updated, laterLauncher: evidenceFile("foreign-launcher", { ...offer, signerSha256: digest("other") }) });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  stageField({ ...updated, laterLauncher: evidenceFile("wrong-version", { ...offer, sha256: laterApk.productSha256 }),
+    input: { ...updated.input, launcher: { ...laterApk, activeSha256: laterApk.productSha256 } } });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   const another = { ...fieldObservation, source: { ...fieldSource, fingerprint: fieldSource.fingerprint.replace("41.1", "40.1") } };
   write(directory, "aosp/pixel10a-field-update.json", { schema: 1, tag: "alpha-v1400", publication: fieldPublication,
     evidence: [evidenceFile("physical-input", fieldObservation), evidenceFile("second-input", another)] });
@@ -2578,7 +2598,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     const receipt = { ...signed, schema:"alpha-pixel-signing/v1", run:runId, buildAttempt:"1", builderImageId:"34", privateBridgeSelection:undefined, privateBridges:[], enrollment:{qualificationSha256:digest("qualification"+runId),receipt:immutable(root+"build/enrollment.json",written.sha256)}, record:immutable(root+"sign/release-record.json",pkg.ref.sha256),
       ota:immutable(`signed/os-ota/${pkg.data.artifacts.signedTargetFiles.sha256}/${digest(runId+":1").slice(0,32)}/ota.zip`,pkg.data.artifacts.ota.sha256),
       targetFiles:immutable(root+"sign/signed-target-files.zip",pkg.data.artifacts.signedTargetFiles.sha256),
-      image:immutable(root+"sign/fastboot-image.zip",digest("factory"+runId)) };
+      image:immutable(root+"sign/fastboot-image.zip",digest("factory"+runId)), launcherSha256:digest(fp) };
     const ref = evidenceFile("signer-"+runId,receipt);
     return { root, pkg, receipt, link:{record:pkg.ref, signer:{...owner,run:runId,receipt:{review:ref,stored:immutable(root+"sign/receipt.json",ref.sha256)}}} };
   };
@@ -2625,6 +2645,11 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     return reviewedPixelEnrollment(directory);
   };
   expect(admit(scheduled).historical?.signers.map(s => s.run)).toEqual(["100","200","201"]);
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input, launcher: sourceInput.launcher } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, sourceInput: { ...scheduled.sourceInput,
+    launcher: { ...sourceInput.launcher, activeSha256: input.launcher.activeSha256 } } })).toThrow("scheduled keyboard");
+  expect(() => admit({ ...scheduled, input: { ...scheduled.input,
+    launcher: { ...input.launcher, productSha256: sourceInput.launcher.productSha256 } } })).toThrow("scheduled keyboard");
   expect(() => admit({ ...scheduled, input: { ...scheduled.input, fingerprint: ci.fingerprint } })).toThrow("scheduled keyboard");
   expect(() => admit({ ...scheduled, input })).toThrow("scheduled keyboard");
   expect(() => admit({ ...scheduled, sourceInput })).toThrow("scheduled keyboard");
