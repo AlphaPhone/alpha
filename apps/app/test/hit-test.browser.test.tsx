@@ -9283,6 +9283,61 @@ describe("Browser hit-test", () => {
     return { world, activity };
   }
 
+  it('Resumes a matching legacy Calendar draft (spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it")', async () => {
+    const { world } = await setupCalendarScene();
+    const launch = () => openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    const first = await launch();
+    const heldTitle = "Before the upgrade";
+    await actThin("New event");
+    await actThin("Title", heldTitle);
+    await actThin("Back to calendar");
+    const resume = page.getByRole("button", { name: "Resume event draft", exact: true });
+    await expect.element(resume).toBeEnabled();
+    await first.close();
+
+    const slot = Object.keys(localStorage).find((key) => key.startsWith("alpha.calendar.form."));
+    if (!slot) throw new Error("Missing Calendar draft");
+    for (const key of ["alpha/app/calendar/editor@1", slot]) {
+      const raw = localStorage.getItem(key);
+      if (!raw) throw new Error("Missing draft record");
+      const record = JSON.parse(raw) as Record<string, unknown>;
+      for (const field of ["draftId", "issuedDraft", "parked"]) delete record[field];
+      localStorage.setItem(key, JSON.stringify(record));
+    }
+    const kept = localStorage.getItem(slot);
+    if (!kept || !kept.includes(heldTitle)) throw new Error("Missing kept title");
+    await launch();
+    await expect.element(resume).toBeEnabled();
+    const handle = () => thinOffer()?.controls.find(({ label }) => label === "Resume event draft")?.id;
+    const missing = handle();
+    if (!missing) throw new Error("Missing resume offer");
+    localStorage.removeItem(slot);
+    expect(thinBridge()?.perform(missing)).toBe("refused");
+    localStorage.setItem(slot, kept);
+    const stale = handle();
+    if (!stale) throw new Error("Missing restored offer");
+    await page.getByRole("button", { name: "Discard event draft", exact: true }).click();
+    const keep = page.getByRole("button", { name: "Keep it", exact: true });
+    await expect.element(keep).toBeVisible();
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    expect(handle()).toBeUndefined();
+    await keep.click();
+    await expect.element(keep).not.toBeInTheDocument();
+    const active = handle();
+    if (!active) throw new Error("Missing renewed offer");
+    expect(thinBridge()?.perform(active)).toBe("pending");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(title).toHaveValue(heldTitle);
+    const field = title.element();
+    if (!(field instanceof HTMLInputElement)) throw new Error("Missing event title input");
+    field.style.visibility = "hidden";
+    expect(thinBridge()?.status(active)).toBe("pending");
+    field.style.removeProperty("visibility");
+    await expect.poll(() => thinBridge()?.status(active)).toBe("applied");
+    expect(localStorage.getItem(slot)).toBe(kept);
+    expect([world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.approvals, world.calendar.writes]).toEqual([0, 0, [], []]);
+  }, 30_000);
+
   it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
     const { world: scene } = await setupCalendarScene();
     const world = { ...scene, signedIn: false };

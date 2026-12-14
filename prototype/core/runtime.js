@@ -910,8 +910,16 @@ function bootPrototype(config = {}) {
       if (press) {
         const before = seen.page.innerHTML;
         const view = S.view;
+        const resume = el.dataset.act === "cal-draft-resume";
+        const resumed = resume && P.captureCalendarResume(S, el);
+        if (resume && !resumed) return "The screen changed. Ask again.";
         el.click();
         const after = screenControls();
+        if (resumed && !resumed(after?.page)) return "I couldn’t confirm that action.";
+        if (el.dataset.act === "cal-search-reset") {
+          return !el.isConnected && after?.page.querySelector('[data-input="cal-search"]')?.value === ""
+            ? "Pressed “" + label + "”." : "I couldn’t confirm that action.";
+        }
         if (clockRow) {
           const confirmed = clockRow.action === "clk-alarm-edit"
             ? after?.title === "Edit alarm" && after.controls.length && S.clk.alarmEditor?.original === clockRow.item
@@ -968,6 +976,7 @@ function bootPrototype(config = {}) {
         S.comms.smsNewNumber, S.comms.smsNewBody, S.comms.smsAttachments, S.comms.smsVisit] : null,
       S.view === "Reminders" ? [S.rem.view, S.rem.quickTitle, S.rem.quickDay, S.rem.editor, S.rem.lists.map(list => list.id)] : null,
       S.view === "Clock" ? [S.clk.alarmRevision, S.clk.alarmEditor] : null,
+      S.view === "Calendar" && S.cal.form ? [S.cal.form.draftId, S.cal.form.edits] : null,
       S.view === "Files" ? [S.files.location, S.files.renameDialog, S.files.newFolderDialog] : null,
       S.view === "Inbox" ? [S.inbox.selectedAccount, S.inbox.openId, S.inbox.folder, S.inbox.composeOpen && S.inbox.draft] : null,
       view.title, control.label, control.el.dataset, control.el.value, view.controls.map(c => c.label)]);

@@ -41,7 +41,8 @@ function initialCalendarState() {
     eventMenuOpen: false,
     reminderReview: null, // null | { kind: "Reopen" | "Reschedule", id }
     form: null, // null | draft object
-    savedDraft: null, // persisted unsaved draft for Resume banner
+    drafts: new WeakMap(),
+    localOwner: {},
     pausedDeletion: null, // null | { id, title }
     accessDenied: false,
     partialPhone: false,
@@ -459,7 +460,7 @@ function renderTimeline(cal) {
       icon: "calendarDays",
       title: emptyNotice(cal) || (day === TODAY ? "Nothing scheduled today" : "Free all day"),
       detail: emptyNotice(cal) ? "" : "Tap + to add an event or reminder.",
-      action: ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-day-empty-add" }),
+      action: cal.canStart ? ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-day-empty-add" }) : "",
     })}</div>` : ""}
     <div class="cal-timeline" data-proto-id="cal-timeline">
       <div class="cal-hours-col">
@@ -467,7 +468,7 @@ function renderTimeline(cal) {
       </div>
       <div class="cal-grid-col" style="height:${totalHeight}px">
         ${hours.map((hour) => {
-          if (!P.nativeSuite || combined.some((event) => event.startMin < (hour + 1) * 60 && event.endMin > hour * 60)) {
+          if (!P.nativeSuite || !cal.canStart || combined.some((event) => event.startMin < (hour + 1) * 60 && event.endMin > hour * 60)) {
             return '<div class="cal-hour-line"></div>';
           }
           const label = `New event at ${String(hour).padStart(2, "0")}:00`;
@@ -516,7 +517,7 @@ function renderAgenda(cal) {
       icon: "calendar",
       title: emptyNotice(cal) || "No upcoming events",
       detail: `Through ${through}`,
-      action: ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-agenda-empty-add" }),
+      action: cal.canStart ? ui.button({ label: "New event", size: "sm", icon: "plus", act: "cal-new-form", id: "cal-agenda-empty-add" }) : "",
     })}</div>`;
   }
   return `<div class="prod-stack" style="padding-top:0.5rem" data-proto-id="cal-agenda-list">
@@ -559,7 +560,7 @@ function renderEventDetail(cal, ev) {
       backLabel: P.nativeSuite ? "Close event" : "Back",
       backAttrs: !cal.eventMenuOpen && ui.native("Close event"),
       id: "cal-event-header",
-      actions: (P.nativeSuite && !ev.readOnly && !cal.eventMenuOpen ? ui.iconBtn({
+      actions: (P.nativeSuite && cal.canStart && !ev.readOnly && !cal.eventMenuOpen ? ui.iconBtn({
         icon: "pencil", ariaLabel: "Edit event", act: "cal-edit-event",
         attrs: { "data-id": ev.id, ...ui.native("Edit event") }, id: "cal-edit-event",
       }) : "") + ui.iconBtn({ icon: "more", ariaLabel: "Event options", act: "cal-event-menu-toggle", id: "cal-event-menu-btn" }),
@@ -567,7 +568,7 @@ function renderEventDetail(cal, ev) {
     <div class="screen-scroll">
       <div class="prod-stack">
         ${cal.eventMenuOpen ? `<div class="prod-menu-box" data-proto-id="cal-event-menu">
-          ${!ev.readOnly ? ui.listRow({ title: "Edit", leading: ui.icon("pencil", "ico-sm"), act: "cal-edit-event", attrs: { "data-id": ev.id }, id: "cal-menu-edit" }) : ""}
+          ${cal.canStart && !ev.readOnly ? ui.listRow({ title: "Edit", leading: ui.icon("pencil", "ico-sm"), act: "cal-edit-event", attrs: { "data-id": ev.id }, id: "cal-menu-edit" }) : ""}
           ${!ev.readOnly && !isRecurring ? ui.listRow({ title: "Delete", leading: ui.icon("trash", "ico-sm"), act: "cal-delete-ask", attrs: { "data-id": ev.id, "data-scope": "single" }, id: "cal-menu-delete" }) : ""}
           ${!ev.readOnly && isRecurring ? [
             ui.listRow({ title: "Delete this one", leading: ui.icon("trash", "ico-sm"), act: "cal-delete-ask", attrs: { "data-id": ev.id, "data-scope": "This event" }, id: "cal-menu-del-one" }),
@@ -801,6 +802,102 @@ function renderReminderDetail(cal, rem) {
   </div>`;
 }
 
+let nextDraft = 0;
+
+function draftOwner(S) {
+  return P.reviewOwner(S) && (S.account.signedIn ? S.account.records : S.cal.localOwner);
+}
+
+function closeSearch(cal) {
+  cal.searchOpen = false;
+  cal.searchQuery = "";
+}
+
+function startForm(S, fields, edits = 0) {
+  const cal = S.cal;
+  const owner = draftOwner(S);
+  if (!owner || cal.form || cal.drafts.has(owner) || S.confirmDialog) return false;
+  closeSearch(cal);
+  cal.form = { ...fields, owner, draftId: ++nextDraft, edits };
+  return true;
+}
+
+function changeForm(S, patch) {
+  const f = S.cal.form;
+  if (!f || f.owner !== draftOwner(S) || S.confirmDialog ||
+      Object.entries(patch).every(([key, value]) => f[key] === value)) return;
+  Object.assign(f, patch);
+  f.edits++;
+}
+
+function keepForm(cal) {
+  const f = cal.form;
+  if (f?.edits) cal.drafts.set(f.owner, f);
+  cal.form = null;
+}
+
+function offeredDraft(S, el) {
+  const cal = S.cal;
+  const draft = cal.drafts.get(draftOwner(S));
+  if (S.view !== "Calendar" || S.confirmDialog || cal.form || cal.monthDialogOpen || cal.calendarsSheetOpen ||
+      cal.selectedEventId || cal.selectedReminderId || cal.availability || !el.isConnected ||
+      !draft || el.dataset.draft !== draft.draftId + ":" + draft.edits) return;
+  return draft;
+}
+
+function newEventDraft(draft) {
+  return !draft.editingId && draft.destination !== "reminders";
+}
+
+P.captureCalendarResume = (S, el) => {
+  const draft = offeredDraft(S, el);
+  if (!draft || !newEventDraft(draft)) return;
+  const currentOwner = P.reviewOwner(S);
+  const { title, edits } = draft;
+  const { anchorDay } = S.cal;
+  return page => currentOwner() && S.view === "Calendar" && S.cal.anchorDay === anchorDay && !S.cal.searchOpen &&
+    S.cal.form === draft && draft.edits === edits && draft.owner === draftOwner(S) && !S.cal.drafts.has(draft.owner) &&
+    page?.querySelector("#cal-f-title")?.value === title;
+};
+
+function draftBanner(cal) {
+  const draft = cal.savedDraft;
+  if (!draft) return "";
+  const key = draft.draftId + ":" + draft.edits;
+  const resume = "Resume event draft";
+  return ui.banner({
+    id: "cal-draft-banner",
+    text: "Unsaved " + (draft.editingId ? "event change" : "event") + " from " + esc(dayMeta(draft.day).label),
+    action: ui.button({ label: "Resume", ariaLabel: resume, size: "sm", act: "cal-draft-resume", id: "cal-draft-resume",
+      attrs: { "data-draft": key, ...actionAttrs(reminderEditor, "restore"),
+        ...(newEventDraft(draft) ? ui.native(resume) : { "data-screen-withheld": "" }) } }) +
+      ui.iconBtn({ icon: "x", ariaLabel: "Discard event draft", act: "cal-draft-discard", id: "cal-draft-discard",
+        attrs: { "data-draft": key, "data-screen-withheld": "", ...actionAttrs(reminderEditor, "askDiscard") } }),
+  });
+}
+
+function askDiscard(S, el, ctx) {
+  const cal = S.cal;
+  const open = el.dataset.act === "cal-form-discard";
+  const draft = open ? cal.form : offeredDraft(S, el);
+  if (S.confirmDialog || !draft?.edits || draft.owner !== draftOwner(S) || (open && draft.editingId)) return;
+  const currentOwner = P.reviewOwner(S);
+  const edits = draft.edits;
+  ctx.openConfirm({
+    id: "cal-discard-confirm",
+    title: "Discard calendar draft?",
+    confirmLabel: "Discard",
+    danger: true,
+    confirmAttrs: actionAttrs(reminderEditor, "discard"),
+    onConfirm: () => {
+      if (S.view !== "Calendar" || S.cal !== cal || !currentOwner() || draft.owner !== draftOwner(S) || draft.edits !== edits) return;
+      if (open && cal.form === draft) cal.form = null;
+      if (!open && cal.drafts.get(draft.owner) === draft) cal.drafts.delete(draft.owner);
+    },
+  });
+  return false;
+}
+
 function eventForm(ev) {
   return {
     original: JSON.stringify(ev),
@@ -841,10 +938,11 @@ function renderFormPage(cal) {
       detail: true,
       back: true,
       backAct: "cal-form-back",
-      backLabel: P.nativeSuite ? "Cancel" : "Back",
-      backAttrs: ui.native("Cancel", true),
+      backLabel: "Back to calendar",
+      backAttrs: ui.native("Back to calendar"),
       id: "cal-form-header",
-      actions: ui.button({
+      actions: (P.nativeSuite ? ui.button({ label: "Cancel", size: "sm", variant: "ghost", act: "cal-form-cancel",
+        attrs: ui.native("Cancel", true), id: "cal-form-cancel" }) : "") + ui.button({
         label: isPhoneExtras ? "Opens in Android Calendar" : "Save",
         size: "sm",
         attrs: f.destination === "reminders" && actionAttrs(reminderEditor, "saveReminder"),
@@ -986,10 +1084,11 @@ function renderFormPage(cal) {
           <textarea id="cal-f-notes" class="field" placeholder="Notes" data-input="cal-form" data-field="notes"${P.nativeSuite ? ' data-native-control="Notes"' : ""} data-proto-id="cal-form-notes">${esc(f.notes)}</textarea>
         </div>
 
-        <div class="prod-row">
-          ${ui.button({ label: "Save draft", variant: "secondary", act: "cal-form-keep-draft", id: "cal-form-keep-draft", full: true })}
-          ${ui.button({ label: "Discard", variant: "ghost", act: "cal-form-back", id: "cal-form-discard-btn" })}
-        </div>
+        ${f.edits ? `<div class="prod-row">
+          ${ui.button({ label: "Save draft", variant: "secondary", act: "cal-form-back", id: "cal-form-keep-draft", full: true })}
+          ${!f.editingId ? ui.iconBtn({ icon: "trash", ariaLabel: "Discard calendar draft", act: "cal-form-discard",
+            attrs: { "data-screen-withheld": "", ...actionAttrs(reminderEditor, "askDiscard") }, id: "cal-form-discard-btn" }) : ""}
+        </div>` : ""}
       </div>
     </div>
   </div>`;
@@ -1112,20 +1211,22 @@ function renderSearchOverlay(cal) {
       detail: true,
       back: true,
       backAct: "cal-search-close",
-      backLabel: P.nativeSuite ? "Close search" : "Back",
+      backLabel: "Close search",
       backAttrs: ui.native("Close search"),
-      actions: P.nativeSuite ? [
-        ui.iconBtn({ icon: "calendar", ariaLabel: "Open month picker", act: "cal-month-open", attrs: ui.native("Open month picker") }),
-        cal.anchorDay !== TODAY ? ui.iconBtn({ icon: "calendarDays", ariaLabel: "Today", act: "cal-jump-today", attrs: ui.native("Today") }) : "",
-        ui.iconBtn({ icon: "plus", ariaLabel: "New event", act: "cal-new-form", attrs: ui.native("New event") }),
-      ].join("") : "",
+      actions: [
+        P.nativeSuite ? ui.iconBtn({ icon: "calendar", ariaLabel: "Open month picker", act: "cal-month-open", attrs: ui.native("Open month picker") }) : "",
+        P.nativeSuite && cal.anchorDay !== TODAY ? ui.iconBtn({ icon: "calendarDays", ariaLabel: "Today", act: "cal-jump-today", attrs: ui.native("Today") }) : "",
+        ui.iconBtn({ icon: "search", ariaLabel: "Reset event search", act: "cal-search-reset", attrs: ui.native("Reset event search"), id: "cal-search-reset" }),
+        cal.canStart ? ui.iconBtn({ icon: "plus", ariaLabel: "New event", act: "cal-new-form", attrs: ui.native("New event") }) : "",
+      ].join(""),
       id: "cal-search-header",
     })}
     <div class="search-wrap" data-proto-id="cal-search-wrap">
       <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
       <input class="search-input" placeholder="Search events" value="${esc(cal.searchQuery)}" data-input="cal-search"${P.nativeSuite ? ' data-native-control="Search events"' : ""} data-proto-id="cal-search-input" aria-label="Search events">
     </div>
-    <div class="screen-scroll">
+    ${draftBanner(cal)}
+    <div class="screen-scroll" data-proto-id="cal-search-scroll">
       <div class="prod-stack">
         ${P.nativeSuite ? "" : '<p class="prod-meta" style="margin:0;padding-left:0.25rem">Searching Dec 2 – Dec 23</p>'}
         ${P.nativeSuite && !q ? ui.emptyState({ icon: "search", title: "Search by title, location, or notes" })
@@ -1148,8 +1249,10 @@ function renderSearchOverlay(cal) {
 }
 
 function renderCalendarView(S) {
-  const cal = calendarRead(S);
-  if (cal.form) return renderFormPage(cal);
+  const owner = draftOwner(S);
+  const savedDraft = S.cal.drafts.get(owner);
+  const cal = { ...calendarRead(S), savedDraft, canStart: Boolean(owner && !savedDraft && !S.cal.form) };
+  if (owner && cal.form?.owner === owner) return renderFormPage(cal);
   if (cal.searchOpen) return renderSearchOverlay(cal);
   if (cal.selectedEventId) {
     const ev = cal.events.find((e) => e.id === cal.selectedEventId);
@@ -1174,9 +1277,9 @@ function renderCalendarView(S) {
       titleControl: `<button type="button" class="cal-month-btn" data-act="cal-month-open"${P.nativeSuite ? ' data-native-control="Open month picker"' : ""} data-proto-id="cal-month-trigger" aria-label="Open month picker">${esc(monthTitle(cal.monthOffset))}${ui.icon("chevronDown", "ico-sm")}</button>`,
       actions: [
         cal.anchorDay !== TODAY ? ui.iconBtn({ icon: "calendarDays", ariaLabel: P.nativeSuite ? "Today" : "Jump to today", act: "cal-jump-today", attrs: ui.native("Today"), id: "cal-today-btn" }) : "",
-        ui.iconBtn({ icon: "search", ariaLabel: "Search events", act: "cal-search-open", id: "cal-search-btn" }),
+        ui.iconBtn({ icon: "search", ariaLabel: "Search events", act: "cal-search-open", attrs: ui.native("Search events"), id: "cal-search-btn" }),
         ui.iconBtn({ icon: "layers", ariaLabel: "Calendars", act: "cal-calendars-open", id: "cal-layers-btn" }),
-        ui.iconBtn({ icon: "plus", ariaLabel: "New event", act: "cal-new-form", attrs: ui.native("New event"), id: "cal-add-btn" }),
+        cal.canStart ? ui.iconBtn({ icon: "plus", ariaLabel: "New event", act: "cal-new-form", attrs: ui.native("New event"), id: "cal-add-btn" }) : "",
       ].join(""),
     })}
 
@@ -1188,6 +1291,7 @@ function renderCalendarView(S) {
       </button>`).join("")}
     </div>` : ""}
 
+    ${draftBanner(cal)}
     <div class="screen-scroll" data-proto-id="cal-scroll">
       <div class="prod-stack" style="padding-top:0.5rem">
         ${cal.accessDenied ? ui.banner({
@@ -1204,15 +1308,6 @@ function renderCalendarView(S) {
           variant: "destructive",
           text: "Couldn't load day",
           action: ui.button({ label: "Retry", size: "sm", variant: "secondary", act: "cal-retry-load", id: "cal-retry-btn" }),
-        }) : ""}
-        ${cal.savedDraft ? ui.banner({
-          id: "cal-draft-banner",
-          variant: "info",
-          text: `Unsaved event "${esc(cal.savedDraft.title || "Untitled")}" from Dec 9`,
-          action: `<div class="prod-row">
-            ${ui.button({ label: "Resume", size: "sm", act: "cal-draft-resume", id: "cal-draft-resume" })}
-            ${ui.button({ label: "Discard it", size: "sm", variant: "ghost", act: "cal-draft-discard", id: "cal-draft-discard" })}
-          </div>`,
         }) : ""}
         ${cal.pausedDeletion ? ui.banner({
           id: "cal-paused-del",
@@ -1273,7 +1368,7 @@ function calendarMove(S, text, ctx) {
   if (!time && !found.length && !/\b(calendar|event|meeting)\b/i.test(target) && !match[1].includes('"')) return;
   if (cal.accessDenied) return { text: "Calendar needs access to read your events." };
   if (cal.loadFailed || cal.partialPhone) return { text: "I couldn’t check all of today’s events." };
-  if (cal.form || cal.savedDraft || cal.pausedDeletion) return { text: "Finish the open Calendar draft first." };
+  if (cal.form || cal.drafts.has(draftOwner(S)) || cal.pausedDeletion) return { text: "Finish the open Calendar draft first." };
   if (!found.length) return { text: "I couldn’t find a matching event today." };
   if (found.length > 1) return { text: "Which event did you mean? " + found.slice(0, 5).map((e) => e.title + " at " + fmtMin(e.startMin)).join(", ") };
   const ev = found[0];
@@ -1281,7 +1376,9 @@ function calendarMove(S, text, ctx) {
     return { text: "Calendar can’t change the time of this event." };
   }
   const startMin = minutes(...match.slice(2));
-  cal.form = { ...eventForm(ev), startMin, endMin: startMin + ev.endMin - ev.startMin };
+  if (!startForm(S, { ...eventForm(ev), startMin, endMin: startMin + ev.endMin - ev.startMin }, 1)) {
+    return { text: "Finish the open Calendar draft first." };
+  }
   S.assistantDetent = "Bar";
   ctx.navTo("Calendar");
   return {};
@@ -1608,7 +1705,8 @@ P.registerDomain("calendar", {
       if (P.nativeSuite) { S.cal.monthDialogOpen = false; S.cal.searchQuery = ""; }
       S.cal.searchOpen = true;
     },
-    "cal-search-close": (S) => { S.cal.searchOpen = false; S.cal.searchQuery = ""; },
+    "cal-search-reset": (S) => { S.cal.searchQuery = ""; },
+    "cal-search-close": (S) => closeSearch(S.cal),
     "cal-calendars-open": (S) => { S.cal.calendarsSheetOpen = true; },
     "cal-sheets-close": (S) => { S.cal.calendarsSheetOpen = false; S.cal.monthDialogOpen = false; },
     "cal-toggle-cal": (S, el) => {
@@ -1793,8 +1891,7 @@ P.registerDomain("calendar", {
     },
     "cal-new-form": (S, el) => {
       const startMin = Number(el.dataset.hour ?? 11) * 60;
-      S.cal.form = {
-        ...(P.nativeSuite && { owner: S.account.records }),
+      startForm(S, {
         editingId: null,
         editingRecurring: false,
         title: "",
@@ -1812,78 +1909,60 @@ P.registerDomain("calendar", {
         saveScope: "This event",
         notes: "",
         error: "",
-      };
+      });
     },
     "cal-edit-event": (S, el) => {
       const ev = S.cal.events.find((e) => e.id === el.dataset.id);
       if (!ev) return;
       S.cal.eventMenuOpen = false;
-      if (!ev.readOnly) S.cal.form = eventForm(ev);
+      if (!ev.readOnly && S.cal.selectedEventId === ev.id) startForm(S, eventForm(ev));
     },
-    "cal-form-back": (S, _el, ctx) => {
-      if (P.nativeSuite) { S.cal.form = null; return; }
-      const f = S.cal.form;
-      if (f && (f.title.trim() || f.notes.trim() || f.location.trim())) {
-        ctx.openConfirm({
-          id: "cal-discard-confirm",
-          title: "Discard calendar draft?",
-          description: "Unsaved changes will be lost.",
-          cancelLabel: "Keep editing",
-          confirmLabel: "Discard",
-          danger: true,
-          onConfirm: () => { S.cal.form = null; },
-        });
-        return false;
-      }
-      S.cal.form = null;
+    "cal-form-back": (S) => { if (!S.confirmDialog) keepForm(S.cal); },
+    "cal-form-cancel": (S) => {
+      if (P.nativeSuite && !S.confirmDialog && S.cal.form?.owner === draftOwner(S)) S.cal.form = null;
     },
-    "cal-form-keep-draft": (S, _el, ctx) => {
-      S.cal.savedDraft = { ...S.cal.form };
-      S.cal.form = null;
-      ctx.showToast("Draft saved");
+    "cal-draft-resume": (S, el) => {
+      const draft = offeredDraft(S, el);
+      if (!draft) return;
+      closeSearch(S.cal);
+      S.cal.drafts.delete(draft.owner);
+      S.cal.form = draft;
     },
-    "cal-draft-resume": (S) => {
-      S.cal.form = S.cal.savedDraft;
-      S.cal.savedDraft = null;
-    },
-    "cal-draft-discard": (S, _el, ctx) => {
-      S.cal.savedDraft = null;
-      ctx.showToast("Draft discarded");
-    },
-    "cal-form-day": (S, el) => { if (S.cal.form) S.cal.form.day = el.dataset.day; },
-    "cal-form-toggle": (S, el) => { if (S.cal.form) S.cal.form[el.dataset.field] = !S.cal.form[el.dataset.field]; },
-    "cal-form-set": (S, el) => { if (S.cal.form) S.cal.form[el.dataset.field] = el.dataset.val; },
+    "cal-form-discard": askDiscard,
+    "cal-draft-discard": askDiscard,
+    "cal-form-day": (S, el) => changeForm(S, { day: el.dataset.day }),
+    "cal-form-toggle": (S, el) => changeForm(S, { [el.dataset.field]: !S.cal.form?.[el.dataset.field] }),
+    "cal-form-set": (S, el) => changeForm(S, { [el.dataset.field]: el.dataset.val }),
     "cal-form-nudge": (S, el) => {
       const f = S.cal.form;
       if (!f) return;
       const delta = Number(el.dataset.delta || 15);
       if (P.nativeSuite) {
         const next = nativeStep(f, el.dataset.which, delta);
-        if (next) Object.assign(f, next);
+        if (next) changeForm(S, next);
         return;
       }
       if (el.dataset.which === "start") {
-        f.startMin = Math.max(0, Math.min(1380, f.startMin + delta));
-        if (f.endMin <= f.startMin) f.endMin = Math.min(1425, f.startMin + 30);
+        const startMin = Math.max(0, Math.min(1380, f.startMin + delta));
+        changeForm(S, { startMin, endMin: f.endMin <= startMin ? Math.min(1425, startMin + 30) : f.endMin });
       } else {
-        f.endMin = Math.max(f.startMin + 15, Math.min(1425, f.endMin + delta));
+        changeForm(S, { endMin: Math.max(f.startMin + 15, Math.min(1425, f.endMin + delta)) });
       }
     },
     "cal-form-add-person": (S) => {
       const f = S.cal.form;
       if (!f || !f.personInput.trim()) return;
-      f.people = [...f.people, f.personInput.trim()];
-      f.personInput = "";
+      changeForm(S, { people: [...f.people, f.personInput.trim()], personInput: "" });
     },
     "cal-form-rm-person": (S, el) => {
       const f = S.cal.form;
       if (!f) return;
       const idx = Number(el.dataset.idx);
-      f.people = f.people.filter((_, i) => i !== idx);
+      changeForm(S, { people: f.people.filter((_, i) => i !== idx) });
     },
     "cal-form-save": (S, _el, ctx) => {
       const f = S.cal.form;
-      if (!f || !f.title.trim()) return;
+      if (!f || !f.title.trim() || f.owner !== draftOwner(S) || S.confirmDialog) return;
       const original = f.editingId && S.cal.events.find((e) => e.id === f.editingId);
       if (f.editingId && (!original || original.readOnly || JSON.stringify(original) !== f.original)) {
         f.error = "This event changed. Close the draft and open it again.";
@@ -2018,7 +2097,7 @@ P.registerDomain("calendar", {
     },
     "cal-search": (S, el) => { S.cal.searchQuery = el.value; },
     "cal-form": (S, el) => {
-      if (S.cal.form) S.cal.form[el.dataset.field] = el.value;
+      changeForm(S, { [el.dataset.field]: el.value });
     },
   },
 
@@ -2053,6 +2132,8 @@ P.registerDomain("calendar", {
       S.cal.pausedDeletion = { id: "ev-dentist", title: "Dentist Checkup" };
     },
     "*": (S) => {
+      keepForm(S.cal);
+      closeSearch(S.cal);
       closeAvailability(S);
       if (P.nativeSuite) clearReminder(S.cal);
       S.cal.loadFailed = false;
@@ -2096,6 +2177,13 @@ P.registerDomain("calendar", {
   },
 
   onNavigate: (S, view) => {
+    if (S.confirmDialog?.id === "cal-discard-confirm") S.confirmDialog = null;
+    if (view !== "Calendar") {
+      keepForm(S.cal);
+      closeSearch(S.cal);
+      S.cal.monthDialogOpen = false;
+      S.cal.calendarsSheetOpen = false;
+    }
     closeAvailability(S);
     if (P.nativeSuite && view !== "Calendar") clearReminder(S.cal);
   },
@@ -2107,8 +2195,8 @@ P.registerDomain("calendar", {
     if (cal.reminderReview) { cancelReminderReview(cal); return true; }
     if (cal.monthDialogOpen) { cal.monthDialogOpen = false; return true; }
     if (cal.calendarsSheetOpen) { cal.calendarsSheetOpen = false; return true; }
-    if (cal.form) { cal.form = null; return true; }
-    if (cal.searchOpen) { cal.searchOpen = false; return true; }
+    if (cal.form) { keepForm(cal); return true; }
+    if (cal.searchOpen) { closeSearch(cal); return true; }
     if (cal.selectedEventId || cal.selectedReminderId) {
       cal.selectedEventId = null;
       clearReminder(cal);
