@@ -1927,7 +1927,7 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
       { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: ({ has, labels }) => has("Close preview") && has("File actions")
         && !has(samplePdf) && !has("Next page") && labels.filter((label) => label === sampleImage).length === 2 },
-      { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
+      { prompt: "Tap Close preview", reply: /^Done\.$/u, after: previewFolder },
     ],
   },
   {
