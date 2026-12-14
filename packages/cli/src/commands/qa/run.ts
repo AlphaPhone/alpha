@@ -7,7 +7,7 @@ import { getChangedFiles } from "vibestack/qa";
 import { list, record, text } from "./device-data.ts";
 import { type CaseResult, type CaseTelemetry, type Check, type Observed, judged, unjudged } from "./evaluate.ts";
 import { type QaCase, conversations, loadMatrix, pickCases } from "./matrix.ts";
-import { packedFrom } from "./rebuild.ts";
+import { agentPack, packedFrom } from "./rebuild.ts";
 import { ensureServices, stateOf } from "./services.ts";
 import { inHeavySlot, locked, ran } from "./shell.ts";
 
@@ -594,11 +594,14 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
   if (picked.length === 0) return { refused: "no case chosen; run without --only to list them" };
   for (const problem of matrix.problems) said(`[qa] matrix: ${problem}`);
   return locked("qa-trees.lock", true, async () => {
+    const pack = agentPack(options.root);
+    if (!pack) return { refused: "The agent pack is missing or incomplete. Run `pnpm cli qa rebuild` or `pnpm cli qa rebuild --pin-pack` to use the pinned Eliza clone." };
+    const from = packedFrom(options.root);
+    const pinned = from?.includes(".cache/alpha/eliza-pack");
+    if (pack.newer) return { refused: `${pack.newer} is newer than the agent pack. Run \`pnpm cli qa rebuild${pinned ? " --pin-pack" : ""}\` before retrying QA.` };
     const services = await ensureServices(options.root, said);
     const out = path.join(stateOf(options.root), "runs", new Date().toISOString().replace(/[:.]/gu, "-"));
     fs.mkdirSync(out, { recursive: true });
-    const pack = path.join(options.root, "apps/agent/dist/bundle/manifest.json");
-    if (!fs.existsSync(pack)) return { refused: "the agent pack is not built: run `pnpm cli qa rebuild`, or `pnpm cli qa rebuild --pin-pack` where this tree's eliza cannot be packed" };
     const byId = new Map(matrix.cases.map((one) => [one.id, one]));
     const isScripted = services.model === "scripted";
     const packHash = isScripted ? computePackHash(options.root) : "";
@@ -635,8 +638,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     const jobs = Math.max(1, Math.min(options.jobs, planned.length));
     const shares: Planned[][][] = Array.from({ length: jobs }, () => []);
     for (const [at, talk] of planned.toSorted((left, right) => right.length - left.length).entries()) shares[at % jobs]?.push(talk);
-    const from = packedFrom(options.root);
-    said(`[qa] agent pack built ${fs.statSync(pack).mtime.toTimeString().slice(0, 8)} from ${from === undefined ? "an unknown eliza tree" : from.includes(".cache/alpha/eliza-pack") ? "the PINNED eliza's clone: it has none of this tree's eliza edits" : from}`);
+    said(`[qa] agent pack built ${new Date(pack.built).toTimeString().slice(0, 8)} from ${from === undefined ? "an unknown eliza tree" : pinned ? "the PINNED eliza's clone: it has none of this tree's eliza edits" : from}`);
     said(`[qa] ${uncached.length} case${uncached.length === 1 ? "" : "s"} in ${planned.length} conversation${planned.length === 1 ? "" : "s"} on ${jobs} page${jobs === 1 ? "" : "s"}; model ${services.model}; records in ${out}`);
     const logs = shares.map((_, at) => path.join(out, `vitest-${at}.log`));
     const logTail = () => logs.map((log) => {
