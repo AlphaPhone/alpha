@@ -5898,7 +5898,10 @@ public final class AlphaFloatingOverlayController implements
 
             @Override public void onWindowFocusChanged(boolean focused) {
                 super.onWindowFocusChanged(focused);
-                if (!focused && this == inputField) dismissEditActions();
+                if (!focused && this == inputField) {
+                    dismissEditActions();
+                    closeExpandedMessageActions();
+                }
             }
         };
         input.setOnLongClickListener(view -> input.length() == 0 && showEditActions(input));
@@ -9909,7 +9912,8 @@ public final class AlphaFloatingOverlayController implements
     private void copyMessage(MessageEntry entry, TextView label, String words) {
         LinearLayout bar = entry.actionsBar;
         if (bar == null || !(label.getParent() instanceof View button) || button.getParent() != bar
-            || !button.isEnabled() || !entry.id.equals(expandedActionsMessageId) || !messageEntries.contains(entry)) return;
+            || !activeComposerSource(button) || !button.hasWindowFocus()
+            || !entry.id.equals(expandedActionsMessageId) || !messageEntries.contains(entry)) return;
 
         boolean copied = AlphaClipboard.copy(appContext, words);
         button.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);

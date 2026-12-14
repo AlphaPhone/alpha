@@ -658,6 +658,7 @@ export const DECISION_CHILD_ENV_KEYS = [
 ] as const;
 
 export interface DevAgentOptions {
+  readonly contactsFixture?: { readonly url: string; readonly token: string };
   /** Only opt in when the active agent pack explicitly bundles `@elizaos/plugin-trajectory-logger`. Defaults to false so `ALPHA_DEV_TRAJECTORIES=1` never breaks agent boot. */
   readonly includeTrajectoryPlugin?: boolean;
   readonly decisionProvider?: string;
@@ -714,6 +715,10 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   const decisionChildEnv = collectDecisionChildEnv(process.env, devOptions);
   const envAdditions: Record<string, string> = {
     ALPHA_AI_MODE: cloud.localInference ? "local" : "cloud",
+    ...(devOptions?.contactsFixture === undefined ? {} : {
+      ALPHA_CONTACTS_BRIDGE_URL: devOptions.contactsFixture.url,
+      ALPHA_CONTACTS_BRIDGE_TOKEN: devOptions.contactsFixture.token,
+    }),
     ...(cloud.localInference && { ALPHA_LOCAL_LLM_URL: cloud.localInference }),
     ...(browserNotesSpeech === undefined ? {} : { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech }),
     ...(devOptions?.decisionProvider === undefined ? {} : { ALPHA_DECISION_PROVIDER: devOptions.decisionProvider }),
