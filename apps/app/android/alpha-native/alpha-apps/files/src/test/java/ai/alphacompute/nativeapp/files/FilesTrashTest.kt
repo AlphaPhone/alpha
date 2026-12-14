@@ -196,9 +196,10 @@ class FilesTrashTest {
     @Config(sdk = [29])
     fun androidTenCannotSubmitOrResumeATrashWrite() = runTest {
         val context = RuntimeEnvironment.getApplication()
-        for (action in listOf(FilesTrashAction.RESTORE, FilesTrashAction.ERASE)) {
-            val review = manage(action)
+        for (action in FilesTrashAction.entries) {
+            val review = if (action == FilesTrashAction.TRASH) review() else manage(action)
             assertFalse(FilesTrashActions.eligible(review.shown))
+            assertFalse(FilesTrashActions.verified(context, review))
             assertNull(FilesTrashActions.prepare(context, review.shown, action) { true })
             assertNull(FilesTrashActions.submit(context, review) { true })
             assertFalse(FilesTrashActions.finishConsent(context, review) { true })
@@ -248,6 +249,11 @@ class FilesTrashTest {
         assertFalse(receipt.verifiedRows("v1", both))
         assertTrue(receipt.claim(review()))
         assertFalse(receipt.verifiedRows("v1", listOf(one)))
+        assertFalse(receipt.verifiedRows("v1", listOf(one, one)))
+        val duplicate = FilesTrashTarget(second, receipt.targets[1].file, receipt.targets[0].row)
+        val repeated = review(duplicate)
+        assertTrue(repeated.claim(review(duplicate)))
+        assertFalse(repeated.verifiedRows("v1", both))
         assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(path = "$root/Documents/.trashed-100-second.pdf"))))
         assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(id = 3))))
         assertFalse(receipt.verifiedRows("v1", listOf(one, two.copy(added = 4))))

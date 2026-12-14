@@ -721,14 +721,14 @@ class AndroidDevicePrivacyAdapter(
 
     private fun launchFirstResolvable(candidates: List<Intent>): Boolean {
         val pm = appContext.packageManager
+        val unresolved = mutableListOf<Intent>()
         for (raw in candidates) {
             val candidate = Intent(raw).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val resolves = runCatching { pm.resolveActivity(candidate, 0) != null }.getOrDefault(false)
-            if (resolves && launchIntent(candidate)) {
-                return true
-            }
+            if (!resolves) unresolved.add(candidate)
+            else if (launchIntent(candidate)) return true
         }
-        return candidates.any { launchIntent(Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        return unresolved.any(::launchIntent)
     }
 
     private fun detectMaxDisplayRefreshRateHz(): Float {
@@ -873,13 +873,15 @@ class DevicePrivacyController(
             adapter.openMobileNetworkSettings()
             return false
         }
-        val ok = adapter.setDisable2g(disabled)
+        val written = adapter.setDisable2g(disabled)
         val snap = adapter.readSnapshot()
+        val confirmed = written && snap.disable2gCapability == HardwareControlCapability.ENFORCED &&
+            snap.disable2gEnabled == disabled
         _state.value = applySnapshot(
             snap = snap,
-            statusNote = if (ok) null else "Could not update 2G connectivity protection.",
+            statusNote = if (confirmed) null else "Could not confirm the change to 2G connectivity protection.",
         )
-        return ok
+        return confirmed
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"

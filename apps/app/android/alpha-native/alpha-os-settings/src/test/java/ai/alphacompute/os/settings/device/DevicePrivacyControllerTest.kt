@@ -324,6 +324,7 @@ class DevicePrivacyControllerTest {
         var lastBatteryLimit: Boolean? = null
         var lastDisable2g: Boolean? = null
         var failDisable2gWrite = false
+        var keepPrevious2gState = false
         var lastAutoReboot: AutoRebootInterval? = null
 
         override fun readSnapshot(): DevicePrivacySnapshot = snapshot
@@ -360,7 +361,7 @@ class DevicePrivacyControllerTest {
             if (snapshot.disable2gCapability != HardwareControlCapability.ENFORCED) return false
             if (failDisable2gWrite) return false
             lastDisable2g = disabled
-            snapshot = snapshot.copy(disable2gEnabled = disabled)
+            if (!keepPrevious2gState) snapshot = snapshot.copy(disable2gEnabled = disabled)
             return true
         }
 
@@ -648,7 +649,15 @@ class DevicePrivacyControllerTest {
         assertTrue(controller.state.value.disable2gEnabled)
 
         adapter.failDisable2gWrite = false
+        adapter.keepPrevious2gState = true
+        assertFalse(controller.setDisable2g(false))
+        assertEquals(false, adapter.lastDisable2g)
+        assertTrue(controller.state.value.disable2gEnabled)
+        assertNotNull(controller.state.value.statusNote)
+
+        adapter.keepPrevious2gState = false
         assertTrue(controller.setDisable2g(false))
+        assertNull(controller.state.value.statusNote)
         assertFalse(controller.state.value.disable2gEnabled)
         assertNull(controller.state.value.hubStatusPill)
         assertNull(controller.state.value.statusNote)

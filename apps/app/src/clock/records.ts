@@ -36,6 +36,7 @@ export const SNOOZE_OPTIONS: ReadonlyArray<number> = [1, 5, 9, 10, 15, 20, 30, 4
 export interface AlarmMeta {
   readonly label: string;
   readonly sound: ClockSound;
+  readonly incomplete?: boolean;
   readonly remoteId: string;
   readonly updatedAtMs: number;
 }
@@ -91,6 +92,7 @@ const PersistedAlarmEntrySchema = Schema.Tuple([
   Schema.Struct({
     label: Schema.optionalKey(Schema.String),
     sound: Schema.optionalKey(Schema.Unknown),
+    incomplete: Schema.optionalKey(Schema.Boolean),
     remoteId: Schema.optionalKey(Schema.String),
     updatedAtMs: Schema.optionalKey(Schema.Finite),
   }),
@@ -151,7 +153,7 @@ export function soundLabel(sound: ClockSound): string {
  * @throws {never}
  */
 export function alarmMetaOf(state: ClockMetaState, id: number): AlarmMeta {
-  return state.alarms.get(id) ?? { label: "", sound: "radar", remoteId: `alarm-${id}`, updatedAtMs: 0 };
+  return state.alarms.get(id) ?? { label: "", sound: "radar", incomplete: true, remoteId: `alarm-${id}`, updatedAtMs: 0 };
 }
 
 /**
@@ -254,8 +256,11 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
     setAlarm: (id: number, patch: Partial<AlarmMeta>): void => {
       const state = shelf.get();
       const existing = state.alarms.get(id);
+      const partial = patch.label === undefined || patch.sound === undefined;
+      const incomplete = patch.incomplete === true || (partial && (existing === undefined || existing.incomplete === true));
       const next = new Map(state.alarms);
       next.set(id, {
+        ...(incomplete ? { incomplete: true } : {}),
         label: patch.label ?? existing?.label ?? "",
         sound: patch.sound ?? existing?.sound ?? "radar",
         remoteId: patch.remoteId ?? existing?.remoteId ?? `alarm-${id}`,
@@ -393,6 +398,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
       for (const [id, meta] of parsed.alarms ?? []) {
         if (!Number.isSafeInteger(id) || id <= 0) continue;
         alarms.set(id, {
+          ...(meta.incomplete === true || meta.label === undefined || !isAlarmSound(meta.sound) ? { incomplete: true } : {}),
           label: meta.label ?? "",
           sound: normalizeSound(meta.sound),
           remoteId: meta.remoteId !== undefined && meta.remoteId !== "" ? meta.remoteId : `alarm-${id}`,

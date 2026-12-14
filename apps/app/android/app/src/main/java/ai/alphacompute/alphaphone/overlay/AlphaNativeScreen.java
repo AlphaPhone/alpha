@@ -275,8 +275,6 @@ final class AlphaNativeScreen {
     private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
     static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
-    private static final Pattern ASSISTANT_PANEL_QUERY = Pattern.compile(
-        "(?i)(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?");
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
@@ -310,7 +308,6 @@ final class AlphaNativeScreen {
             }
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
-                || ASSISTANT_PANEL_QUERY.matcher(command).matches()
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
                 if (navigation.control == null) continue;
@@ -394,8 +391,7 @@ final class AlphaNativeScreen {
         }
 
         static boolean readsControls(String request, boolean sharedPage) {
-            return AlphaIpcContract.isExplicitScreenRead(request)
-                && (!sharedPage || request.trim().toLowerCase(Locale.ROOT).startsWith("what controls "));
+            return sharedPage ? AlphaIpcContract.asksForScreenControls(request) : AlphaIpcContract.isExplicitScreenRead(request);
         }
 
         boolean availableOn(String layer) {

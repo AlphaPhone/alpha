@@ -46,11 +46,9 @@ import ai.alphacompute.os.settings.vault.VaultCredentialDraft
 import ai.alphacompute.os.settings.vault.VaultRow
 import android.app.Application
 import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -104,13 +102,6 @@ object AlphaSettingsRoute {
 object SensitiveClipboard {
     const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
 
-    fun sensitiveExtraKey(sdkInt: Int = Build.VERSION.SDK_INT): String =
-        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-            ClipDescription.EXTRA_IS_SENSITIVE
-        } else {
-            EXTRA_IS_SENSITIVE_COMPAT
-        }
-
     internal fun setupCopyFeedback(copied: Boolean): String =
         if (copied) "Copied Debian setup command. Paste in Linux Terminal."
         else "Could not copy the Debian setup command."
@@ -139,7 +130,7 @@ object SensitiveClipboard {
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
         val clip = ClipData.newPlainText(label, secretText)
         clip.description.extras = PersistableBundle().apply {
-            putBoolean(sensitiveExtraKey(), true)
+            putBoolean(EXTRA_IS_SENSITIVE_COMPAT, true)
         }
         clipboard.setPrimaryClip(clip)
         return true

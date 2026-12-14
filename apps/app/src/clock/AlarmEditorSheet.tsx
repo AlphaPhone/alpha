@@ -1,4 +1,4 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import type { ClockSound } from "@repo/launcher-records";
 import { Button, Chip, ChoiceSelect, Input, Label, Sheet, SheetContent, Switch } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
@@ -9,7 +9,7 @@ import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
-import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
+import { alarmLabelUnits, defaultSnooze, savedAlarmReady } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, layerVisit, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
@@ -19,7 +19,7 @@ import { untimed } from "../runtime/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, reviewsAlarmTime, sameSavedAlarm, sameSavedAlarmMeta, shownSavedAlarm, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
-import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
+import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, isAlarmSound } from "./records.ts";
 import { activeClockRecords } from "./shelf.vibe";
 import type { ClockResident } from "./sync.vibe";
 import {
@@ -92,7 +92,8 @@ function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
 
 function matchesSavedAlarm(runtime: AlarmEditorFormProps["runtime"], alarm: Alarm, meta: AlarmMeta) {
   const live = runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === alarm.id);
-  return sameSavedAlarm(live, alarm) && sameSavedAlarmMeta(runtime.runSync(activeClockRecords()).alarm(alarm.id), meta);
+  const stored = runtime.runSync(activeClockRecords()).snapshot().alarms.get(alarm.id);
+  return stored !== undefined && sameSavedAlarm(live, alarm) && sameSavedAlarmMeta(stored, meta);
 }
 
 function captureSavedAlarmDiscard(
@@ -288,6 +289,62 @@ function createSavedAlarmBindings(input: {
   return { liveSavedSheet, bindSavedCancel, captureDiscard, bindDiscard, captureSave, bindSave, bindSavedVibrate };
 }
 
+function AlarmTimePicker({ time, hour24, timeLayer, liveSavedSheet, onStep }: {
+  readonly time: DraftTime;
+  readonly hour24: boolean;
+  readonly timeLayer: "clock-alarm-edit" | "clock-alarm-draft" | undefined;
+  readonly liveSavedSheet: ReturnType<typeof createSavedAlarmBindings>["liveSavedSheet"];
+  readonly onStep: (step: TimeStep) => void;
+}) {
+  const { hour, minute } = time;
+  const display = formatAlarmTime(hour, minute, hour24);
+  const offerSavedTime = timeLayer === "clock-alarm-edit";
+  const timeVisit = timeLayer === undefined ? undefined : JSON.stringify([hour, minute, hour24]);
+  const timeButton = (step: TimeStep) => ({
+    "data-alpha-thin-control": timeLayer,
+    "data-alpha-thin-row": offerSavedTime ? "" : undefined,
+    onClick: () => onStep(step),
+    ref: (button: HTMLButtonElement | null) => bindAlarmTimeStep(
+      button, timeLayer, timeVisit, time, hour24, step,
+      (el) => offerSavedTime ? liveSavedSheet(el) : el.closest(`[data-alpha-thin-layer='${timeLayer}']`),
+      offerSavedTime,
+    ),
+  });
+  return (
+    <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary px-4 py-2.5"
+      data-alpha-clock-draft-time={timeVisit === undefined ? undefined : ""} data-alpha-draft-revision={timeVisit}>
+      <div className="flex flex-col items-center gap-0.5">
+        <Button variant="ghost" size="icon" aria-label="Increase hour" {...timeButton({ part: "hour", offset: 1 })}>
+          <Plus aria-hidden className="size-4.5" />
+        </Button>
+        <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected hour">
+          {display.time.split(":")[0]}
+        </span>
+        <Button variant="ghost" size="icon" aria-label="Decrease hour" {...timeButton({ part: "hour", offset: -1 })}>
+          <Minus aria-hidden className="size-4.5" />
+        </Button>
+      </div>
+      <span className="text-3xl font-light text-muted-foreground">:</span>
+      <div className="flex flex-col items-center gap-0.5">
+        <Button variant="ghost" size="icon" aria-label="Increase minute" {...timeButton({ part: "minute", offset: 1 })}>
+          <Plus aria-hidden className="size-4.5" />
+        </Button>
+        <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected minute">
+          {display.time.split(":")[1]}
+        </span>
+        <Button variant="ghost" size="icon" aria-label="Decrease minute" {...timeButton({ part: "minute", offset: -1 })}>
+          <Minus aria-hidden className="size-4.5" />
+        </Button>
+      </div>
+      {!hour24 && (
+        <Button variant="outline" aria-label="Toggle AM or PM" {...timeButton({ part: "hour", offset: 12 })} className="ml-2 rounded-full">
+          {display.period}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs, opening, mountedForm, savingAlarm }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
@@ -296,7 +353,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const [time, setTime] = useState<DraftTime>(() => ({ hour: existing?.hour ?? 7, minute: existing?.minute ?? 0 }));
   const { hour, minute } = time;
   const [daysMask, setDaysMask] = useState<number>(() => existing?.daysMask ?? 0);
-  const [{ label, typing }, setLabel] = useState(() => ({ label: existingMeta?.label ?? "", typing: {} }));
+  const [labelEdit, setLabelEdit] = useState(() => ({ label: existingMeta?.label ?? "", typing: {} }));
+  const { label, typing } = labelEdit;
   const [sound, setSound] = useState<ClockSound>(() => existingMeta?.sound ?? "radar");
   const [snoozeMinutes, setSnoozeMinutes] = useState<number>(() => existing?.snoozeMinutes ?? defaultSnooze);
   const [vibrate, setVibrate] = useState<boolean>(() => existing?.vibrate ?? true);
@@ -306,7 +364,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const draft = useMemo<AlarmDraft>(() => ({ ...settings, label }), [settings, label]);
   const labelVisit = useMemo(() => ({ existing, existingMeta, settings, typing }), [existing, existingMeta, settings, typing]);
 
-  const display = formatAlarmTime(hour, minute, hour24);
   const countdownText = useClockReading(runtime, (now) => {
     const previewFire = now > 0 ? nextAlarmFireAt(hour, minute, daysMask, now) : 0;
     return previewFire > 0 ? formatAlarmCountdown(previewFire, now) : undefined;
@@ -321,7 +378,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const timeUnchanged = existing !== undefined && hour === existing.hour && minute === existing.minute;
   const fieldsUnchanged = existing !== undefined && daysMask === existing.daysMask
     && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar") && snoozeMinutes === existing.snoozeMinutes;
-  const savedEditor = existing !== undefined && existing.phase === "Idle" && !saving && canClose && view.state?.tab === "Alarms"
+  const settingsLoaded = existingMeta !== undefined && !existingMeta.incomplete;
+  const savedEditor = existing !== undefined && savedAlarmReady(existing.phase, settingsLoaded)
+    && !saving && canClose && view.state?.tab === "Alarms"
     && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
     ? shownSavedAlarm(existing) : undefined;
   const savedVisit = standalone ? savedEditor : undefined;
@@ -345,7 +404,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
           && screenFullyVisible(input);
       };
       if (!current(label)) return;
-      return { apply: () => setLabel({ label: value, typing }), waitForReadback: true, confirmed: () => current(value) };
+      return { apply: () => setLabelEdit({ label: value, typing }), waitForReadback: true, confirmed: () => current(value) };
     });
     return () => { unbind(); release(); };
   };
@@ -372,17 +431,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
 
   const inNewAlarm = standalone && thinDraft !== undefined && view.state?.sheet.tag === "NewAlarm";
   const timeLayer = offerSavedTime ? "clock-alarm-edit" : inNewAlarm ? thinDraft : undefined;
-  const timeVisit = timeLayer === undefined ? undefined : JSON.stringify([hour, minute, hour24]);
-  const timeButton = (step: TimeStep) => ({
-    "data-alpha-thin-control": timeLayer,
-    "data-alpha-thin-row": offerSavedTime ? "" : undefined,
-    onClick: () => setTime((previous) => steppedTime(previous, step)),
-    ref: (button: HTMLButtonElement | null) => bindAlarmTimeStep(
-      button, timeLayer, timeVisit, time, hour24, step,
-      (el) => offerSavedTime ? liveSavedSheet(el) : el.closest(`[data-alpha-thin-layer='${timeLayer}']`),
-      offerSavedTime,
-    ),
-  });
 
   const handleClose = () => {
     if (canClose) void onClose();
@@ -426,6 +474,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
         data-alpha-clock-sheet=""
+        data-screen-observe-only={existing !== undefined && !settingsLoaded ? "" : undefined}
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
         data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
@@ -476,37 +525,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
         }
       >
         <div ref={bindForm} className="flex flex-col gap-3 py-1">
-          <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary px-4 py-2.5"
-            data-alpha-clock-draft-time={timeVisit === undefined ? undefined : ""} data-alpha-draft-revision={timeVisit}>
-            <div className="flex flex-col items-center gap-0.5">
-              <Button variant="ghost" size="icon" aria-label="Increase hour" {...timeButton({ part: "hour", offset: 1 })}>
-                <Plus aria-hidden className="size-4.5" />
-              </Button>
-              <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected hour">
-                {display.time.split(":")[0]}
-              </span>
-              <Button variant="ghost" size="icon" aria-label="Decrease hour" {...timeButton({ part: "hour", offset: -1 })}>
-                <Minus aria-hidden className="size-4.5" />
-              </Button>
-            </div>
-            <span className="text-3xl font-light text-muted-foreground">:</span>
-            <div className="flex flex-col items-center gap-0.5">
-              <Button variant="ghost" size="icon" aria-label="Increase minute" {...timeButton({ part: "minute", offset: 1 })}>
-                <Plus aria-hidden className="size-4.5" />
-              </Button>
-              <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected minute">
-                {display.time.split(":")[1]}
-              </span>
-              <Button variant="ghost" size="icon" aria-label="Decrease minute" {...timeButton({ part: "minute", offset: -1 })}>
-                <Minus aria-hidden className="size-4.5" />
-              </Button>
-            </div>
-            {!hour24 && (
-              <Button variant="outline" aria-label="Toggle AM or PM" {...timeButton({ part: "hour", offset: 12 })} className="ml-2 rounded-full">
-                {display.period}
-              </Button>
-            )}
-          </div>
+          <AlarmTimePicker time={time} hour24={hour24} timeLayer={timeLayer} liveSavedSheet={liveSavedSheet}
+            onStep={(step) => setTime((previous) => steppedTime(previous, step))} />
 
           <div className="flex flex-col gap-2" data-alpha-draft-revision={repeatControl === undefined ? undefined : daysMask}>
             <div className="flex justify-between gap-1" role="group" aria-label="Repeat days">
@@ -538,11 +558,11 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             data-screen-value-withheld={existing === undefined ? undefined : ""}
             data-consequence={existing === undefined ? undefined : "destructive"}
             placeholder="Label"
-            maxLength={200}
+            maxLength={alarmLabelUnits}
             value={label}
             className="scroll-mb-24"
             onFocus={(event) => { event.currentTarget.scrollIntoView?.({ block: "center" }); }}
-            onChange={(event) => setLabel({ label: event.currentTarget.value, typing: {} })}
+            onChange={(event) => setLabelEdit({ label: event.currentTarget.value, typing: {} })}
           />
 
           <div className="flex flex-col gap-2.5 rounded-tile bg-secondary p-3">
@@ -613,7 +633,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, openin
     );
   }
 
-  const existingMeta = existing !== undefined ? alarmMetaOf(meta, existing.id) : undefined;
+  const existingMeta = existing !== undefined ? meta.alarms.get(existing.id) : undefined;
   const formKey = existing !== undefined ? `edit-${existing.id}-${existing.revision}` : "new";
 
   return (

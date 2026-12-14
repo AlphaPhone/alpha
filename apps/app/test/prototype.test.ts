@@ -295,7 +295,7 @@ it('Offers retry without claiming protection after a failed load (spec/app/setti
 });
 
 it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
-  const { ask, phone, page, scenario } = await preview("index");
+  const { ask, phone, page, scenario, submit } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="PhoneUse"]').click();
@@ -305,6 +305,10 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   await sharing.click();
   expect(await ask("What controls are visible")).toContain("Turn on See screen");
   expect(await ask("Press Back")).toContain("Turn on See screen");
+  const local = "Fill Message Alpha with private text";
+  await submit(local);
+  expect(await phone.getByRole("textbox", { name: "Ask Alpha" }).inputValue()).toBe(local);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await sharing.getAttribute("aria-checked")).toBe("false");
   await scenario("control-lease");
   const stop = phone.locator('[data-proto-id="ctrl-stop-btn"]');
@@ -342,6 +346,68 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   await phone.getByRole("button", { name: "Approve" }).click();
   await list.waitFor();
   expect(await list.innerText()).toContain("Work");
+});
+
+it.each(accountBuilds)('Reviews the exact unsaved Alarm label in %s (spec/app/clock/alarms.md, "Story: Manage my alarms")', async build => {
+  const { phone, page, submit, ask } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  await phone.getByRole("tab", { name: "Alarms" }).click();
+  const row = phone.locator('[data-proto-id="clk-alarm-open-al-2"]');
+  const cancel = phone.locator('[data-proto-id="clk-ed-cancel"]');
+  const label = phone.getByRole("textbox", { name: "Alarm label" });
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  const approve = async (receipt: string) => {
+    await review.getByRole("button", { name: "Approve" }).click();
+    expect(await phone.locator('[data-proto-id="toast-active"]').innerText()).toBe(receipt);
+  };
+  await row.click();
+  expect(await label.getAttribute("maxlength")).toBe("200");
+  await label.scrollIntoViewIfNeeded();
+  for (const changes of [["clk-ed-h-up", "clk-ed-h-dn"], ["clk-ed-cancel", "clk-alarm-open-al-2"]]) {
+    await submit("Fill Alarm label with Stale");
+    expect(await review.innerText()).not.toContain("Morning brief");
+    for (const id of changes) await phone.locator(`[data-proto-id="${id}"]`).dispatchEvent("click");
+    await approve("The screen changed. Ask again.");
+    expect(await label.inputValue()).toBe("Morning brief");
+  }
+  await label.scrollIntoViewIfNeeded();
+  const boundary = "🔔".repeat(100);
+  for (const invalid of [boundary + "x", "two\u2028lines", "a\tb"]) {
+    expect(await ask("Fill Alarm label with " + invalid)).toContain("doesn’t fit");
+    expect(await label.inputValue()).toBe("Morning brief");
+  }
+  await label.fill("");
+  await submit("Fill Alarm label with Declined");
+  expect(await review.innerText()).toContain("Declined");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  expect(await label.inputValue()).toBe("");
+  await submit("Fill Alarm label with " + boundary);
+  expect(await review.innerText()).toContain(boundary);
+  expect(await review.innerText()).toContain("The alarm won’t be saved.");
+  await approve("Filled “Alarm label”.");
+  expect(await label.inputValue()).toBe(boundary);
+  const controls = await ask("Describe the screen");
+  expect(controls).toContain("Alarm label (field)");
+  expect(controls).not.toMatch(/Morning brief|🔔/);
+  await submit("Clear Alarm label");
+  expect(await review.innerText()).toContain("Leave the label blank.");
+  expect(await review.innerText()).not.toMatch(/Morning brief|🔔/);
+  await approve("Cleared “Alarm label”.");
+  expect(await label.inputValue()).toBe("");
+  await phone.locator('[data-proto-id="clk-ed-save"]').scrollIntoViewIfNeeded();
+  expect(await ask("Press Save")).toContain("couldn’t find");
+  await cancel.click();
+  await row.click();
+  expect(await label.inputValue()).toBe("Morning brief");
+  await label.scrollIntoViewIfNeeded();
+  await submit("Fill Alarm label with Outdated");
+  const enabled = phone.locator('[data-proto-id="clk-alarm-sw-al-2"]');
+  await enabled.dispatchEvent("click");
+  await enabled.dispatchEvent("click");
+  await approve("The screen changed. Ask again.");
+  expect(await label.inputValue()).toBe("Morning brief");
+  expect(await ask("Describe the screen")).toContain("can’t use this screen");
 });
 
 it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -711,6 +777,99 @@ it('Offers only Back from a native reminder and returns to the same Calendar day
   await jump.selectOption("Calendar");
   expect(await control("cal-block-r-1").count()).toBe(0);
   expect(await control("cal-rem-unavailable").isVisible()).toBe(true);
+});
+
+it.each(accountBuilds)('Resumes one kept event from another day or search in %s and discards only on confirmation (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async build => {
+  const { page, phone, ask, submit } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  await jump.selectOption("Calendar");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const title = phone.getByRole("textbox", { name: "Title", exact: true });
+  const search = phone.getByRole("textbox", { name: "Search events", exact: true });
+  const resume = button("Resume event draft");
+  const name = "Unsent field visit";
+  await button("Search events").click();
+  await search.fill("Dentist");
+  await submit("Press Reset event search");
+  expect(await search.inputValue()).toBe("");
+  await submit("Press New event");
+  await title.fill(name);
+  await submit("Press Back to calendar");
+  expect(await search.count()).toBe(0);
+  await phone.locator('[data-proto-id="cal-wday-2026-12-10"]').click();
+  expect(await phone.locator('[data-act="cal-new-form"]').count()).toBe(0);
+  const controls = await ask("What controls are visible");
+  expect(controls).toContain("Resume event draft");
+  expect(controls).not.toContain(name);
+  expect(controls).not.toContain("Discard event draft");
+  await submit("Press Resume event draft");
+  expect(await title.inputValue()).toBe(name);
+  await title.fill(name + " revised");
+  await page.keyboard.press("Escape");
+  await button("Search events").click();
+  await search.fill("Dentist");
+  await phone.locator('[data-proto-id="cal-sr-ev-dentist"]').click();
+  await phone.locator('[data-proto-id="cal-event-menu-btn"]').click();
+  expect(await phone.locator('[data-act="cal-edit-event"]').count()).toBe(0);
+  await phone.locator('[data-proto-id="cal-event-header-back"]').click();
+  await button("Search events").click();
+  await search.fill(name);
+  expect(await phone.locator('[data-act="cal-open-event"]').count()).toBe(0);
+  await submit("Press Resume event draft");
+  expect(await title.inputValue()).toBe(name + " revised");
+  await page.keyboard.press("Escape");
+  expect(await search.count()).toBe(0);
+  await resume.click();
+  await jump.selectOption("Home");
+  await jump.selectOption("Calendar");
+  expect(await search.count()).toBe(0);
+  await button("Discard event draft").click();
+  expect(await page.locator('[data-proto-id="proto-ask-alpha"]').count()).toBe(0);
+  await button("Cancel").click();
+  await resume.click();
+  expect(await title.inputValue()).toBe(name + " revised");
+  await button("Back to calendar").click();
+  await button("Discard event draft").click();
+  await jump.selectOption("Home");
+  await jump.selectOption("Calendar");
+  expect(await button("Discard").count()).toBe(0);
+  await button("Discard event draft").click();
+  await button("Discard").click();
+  expect(await resume.count()).toBe(0);
+  await phone.locator('[data-proto-id="cal-add-btn"]').click();
+  expect(await title.inputValue()).toBe("");
+  await page.keyboard.press("Escape");
+  expect(await resume.count()).toBe(0);
+});
+
+it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews native Cancel (spec/app/calendar/editor.md, "Story: Keep each account's draft with that account"; spec/app/calendar/editor.md, "Story: Write an event")`, async () => {
+  const { page, phone, scenario, submit } = await preview("account");
+  await selectNativeBuild(page);
+  await scenario("signed-out");
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const title = phone.getByRole("textbox", { name: "Title", exact: true });
+  await jump.selectOption("Calendar");
+  await button("New event").click();
+  await title.fill("Local only");
+  await button("Back to calendar").click();
+  expect(await button("Resume event draft").isVisible()).toBe(true);
+  await jump.selectOption("Settings");
+  await button("Sign in").click();
+  await button("Continue with Google").click();
+  await button("Complete sign-in").click();
+  await jump.selectOption("Calendar");
+  expect(await button("Resume event draft").count()).toBe(0);
+  await button("New event").click();
+  await title.fill("New owner");
+  await submit("Press Cancel");
+  await phone.locator('[data-proto-id="confirm-cancel-btn"]').click();
+  expect(await title.inputValue()).toBe("New owner");
+  await submit("Press Cancel");
+  await button("Approve").click();
+  expect(await title.count()).toBe(0);
+  expect(await button("Resume event draft").count()).toBe(0);
 });
 
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
@@ -1259,6 +1418,83 @@ it.each(accountBuilds)(`Answers a named question once in %s without sending the 
   expect(await signalReview.allTextContents()).toEqual(original);
   await jump(/^Q2 design review prep/);
   expect(await signalReview.innerText()).toContain("Bring the theme samples.");
+});
+
+it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keeps staged shares private (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/assistant/composer.md, "Story: Keep what I am writing")', async sheet => {
+  const { action, phone, page, scenario } = await preview("assistant");
+  await selectNativeBuild(page);
+  const split = sheet === "split";
+  if (split) await scenario("split-sheet");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const transcript = phone.locator(".asst-msg-wrap");
+  const original = await transcript.allTextContents();
+  const send = action("nativeDraftFillAllowed").and(button("Send"));
+  const fill = "Fill Message Alpha with";
+  for (const suffix of ["", "   ", ": private", "\tprivate", ...(split ? [" a\u2028b", " " + "x".repeat(4001)] : [])]) {
+    await draft.fill(fill + suffix);
+    await draft.press("Enter");
+    expect(await draft.inputValue()).toBe(fill + suffix);
+  }
+  await draft.fill(fill + " retired");
+  await button("Minimize Ask Alpha").click();
+  await button("Open Ask Alpha").click();
+  await send.click();
+  expect(await draft.inputValue()).toBe(fill + " retired");
+  expect(await transcript.allTextContents()).toEqual(original);
+  const literal = "  <private> & notes  ";
+  await draft.fill("  Please fill Message Alpha on the Ask Alpha sheet with " + literal);
+  await send.click();
+  expect(await draft.inputValue()).toBe(literal);
+  expect(await transcript.allTextContents()).toHaveLength(original.length + (split ? 0 : 1));
+  if (!split) expect((await phone.locator("[data-screen-reply]").innerText()).trim()).toBe("Filled Message Alpha.");
+  const after = await transcript.allTextContents();
+  await button("Chat actions").click();
+  await phone.getByRole("button", { name: /^Attach media/ }).click();
+  await button("Whiteboard_Q2.jpg").click();
+  await button("Attach (1)").click();
+  await draft.fill(fill + " unsent");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(split ? "unsent" : fill + " unsent");
+  expect(await transcript.allTextContents()).toEqual(after);
+  await button("Clear Whiteboard_Q2.jpg").click();
+  await draft.fill("Fill Message Alpha without sending anything");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe("");
+  expect(await phone.locator(".asst-msg-wrap.user .asst-bubble-text").last().innerText()).toBe("Fill Message Alpha without sending anything");
+  expect((await transcript.allTextContents()).join(" ")).not.toMatch(/<private>|retired|unsent/);
+});
+
+it('Keeps a dictated command and an unavailable Assistant app fill out of native chat (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
+  const { action, phone, page, scenario } = await preview("assistant");
+  await selectNativeBuild(page);
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const command = "Fill Message Alpha with spoken words";
+  const posted = phone.locator(".asst-msg-wrap.user");
+  const before = await posted.allTextContents();
+  await scenario("spoken-fill");
+  await action("sendTurn").click();
+  await button("Stop voice conversation").click();
+  expect(await draft.inputValue()).toBe("");
+  expect(await posted.allTextContents()).toEqual(before);
+  await button("Dictate message").click();
+  await button("Finish").click();
+  await phone.getByRole("textbox", { name: "Transcribed text" }).fill(command);
+  await button("Use in draft").click();
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(command);
+  await draft.fill("Fill Message Alpha in the Assistant app with private note");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe("");
+  expect(await posted.allTextContents()).toEqual(before);
+  expect(await phone.locator("[data-screen-reply]").innerText()).toContain("Open the Assistant app");
+  expect(await phone.locator('[data-proto-id="asst-transcript"]').innerText()).not.toContain("private note");
+  await scenario("contact-request");
+  await draft.fill(command);
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(command);
+  expect(await posted.allTextContents()).toEqual(before);
 });
 
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {

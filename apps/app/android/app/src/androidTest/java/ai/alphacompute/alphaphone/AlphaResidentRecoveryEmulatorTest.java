@@ -11,6 +11,7 @@ import ai.eliza.os.agent.AgentService;
 import android.accessibilityservice.AccessibilityService;
 import android.app.UiAutomation;
 import android.content.Context;
+import android.content.Intent;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -66,8 +67,11 @@ public final class AlphaResidentRecoveryEmulatorTest {
     String boot = args.getString("ownerStartBoot", "");
     assertTrue("Wrong lab boot", boot.matches("[0-9a-f-]{36}") && boot.equals(shell(ui, "cat /proc/sys/kernel/random/boot_id")));
     assertEquals("0", shell(ui, "am get-current-user"));
-    assertEquals("1", shell(ui, "pm list users | grep -c 'UserInfo{'"));
-    assertEquals("Accounts: 0", shell(ui, "dumpsys account | grep -E '^[[:space:]]*Accounts: [0-9]+'"));
+    var users = shell(ui, "pm list users").lines().map(String::trim).filter(line -> line.startsWith("UserInfo{")).toList();
+    assertEquals(1, users.size());
+    assertTrue(users.get(0).startsWith("UserInfo{0:"));
+    var accounts = shell(ui, "dumpsys account").lines().map(String::trim).filter(line -> line.startsWith("Accounts:")).toList();
+    assertEquals(java.util.List.of("Accounts: 0"), accounts);
     assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(context));
     assertTrue(AlphaAgentService.isLocalLlmMode(context));
     assertFalse(AlphaAgentService.hasCloudCredentials(context));
@@ -83,24 +87,26 @@ public final class AlphaResidentRecoveryEmulatorTest {
       AlphaAgentService.stopForOwner(context);
       assertTrue(runner.settledForSignOut().get(15, TimeUnit.SECONDS));
       String previous = startReview(context);
-      openAccount(ui);
+      openAccount(ui, false);
       awaitAccount(ui, "Start agent", true);
       assertTrue(shell(ui, "am start -W --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME").contains("Status: ok"));
-      openAccount(ui);
+      openAccount(ui, false);
       awaitAccount(ui, "Start agent", true);
       assertTrue(AlphaAgentService.isOwnerStopped(context));
       assertFalse(runner.isActive());
 
+      assertTrue(awaitAccount(ui, "Refresh account status", true).performAction(AccessibilityNodeInfo.ACTION_CLICK));
+      assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME));
       AlphaAgentService.stopForOwner(context);
       String current = startReview(context);
       assertFalse(previous.equals(current));
       assertFalse(AlphaAgentService.startSettingsAgent(context, previous, ""));
       assertTrue(AlphaAgentService.isOwnerStopped(context));
       assertFalse(runner.isActive());
-      assertTrue(awaitAccount(ui, "Refresh account status", true).performAction(AccessibilityNodeInfo.ACTION_CLICK));
-      ui.waitForIdle(350L, 10_000L);
+      openAccount(ui, true);
+      var start = awaitAccount(ui, "Start agent", true);
       assertTrue(AlphaAgentService.isOwnerStopped(context));
-      assertTrue(awaitAccount(ui, "Start agent", true).performAction(AccessibilityNodeInfo.ACTION_CLICK));
+      assertTrue(start.performAction(AccessibilityNodeInfo.ACTION_CLICK));
       long next = awaitServing(runner, first);
       assertFalse(AlphaAgentService.isOwnerStopped(context));
       assertTrue(visit.equals(AlphaAgentCredentials.preferenceVisit(context)));
@@ -126,8 +132,9 @@ public final class AlphaResidentRecoveryEmulatorTest {
     return ticket;
   }
 
-  private static void openAccount(UiAutomation ui) throws Exception {
-    assertTrue(shell(ui, "am start -W --user 0 -n " + SETTINGS + "/.AlphaSettingsHubActivity --es "
+  private static void openAccount(UiAutomation ui, boolean fresh) throws Exception {
+    String flags = fresh ? "-f " + (Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK) + " " : "";
+    assertTrue(shell(ui, "am start -W --user 0 " + flags + "-n " + SETTINGS + "/.AlphaSettingsHubActivity --es "
         + SETTINGS + ".EXTRA_ROUTE account").contains("Status: ok"));
   }
 
@@ -145,7 +152,7 @@ public final class AlphaResidentRecoveryEmulatorTest {
           && find(root, "Alpha service") != null) {
         var target = find(root, text);
         while (button && target != null && !target.isClickable()) target = target.getParent();
-        if (target != null && target.isEnabled() && target.isVisibleToUser()) return target;
+        if (target != null && target.refresh() && target.isEnabled() && target.isVisibleToUser()) return target;
       }
       SystemClock.sleep(200L);
     } while (SystemClock.elapsedRealtime() < deadline);

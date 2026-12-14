@@ -1,5 +1,7 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { runEmulateCommand } from "vibestack/emulate";
-import { asRecord, defineCommand, parseJsonPayload, type FlagSpecs, type FlagValues } from "../runner.ts";
+import { asRecord, defineCommand, parseJsonPayload, type CommandResult, type FlagSpecs, type FlagValues } from "../runner.ts";
 
 const EMULATE_SUBCOMMANDS = ["audit", "status", "capture", "verify"] as const;
 type EmulateSubcommand = (typeof EMULATE_SUBCOMMANDS)[number];
@@ -8,7 +10,9 @@ const emulateFlags = {
   manifest: { kind: "string", description: "audit, status, verify: path to emulators/manifest.json" },
   "strict-verified": { kind: "boolean", description: "status: exit non-zero when any emulator is unverified or stale" },
   service: { kind: "string", description: "capture, verify: emulator service name" },
-  url: { kind: "string", description: "capture: live endpoint URL to capture" },
+  url: { kind: "string", description: "capture: live endpoint URL to capture, twins: loopback origin" },
+  run: { kind: "string", description: "twins: isolated session name for the returned browser and API URLs" },
+  browse: { kind: "boolean", description: "twins: verify each site in Chromium with Alpha's pinned Eliza walkthrough engine" },
   method: { kind: "string", description: "capture, verify: HTTP method (default: GET or captured method)" },
   header: { kind: "string", multiple: true, description: "capture, verify: request header as 'Key: Value' (repeatable)" },
   body: { kind: "string", description: "capture, verify: request body JSON or text" },
@@ -90,16 +94,46 @@ function failureMessageFor(
 
 export const emulateCommand = defineCommand({
   name: "emulate",
-  summary: "Audit, inspect, capture, and verify stateful external-service emulators",
-  usage: "pnpm cli emulate <audit|status|capture|verify> [options] [--json]",
+  summary: "Open shared website twins or inspect and verify external-service emulators",
+  usage: "pnpm cli emulate <twins [site ...]|audit|status|capture|verify> [options] [--json]",
   flags: emulateFlags,
   run: async ({ flags, positionals }, ctx) => {
     const [sub, ...restPositionals] = positionals;
+    if (sub === "twins") {
+      const checkout = process.env.VIBESTACK_EMULATORS_DIR;
+      if (!checkout || !path.isAbsolute(checkout)) {
+        return { ok: false, exitCode: 2, message: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout." };
+      }
+      const driver = async () => {
+        return {
+          chromium: (await import("playwright")).chromium,
+          walkthrough: await import("@elizaos/os/browser/runtime/walkthrough-engine.mjs"),
+        };
+      };
+      function isWebsiteClient(value: unknown): value is {
+        websiteAgentCommand(options: {
+          sites: readonly string[];
+          run: string | undefined;
+          baseUrl: string | undefined;
+          driver: typeof driver | undefined;
+        }): Promise<CommandResult>;
+      } {
+        return typeof value === "object" && value !== null && "websiteAgentCommand" in value && typeof value.websiteAgentCommand === "function";
+      }
+      const client: unknown = await import(pathToFileURL(path.join(checkout, "qa/agent.mjs")).href);
+      if (!isWebsiteClient(client)) throw new Error("The emulator checkout is missing websiteAgentCommand.");
+      return client.websiteAgentCommand({
+        sites: restPositionals,
+        run: flags.run,
+        baseUrl: flags.url,
+        driver: flags.browse ? driver : undefined,
+      });
+    }
     if (!isEmulateSubcommand(sub)) {
       return {
         ok: false,
         exitCode: 2,
-        message: `Unknown emulate subcommand "${sub ?? ""}": audit, status, capture or verify`,
+        message: `Unknown emulate subcommand "${sub ?? ""}": twins, audit, status, capture or verify`,
       };
     }
     const forwarded = buildForwardArgs(sub, restPositionals, flags, ctx.json);
