@@ -376,13 +376,13 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "d8f485c92dc3",
-        "d667138a8ed9",
+        "2e7af945b8e2",
+        "e0091d035fda",
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "4a0939fc03b3",
-        "d9d607fdaaf1"
+        "78bf32755ef1"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
         "22609fd5abbf",
@@ -539,12 +539,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -4239,7 +4239,7 @@
         "5dd4452ab7ff"
       ],
       "Story: Move between Home and the apps / On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": [
-        "f342d9edcb9d",
+        "00b49350c2b1",
         "7d4c1a6ae3f3",
         "bb4b9e4b38fc"
       ],
@@ -4324,6 +4324,11 @@
       "Story: Open each app in its own task / Android bringing an app's window forward shows that app, with Ask Alpha where it was": [
         "1d4be12fb555",
         "40dcac746f29",
+        "f348f948d16e"
+      ],
+      "Story: Open each app in its own task / A standalone task keeps only its own app in its trail": [
+        "fff24047a942",
+        "c516cfc6f9b9",
         "f348f948d16e"
       ],
       "Story: Open each app in its own task / The app drawn is the one whose window is in front": [
@@ -4458,7 +4463,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "f9461b59cf73",
+        "571cfb6af9b7",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -5317,7 +5322,7 @@
         "de409955c5d2"
       ],
       "Story: Understand why a reply did not finish / A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": [
-        "e169b052ab39",
+        "ddc24bddc35c",
         "f89ff2785dad",
         "ffffbe956537"
       ],
@@ -5713,7 +5718,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / Picking another open tab shows it and uncovers the page": [
-        "c4961a88472b",
+        "8bf71365c147",
         "5664e20b0478",
         "f572a25ad185"
       ],
@@ -5733,7 +5738,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / One layer at a time covers the page, and Back uncovers it": [
-        "cff865d4403a",
+        "109ffecdac41",
         "58e4959d0347",
         "f572a25ad185"
       ],
@@ -5903,7 +5908,7 @@
         "d4bd23128073"
       ],
       "Story: Let the agent open a page / The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would": [
-        "814d487d698a",
+        "216e71761b84",
         "f0b9e5d54492"
       ],
       "Story: Let the agent open a page / The agent gives its tab up when it is done": [
@@ -6840,7 +6845,7 @@
         "f284cc19d841"
       ],
       "Story: Keep my draft through a restart / The owner restores the draft offered, read against the event as it now is, or discards it": [
-        "72dec00dcc90",
+        "a304f33f7f09",
         "60191cb086aa",
         "f284cc19d841"
       ],
@@ -8214,12 +8219,17 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "e7f2f2dbcd81"
+        "7c919d0e7f3b"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
         "177ab9449141",
         "0a1dc182ac54"
+      ],
+      "Story: Manage my alarms / Ask Alpha can review a saved alarm only while it is idle and its settings are loaded": [
+        "48e8774155e9",
+        "fe2ca00e844e",
+        "a2b42aa9ed71"
       ],
       "Story: Manage my alarms / A new alarm snoozes for ten minutes until the owner picks another length": [
         "e3b0c44298fc",
@@ -22394,7 +22404,7 @@
     },
     "spec/app/startup/access.md": {
       "@document": [
-        "b1cdce0f40f2"
+        "77479d196e9d"
       ],
       "## Story: Walk through each access in order": [
         "6a77780cb52a"
