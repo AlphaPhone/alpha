@@ -3905,7 +3905,7 @@ public final class AlphaSuitePolicyTest {
             var resized = ThinNotesObservation.offer(maps, raised.replace("Raise the search", label));
             assertNotNull(resized);
             assertEquals(label, resized.controls().getLast().label());
-            assertTrue(ThinNotesObservation.resizesMapsSheet(maps, resized.layer(), "button", label));
+            assertTrue(ThinNotesObservation.waitsForMapsSheet(maps, resized.layer(), "button", label));
         }
         assertNull(ThinNotesObservation.offer(otherCarrier, raised));
         assertNull(ThinNotesObservation.offer(maps, raised.replace("Clear search", "Lower the search")));
@@ -3924,6 +3924,47 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private query\"")));
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"", "")));
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace("maps-search", "maps-credits")));
+        String categories = withCredits.replace("Clear search", "Coffee");
+        int position = 0;
+        for (String category : List.of("Food", "Gas", "Pharmacy", "Groceries", "Gym")) {
+            categories = categories.replace("]}", ",{\"role\":\"button\",\"label\":\"" + category
+                + "\",\"id\":\"" + new UUID(0L, ++position) + "\"}]}");
+        }
+        var empty = ThinNotesObservation.offer(maps, categories);
+        assertNotNull(empty);
+        assertEquals(List.of("Search Maps", "Back", "Coffee", "Raise the search", "Map credits", "Food", "Gas", "Pharmacy", "Groceries", "Gym"),
+            empty.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, categories));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Clear search")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Gym")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Private cafe")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("\"button\",\"label\":\"Coffee\"", "\"field\",\"label\":\"Coffee\"")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("\"Coffee\"", "\"Coffee\",\"value\":\"private search\"")));
+        String rows = withCredits.replace("]}", """
+            ,{"role":"button","label":"Open result in position 2","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7"},
+             {"role":"button","label":"Open result in position 10","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c8"}]}
+            """);
+        var results = ThinNotesObservation.offer(maps, rows);
+        assertNotNull(results);
+        assertEquals("Open result in position 10", results.controls().getLast().label());
+        assertNull(ThinNotesObservation.offer(otherCarrier, rows));
+        for (String ordinal : List.of("0", "1", "2", "09", "11", "9 Cafe")) {
+            assertNull(ThinNotesObservation.offer(maps, rows.replace("position 10", "position " + ordinal)));
+        }
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("Clear search", "Coffee")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("maps-search", "maps-place")));
+        String one = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-search","revision":2,
+             "controls":[{"role":"button","label":"Open result in position 1","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(maps, one));
+        assertNull(ThinNotesObservation.offer(maps, one.replace("maps-search", "maps-unknown")));
+        assertNull(ThinNotesObservation.offer(maps, one.replace("maps-search", "maps-unknown").replace("Open result in position 1", "Coffee")));
+        assertNull(ThinNotesObservation.offer(maps, one.replace("maps-search", "maps-unknown").replace("Open result", " open result")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("\"button\",\"label\":\"Open result", "\"field\",\"label\":\"Open result")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c7\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("position 2\"", "position 2\",\"value\":\"private spot\"")));
     }
 
     @Test public void admitsOnlyTheSignedBrowseMapRetry() {

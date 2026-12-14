@@ -4,21 +4,21 @@ import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
 import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
-import { mapsCreditsLayer, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { AppBack, SharePanel } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useScreen } from "../../gen/app__maps.react.ts";
-import { canChooseRoute, canContinueDisclosure, canResize, canSearch, chooseRoute as chooseRouteState, followsThePhone, goBack as backState, googleShown, mode, panPixels, resize as resizeState, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
+import { answering, canChooseRoute, canContinueDisclosure, canPickResult, canResize, canSearch, chooseRoute as chooseRouteState, followsThePhone, goBack as backState, googleShown, mode, panPixels, pickResult as pickResultState, resize as resizeState, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
 import type { CopyNotice, GuideNotice, Maps as State, SavedNotice, Sheet } from "../../gen/app__maps.ts";
 import { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
 import { useMachine as useCredits } from "../../gen/app__maps__credits.react.ts";
 import { aheadLimit, breaksThePlane, cameraAim, coarserMaxZoom, coarsestMaxZoom, compassShown, framesAhead, fitPadding, followZoom, northUpAfterGuidance, placeZoom, resultsMaxZoom, ringAhead, routeMaxZoom } from "../../gen/app__maps__credits.ts";
 import { Machine as CreditsMachine } from "../../gen/app__maps__credits.effect.vibe";
-import { badgeOnly, holding, needsSettings } from "../../gen/app__maps__connection.ts";
+import { badgeOnly, holding, needsSettings, working } from "../../gen/app__maps__connection.ts";
 import { offers } from "../../gen/app__maps__navigation.ts";
 import type { Travel } from "../../gen/app__maps__navigation.ts";
 import { allows } from "../../gen/kit__permission.ts";
@@ -37,10 +37,10 @@ const ways: ReadonlyArray<{ travel: Travel; label: string; icon: LucideIcon }> =
 ];
 
 /** The kinds of place the search sheet offers before anything is typed, each searched for by its words. */
-const kindsOfPlace: ReadonlyArray<{ label: string; query: string; icon: LucideIcon }> = [
+const kindsOfPlace = [
   { label: "Coffee", query: "coffee", icon: Coffee }, { label: "Food", query: "food", icon: Utensils }, { label: "Gas", query: "gas station", icon: Fuel },
   { label: "Pharmacy", query: "pharmacy", icon: SquarePlus }, { label: "Groceries", query: "groceries", icon: ShoppingCart }, { label: "Gym", query: "gym", icon: Dumbbell },
-];
+] as const satisfies ReadonlyArray<{ label: string; query: string; icon: LucideIcon }>;
 
 /** How tall the sheet stands at each of its heights: raised, it stops under the search field. */
 const sheetHeights: Record<Sheet, number | string> = { Peek: 250, Half: 520, Full: "calc(100% - var(--alpha-safe-top) - 5.5rem)" };
@@ -430,13 +430,13 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
   const thinRetry = standalone && retryMap && !googleMapMissing && !info.infoOpen && ordinaryBrowse(state);
-  const thinSearch = standalone && !info.infoOpen && ordinarySearch(state);
-  const thinClear = thinSearch && typed !== ""
+  const searchRuntime = !info.infoOpen && ordinarySearch(state) ? runtime : undefined;
+  const thinClear = standalone && searchRuntime && typed !== ""
     ? { layer: "maps-search" as const, ref: (button: HTMLButtonElement | null) => bindClearSearch(button, runtime, state, typed) } : undefined;
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
     || state.question !== "NoQuestion" || state.explaining || state.fromEvent !== 0
     ? undefined : state.searching ? "maps-search" : "maps-browse";
-  const placeVisit = spot === undefined || placeReturnLayer === undefined ? undefined : JSON.stringify([state.link.account, state.place, state.details.ticket]);
+  const placeVisit = spot === undefined || placeReturnLayer === undefined ? undefined : mapPlaceVisit(state);
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
@@ -586,7 +586,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {state.copyNotice !== "Uncopied" && <ToastRegion><Toast>{copies[state.copyNotice]}</Toast></ToastRegion>}
 
       {now === "Search" && <SearchSheet screen={screen} state={state} seen={seen} store={store} saved={saved} height={sheetHeights[state.sheet]}
-        onRecent={setTyped} thinRuntime={thinSearch ? runtime : undefined} />}
+        onRecent={setTyped} typed={typed} runtime={searchRuntime} standalone={standalone} />}
       {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`}
         screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)}
         returnLayer={placeReturnLayer} visit={placeVisit} thinRuntime={standalone ? runtime : undefined} />}
@@ -709,13 +709,15 @@ function bindMapRetry(button: HTMLButtonElement | null, runtime: MapsRuntime, st
 }
 
 const searchVisit = (state: State) => JSON.stringify([state.link.account, state.search.ticket, state.search.status, state.types, state.sheet]);
+const mapSearchVisit = (state: State) => JSON.stringify([mapSurfaceVisit(state), state.search.ticket, state.types, state.sheet]);
+const mapPlaceVisit = (state: State) => JSON.stringify([state.link.account, state.place, state.details.ticket]);
 
 type MapCreditsSource = { readonly layer: "maps-browse" | "maps-search"; readonly visit: string };
 
 function mapCreditsSource(state: State, standalone: boolean): MapCreditsSource | undefined {
   if (ordinaryBrowse(state)) return { layer: "maps-browse", visit: mapSurfaceVisit(state) };
   if (!standalone || !ordinarySearch(state)) return undefined;
-  return { layer: "maps-search", visit: JSON.stringify([mapSurfaceVisit(state), state.search.ticket, state.types, state.sheet]) };
+  return { layer: "maps-search", visit: mapSearchVisit(state) };
 }
 
 // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
@@ -772,24 +774,161 @@ function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<Screen
   }, searchVisit(state));
 }
 
+function settledSearch(state: State) {
+  return ordinarySearch(state) && working(state.link) && !state.pausing && !state.waitingProvider
+    && !state.pressing && !state.pinning;
+}
+
+function placeKindVisit(state: State) {
+  return settledSearch(state) && state.query === "" && state.search.status === "Idle" ? mapSearchVisit(state) : undefined;
+}
+
+function bindPlaceKind(button: HTMLButtonElement | null, runtime: MapsRuntime, visit: string, query: (typeof kindsOfPlace)[number]["query"]) {
+  if (button === null) return undefined;
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-thin-layer='maps-search']");
+    const input = root?.querySelector<HTMLInputElement>("input[type='search']");
+    const sheet = button.closest("[aria-label='Search results']");
+    const [before, info] = readMapScreen(runtime);
+    if (!root || !input || !sheet || !root.contains(sheet) || input.value !== "" || info.infoOpen
+      || placeKindVisit(before) !== visit || !canSearch(before, query, query.length)) return undefined;
+    const expected = mapSearchVisit(searchState(before, query, query.length).state);
+    return (anchor) => {
+      if (anchor !== root || button.isConnected || !root.contains(input) || input.value !== query || !root.contains(sheet)) return false;
+      const [after, credits] = readMapScreen(runtime);
+      return !credits.infoOpen && settledSearch(after) && mapSearchVisit(after) === expected && answering(after, query);
+    };
+  }, visit, "layout");
+}
+
+type ResultList = {
+  readonly runtime: MapsRuntime; readonly store: AtlasStore; readonly visit: string;
+  readonly typed: string; readonly results: Seen["results"]; readonly standalone: boolean;
+};
+type ResultRow = { readonly place: number; readonly spot: Spot; readonly index: number };
+
+function resultVisit(state: State, typed: string, store: AtlasStore, results: Seen["results"]) {
+  const query = typed.trim();
+  if (!settledSearch(state) || state.search.status !== "Loaded" || query === "" || pointIn(query) !== undefined
+    || recentOf(state.recent, query) !== state.query || state.results !== results.length
+    || results.length === 0 || results.length > 10 || new Set(results).size !== results.length) return undefined;
+  const coverage = coverageOf(state, store);
+  return coverage?.available && results.every((place) => {
+    const spot = store.spot(place);
+    return spot !== undefined && spot.providerId === coverage.providerId && spot.id !== "" && canPickResult(state, place);
+  }) ? mapSearchVisit(state) : undefined;
+}
+
+// spec/app/maps/index.md, "A result opens its place"
+function captureResult(button: HTMLButtonElement, source: ResultList & ResultRow) {
+  const { runtime, store, visit, typed, results, place, spot, index } = source;
+  const root = button.closest("[data-alpha-thin-layer='maps-search']");
+  const input = root?.querySelector<HTMLInputElement>("input[type='search']");
+  const sheet = button.closest("[aria-label='Search results']");
+  if (!root || !input || !sheet) return undefined;
+  const current = (state: State) => root.contains(input) && root.contains(sheet) && input.value === typed
+    && sheet.contains(button) && !button.disabled && !isScreenTargetProtected(button) && thinScreenRowAt(sheet, button, index)
+    && (source.standalone || screenControlVisit(button) === source)
+    && store.snapshot().results === results && results[index] === place && store.spot(place) === spot
+    && resultVisit(state, typed, store, results) === visit && root.querySelector("[role='dialog']") === null;
+  const [before, info] = readMapScreen(runtime);
+  if (info.infoOpen || !current(before)) return undefined;
+  const expected = pickResultState(before, place);
+  let accepted = false;
+  return {
+    root,
+    async open() {
+      const result = await runtime.runPromiseExit(Effect.flatMap(ScreenMachine, (machine) => machine.send({ type: "pickResult", place }, current)));
+      accepted = Exit.isSuccess(result);
+      return accepted;
+    },
+    arrived(anchor: Element) {
+      if (!accepted || sheet.isConnected || !root.contains(anchor)) return false;
+      const back = anchor.querySelector<HTMLButtonElement>("button[aria-label='Close place'][data-alpha-thin-control='maps-search']");
+      const [after, credits] = readMapScreen(runtime);
+      const currentSpot = store.spot(place);
+      return !credits.infoOpen && ordinaryPlaceResize(after) && !after.restricted && after.place === expected.place
+        && after.review.revision === expected.review.revision && mapSearchVisit(after) === mapSearchVisit(expected)
+        && store.snapshot().results === results && currentSpot?.providerId === spot.providerId && currentSpot.id === spot.id
+        && anchor.getAttribute("data-alpha-maps-place-visit") === mapPlaceVisit(after)
+        && back !== null && !back.disabled && !isScreenTargetProtected(back) && screenFullyVisible(back);
+    },
+  };
+}
+
+function bindResult(button: HTMLButtonElement | null, source: ResultList & ResultRow, prepare: (press: () => void) => void) {
+  if (button === null) return undefined;
+  if (!source.standalone) return bindScreenControlVisit(button, source);
+  return thinScreenDestination(button, () => {
+    const capture = captureResult(button, source);
+    if (!capture) return undefined;
+    prepare(() => { void capture.open(); });
+    return (anchor) => capture.arrived(anchor);
+  }, source, "read");
+}
+
+function SearchResult({ screen, here, list, place, spot, index }: ResultRow & {
+  screen: Screen; here: Seen["here"]; list: ResultList | undefined;
+}) {
+  const source = useMemo(() => list && { ...list, place, spot, index }, [list, place, spot, index]);
+  const preparedRef = useRef<(() => void) | undefined>(undefined);
+  const pick = { type: "pickResult", place } as const;
+  return (
+    <MapsPlaceRow aria-label={spot.name} name={shown(spot.name)} icon={<MapPin />} disabled={!screen.can(pick)}
+      detail={[here === undefined ? "" : distance(apart(degreesOf(here.at), degreesOf(spot.at))), spot.address ?? "Selected location"].filter(Boolean).join(" · ")}
+      data-story='spec/app/maps/index.md, "Story: Search for a place"' data-quint="pickResult"
+      data-screen-withheld={source ? undefined : ""} data-screen-value-withheld="" data-screen-fully-visible={source ? "" : undefined}
+      data-alpha-thin-row={source ? "" : undefined} data-alpha-thin-control={source?.standalone ? "maps-place" : undefined}
+      data-screen-press-receipt={source && !source.standalone ? "" : undefined}
+      data-screen-label={source ? `Open result in position ${index + 1}` : undefined}
+      ref={source ? (button) => bindResult(button, source, (press) => { preparedRef.current = press; }) : undefined}
+      onClick={(event) => {
+        const press = event.isTrusted ? undefined : preparedRef.current;
+        preparedRef.current = undefined;
+        if (press) return press();
+        const button = event.currentTarget;
+        if (claimScreenPress(button, async () => {
+          if (!source || source.standalone) return false;
+          const capture = captureResult(button, source);
+          if (!capture || !await capture.open()) return false;
+          return { destination: "same-view", confirmed: () => {
+            const front = seeScreen(button.ownerDocument)?.root;
+            const card = capture.root.querySelector("[data-alpha-thin-layer='maps-place']");
+            return front !== undefined && front.contains(capture.root) && card !== null && capture.arrived(card);
+          } };
+        })) return;
+        void screen.send(pick);
+      }} />
+  );
+}
+
 /** The search sheet: the recent searches and saved places before typing, then the places found. */
-function SearchSheet({ screen, state, seen, store, saved, height, onRecent, thinRuntime }: {
+function SearchSheet({ screen, state, seen, store, saved, height, onRecent, typed, runtime, standalone }: {
   screen: Screen; state: State; seen: Seen; store: AtlasStore; saved: Kept[]; height: number | string;
-  onRecent: (query: string) => void; thinRuntime?: MapsRuntime | undefined;
+  onRecent: (query: string) => void; typed: string; runtime: MapsRuntime | undefined; standalone: boolean;
 }) {
   const { can, send } = screen;
+  const thinRuntime = standalone ? runtime : undefined;
+  const visit = thinRuntime && typed === "" ? placeKindVisit(state) : undefined;
+  const loaded = runtime ? resultVisit(state, typed, store, seen.results) : undefined;
+  const list = useMemo(() => runtime && loaded !== undefined
+    ? { runtime, store, visit: loaded, typed, results: seen.results, standalone } : undefined,
+  [runtime, store, loaded, typed, seen.results, standalone]);
   const nextSheet = sheetOrder[(sheetOrder.indexOf(state.sheet) + 1) % sheetOrder.length] ?? "Half";
   const grabLabel = nextSheet === "Full" ? "Raise the search" : nextSheet === "Half" ? "Show half the search" : "Lower the search";
   return (
     <MapsSheet aria-label="Search results" height={height} className="z-sheet" data-alpha-thin-ready={thinRuntime === undefined ? undefined : state.sheet}>
       <SheetGrabber screen={screen} sheet={state.sheet} label={grabLabel}
         resizeFrame={thinRuntime === undefined ? undefined : { layer: "maps-search", runtime: thinRuntime, state }} />
-      <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto", dockClearance)}>
+      <div data-screen-scrollport={visit || list ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto", dockClearance)}>
         {state.search.status === "Loading" && <Spinner className="mx-5 my-2" label="Searching" />}
         {state.query === "" && (
           <nav aria-label="Kinds of place" className="flex flex-wrap gap-2 px-5 pt-1 pb-3.5">
             {kindsOfPlace.map(({ label, query, icon: Icon }) => (
               <MapsChip key={query} tone="fill" label={label} icon={<Icon />} disabled={!can({ type: "search", query, chars: query.length })}
+                data-story='spec/app/maps/index.md, "Story: Search for a place"' data-quint="search"
+                data-screen-fully-visible={visit === undefined ? undefined : ""} data-alpha-thin-control={visit === undefined ? undefined : "maps-search"}
+                ref={thinRuntime && visit !== undefined ? (button) => bindPlaceKind(button, thinRuntime, visit, query) : undefined}
                 onClick={() => { onRecent(query); void send({ type: "search", query, chars: query.length }); }} />
             ))}
           </nav>
@@ -813,13 +952,9 @@ function SearchSheet({ screen, state, seen, store, saved, height, onRecent, thin
           <MapsPlaceRow key={entry.place} data-screen-withheld="" aria-label={entry.name} name={shown(entry.name)} icon={<MapPin />}
             disabled={!can(entry.pick)} onClick={() => void send(entry.pick)} />
         ))}
-        {seen.results.slice(0, state.results).map((place) => {
-          const found = store.spot(place);
-          return found && (
-            <MapsPlaceRow key={place} data-screen-withheld="" aria-label={found.name} name={shown(found.name)} icon={<MapPin />}
-              detail={[seen.here === undefined ? "" : distance(apart(degreesOf(seen.here.at), degreesOf(found.at))), found.address ?? "Selected location"].filter(Boolean).join(" · ")}
-              disabled={!can({ type: "pickResult", place })} onClick={() => void send({ type: "pickResult", place })} />
-          );
+        {seen.results.slice(0, state.results).map((place, index) => {
+          const spot = store.spot(place);
+          return spot && <SearchResult key={place} screen={screen} here={seen.here} list={list} place={place} spot={spot} index={index} />;
         })}
         {state.search.status === "Loaded" && state.results === 0 && (
           <div role="status" className="flex flex-col items-center gap-2.5 px-5 pt-4.5 pb-1.5 text-muted-foreground">

@@ -1036,6 +1036,16 @@ their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.
 When Maps needs the owner to sign in, its search draft still offers the
 same visible field. Any Cloud search still requires an account.
+On the empty Search sheet in standalone Maps, a ready provider lets
+Ask Alpha press a fully visible Coffee, Food, Gas, Pharmacy, Groceries
+or Gym button. The same sheet must show that category's search starting
+or completing. The offer omits the query, coordinates and results.
+Typing a draft or changing the sheet retires the previous buttons.
+For a completed search, both the launcher and standalone Maps can offer
+each fully visible result as **Open result in position N**. The number counts from the start
+of the results even after scrolling. Only the same result in the same
+search can open its place card. The labels omit place details, recent
+searches, saved places and coordinates.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes
