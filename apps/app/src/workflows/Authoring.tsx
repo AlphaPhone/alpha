@@ -577,6 +577,7 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
     };
     return <Button variant="secondary" className="mt-3" ref={bind} data-screen-observe-only={!eligible ? "" : undefined}
       data-alpha-thin-control={standalone && eligible ? builderLayer : undefined} data-screen-press-receipt={!standalone && eligible ? "" : undefined}
+      data-story='spec/app/workflows/builder.md, "Story: Write a workflow step by step"' data-quint="openBuilder"
       onClick={({ currentTarget: button }) => {
         const dispatch = () => runtime.runPromiseExit(Effect.flatMap(BuilderMachine, (machine) =>
           machine.send(open, (live) => button.isConnected && current(live))));
@@ -642,7 +643,10 @@ function SaveStatus({ state, draft, builder, tell, unfinished, bindings }: {
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
       {mayConfirm
-        ? <ConfirmDialog {...dialog} confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)}>{description}</ConfirmDialog>
+        ? <ConfirmDialog {...dialog} onConfirm={() => tell(confirm)}
+            confirmLabel={state.save.offered ? "Send again" : (
+              <span data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="confirmSave">Save workflow</span>
+            )}>{description}</ConfirmDialog>
         : <ConfirmDialog {...dialog}>{description}</ConfirmDialog>}
     </>
   );
@@ -838,6 +842,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       </fieldset>
       <div className="flex flex-wrap gap-2">
         {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
+          data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="reviewSave"
           ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
         {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(discardDraft())}>
           {state.discarding ? "Confirm discard" : "Discard draft"}
