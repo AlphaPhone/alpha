@@ -559,9 +559,11 @@ describe(`Secrets stay private and fit their environment (spec/cloud/rollout.md,
     const path = try Path.Path
     const directory = try files.makeTempDirectoryScoped({ prefix: "alpha-cloud-secrets-" })
     const file = path.join(directory, "staging.env")
-    try files.writeFileString(file, Object.entries(provided).map(([name, value]) => `${name}=${value}`).join("\n"), { mode: 0o644 })
+    try files.writeFileString(file, "INFERENCE_CACHE_URL=https://cache.example\n", { mode: 0o600 })
+    try files.chmod(file, 0o644)
     const open = readSecrets(file) catch (failure) => failure._tag
     try files.chmod(file, 0o600)
+    try files.writeFileString(file, Object.entries(provided).map(([name, value]) => `${name}=${value}`).join("\n"), { mode: 0o600 })
     const frozen = settledIn(file, true) catch (failure) => failure._tag === "OperatorFailed" ? failure.problem : failure._tag
     const first = try settledIn(file, false)
     const second = try settledIn(file, false)
