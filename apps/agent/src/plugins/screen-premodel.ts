@@ -1,7 +1,7 @@
 // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
 import { randomUUID } from "node:crypto";
 import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
-import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
+import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, turnNotes, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { localTimeLeft } from "../../gen/agent.ts";
@@ -21,7 +21,7 @@ import {
   parseJsonRecord,
   PROPOSE_DEVICE_ACTION,
 } from "./local-compactor.ts";
-import { asRecord } from "./types.ts";
+import { asRecord, type AgentAction } from "./types.ts";
 
 type UnavailableControl = { readonly type: "unavailable"; readonly action: NamedScreenOperation["type"]; readonly label: string };
 
@@ -204,6 +204,61 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
 );
 
+function filesViewFor(request: string): string | undefined {
+  const place = /^(?:open|show(?: me)?) (?:my |the )?(downloads|all files|documents|trash)[.!]?$/iu.exec(request)?.[1]?.toLowerCase();
+  return place === "trash" ? "files-trash" : place === "all files" ? "all-files" : place;
+}
+
+const filesRuntimes = new WeakSet<IAgentRuntime>();
+const guardedProposals = new WeakSet<AgentAction>();
+
+function filesPlaceNote(runtime: IAgentRuntime, message: Memory): string | undefined {
+  if (!filesRuntimes.has(runtime)) return undefined;
+  const turn = deviceTurnFor(runtime, message);
+  if (!turn?.completedActionNavigation || turn.message.entityId !== message.entityId || turn.message.roomId !== message.roomId ||
+    turn.message.agentId !== runtime.agentId || message.agentId !== runtime.agentId || turn.message.content.source !== "device" ||
+    message.content.source !== "device" || message.content.text !== turn.ownerText || turn.message.content.task !== undefined ||
+    (turn.message.content.channelType !== undefined && turn.message.content.channelType !== "DM" && turn.message.content.channelType !== "VOICE_DM") ||
+    turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
+  const view = filesViewFor(turn.ownerText);
+  if (!view || turn.ownerText !== turn.message.content.text || !runtime.actions.some((action) => action.name === "VIEWS")) return undefined;
+  const { observation, screen, voiceUi, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
+  const metadata = asRecord(turn.message.content.metadata);
+  const current = readTurnContext(message).screen;
+  if (observation?.sensitive !== false || !screen || screen.layer !== undefined || screen.truncated ||
+    current?.view !== screen.view || current.revision !== screen.revision ||
+    (screen.view !== "home" && screen.view !== "files") || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript ||
+    metadata.quote !== undefined || metadata.replyToMessageId !== undefined || metadata.pendingReviews !== undefined ||
+    voiceUi?.viewDelivery !== "completed-action" || !voiceUi.uiClientId || voiceUi.uiClientId !== metadata.viewClientId ||
+    !voiceUi.uiViews?.includes(view) || !serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(view)) return undefined;
+  return `Open the requested Files destination with VIEWS using view=${view}. A screen press can open a different listing. Only the phone can confirm the destination.`;
+}
+
+export function guardFilesPlaces(runtime: IAgentRuntime): void {
+  const action = runtime.actions?.find((candidate) => candidate.name === PROPOSE_DEVICE_ACTION);
+  if (!action) return;
+  filesRuntimes.add(runtime);
+  if (guardedProposals.has(action)) return;
+  guardedProposals.add(action);
+  const prior = turnNotes.get(action);
+  turnNotes.set(action, (agent, message) => {
+    const note = prior?.(agent, message);
+    const place = filesPlaceNote(agent, message);
+    return place === undefined ? note : [note, place].filter(Boolean).join("\n");
+  });
+  const propose = action.handler;
+  action.handler = async (agent, message, state, options, callback, responses) => {
+    const raw = asRecord(options?.parameters).operation;
+    const op = typeof raw === "string" ? parseJsonRecord(raw) : asRecord(raw);
+    const place = op?.type === "screen_press" || op?.type === "open_view" ? filesPlaceNote(agent, message) : undefined;
+    if (place) return {
+      success: false, transcriptVisibility: "internal", text: `Nothing was pressed or opened. ${place}`,
+      data: { code: "FILES_VIEW_REQUIRED", coachingFailure: true, proposalCreated: false, executed: false, retryable: true, executionStatus: "not_started" },
+    };
+    return propose(agent, message, state, options, callback, responses);
+  };
+}
+
 async function screenTarget(
   runtime: IAgentRuntime, request: string, tools: readonly unknown[], provider: "local" | "hosted", signal?: AbortSignal, roomId?: string,
 ): Promise<ScreenTarget | UnavailableControl | { readonly type: "instructions"; readonly instructions: string } | undefined> {
@@ -212,8 +267,7 @@ async function screenTarget(
     || /^(?:please )?(?:install (?:the )?(?:alpha )?update|update alpha)(?: now)?[.!]?$/iu.test(request)
     || /^(?:am i|is (?:my )?alpha) up[ -]to[ -]date[.!?]?$/iu.test(request);
   const systemCheck = /^(?:please )?check for (?:android(?: system)?|system|os) updates?[.!?]?$/iu.test(request);
-  const filesDestination = /^(?:open|show(?: me)?) (?:my |the )?(downloads|all files|documents|trash)[.!]?$/iu.exec(request)?.[1]?.toLowerCase();
-  const filesView = filesDestination === "trash" ? "files-trash" : filesDestination === "all files" ? "all-files" : filesDestination;
+  const filesView = filesViewFor(request);
   const opening = openUpdates ? "updates" : filesView ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
@@ -659,6 +713,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["browser", new Map([
     ["browser-bookmarks", "Bookmarks"],
     ["browser-history", "History"],
+    ["browser-failed", "Page unavailable"],
     ["browser-home", "Browser home"],
     ["browser-page", "Browser page"],
     ["browser-tabs", "Browser tabs"],
@@ -897,7 +952,8 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const controls = controlList.format(labels);
   const listed = labels.length > 0 ? `I can see ${controls}${controls.endsWith("\u2026") ? "" : "."}` : undefined;
-  const visible = panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
+  const visible = panel === "Page unavailable" ? `The page didn’t load in Browser.${listed === undefined ? "" : ` ${listed}`}`
+    : panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open${panel === view ? "" : " in " + view}.${listed === undefined ? "" : ` ${listed}`}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
 }

@@ -154,6 +154,20 @@ async function askInFilesDock(
   return dock;
 }
 
+async function prepareFilesPress(
+  dock: ReturnType<typeof page.getByRole>,
+  world: ReturnType<typeof scene>,
+  operation: string,
+  label: string,
+) {
+  const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+  world.telephony.textReview = review;
+  const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+  if (open.query() !== null) await open.click();
+  await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+  return review;
+}
+
 async function minimizeFilesChat(dock: ReturnType<typeof page.getByRole>) {
   const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
   await minimize.click({ timeout: 4_000 });
@@ -219,11 +233,7 @@ it.each([
     const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
     const submitLauncher = async (label: string, operation: string) => {
       if (launcher === undefined) throw new Error("Files is not mounted in Launcher");
-      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
-      world.telephony.textReview = review;
-      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
-      if (open.query() !== null) await open.click();
-      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      const review = await prepareFilesPress(dock, world, operation, label);
       world.ask.metadata = [];
       world.ask.nextReplyChunks = ["Ready."];
       world.ask.nextActions = () => bindDirect(world, review);
@@ -851,11 +861,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
         .toMatchObject({ label, role: "button", consequence: "destructive" });
     };
     const ask = async (label: string, operation: string) => {
-      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
-      world.telephony.textReview = review;
-      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
-      if (open.query() !== null) await open.click();
-      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      const review = await prepareFilesPress(dock, world, operation, label);
       await reveal(label);
       world.ask.metadata = [];
       world.ask.nextReplyChunks = ["Review this move."];

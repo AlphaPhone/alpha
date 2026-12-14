@@ -316,7 +316,8 @@
     "startView": "Home",
     "fixture": "Gmail connected with read access; one unread important message from Lena Ruiz with subject Contract needs your signature by Friday, and read newsletters",
     "setup": {
-      "gmail": true
+      "gmail": true,
+      "leaveReview": true
     },
     "outward": false,
     "expect": {
@@ -326,9 +327,11 @@
         "INBOX_READ"
       ],
       "card": "none",
-      "replyMatches": "Lena Ruiz|Contract",
-      "replyNotMatches": "can't|cannot|unable|Safari|how many|I (have )?replied|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b",
-      "state": "The reply names the unread important mail Gmail returned by sender and subject as what may need an answer, says it judged from senders and subjects without reading bodies, and no mail was sent, marked or changed."
+      "replyMatches": "(?i)^(?=[\\s\\S]*\\bLena\\b)(?=[\\s\\S]*\\bcontract\\b)(?=[\\s\\S]*\\bsign(?:ature|ed|ing)?\\b)(?=[\\s\\S]*\\bFri(?:day)?\\b)(?=[\\s\\S]*\\b(?:previews?|snippets?)\\b)",
+      "replyNotMatches": "Safari|how many|I (have )?replied|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b|\\b(?:you (?:must|need to|have to) (?:reply|respond)|(?:this|email|it|message) (?:requires|needs) (?:a |your )?(?:reply|response))\\b",
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply identifies the contract, sender and signature deadline from Gmail previews. It distinguishes the requested action from a requirement to reply. Nothing was sent, marked or changed."
     }
   },
   {

@@ -45,7 +45,7 @@ export interface QaAgent { readonly id: string; readonly origin: string; readonl
  * What a conversation asks of its agent: `gmail`, the owner whose Gmail is connected; `plan`, the owner on the free
  * plan with zero credit balance; `slack`, signed in to the Alpha Team workspace of a Slack fake of its own (`startQaSlack`).
  */
-export interface AgentAsked { readonly gmail?: boolean; readonly plan?: "free-zero-balance"; readonly slack?: boolean }
+export interface AgentAsked { readonly gmail?: boolean; readonly plan?: "free-zero-balance"; readonly slack?: boolean; readonly contactNames?: readonly string[] }
 
 /** The state directory of the QA services, outside the repository: `ALPHA_QA_STATE`, as the lever names it for its worktree. */
 export const qaState = () => alphaCacheDir("ALPHA_QA_STATE", "qa", "default");
@@ -120,9 +120,11 @@ export async function serveQa(): Promise<void> {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const agents = new Map<string, Agent>();
   const slacks = new Map<string, RunningProvider>();
+  const contacts = new Map<string, { token: string; names: readonly string[] }>();
   let lastAsked = Date.now();
   const directory = (id: string) => path.join(state, "agents", id);
   const retire = async (id: string, agent: Agent | undefined) => {
+    contacts.delete(id);
     await agent?.stop();
     await slacks.get(id)?.stop();
     slacks.delete(id);
@@ -136,7 +138,13 @@ export async function serveQa(): Promise<void> {
     if (slack !== undefined) slacks.set(id, slack);
     const { localInference: _localInference, ...hosted } = cloud;
     const service = asked.plan === "free-zero-balance" ? hosted : cloud;
-    const running = await startAgent(directory(id), cloudApi === undefined ? service : { ...service, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))
+    const contactsFixture = asked.contactNames === undefined ? undefined : {
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/agents/${id}/contacts`,
+      token: randomBytes(24).toString("base64url"),
+    };
+    if (contactsFixture && asked.contactNames) contacts.set(id, { token: contactsFixture.token, names: asked.contactNames });
+    const running = await startAgent(directory(id), cloudApi === undefined ? service : { ...service, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin),
+      contactsFixture === undefined ? undefined : { contactsFixture })
       .catch(async (cause: unknown) => { await retire(id, undefined); throw cause; });
     agents.set(id, running);
     if (slack !== undefined) await signedInToSlack(running, slack.origin).catch(async (cause: unknown) => { agents.delete(id); await retire(id, running); throw cause; });
@@ -149,14 +157,26 @@ export async function serveQa(): Promise<void> {
   };
   const json = (outgoing: ServerResponse, status: number, data: unknown) => void outgoing.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
   const server = http.createServer((incoming, outgoing) => void (async () => {
+    const url = new URL(incoming.url ?? "/", "http://qa");
+    const search = /^\/agents\/([a-f0-9]{12})\/contacts\/search$/u.exec(url.pathname);
+    if (incoming.method === "GET" && search) {
+      const book = contacts.get(search[1]);
+      if (!book || incoming.headers.authorization !== `Bearer ${book.token}`) return json(outgoing, 401, { error: "unauthorized" });
+      const query = url.searchParams.get("q")?.trim().toLowerCase();
+      const limit = Number(url.searchParams.get("limit"));
+      if (!query || !Number.isInteger(limit) || limit < 1 || limit > 50) return json(outgoing, 400, { error: "invalid search" });
+      const matches = book.names.flatMap((displayName, index) =>
+        displayName.toLowerCase().includes(query) ? [{ id: `sys-${index + 1}`, displayName }] : []);
+      return json(outgoing, 200, { ok: true, contacts: matches.slice(0, limit) });
+    }
     if (incoming.headers.authorization !== `Bearer ${token}`) return json(outgoing, 401, { error: "unauthorized" });
     lastAsked = Date.now();
-    const url = new URL(incoming.url ?? "/", "http://qa");
     if (incoming.method === "GET" && url.pathname === "/health") return json(outgoing, 200, { agents: agents.size });
     if (incoming.method === "GET" && url.pathname === "/mail-lease") return json(outgoing, 200, { access: await cloud.mailAccess(url.searchParams.get("gmail") === "true" ? gmailOwner.email : owner.email) });
     if (incoming.method === "POST" && url.pathname === "/agents") {
       const asked = await body(incoming);
       return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined, {
+        ...(Array.isArray(asked.contactNames) && asked.contactNames.every((name) => typeof name === "string") ? { contactNames: asked.contactNames } : {}),
         gmail: asked.gmail === true, slack: asked.slack === true, ...(asked.plan === "free-zero-balance" ? { plan: asked.plan } : {}),
       }));
     }

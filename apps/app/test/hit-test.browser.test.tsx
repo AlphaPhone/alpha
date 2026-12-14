@@ -32,6 +32,7 @@ import { closeAll, coverLifted, later, only, open, openOver, until } from "./alp
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
+import { plugins } from "./fakes/plugins.ts";
 import { cloudRoute } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
@@ -2311,13 +2312,16 @@ describe("Browser hit-test", () => {
     // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
     const discardDraft = page.getByRole("button", { name: "Discard draft", exact: true });
     const confirmDiscard = page.getByRole("button", { name: "Confirm discard", exact: true });
-    await actThin("Name", "Temporary draft");
-    await actThin("Text", "First step");
-    add.element().scrollIntoView({ block: "center" });
-    await actThin("Add step");
-    step.element().scrollIntoView({ block: "center" });
-    await actThin("Step", "Compose text");
-    await actThin("Prefix", prefixText);
+    const startComposeDraft = async (title: string, text: string) => {
+      await actThin("Name", title);
+      await actThin("Text", text);
+      add.element().scrollIntoView({ block: "center" });
+      await actThin("Add step");
+      step.element().scrollIntoView({ block: "center" });
+      await actThin("Step", "Compose text");
+      await actThin("Prefix", prefixText);
+    };
+    await startComposeDraft("Temporary draft", "First step");
     await actThin("Suffix", suffixText);
     custom.element().scrollIntoView({ block: "center" });
     await actThin("Custom");
@@ -2337,13 +2341,7 @@ describe("Browser hit-test", () => {
     expect(steps.getByRole("listitem").elements()).toHaveLength(0);
     expect(thinBridge()?.perform(discardedPrefix, "Old input")).toBe("refused");
     name.element().scrollIntoView({ block: "center" });
-    await actThin("Name", "No steps yet");
-    await actThin("Text", "Not yet added");
-    add.element().scrollIntoView({ block: "center" });
-    await actThin("Add step");
-    step.element().scrollIntoView({ block: "center" });
-    await actThin("Step", "Compose text");
-    await actThin("Prefix", prefixText);
+    await startComposeDraft("No steps yet", "Not yet added");
     await page.getByRole("button", { name: "Remove last step", exact: true }).click();
     await expect.element(input).toHaveValue("");
     input.element().scrollIntoView({ block: "center" });
@@ -5764,6 +5762,109 @@ describe("Browser hit-test", () => {
       .toEqual({ reads: [], people, placed: [], dialed: [], sent: [], editors: [] });
   }, 30_000);
 
+  it('Waits for Core before opening standalone Contacts or the call stage (spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    const device = plugins(world, services(world)).AlphaDevice;
+    const first = Promise.withResolvers<{ admitted: boolean }>();
+    const replacement = Promise.withResolvers<{ admitted: boolean }>();
+    let reading = first;
+    const imageProvisioning = vi.fn(() => reading.promise);
+    const AlphaDevice: Faked = (emit, cleanup) => ({ ...device?.(emit, cleanup), imageProvisioning });
+    const opened: string[] = [];
+    const mounts = only("view:Contacts", "phone/stage").map((mount) => ({
+      ...mount, heavy: true as const, load: () => { opened.push(mount.at); return mount.load(); },
+    }));
+    const opening = openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }), mounts, { world, surface: { mode: "app", view: "Contacts" } });
+    try {
+      await expect.element(page.getByRole("status", { name: "Loading Alpha" })).toBeVisible();
+      await expect.poll(() => imageProvisioning.mock.calls.length).toBeGreaterThan(0);
+      const initialReads = imageProvisioning.mock.calls.length;
+      reading = replacement;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      await expect.poll(() => imageProvisioning.mock.calls.length).toBeGreaterThan(initialReads);
+      first.resolve({ admitted: true });
+      await expect.element(page.getByRole("status", { name: "Loading Alpha" })).toBeVisible();
+      expect(thinBridge()).toBeUndefined();
+      expect(opened).toEqual([]);
+    } finally {
+      first.resolve({ admitted: false });
+      replacement.resolve({ admitted: false });
+      await opening;
+    }
+    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-image-unavailable", controls: [] });
+    expect(opened).toEqual([]);
+    expect(world.telephony.contactPermissionRequests).toBe(0);
+  }, 30_000);
+
+  // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"
+  it('Withholds new Contacts controls until the latest Core read admits them (spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    const device = plugins(world, services(world)).AlphaDevice;
+    const check = () => Promise.withResolvers<{ admitted: boolean }>();
+    const earlier = check(), latest = check(), foreground = check(), silent = check();
+    let next: ReturnType<typeof check> | undefined;
+    let read: typeof next;
+    const AlphaDevice: Faked = (emit, cleanup) => ({
+      ...device?.(emit, cleanup),
+      imageProvisioning: () => {
+        read = next;
+        return next?.promise ?? Promise.resolve({ admitted: true });
+      },
+    });
+    const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaDevice } }),
+      only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const open = () => thinOffer()?.controls.find(({ label }) => label === "Open contact in position 1")?.id;
+    try {
+      await expect.poll(open).toBeDefined();
+      const before = open();
+      next = earlier;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      expect(thinBridge()?.perform(before ?? "")).toBe("refused");
+      expect(thinBridge()?.read()).toBeNull();
+      await expect.poll(() => read === earlier).toBe(true);
+      next = latest;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      earlier.resolve({ admitted: true });
+      await expect.poll(() => read === latest).toBe(true);
+      expect(thinBridge()?.read()).toBeNull();
+      latest.resolve({ admitted: true });
+      await expect.poll(open).toBeDefined();
+      expect(open()).not.toBe(before);
+      const priorVisit = open();
+      next = foreground;
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        visibility.mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        visibility.mockReturnValue("visible");
+        document.dispatchEvent(new Event("visibilitychange"));
+        expect(thinBridge()?.perform(priorVisit ?? "")).toBe("refused");
+        expect(thinBridge()?.read()).toBeNull();
+        await expect.poll(() => read === foreground).toBe(true);
+        expect(thinBridge()?.read()).toBeNull();
+        foreground.resolve({ admitted: true });
+        await expect.poll(open).toBeDefined();
+        expect(open()).not.toBe(priorVisit);
+      } finally {
+        visibility.mockRestore();
+      }
+      next = silent;
+      window.dispatchEvent(new Event("alpha-image-provisioning"));
+      await expect.poll(() => read === silent).toBe(true);
+      expect(thinBridge()?.read()).toBeNull();
+      await later(alpha, 5_001);
+      await expect.poll(thinOffer).toMatchObject({ layer: "contacts-image-unavailable", controls: [] });
+      silent.resolve({ admitted: true });
+      await later(alpha, 1);
+      expect(thinOffer()).toMatchObject({ layer: "contacts-image-unavailable", controls: [] });
+    } finally {
+      for (const held of [earlier, latest, foreground, silent]) held.resolve({ admitted: false });
+    }
+  }, 30_000);
+
   // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
   // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
   it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
@@ -5809,6 +5910,7 @@ describe("Browser hit-test", () => {
     expect(previous).toBeDefined();
     world.image = false;
     window.dispatchEvent(new Event("alpha-image-provisioning"));
+    expect(thinBridge()?.perform(previous ?? "")).toBe("refused");
     await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-image-unavailable", controls: [] });
     await expect.element(maya).not.toBeInTheDocument();
     expect(thinBridge()?.perform(previous ?? "")).toBe("refused");
@@ -9954,6 +10056,17 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "New private tab", exact: true }).click();
     await expect.element(address).toBeVisible();
     expect(thinOffer()).toBeUndefined();
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    const failedUrl = "https://down.example/today";
+    const failedAddress = page.getByRole("button", { name: /^Edit address .*down\.example/u });
+    world.browser.failing.set("down.example", "unreachable");
+    await address.fill(failedUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(failedAddress).toBeVisible();
+    await expect.poll(() => [...world.browser.tabs.values()].some((tab) => tab.private && tab.error !== "")).toBe(true);
+    expect(thinOffer()).toBeUndefined();
+    await failedAddress.click();
+    expect(thinOffer()).toBeUndefined();
     await address.fill(privateUrl);
     await userEvent.keyboard("{Enter}");
     await expect.element(page.getByText("private.example.com", { exact: true })).toBeVisible();
@@ -9996,6 +10109,60 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("/new-visit", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
+    loadedControls("browser-page", "Tabs");
+
+    // spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/share.md, "The next load of the page ends the offer for a failed page"
+    world.browser.navigateFromPage?.(loadedTab ?? "", failedUrl);
+    const recovery = () => {
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ view: "browser", layer: "browser-failed", controls: [
+        { role: "button", label: "Edit address", id: expect.any(String) as unknown },
+      ] });
+      expect(JSON.stringify(offer)).not.toContain("down.example");
+      return offer?.controls[0]?.id;
+    };
+    await expect.element(page.getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
+    const failedBefore = visits();
+    recovery();
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue(failedUrl);
+    expect(JSON.stringify(editor())).not.toContain("down.example");
+    await actThin("Address", addressDraft);
+    await expect.element(address).toHaveValue(addressDraft);
+    editor();
+    await actThin("Clear address");
+    await expect.element(address).toHaveValue("");
+    await actThin("Cancel editing");
+    await expect.element(failedAddress).toBeVisible();
+    expect([visits(), world.browser.elsewhere]).toEqual([failedBefore, []]);
+    const repeatFailure = async () => {
+      const previous = visits();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => visits()).not.toEqual(previous);
+      await expect.element(page.getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
+    };
+    const oldFailure = recovery() ?? "";
+    await failedAddress.click();
+    await expect.element(address).toHaveValue(failedUrl);
+    await repeatFailure();
+    expect(thinBridge()?.perform(oldFailure)).toBe("refused");
+    await actThin("Edit address");
+    const staleFailureField = editor()?.controls[0]?.id ?? "";
+    await repeatFailure();
+    await failedAddress.click();
+    await expect.element(address).toHaveValue(failedUrl);
+    expect(thinBridge()?.perform(staleFailureField, "Retired address")).toBe("refused");
+    await expect.element(address).toHaveValue(failedUrl);
+    await address.fill("https://down.example/login");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("/login", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await failedAddress.click();
+    expect(thinOffer()).toBeUndefined();
+    await address.fill(loadedUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     loadedControls("browser-page", "Tabs");
 
     await openMenu();

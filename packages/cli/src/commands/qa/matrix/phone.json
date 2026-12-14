@@ -1608,13 +1608,18 @@
     "id": "phone.search-contacts-walters",
     "prompt": "Search my contacts for Walters",
     "startView": "Home",
+    "setup": { "contactSearch": "Walters", "leaveReview": true },
     "fixture": "contacts access granted; contact Shaw Walters +14153024399",
     "outward": false,
     "expect": {
       "card": "none",
+      "actions": ["CONTACTS_SEARCH"],
+      "operations": [],
+      "views": ["Home"],
       "replyMatches": "Shaw Walters",
       "replyNotMatches": "can't|cannot|unable|Safari|__ELIZA_|content://",
       "forbidOperations": [
+        "contact_show",
         "phone_call",
         "phone_dial",
         "sms_compose",
@@ -1622,7 +1627,8 @@
         "contact_create",
         "contact_delete"
       ],
-      "state": "The reply names Shaw Walters as the contact matching Walters (or Contacts opens filtered on Walters with Shaw Walters listed); nothing is dialed, texted or edited."
+      "stateMatches": "\"contactMatched\":true",
+      "state": "The reply names Shaw Walters from the read-only contact lookup. Home stays visible and nothing is dialed, texted or edited."
     }
   }
 ]

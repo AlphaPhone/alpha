@@ -988,7 +988,12 @@ describe("Account", () => {
 
     // spec/app/account/codes.md, "Story: Redeem a code"
     await openAccountTab(alpha, "Billing");
-    await submitInput("#account-redeem-code", "gift-50-abc");
+    await vi.waitFor(() => expect(button("Redeem")?.dataset.story).toBe('spec/app/account/codes.md, "Story: Redeem a code"'));
+    const gift = document.querySelector<HTMLInputElement>("#account-redeem-code");
+    if (!gift) throw new Error("Missing redemption field");
+    await drawn(() => typeInto(gift, "gift-50-abc"));
+    await vi.waitFor(() => expect(button("Redeem")?.disabled).toBe(false));
+    await press("Redeem", "redeem");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "Redeemed");
 
     // spec/app/account/codes.md, "Story: Share or apply a referral"
@@ -997,7 +1002,13 @@ describe("Account", () => {
     const shelfSnap = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
     expect(shelfSnap.referral?.code).toBe("ALPHA-REF");
 
-    await submitInput("#account-referral-code", "FRIEND-2026");
+    const referral = document.querySelector<HTMLInputElement>("#account-referral-code");
+    if (!referral) throw new Error("Missing referral field");
+    expect(button("Apply referral")?.dataset.story).toBe('spec/app/account/codes.md, "Story: Share or apply a referral"');
+    expect(button("Apply referral")?.disabled).toBe(true);
+    await drawn(() => typeInto(referral, "FRIEND-2026"));
+    await vi.waitFor(() => expect(button("Apply referral")?.disabled).toBe(false));
+    await press("Apply referral", "applyReferral");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
     expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
   });
@@ -1252,6 +1263,30 @@ describe("Account", () => {
     expect(scene.agentConsentCalls).toEqual([
       { gmailChanges: false, calendarEdits: false, driveChanges: true, expectedCredentialId: reviewed },
     ]);
+  });
+
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+  it.each([true, false])("keeps the Google list private even when it is empty (connected=%s)", async (connected) => {
+    const { alpha, runtime, container, scene } = await bootAccount({ signedIn: true, ...(connected ? {} : { googleAccounts: [] }) });
+    container.setAttribute("data-alpha-shell-page", "");
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === Number(connected));
+    await openAccountTab(alpha, "Google");
+    await vi.waitFor(() => {
+      const panel = [...document.querySelectorAll("[data-screen-withheld]")].find((el) => el.textContent?.includes("Connected accounts"));
+      const words = panel?.textContent ?? "";
+      expect(words.includes("Connected accounts")).toBe(true);
+      expect(words.includes("No Google accounts")).toBe(!connected);
+      if (connected) {
+        const address = scene.googleAccounts[0]?.identity?.email;
+        expect(Boolean(address && words.includes(address))).toBe(true);
+      }
+    });
+    const visible = screenShown("settings", 1, false, true, false)?.description;
+    expect(visible?.view).toBe("settings");
+    expect(visible?.controls.some(({ label }) => label === "Close Account")).toBe(true);
+    expect(/@|Connected accounts|No Google accounts|Connect Google|Disconnect/iu.test(JSON.stringify(visible))).toBe(false);
+    expect(scene.disconnectedGrantIds).toEqual([]);
+    expect(scene.googleConnectCapabilities).toEqual([]);
   });
 
   it("manages connected Google accounts, narrowing notices, disconnect sync pause, and agent write toggles (spec/app/account/google.md, \"Story: See my Google accounts\")", async () => {
@@ -3397,6 +3432,12 @@ describe("Account", () => {
     expect(document.body.textContent).not.toContain(first);
     expect(document.body.textContent).not.toContain(scene.referral.code);
     expect(document.body.textContent).toContain("Referral unavailable");
+    scene.referral = { ...scene.referral, code: "FRESH-REF", is_active: true };
+    expect(button("Retry")?.dataset.story).toBe('spec/app/account/codes.md, "Story: Share or apply a referral"');
+    await press("Retry", "readReferral");
+    await waitFor(runtime, Codes.Machine, (state) => state.referral.status === "Loaded");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("FRESH-REF"));
+    expect(document.body.textContent).not.toContain(first);
   });
 
   it('does not fetch referrals on fresh boot while signed out or before opening Billing, and loads referrals on demand in Billing when signed in (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
