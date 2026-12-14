@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -426,7 +427,9 @@ final class AlphaNativeScreen {
     /** These signed activities can offer their own controls, never a generic screen observation. */
     static boolean requiresAppControls(ComponentName target) {
         return NATIVE_ASSISTANT.equals(target) || NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
-            || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target);
+            || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target)
+            || (target != null && AlphaSuitePolicy.defaults().ruleForThinActivity(target.getPackageName(), target.getClassName()) != null
+                && AlphaControlPolicy.isBlockedTarget(target.getPackageName(), target.getClassName()));
     }
 
     private static final List<App> APPS = List.of(

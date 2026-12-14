@@ -1365,10 +1365,11 @@ an unrelated window or losing consent ends the wait permanently.
 Once admitted, the visit stays current while consent holds and that
 same eligible, authenticated activity remains alone in front. A retired
 visit needs a fresh request. An approval or draft never moves to a
-different activity. Calendar, Settings, Wallet and Workflows can offer
-only their own signed controls. If the keyboard interrupts a draft there,
-a new read at submission must confirm the original, continuously visible
-activity before any control is offered.
+different activity. Both the native and standalone versions of Calendar,
+Settings, Wallet and Workflows can offer only their own signed controls.
+If the keyboard interrupts the focused composer there, even before the
+first character, a new read at submission must confirm the original,
+continuously visible activity before any control is offered.
 
 **What controls are on the Ask Alpha sheet?** names the controls on the
 current header, open panels and composer after the request clears. It reports

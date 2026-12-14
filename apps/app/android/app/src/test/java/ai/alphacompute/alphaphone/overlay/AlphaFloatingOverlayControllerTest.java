@@ -1004,6 +1004,29 @@ public final class AlphaFloatingOverlayControllerTest {
 
     @Test public void repeatedKeyboardEventsKeepOnlyTheSignedInstanceAndNeverRetargetTheDraft() throws Exception {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            for (String app : List.of("calendar", "settings", "wallet", "workflows")) {
+                var component = new ComponentName("ai.alphacompute." + app, AlphaSuitePolicy.THIN_ACTIVITY);
+                var standalone = new ComposingControls(activity.get(), false, component);
+                standalone.field.setText("");
+                assertTrue(standalone.field.requestFocus());
+                var retained = standalone.repeat();
+                assertNotNull(retained);
+                standalone.field.setText("What controls are available?");
+                assertSame(retained, standalone.repeat());
+                assertTrue(retained.accepts(component, standalone.id));
+                assertFalse(retained.accepts(component, activityId()));
+                assertFalse(retained.accepts(new ComponentName(component.getPackageName(), "OtherActivity"), standalone.id));
+                var refresh = new AlphaVoiceInteractionSession.ScreenRefresh("visit", component.getPackageName(), 500,
+                    retained.current(), true, component);
+                assertTrue(refresh.accepts(510, 550, 600, component));
+                assertFalse(refresh.accepts(510, 550, 2500, component));
+                standalone.visibility.onInvisible(standalone.id);
+                standalone.visible.add(standalone.id);
+                assertFalse(retained.accepts(component, standalone.id));
+                assertNull(standalone.repeat());
+                assertFalse(standalone.visit.hasAdmittedOwnedApp());
+                standalone.overlay.chatClientForTest().close();
+            }
             var task = new ComposingControls(activity.get(), false);
             var identity = task.repeat();
             assertNotNull(identity);

@@ -406,6 +406,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return admittedOwnedApp;
         }
 
+        boolean initialAssistOpen() {
+            return open() && acceptsInitialAssist;
+        }
+
         boolean hasUnsupportedAospHome() {
             return open() && nativeScreen.unsupportedAospHomeVisible();
         }

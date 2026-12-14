@@ -1116,6 +1116,7 @@ public final class AlphaFloatingOverlayController implements
                 + " handoffPending=" + chatClient.handoffPending() + " turnGeneration=" + uiTurnEpoch.get());
             var visit = coreAssistVisit;
             out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
+                + " initialAssistOpen=" + (visit != null && visit.initialAssistOpen())
                 + " refreshing=" + (pendingScreenRefresh != null));
             out.println("localAssistant=" + (visit != null && visit.open() && visit.localAssistant())
                 + " assistantDeferred=" + (visit != null && visit.deferredAssistantIdentity()));
@@ -2494,10 +2495,11 @@ public final class AlphaFloatingOverlayController implements
         Object presentation = sheetPresentation;
         if (visit == null || presentation == null) return false;
         boolean assistant = sheetOverAssistant && visit.localAssistant() && isFullScreenAssistantSurface(pkg);
-        if (!assistant && !composerBusy()) return false;
+        boolean typing = inputField != null && (inputField.hasFocus() || inputField.length() > 0);
+        if (!assistant && !typing && !composerBusy()) return false;
         var component = new ComponentName(pkg, foregroundActivity);
         if (!AlphaNativeScreen.requiresAppControls(component)) return false;
-        boolean composing = !turnInFlight && (assistant || (inputField != null && inputField.length() > 0)
+        boolean composing = !turnInFlight && (assistant || typing
             || voiceListening || voicePaused || voiceTranscribing);
         long generation = interactionGeneration.get();
         BooleanSupplier permitted = currentAssistConsent(visit);
