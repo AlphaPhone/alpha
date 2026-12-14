@@ -7,7 +7,7 @@ import {
   CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetClose, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
-import { Effect, Exit, type ManagedRuntime, Option } from "effect";
+import { Effect, Exit, type ManagedRuntime, Option, SubscriptionRef } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
@@ -49,7 +49,7 @@ import { confirmDelete } from "./deletions.vibe";
 import { type Fields, confirmCalendarReschedule, keepShownDraft, kept, readKept, resumeDraft, rowFields, saveCalendarReminder, saveEvent, startForm, takeOtherDraft, takeSaved, typed } from "./editor.vibe";
 import { OwnerReady } from "./owner.vibe";
 import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
-import { Requests, Shown, isolatedOwner } from "./stores.vibe";
+import { EditPresentation, Requests, Shown, isolatedOwner } from "./stores.vibe";
 import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
 import { RemindersShelf } from "../reminders/shelf.vibe";
 import { ReminderPage } from "./ReminderPage.tsx";
@@ -1807,6 +1807,19 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
   const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, state?.owner ?? 0, state?.draftId)));
   const formRef = useRef<HTMLDivElement>(null);
   const revisionRef = useRef(0);
+  const owner = state?.owner;
+  const draftId = state?.form === "EditEvent" ? state.draftId : undefined;
+  const bindForm = useCallback((element: HTMLDivElement | null) => {
+    formRef.current = element;
+    if (!element || owner === undefined || draftId === undefined) return;
+    const { drawn } = runtime.runSync(EditPresentation);
+    const receipt = { owner, draftId, mounted: () => formRef.current === element && element.isConnected, untouched: () => revisionRef.current === 0 };
+    Effect.runSync(SubscriptionRef.set(drawn, receipt));
+    return () => {
+      formRef.current = null;
+      Effect.runSync(SubscriptionRef.update(drawn, (held) => held === receipt ? undefined : held));
+    };
+  }, [runtime, owner, draftId]);
   const replace = (next: Fields) => {
     revisionRef.current += 1;
     setFields(next);
@@ -1817,7 +1830,7 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
     const revision = revisionRef.current;
     void runtime.runPromise(keepShownDraft(choice, fields, state, () => form.isConnected && formRef.current === form && revisionRef.current === revision));
   };
-  return { fields, setFields: replace, formRef, onKeep };
+  return { fields, setFields: replace, bindForm, formRef, onKeep };
 }
 
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
@@ -1826,7 +1839,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const shown = useShown(runtime);
   const view = useView(runtime);
   const standalone = useStandaloneAppSurface();
-  const { fields, setFields, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner);
+  const { fields, setFields, bindForm, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner);
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
@@ -1998,7 +2011,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     change({ ...fields, allDay, begin: nextBegin, end: Math.max(nextBegin + 60_000, nextEnd) }, toggleAllDayEvent);
   };
   return (
-    <CalendarFormPage ref={reminderFormRef} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
+    <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
       data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : reminderDraft ? reminderDraftLayer : undefined}
       data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={reminderDraft ? "" : undefined}
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
