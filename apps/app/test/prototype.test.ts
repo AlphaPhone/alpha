@@ -1508,11 +1508,16 @@ it('Discards muted speech and finishes one reply in the native Talk pill across 
   expect(await phone.getByRole("button", { name: /Want me to join 5 minutes early/ }).count()).toBe(1);
 });
 
-it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story: Listen to a message, a note or a page"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
-  const { action, phone } = await preview("assistant");
+it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story: Listen to a message, a note or a page"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Dictate into a field")', async () => {
+  const { action, phone, scenario } = await preview("assistant");
   const reply = phone.getByRole("button", { name: /Here is your morning snapshot/ });
   const composer = phone.locator('[data-proto-id="asst-composer"]');
-  for (const name of ["Dictate message", "Talk to Alpha"]) {
+  for (const name of ["Talk to Alpha", "Dictate message"]) {
+    if (name === "Dictate message") {
+      await scenario("dictation");
+      await phone.getByRole("button", { name: "Switch to keyboard" }).click();
+    }
+    expect(await composer.getByRole("button", { name: /^(Talk to Alpha|Dictate message)$/ }).count()).toBe(1);
     await reply.click();
     await action("read").click();
     await phone.getByText("Reading aloud", { exact: true }).waitFor();
@@ -1634,7 +1639,7 @@ it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keep
   expect((await transcript.allTextContents()).join(" ")).not.toMatch(/<private>|retired|unsent/);
 });
 
-it('Keeps a dictated command and an unavailable Assistant app fill out of native chat (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
+it('Keeps a dictated command and an unavailable Assistant app fill out of native chat (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Dictate into a field")', async () => {
   const { action, phone, page, scenario } = await preview("assistant");
   await selectNativeBuild(page);
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
@@ -1647,10 +1652,18 @@ it('Keeps a dictated command and an unavailable Assistant app fill out of native
   await button("Stop voice conversation").click();
   expect(await draft.inputValue()).toBe("");
   expect(await posted.allTextContents()).toEqual(before);
+  await scenario("dictation");
+  await button("Switch to keyboard").click();
+  expect(await draft.evaluate((input) => input === document.activeElement)).toBe(true);
+  await draft.fill("Hold this");
+  await phone.locator('[data-proto-id="asst-composer"]').getByRole("button", { name: "Send", exact: true }).waitFor();
+  expect(await button("Dictate message").count()).toBe(0);
+  await draft.fill("");
   await button("Dictate message").click();
   await button("Finish").click();
   await phone.getByRole("textbox", { name: "Transcribed text" }).fill(command);
   await button("Use in draft").click();
+  expect(await draft.evaluate((input) => input === document.activeElement)).toBe(true);
   await draft.press("Enter");
   expect(await draft.inputValue()).toBe(command);
   await draft.fill("Fill Message Alpha in the Assistant app with private note");
@@ -1673,6 +1686,7 @@ it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story
   const send = composer.getByRole("button", { name: "Send", exact: true });
   await field.fill("Meet at noon");
   await send.waitFor();
+  expect(await composer.getByRole("button", { name: /^(Talk to Alpha|Dictate message)$/ }).count()).toBe(0);
   await field.fill("   ");
   await send.waitFor({ state: "hidden" });
   await composer.getByRole("button", { name: "Talk to Alpha" }).waitFor();
@@ -1711,8 +1725,15 @@ it('Closes each Android entry and searches chat from the Home bar (spec/app/star
     expect(await action("edit").count()).toBe(0);
     await phone.getByRole("navigation", { name: "Apps on Home" }).waitFor();
   }
-  await phone.getByRole("button", { name: "Chat actions", exact: true }).click();
-  await phone.getByRole("button", { name: /^Search chat/ }).click();
+  const actions = phone.getByRole("button", { name: "Chat actions", exact: true });
+  const menu = phone.getByRole("dialog", { name: "Chat actions", exact: true });
+  for (const entry of ["bar", "sheet"]) {
+    await actions.click();
+    expect(await menu.getByRole("button", { name: /^Attach media/ }).count()).toBe(1);
+    expect(await menu.getByRole("button", { name: /^(Share current email|Voice:)/ }).count()).toBe(0);
+    if (entry === "bar") await menu.getByRole("button", { name: "Close Chat actions" }).click();
+  }
+  await menu.getByRole("button", { name: /^Search chat/ }).click();
   await phone.getByRole("searchbox", { name: "Search conversations" }).fill("Q2 design");
   await phone.getByRole("button", { name: /^Q2 design review prep/ }).first().click();
   await phone.getByRole("button", { name: "Themes", exact: true }).waitFor();
@@ -1934,6 +1955,45 @@ it('Withholds the native signed-out Inbox during Search and keeps the query acro
   await phone.getByRole("button", { name: "Back to inbox" }).click();
   await phone.getByRole("button", { name: "Sign in", exact: true }).click();
   await account.waitFor();
+});
+
+it.each(accountBuilds)('Reviews only the open Inbox message before attaching it to a %s prompt (spec/app/inbox/message.md, "Story: Ask Alpha about a message"; spec/app/assistant/context.md, "Story: Keep reviewed email and voice-note context out of my request words")', async (build) => {
+  const { action, phone, page, submit } = await preview("inbox");
+  if (build === "native") await selectNativeBuild(page);
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const field = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const review = phone.getByRole("dialog", { name: "Share this email with Alpha?" });
+  const posted = phone.locator(".asst-msg-wrap.user .asst-bubble-text");
+  await phone.getByRole("button", { name: /Maya Chen Hardware demo timing/ }).click();
+  await action("askAlpha").and(button("Ask Alpha")).click();
+  const before = await posted.allTextContents();
+  expect(await review.innerText()).toContain("Can we move Thursday's hardware demo");
+  await review.getByRole("button", { name: "Don't share" }).click();
+  expect(await field.inputValue()).toBe("");
+  await button("Minimize Ask Alpha").click();
+  await button("Older").click();
+
+  const prompt = "Can you summarize this email?";
+  await submit(prompt);
+  expect(await review.innerText()).toContain("Let me know once the Shenzhen units clear customs");
+  expect(await review.innerText()).not.toContain("Can we move Thursday's hardware demo");
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  await jump.selectOption("Notes");
+  expect(await review.count()).toBe(0);
+  expect(await field.inputValue()).toBe(prompt);
+  await jump.selectOption("Inbox");
+  await field.press("Enter");
+  await review.getByRole("button", { name: "Add to chat" }).click();
+  await button("Clear Hardware demo timing").waitFor();
+  expect(await field.inputValue()).toBe(prompt);
+  expect(await posted.allTextContents()).toEqual(before);
+  await field.press("Enter");
+  expect(await posted.allTextContents()).toEqual([...before, prompt]);
+  expect(await button("Clear Hardware demo timing").count()).toBe(0);
+  await field.fill("Describe this screen");
+  await field.press("Enter");
+  expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain(build === "native" ? "Email" : "Hardware demo timing");
+  expect(await phone.locator('[data-proto-id="asst-transcript"]').innerText()).not.toMatch(/Shenzhen units clear customs|Can we move Thursday's hardware demo/);
 });
 
 it('Leaves search and starts a new draft (spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/drafts.md, "Story: Write a message")', async () => {
