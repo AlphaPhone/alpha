@@ -11,7 +11,10 @@ import android.app.Activity;
 import android.app.DirectAction;
 import android.app.VoiceInteractor;
 import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.LocusId;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
@@ -22,6 +25,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.PatternMatcher;
 import android.os.PowerManager;
 import android.os.Handler;
 import android.os.IBinder;
@@ -39,6 +43,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.content.ContextCompat;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -78,6 +83,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private ContentObserver preferencesObserver;
     private ContentObserver themeObserver;
+    private BroadcastReceiver imageChanges;
     private InsetsState insets;
     private JSONObject bufferedIntent;
     private JSONObject bufferedViewIntent;
@@ -183,6 +189,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         syncSharedAppearanceAndTextScale();
         registerPreferencesObserver();
         registerThemeObserver();
+        followImageProvisioning();
         followWindowInsets();
         registerBackDispatcher();
         if (savedInstanceState == null) {
@@ -709,6 +716,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onDestroy() {
         closeCameraCapture();
+        if (imageChanges != null) {
+            unregisterReceiver(imageChanges);
+            imageChanges = null;
+        }
         if (foregroundAppBar != null) foregroundAppBar.setTopResumed(false);
         leaveScreenVisit();
         mainHandler.removeCallbacksAndMessages(null);
@@ -974,6 +985,36 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private boolean webIsLocal(Uri uri) {
         String host = isCameraCaptureTask() ? AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_HOST : "localhost";
         return "https".equals(uri.getScheme()) && host.equals(uri.getEncodedAuthority());
+    }
+
+    // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"
+    private void followImageProvisioning() {
+        var rule = AlphaSuitePolicy.defaults().ruleForPackage(getPackageName());
+        if (rule == null || !rule.imageOnly() || !"app".equals(rule.surface())) return;
+        IntentFilter changes = new IntentFilter("android.intent.action.OVERLAY_CHANGED");
+        changes.addAction(Intent.ACTION_PACKAGE_ADDED);
+        changes.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        changes.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        changes.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        changes.addDataScheme("package");
+        changes.addDataSchemeSpecificPart(AlphaIpcContract.CORE_PACKAGE, PatternMatcher.PATTERN_LITERAL);
+        imageChanges = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                refreshImageProvisioning();
+            }
+        };
+        ContextCompat.registerReceiver(this, imageChanges, changes, ContextCompat.RECEIVER_NOT_EXPORTED);
+        PluginHandle handle = getBridge().getPlugin("AlphaDevice");
+        if (handle != null && handle.getInstance() instanceof RemoteDevicePlugin device) {
+            device.followBrokerAvailability(() -> mainHandler.post(this::refreshImageProvisioning));
+        }
+    }
+
+    private void refreshImageProvisioning() {
+        if (imageChanges == null || isFinishing() || isDestroyed()) return;
+        leaveScreenVisit();
+        var bridge = getBridge();
+        if (bridge != null && bridge.getServerUrl() == null) bridge.triggerWindowJSEvent("alpha-image-provisioning");
     }
 
     private void registerPreferencesObserver() {
