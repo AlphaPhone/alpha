@@ -63,7 +63,10 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     val visits = MapsVisits({ sessions.value }, { custody.value?.ownerScope })
     private fun current() = visits.workIsCurrent()
     private val remote = HybridMapsRemoteService(AndroidMapsPlatformBrokerProbe(application, ::current), isCurrent = ::current)
-    val store = MapsStore(remote, SqliteSavedPlacesPersistence(database), elapsedMs = SystemClock::elapsedRealtime)
+    val store = MapsStore(
+        remote, SqliteSavedPlacesPersistence(database),
+        elapsedMs = SystemClock::elapsedRealtime, cancelFinder = ::cancelFinder,
+    )
     val tiles = AndroidMapsTileLoader(application)
     private val tracker = AndroidMapsLocationTracker(application, ::acceptFix, ::locationLost)
     private var scope: CoroutineScope? = null
@@ -74,6 +77,8 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private var awaitingOwner: Job? = null
     private var binding = false
     private val window = MapsGuidanceWindow { AlphaCrossAppIntents.isUnlocked(application) }
+    private var speechFocused = false
+    private val speech = MapsGuidanceSpeech(application, ::spokenTurn, store::guidanceLocation)
     private var journey: MapsJourney? = null
     private var arrival: MapsJourney? = null
     private var pendingGuide: Pair<MapsVisits.Visit, RoutePlan>? = null
@@ -90,6 +95,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             store.uiState.collect { state ->
+                speech.update()
                 val live = journey ?: return@collect
                 if (state.isNavigating) {
                     live.update(instruction(state))
@@ -105,6 +111,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         val running = scope != null
         val guiding = store.uiState.value.isNavigating
         if (!visits.refresh(store, leaving) { stopWork() }) return
+        speech.close()
         pendingGuide = null
         arrival?.clearArrival()
         arrival = null
@@ -210,11 +217,15 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun cancelFinder() {
+        waiting?.cancel()
+        waiting = null
+        recenterAfterGrant = false
+        tracker.cancelFreshFixRequests()
+    }
+
     fun dismissStatus() {
-        if (store.uiState.value.isLocatingUser) {
-            waiting?.cancel()
-            tracker.cancelFreshFixRequests()
-        }
+        if (store.uiState.value.isLocatingUser) cancelFinder()
         store.dismissStatusMessage()
     }
 
@@ -263,6 +274,18 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         if (!notificationAnswered || !resumed) return
         pendingGuide = null
         guide(pending.first, pending.second, taskId)
+    }
+
+    private fun spokenTurn(): MapsTurn? {
+        if (!speechFocused || !store.uiState.value.isNavigating || !window.showing || !fine ||
+            !tracker.hasFineLocationPermission() || !tracker.isLocationEnabled()) return null
+        val visit = visits.current.value
+        return if (visits.accepts(visit)) store.uiState.value.spokenTurn(visit) else null
+    }
+
+    fun speechFocus(focused: Boolean) {
+        speechFocused = focused
+        speech.update()
     }
 
     private fun instruction(state: MapsUiState) =
@@ -355,6 +378,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
 
     fun pause() {
         window.resumed = false
+        speechFocus(false)
         if (journey == null && store.uiState.value.isNavigating) tracker.stop()
         awaitingOwner?.cancel()
     }
@@ -376,6 +400,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     private fun stopWork(keepDirections: Boolean = false) {
+        speech.close()
         retireJourney()
         if (scope == null) return
         scope?.cancel()
@@ -550,6 +575,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     store.uiState.value.let { it.activeRoute === shownRoute && it.isNavigating }
                 MapsScreen(
                     uiState = uiState,
+                    announceStatus = foreground() && editor == null && !uiState.googleMapMissing,
                     tileLoader = task.tiles,
                     placements = placements,
                     onSearchPillPlaced = { pill, visible ->
@@ -640,6 +666,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         task.resume()
+        task.speechFocus(foregroundVisit != null && hasWindowFocus())
         task.resumeGuide(taskId)
         if (task.recenterAfterGrant) {
             task.recenterAfterGrant = false
@@ -669,7 +696,13 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         super.onDestroy()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        task.speechFocus(hasFocus && isActivityResumed && foregroundVisit != null)
+    }
+
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        task.speechFocus(topResumed && isActivityResumed && hasWindowFocus())
         foregroundVisit = if (topResumed) foregroundVisit ?: Any() else null
         searchPills.foregroundChanged(topResumed)
         currentScreen()

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.SpeechOutput
 import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
@@ -1378,7 +1379,7 @@ class AssistantStateTest {
                 }
             }
             val spoken = mutableListOf<String>()
-            val speech = object : AssistantSpeechOutput {
+            val speech = object : SpeechOutput {
                 override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
                     spoken += text
                     onDone()
@@ -1648,7 +1649,7 @@ class AssistantStateTest {
             val db = InMemoryAssistantPersistence()
             val spoken = mutableListOf<String>()
             var finishSpeech: (() -> Unit)? = null
-            val speaker = object : AssistantSpeechOutput {
+            val speaker = object : SpeechOutput {
                 override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
                     spoken += text
                     finishSpeech = onDone
@@ -2086,7 +2087,7 @@ class AssistantStateTest {
             }
         }
         val spoken = mutableListOf<String>()
-        val speech = object : AssistantSpeechOutput {
+        val speech = object : SpeechOutput {
             override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
                 spoken += text
                 onDone()

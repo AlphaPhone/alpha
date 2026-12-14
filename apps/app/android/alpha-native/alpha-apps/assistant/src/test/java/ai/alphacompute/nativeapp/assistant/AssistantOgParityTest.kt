@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.SpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
@@ -30,7 +31,7 @@ import org.junit.Test
 
 class AssistantOgParityTest {
 
-    private class FakeSpeechOutput : AssistantSpeechOutput {
+    private class FakeSpeechOutput : SpeechOutput {
         val spoken = mutableListOf<Pair<String, String>>()
         var stopCalls = 0
         var onDispatch: () -> Unit = {}
