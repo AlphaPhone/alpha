@@ -636,6 +636,44 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
 
+// spec/app/workflows/index.md, "Story: Change a workflow"; spec/app/workflows/runs.md, "Story: Run a workflow now"
+it("Blocks a reviewed removal while Run now awaits an answer", async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  world.workflows.refuseRun = true;
+  const { id, name, versionId } = world.workflows.statement;
+  const { agent } = services(world);
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await openOver(fakeWorld(world, { agent: async (request) => {
+    if (request.method === "POST" && new URL(request.url).pathname === `/api/workflow/workflows/${id}/run`) {
+      requested.resolve();
+      await release.promise;
+    }
+    return agent(request);
+  } }), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.getByRole("list", { name: "Workflows", exact: true }).getByText(name, { exact: true }).click();
+  await expect.element(action("Run now")).toBeVisible();
+  await action("Workflow actions").click();
+  await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
+  const remove = page.getByRole("group", { name: "Review workflow change" }).getByRole("button", { name: "Remove", exact: true });
+  await expect.element(remove).toBeEnabled();
+  try {
+    await action("Run now").click();
+    await action("Confirm run").click();
+    await requested.promise;
+    await expect.element(remove).toBeDisabled();
+    expect(world.workflows.changes).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+  await expect.element(remove).toBeEnabled();
+  await remove.click();
+  await expect.poll(() => world.workflows.changes).toEqual([{ operation: "remove", version: versionId }]);
+});
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Open routine after cancelling and confirming a rename (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
   onTestFinished(closeAll);
