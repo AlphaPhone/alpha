@@ -118,6 +118,7 @@ fun AccountBillingScreen(
     onOpenEmailSignIn: () -> Unit,
     onCloseEmailSignIn: () -> Unit,
     onSendEmailCode: (String) -> Unit,
+    onRetrySms: () -> Unit,
     onVerifyEmailCode: (String) -> Unit,
     onSignOut: () -> Unit,
     onChoosePlan: (String) -> Unit,
@@ -154,12 +155,11 @@ fun AccountBillingScreen(
     var redeemInput by remember(state.signIn) { mutableStateOf("") }
     var referralInput by remember(state.signIn) { mutableStateOf("") }
     var emailInput by remember(state.signIn) { mutableStateOf(state.emailSignIn.email) }
-    var otpInput by remember(state.signIn, state.emailSignIn.attemptId) { mutableStateOf("") }
+    var otpInput by remember(state.signIn, state.emailSignIn.attemptId, state.emailSignIn.secondFactorMethod, state.emailSignIn.awaitingCode) {
+        mutableStateOf("")
+    }
 
-    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.awaitingCode, state.emailSignIn.awaitingSecondFactor) {
-        if (!state.emailSignIn.awaitingCode || state.emailSignIn.awaitingSecondFactor) {
-            otpInput = ""
-        }
+    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.email) {
         if (!state.emailSignIn.active && state.emailSignIn.email.isBlank()) {
             emailInput = ""
         }
@@ -403,7 +403,7 @@ fun AccountBillingScreen(
                                         onValueChange = { emailInput = it },
                                         label = { Text("Email address") },
                                         singleLine = true,
-                                        enabled = !state.emailSignIn.busy,
+                                        enabled = !state.emailSignIn.busy && state.emailSignIn.attemptId == null,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     if (state.emailSignIn.awaitingCode) {
@@ -433,17 +433,18 @@ fun AccountBillingScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            if (state.emailSignIn.awaitingCode) {
-                                                onVerifyEmailCode(otpInput)
-                                            } else {
-                                                onSendEmailCode(emailInput)
+                                            when {
+                                                state.emailSignIn.needsSmsDelivery -> onRetrySms()
+                                                state.emailSignIn.awaitingCode -> onVerifyEmailCode(otpInput)
+                                                else -> onSendEmailCode(emailInput)
                                             }
                                         },
-                                        enabled = !state.emailSignIn.busy,
+                                        enabled = !state.emailSignIn.busy && (!state.emailSignIn.awaitingCode || otpInput.isNotBlank()),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
                                             when {
+                                                state.emailSignIn.needsSmsDelivery -> "Retry SMS"
                                                 state.emailSignIn.awaitingSecondFactor -> "Confirm second factor"
                                                 state.emailSignIn.awaitingCode -> "Verify code"
                                                 else -> "Send sign-in code"
@@ -713,14 +714,17 @@ fun AccountBillingScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     val subSummary = when {
-                                        plan == null -> "Tap refresh to read live billing limits from Alpha Cloud."
+                                        plan == null -> "Refresh to check your plan."
+                                        state.needsCloudPlan && state.hasPlanChoices -> "Choose a plan or redeem a code to use Alpha Cloud."
+                                        state.needsCloudPlan -> "Redeem a code or refresh to check available plans."
+                                        plan.sponsoredInference && !plan.includedPlanUsage -> "Chat included"
                                         plan.lifetimePro -> "Complimentary lifetime membership"
                                         plan.planSource == "subscription" && plan.cancelAtPeriodEnd && plan.effectiveUntilMs != null ->
                                             "Cancels on ${formatShortDate(plan.effectiveUntilMs)}"
                                         plan.effectiveUntilMs != null ->
                                             "Active through ${formatShortDate(plan.effectiveUntilMs)}"
                                         plan.includedPlanUsage -> "Active membership"
-                                        else -> "Credit balance ${plan.formattedBalance}"
+                                        else -> plan.allowanceLabel ?: "Credit balance"
                                     }
                                     Text(
                                         text = subSummary,
@@ -731,12 +735,13 @@ fun AccountBillingScreen(
                                 StatusPill(
                                     label = when {
                                         plan == null -> "Unavailable"
+                                        state.needsCloudPlan -> "AI off"
                                         plan.includedPlanUsage -> plan.usageLabel
                                         plan.cancelAtPeriodEnd -> "Ending"
                                         else -> plan.formattedBalance
                                     },
                                     tone = when {
-                                        plan == null -> StatusTone.Neutral
+                                        plan == null || state.needsCloudPlan -> StatusTone.Neutral
                                         plan.planSource == "subscription" && plan.cancelAtPeriodEnd -> StatusTone.Warn
                                         else -> StatusTone.Ok
                                     },
@@ -804,7 +809,7 @@ fun AccountBillingScreen(
                         }
                     }
 
-                    if (plan != null && !plan.lifetimePro) state.offers.forEach { offer ->
+                    if (plan != null && state.hasPlanChoices) state.offers.forEach { offer ->
                         val isCurrent = plan.planSource != "free" && plan.subscriptionPlanKey == offer.key
                         val available = state.canChoosePlan(offer)
                         item {
