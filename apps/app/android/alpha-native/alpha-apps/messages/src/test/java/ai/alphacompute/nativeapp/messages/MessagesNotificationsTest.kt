@@ -38,6 +38,7 @@ class MessagesNotificationsTest {
         var perms: SmsPermissionsSnapshot = SmsPermissionsSnapshot(readSms = true, sendSms = true, readContacts = true),
         var threads: List<MessageThread> = emptyList(),
     ) : SmsSystemProvider {
+        var earlier = false
         var writesAllowed = true
         var unavailable = false
         val markedRead = mutableListOf<String>()
@@ -46,7 +47,7 @@ class MessagesNotificationsTest {
         override fun permissionsSnapshot(): SmsPermissionsSnapshot = perms
 
         override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage? =
-            if (perms.readSms && !unavailable) MessagePage(threads) else null
+            if (perms.readSms && !unavailable) MessagePage(threads, earlier = earlier) else null
 
         override fun markShownRead(threadId: String, notice: MessageNotice): Boolean {
             markedRead += threadId
@@ -186,6 +187,7 @@ class MessagesNotificationsTest {
         assertEquals(1, posted.single().badgeCount)
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
     @Test
     fun groupedCodesAndSetupLinksCannotAppearInSmsPreviewsDigestsOrReplyRequests() {
         val sink = RecordingNotificationSink()
@@ -194,6 +196,8 @@ class MessagesNotificationsTest {
         val bodies = listOf(
             "Your verification code is 482-910",
             "Your verification code is A1B2C3",
+            "Your Apple ID code is A1B2C3",
+            "48 29 10 is your WhatsApp code",
             "Verification code:\nEnter A1B2C3 to continue.",
             "Your verification code is 48\u200B29\u200B10",
             "Use OTP ４８２ ９１０",
@@ -364,13 +368,14 @@ class MessagesNotificationsTest {
         }
     }
 
+    // spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"
     @Test
     fun privateTapUsesExactReceivedMessageEvenForDuplicateSenderOrGroup() = runTest {
         val notice = MessageNotice(true, 12, 42_000)
         val old = MessageNotice(true, 10, 38_000)
         val direct = unreadThread("sys-thread-31", "+14155550142", old)
         val group = unreadThread("sys-thread-12", "+14155550142, +14155550188", notice)
-        val provider = NotificationTestSmsProvider(threads = listOf(direct, group))
+        val provider = NotificationTestSmsProvider(threads = listOf(direct, group)).apply { earlier = true }
         val sink = RecordingNotificationSink()
         val store = MessagesStore(provider, notificationController = MessagesNotificationHelper(sink, { true }, { null }, { 2 }))
         store.refreshFromSystemTelephony()
@@ -391,6 +396,16 @@ class MessagesNotificationsTest {
         assertEquals(listOf(notice), sink.cancelled)
         assertEquals(0, store.uiState.value.activeThread?.unreadCount)
         assertEquals(1, store.uiState.value.threads.first { it.id == direct.id }.unreadCount)
+        val shown = store.uiState.value
+        store.acknowledgeShown(shown, setOf(notice.messageId), Dispatchers.Unconfined)
+        assertEquals(listOf(notice), sink.cancelled)
+        assertTrue(store.canLoadEarlier(shown, EarlierPage.MESSAGES))
+        assertTrue(store.openNotice(notice))
+        assertFalse(store.canLoadEarlier(store.uiState.value, EarlierPage.MESSAGES))
+        repeat(2) { store.acknowledgeShown(store.uiState.value, setOf(notice.messageId), Dispatchers.Unconfined) }
+        assertEquals(listOf(notice, notice), sink.cancelled)
+        assertEquals(listOf(group.id), provider.markedRead)
+        assertTrue(store.canLoadEarlier(store.uiState.value, EarlierPage.MESSAGES))
     }
 
     @Test

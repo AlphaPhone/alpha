@@ -184,7 +184,8 @@ class OverlayVoiceController(
 
     internal val capturePhase: VoiceCapturePhase get() = currentState.phase
     internal val captureVisit: Any? get() = finalizer ?: currentState.takeIf { it.isPaused }
-    internal val hasHandoff: Boolean get() = outgoing != null
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    internal val hasHandoff: Boolean get() = outgoing?.isPending == true
 
     fun handoffTranscript(): String? =
         currentState.handoffTranscript?.takeIf { recognizer != null && hasRecordAudioPermission() }

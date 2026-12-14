@@ -163,7 +163,6 @@ internal fun MessagesScreen(
             thread = activeThread,
             visible = visible && uiState.newChatDraft == null && uiState.dataSource == MessagesDataSource.SYSTEM_TELEPHONY,
             onShown = onShown,
-            noticeAnchor = uiState.noticeAnchor,
             pageState = uiState,
             onEarlier = onEarlier,
             status = { MessageReadStatus(uiState, onRetry) },
@@ -534,7 +533,6 @@ private fun ConversationThreadScreen(
     thread: MessageThread,
     visible: Boolean,
     onShown: suspend (Set<String>) -> Unit,
-    noticeAnchor: MessageNotice?,
     pageState: MessagesUiState,
     onEarlier: () -> Unit,
     status: @Composable () -> Unit,
@@ -589,10 +587,11 @@ private fun ConversationThreadScreen(
         SideEffect { reportReadThread() }
     }
     val lastId = thread.messages.lastOrNull()?.id
-    var positioned by remember(visit, noticeAnchor, lastId) { mutableStateOf(false) }
-    LaunchedEffect(visit, noticeAnchor, lastId) {
-        if (thread.messages.isEmpty()) return@LaunchedEffect
-        val target = noticeAnchor?.let { notice -> thread.messages.indexOfFirst { it.notice == notice } }
+    val anchor = pageState.noticeAnchor
+    var positioned by remember(visit, anchor?.target, lastId) { mutableStateOf(false) }
+    LaunchedEffect(visit, anchor, lastId) {
+        if (thread.messages.isEmpty() || (positioned && anchor?.pending == null)) return@LaunchedEffect
+        val target = anchor?.pending?.let { notice -> thread.messages.indexOfFirst { it.notice == notice } }
         val index = target?.takeIf { it >= 0 } ?: thread.messages.lastIndex
         listState.scrollToItem(index + if (hasEarlier) 1 else 0)
         positioned = true
@@ -600,7 +599,7 @@ private fun ConversationThreadScreen(
     val report by rememberUpdatedState(onShown)
     val acknowledge = visible && positioned && readVisit == null && attachmentVisit == null &&
         LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(acknowledge, thread, visit) {
+    LaunchedEffect(acknowledge, thread, visit, anchor?.pending) {
         if (!acknowledge) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo

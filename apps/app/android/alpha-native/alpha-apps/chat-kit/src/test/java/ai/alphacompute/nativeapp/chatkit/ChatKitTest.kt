@@ -130,6 +130,7 @@ class ChatKitTest {
         assertEquals("a".repeat(64), headers.stringOrNull("X-Alpha-Owner-Scope"))
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
     @Test
     fun draftTransportRejectsEveryDisclosedCredentialBeforeSendingAnyBinderFrame() = runTest {
         val probe = FakeProbe { error("No sensitive body should cross Binder") }
@@ -140,6 +141,8 @@ class ChatKitTest {
             "Your login code is 482-910",
             "Verification code 482 910",
             "Your verification code is A1B2C3",
+            "Your Apple ID code is A1B2C3",
+            "48 29 10 is your WhatsApp code",
             "Verification code 48-29-10",
             "Use promo code 2026 for 20% off. Code 482-910",
             "Verification code: 482910. Your tracking code is 2026.",

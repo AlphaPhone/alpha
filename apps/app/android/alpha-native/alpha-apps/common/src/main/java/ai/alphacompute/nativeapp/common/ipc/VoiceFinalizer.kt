@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import java.util.function.Consumer
 
@@ -70,7 +72,11 @@ class VoiceFinalizer internal constructor(
         },
     )
 
-    class Ticket internal constructor(private val pending: AlphaVoiceContinuation.Sender) : AutoCloseable {
+    class Ticket internal constructor(
+        private val pending: AlphaVoiceContinuation.Sender,
+        private val active: State<Boolean>,
+    ) : AutoCloseable {
+        val isPending: Boolean get() = active.value
         private var dispatched = false
 
         fun attach(intent: Intent) {
@@ -130,11 +136,12 @@ class VoiceFinalizer internal constructor(
 
     fun detach(onUnclaimed: Consumer<String?>? = null): Ticket {
         check(sender == null)
-        val pending = AlphaVoiceContinuation.Sender(release, onUnclaimed)
+        val active = mutableStateOf(true)
+        val pending = AlphaVoiceContinuation.Sender(release, onUnclaimed) { active.value = false }
         listener = null
         sender = pending
         if (ended) pending.onAudioEnded() else runCatching(stop).onFailure { pending.complete(null) }
-        return Ticket(pending)
+        return Ticket(pending, active)
     }
 
     override fun onResults(results: Bundle?) {
