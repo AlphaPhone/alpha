@@ -63,6 +63,7 @@ export function guardSlackHistory(runtime: IAgentRuntime): void {
   }
 }
 
+const isConversationLimit = Schema.is(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })))
 const searchParameters = Schema.decodeUnknownOption(Schema.Struct({
   query: Schema.String,
 }))
@@ -131,12 +132,12 @@ function requireUnreadList(action: Action, planner: SlackPlanner): void {
     return /^what(?:['’]s| is) unread (?:on|in) slack$/u.test(question) ||
       /^(?:show|list|check) (?:me )?(?:my |the )?unread slack (?:messages|conversations|channels)$/u.test(question)
   }
-  const note = "List unread Slack conversations now using SLACK_LIST_CONVERSATIONS with section unread. Give names and counts from this result. Do not mark them read."
+  const note = "List unread Slack conversations now using SLACK_LIST_CONVERSATIONS with section unread and limit 20. Give names and counts from this result. Do not mark them read."
   turnNotes.set(action, (_runtime, message) => request(message) ? note : undefined)
   planner.turnReadsFirst.set(action, (_runtime, message) => request(message) ? [{
     note,
     notRead: "I couldn’t verify which Slack conversations are unread.",
-    reads: (params) => params.section === undefined || params.section === "unread",
+    reads: (params) => isConversationLimit(params.limit) && (params.section === undefined || params.section === "unread"),
   }] : [])
 }
 
@@ -147,14 +148,15 @@ function requireSlackConversation(action: Action, planner: SlackPlanner): void {
     const person = /^what did ([\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}) say (?:on|in) slack$/u.exec(words)?.[1]
     return person && !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
   }
-  const note = "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
+  const note = "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
   turnNotes.set(action, (_runtime, message) => target(message) ? note : undefined)
   planner.turnReadsFirst.set(action, (_runtime, message) => {
     const person = target(message)
     return person ? [{
       note,
       notRead: "I couldn’t verify that Slack conversation.",
-      reads: (params) => typeof params.person === "string" && params.person.trim().toLowerCase() === person && !params.channel && !params.thread,
+      reads: (params) => isConversationLimit(params.limit) && typeof params.person === "string" &&
+        params.person.trim().toLowerCase() === person && !params.channel && !params.thread,
     }] : []
   })
 }

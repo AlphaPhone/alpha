@@ -580,7 +580,10 @@ answer names those days and when the alarm next rings. For an enabled
 one-time alarm, Clock's confirmation gives the scheduled time and says
 today or tomorrow on the phone's clock. If the requested time today has
 passed, Clock keeps the given hour and minute, including AM or PM, and
-schedules the next occurrence. Ask Alpha shows that confirmation
+schedules the next occurrence. For a direct request from the phone owner
+to set one alarm at an explicit AM or PM time, Alpha gives the planner
+the local hour and minute. It leaves scheduling to Clock without asking
+whether to wait until tomorrow. Ask Alpha shows that confirmation
 in Clock's words. A new alarm and a new timer are made at once with no
 review, and each safe Clock change ends the turn in one step without
 opening a view. The Clock action and its context use the turn's observed

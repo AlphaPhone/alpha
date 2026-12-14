@@ -231,6 +231,36 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     expect(store.getReminders().lists.filter((row) => row.name === "Packing")).toHaveLength(1);
   });
 
+  it("guides a single owner alarm in phone time without acting on quotes, questions or ambiguous times", async () => {
+    const store = new AlphaAppsStore();
+    const alarm = actionOf(createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin, "CLOCK_ALARM");
+    const agentId = stringToUuid("clock-agent");
+    const owner = stringToUuid("clock-owner");
+    const roomId = stringToUuid("clock-room");
+    const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
+    const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed: false, completesReads: true });
+    const observation = { view: "home", revision: 7, sensitive: false, timeZone: "America/Los_Angeles" };
+    const note = async (text: string, entityId = owner) => {
+      const id = stringToUuid(text);
+      const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
+      const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+      if (!session) throw new Error("Expected a live Clock turn");
+      try {
+        return await session.run(() => Promise.resolve(turnNotes.get(alarm)?.(runtime, message)));
+      } finally {
+        await session.end();
+      }
+    };
+    expect(await note("Create a new alarm for 3pm today")).toMatch(/CLOCK_ALARM.*hour=15, minute=0.*America\/Los_Angeles.*tomorrow/u);
+    expect(await note("Wake me up at 12:05 AM")).toContain("hour=0, minute=5");
+    expect(await note("Please set an alarm for 12 PM.")).toContain("hour=12, minute=0");
+    expect(await note("Set an alarm for 3pm", stringToUuid("other"))).toBeUndefined();
+    for (const words of ["Set an alarm for 3", "Set an alarm for 3pm?", "Don't set an alarm for 3pm", "Say 'set an alarm for 3pm'", "Set an alarm for 3pm and 4pm"]) {
+      expect(await note(words), words).toBeUndefined();
+    }
+    expect(store.getClock().alarms).toHaveLength(0);
+  });
+
   it("keeps an explicit past PM time for the next ring in the phone’s zone", async () => {
     const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 14, 3, 54) });
     const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
