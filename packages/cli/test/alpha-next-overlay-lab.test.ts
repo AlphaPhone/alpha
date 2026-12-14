@@ -1380,6 +1380,10 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(tomorrow.after(reminders("", day("Today", false) + day("Tomorrow", true)))).toBe(true);
   expect(tomorrow.after(reminders("", day("Today", true) + day("Tomorrow", true)))).toBe(false);
   expect(tomorrow.after(reminders("", day("Tomorrow", true)))).toBe(false);
+  const clearToday = stableReply(liveStep("reminders-list", 11));
+  const todayPress = liveAnswer(liveNode(liveStep("reminders-list", 10).prompt) + liveNode("Done."));
+  expect(clearToday.hasPriorReceipt(todayPress)).toBe(false);
+  expect(clearToday.hasPriorReceipt(liveAnswer(liveNode(liveStep("reminders-list", 11).prompt) + liveNode("Done.")))).toBe(true);
   expect(liveStep("reminders-list").after(reminders("", day("Today", false) + day("Tomorrow", false)))).toBe(true);
   const matches = liveStep("reminders-search", 1);
   const found = "Search reminders\n\nVisible controls include Search reminders, Clear, Open reminder in position 2.";
