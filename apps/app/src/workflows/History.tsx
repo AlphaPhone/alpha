@@ -306,6 +306,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
     }, `${state.history.ticket}/${runRevision}`, "read");
   };
   const describesHistory = ordinaryHistory && state.runId === 0;
+  const routineLayer = describesHistory ? "workflows-run-history" : "workflows-detail";
   const detail = loadedRoutine && state.runId === 0 && definition !== undefined;
   const describesDetail = detail && changeable(definition) && !definition.removed && !row.removed
     && history.workflow?.id === row.id && history.workflow.versionId === row.record.versionId
@@ -351,8 +352,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
     ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
   const thin = {
     "data-screen-withheld-view": standalone && (definition?.review.showing || runs?.review.showing) ? "" : undefined,
-    "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details"
-      : describesHistory ? "workflows-run-history" : "workflows-detail",
+    "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details" : routineLayer,
     "data-alpha-thin-ready": visit,
     "data-alpha-thin-describe": visit === undefined ? undefined : "",
     "data-alpha-draft-revision": runRevision,
@@ -456,7 +456,8 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
       {editor}
     </section>
   );
-  const idleDetail = standalone && describesDetail && !describesHistory && canOpenSteps;
+  const idleRoutine = standalone && describesDetail && canOpenSteps;
+  const idleDetail = idleRoutine && !describesHistory;
   return (
     <section {...(idleDetail && detailRef ? { ref: detailRef } : thin)} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
@@ -464,7 +465,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
       <WorkflowSteps items={history.workflow?.steps ?? row.record.steps} />
       <Lifecycle runtime={runtime} row={row.number} owner={owner} title={row.title} unfinished={unfinished} interrupted={interrupted}
-        renameTarget={idleDetail ? history.workflow : undefined}
+        renameSource={standalone ? { layer: routineLayer, workflow: idleRoutine ? history.workflow : undefined } : undefined}
         status={status} editSteps={editor} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}

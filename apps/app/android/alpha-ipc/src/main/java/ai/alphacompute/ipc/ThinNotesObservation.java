@@ -1077,11 +1077,12 @@ public final class ThinNotesObservation {
                 if (label.stripLeading().regionMatches(true, 0, WORKFLOWS_ROUTINE_POSITION, 0, WORKFLOWS_ROUTINE_POSITION.length())
                     && (!workflows || !isWorkflowRoutinePosition(layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean editSteps = "Edit steps".equals(label);
-                if (editSteps && (!(runHistory || routineDetail) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
-                boolean detailNavigation = "Workflow actions".equals(label) || "Back to workflows".equals(label);
-                if (detailNavigation && (!routineDetail || !"button".equals(role) || control.length() != 3 || id == null)) return null;
-                if (routineDetail && !editSteps && !detailNavigation) return null;
-                if (runHistory && !editSteps && !runPosition && !("button".equals(role) && "More history".equals(label))) return null;
+                boolean routineAction = editSteps || "Workflow actions".equals(label);
+                if (routineAction && (!(runHistory || routineDetail) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                boolean backToWorkflows = "Back to workflows".equals(label);
+                if (backToWorkflows && (!routineDetail || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if (routineDetail && !routineAction && !backToWorkflows) return null;
+                if (runHistory && !routineAction && !runPosition && !("button".equals(role) && "More history".equals(label))) return null;
                 if (label.regionMatches(true, 0, WORKFLOWS_RUN_POSITION, 0, WORKFLOWS_RUN_POSITION.length())
                     && (!runPosition || control.length() != 3)) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))

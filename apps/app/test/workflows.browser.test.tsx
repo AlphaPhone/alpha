@@ -744,20 +744,24 @@ it.each([
   await perform(open);
   expect(fields()?.layer).toBe(layer);
   // spec/app/workflows/index.md, "Story: Change a workflow"
-  if (olderExecutions === 0) {
+  const checkRename = async () => {
     const workflowName = page.getByRole("textbox", { name: "Workflow name", exact: true });
-    const priorBack = handle("Back to workflows");
-    await action("Workflow actions").click();
-    await page.getByRole("menuitem", { name: "Change", exact: true }).click();
-    await workflowName.fill("A private rename");
-    expect(bridge?.perform(priorBack)).toBe("refused");
-    await expect.element(workflowName).toHaveValue("A private rename");
-    expect(fields()?.controls.some(({ label }) => label === "Back to workflows")).toBe(false);
-    await action("Cancel").click();
-    await perform("Back to workflows");
-    await expect.element(routine).toBeVisible();
-    routine.element().scrollIntoView({ block: "center" });
-    await perform(open);
+    if (olderExecutions === 0) {
+      const priorBack = handle("Back to workflows");
+      await action("Workflow actions").click();
+      await page.getByRole("menuitem", { name: "Change", exact: true }).click();
+      await workflowName.fill("A private rename");
+      expect(bridge?.perform(priorBack)).toBe("refused");
+      await expect.element(workflowName).toHaveValue("A private rename");
+      expect(fields()?.controls.some(({ label }) => label === "Back to workflows")).toBe(false);
+      await action("Cancel").click();
+      await perform("Back to workflows");
+      await expect.element(routine).toBeVisible();
+      routine.element().scrollIntoView({ block: "center" });
+      await perform(open);
+    } else {
+      expect(fields()?.controls.some(({ label }) => label === "Back to workflows")).toBe(false);
+    }
     const rename = async () => {
       await perform("Workflow actions");
       await expect.poll(() => fields()?.controls.find(({ label }) => label === "Change")?.id).toBeDefined();
@@ -779,9 +783,12 @@ it.each([
     await expect.element(workflowName).toHaveValue(proposal);
     const offered = fields();
     expect(offered?.controls.map(({ label }) => label)).toEqual(["Workflow name", "Cancel"]);
-    for (const secret of [proposal, original.name, id, versionId]) expect(JSON.stringify(offered)).not.toContain(secret);
+    for (const secret of [proposal, original.name, id, versionId, "earlier-statement-1", "Your statement is ready."]) {
+      expect(JSON.stringify(offered)).not.toContain(secret);
+    }
     await perform("Cancel");
     await expect.element(workflowName).not.toBeInTheDocument();
+    expect(fields()?.layer).toBe(layer);
     await rename();
     const stale = fields();
     await workflowName.fill("Keep my edit");
@@ -795,7 +802,9 @@ it.each([
       { role: "field", label: "Workflow name", consequence: "destructive", id: expect.any(String) as unknown },
       { role: "button", label: "Cancel", consequence: "destructive", id: expect.any(String) as unknown },
     ]);
-    for (const secret of ["Keep my edit", original.name, id, versionId]) expect(JSON.stringify(edited)).not.toContain(secret);
+    for (const secret of ["Keep my edit", original.name, id, versionId, "earlier-statement-1", "Your statement is ready."]) {
+      expect(JSON.stringify(edited)).not.toContain(secret);
+    }
     for (const control of edited?.controls ?? []) {
       expect(bridge?.perform(control.id ?? "", control.role === "field" ? proposal : undefined)).toBe("refused");
     }
@@ -819,11 +828,13 @@ it.each([
     await expect.element(workflowName).toHaveValue(proposal);
     await perform("Cancel", undefined, true);
     await expect.element(workflowName).not.toBeInTheDocument();
+    expect(fields()?.layer).toBe(layer);
     expect(world.workflows.statement).toMatchObject({ id, versionId, name: original.name, active: true });
     expect(world.workflows.changes).toHaveLength(0);
     expect(world.workflows.phoneWrites).toHaveLength(0);
     expect(world.workflows.run).toBe(false);
-  }
+  };
+  await checkRename();
   await edit.click();
   const input = page.getByRole("textbox", { name: "Name", exact: true });
   await expect.element(input).toHaveValue(original.name);
