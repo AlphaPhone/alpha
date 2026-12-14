@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.PublicWebLink
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.SelectedObjectContext
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -1066,7 +1067,22 @@ object MapsContextBuilder {
             MapsSheet.PLACE_DETAIL -> "place-detail"
             MapsSheet.DIRECTIONS -> "directions"
         }
-        return ForegroundContextSnapshot(view = "maps", route = "/maps/$screen", screen = screen, summary = "Maps")
+        val selectedObject = if (state.isNavigating || state.activeSheet == MapsSheet.PLACE_DETAIL || state.activeSheet == MapsSheet.DIRECTIONS) {
+            state.selectedPlace?.let { place ->
+                val placeId = place.providerId.trim().ifEmpty { place.id.trim() }
+                if (placeId.isEmpty()) null else SelectedObjectContext(
+                    kind = if (state.isNavigating || state.activeSheet == MapsSheet.DIRECTIONS) "map-route" else "map-place",
+                    id = placeId,
+                )
+            }
+        } else null
+        return ForegroundContextSnapshot(
+            view = "maps",
+            route = "/maps/$screen",
+            screen = screen,
+            summary = "Maps",
+            selectedObject = selectedObject,
+        )
     }
 }
 

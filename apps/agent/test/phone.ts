@@ -40,7 +40,12 @@ export interface Listed {
 export const policy = () => read("policy.json") as { actions: { allowed: string[]; refused: Record<string, string> }; plugins: { load: string[]; product?: string } };
 
 /** The host file the build wrote, as eliza's agent service reads it. */
-export const hostFile = () => read("host.json") as { privacy: { secretSwap: boolean; piiSwap: boolean }; google: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }; views: { id: string; label: string; path: string; aliases?: string[] }[] };
+export const hostFile = () => read("host.json") as {
+  privacy: { secretSwap: boolean; piiSwap: boolean };
+  google: { gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean };
+  retention?: { days: number; maxRowsPerRoom: number; intervalMinutes: number };
+  views: { id: string; label: string; path: string; aliases?: string[] }[];
+};
 
 /** The routes the host file admits for the page. */
 export const listed = (channel: "routes" | "nativeRoutes" = "routes") => read("host.json")[channel] as Listed[];
@@ -91,6 +96,7 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
     schema: 1, character: read("character.json"), policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins }, model,
     account: { userId: key.accountId, organizationId: key.organizationId }, embeddings: host.embeddings, persistMemory: host.persistMemory,
     callerRole: host.callerRole, hostContextRevision: host.hostContextRevision, views: host.views, privacy: host.privacy, google: host.google,
+    ...(host.retention === undefined ? {} : { retention: host.retention }),
     ...(extra ?? { workflowWorker: await pinnedWorker() }),
   }), { mode: 0o600 });
   return file;

@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.PublicWebLink
+import ai.alphacompute.nativeapp.common.ipc.SelectedObjectContext
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.time.Instant
 import java.time.LocalDate
@@ -2054,12 +2055,26 @@ object CalendarContextBuilder {
                 screen = if (draft.isEditing) "edit_event" else "new_event",
                 summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event",
             )
-            selected != null -> ForegroundContextSnapshot(
-                view = "calendar",
-                route = "alpha://calendar/event",
-                screen = "event_detail",
-                summary = "Calendar event details",
-            )
+            selected != null -> {
+                val calendarVisible = state.calendars.none {
+                    it.id == selected.calendarId && it.source == selected.source && !it.detailsVisible
+                }
+                val selectedObject = if (calendarVisible) {
+                    SelectedObjectContext(
+                        kind = if (selected.backedByLifeOps) "canonical-calendar-event" else "calendar-event",
+                        id = selected.eventId.ifBlank { selected.id },
+                        revision = selected.providerVersion?.takeIf { it.isNotBlank() },
+                        accountId = selected.grantId?.takeIf { it.isNotBlank() },
+                    )
+                } else null
+                ForegroundContextSnapshot(
+                    view = "calendar",
+                    route = "alpha://calendar/event",
+                    screen = "event_detail",
+                    summary = "Calendar event details",
+                    selectedObject = selectedObject,
+                )
+            }
             state.panel == CalendarPanel.Month -> ForegroundContextSnapshot(
                 view = "calendar",
                 route = "alpha://calendar/month",

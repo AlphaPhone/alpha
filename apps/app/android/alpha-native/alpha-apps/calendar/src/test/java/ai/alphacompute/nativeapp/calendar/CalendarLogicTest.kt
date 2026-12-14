@@ -2656,4 +2656,51 @@ class CalendarLogicTest {
         assertEquals("Calendar (alpha@example.com)", formatCalendarPickerLabel(agentPrimaryA, state.writableCalendars))
         assertEquals("Calendar (beta@example.com)", formatCalendarPickerLabel(agentPrimaryB, state.writableCalendars))
     }
+
+    @Test
+    fun contextPublishesSelectedObjectForVisibleEventDetailAndOmitsHiddenOrDraftEvents() {
+        val visibleCal = CalendarAccount(
+            id = "cal-1",
+            displayName = "Work",
+            accountName = "work@example.com",
+            source = CalendarSource.AGENT,
+            writable = true,
+            detailsVisible = true,
+        )
+        val hiddenCal = visibleCal.copy(id = "cal-hidden", detailsVisible = false)
+        val visibleEvent = CalendarEvent(
+            id = "ev-1",
+            eventId = "remote-1",
+            calendarId = "cal-1",
+            calendarName = "Work",
+            source = CalendarSource.AGENT,
+            title = "Design sync",
+            startEpochMs = 1_800_000L,
+            endEpochMs = 3_600_000L,
+            providerVersion = "v3",
+            grantId = "grant-work",
+            backedByLifeOps = true,
+        )
+        val hiddenEvent = visibleEvent.copy(id = "ev-2", eventId = "remote-2", calendarId = "cal-hidden")
+        val detailState = CalendarUiState(
+            selectedDate = fixedToday,
+            calendars = listOf(visibleCal, hiddenCal),
+            events = listOf(visibleEvent, hiddenEvent),
+            selectedEventId = visibleEvent.id,
+        )
+        val detailCtx = CalendarContextBuilder.fromState(detailState, utc)
+        assertEquals("canonical-calendar-event", detailCtx.selectedObject?.kind)
+        assertEquals("remote-1", detailCtx.selectedObject?.id)
+        assertEquals("v3", detailCtx.selectedObject?.revision)
+        assertEquals("grant-work", detailCtx.selectedObject?.accountId)
+
+        val hiddenCtx = CalendarContextBuilder.fromState(detailState.copy(selectedEventId = hiddenEvent.id), utc)
+        assertNull(hiddenCtx.selectedObject)
+
+        val draftCtx = CalendarContextBuilder.fromState(
+            detailState.copy(draft = CalendarDraft(visit = 1L, editingEvent = visibleEvent, startDate = fixedToday, endDate = fixedToday)),
+            utc,
+        )
+        assertNull(draftCtx.selectedObject)
+    }
 }

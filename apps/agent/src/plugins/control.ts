@@ -1723,6 +1723,16 @@ const controlReadiness = "External app control requires an owner-approved Phone 
 
 const accessibilityOff = "External app control: unavailable because Alpha's accessibility service is off; the owner can turn it on in Android Settings > Accessibility > Alpha.";
 
+const externalControlTopic = /\b(?:accessibility|phone use|external app|third[- ]party|other app|app control)\b/iu;
+
+function needsExternalControlNote(state: ControlCoordinatorState, message: Parameters<AgentAction["handler"]>[1]): boolean {
+  if (turnControlPackage(message) !== undefined) return true;
+  if (state.foreground.packageName !== "" && state.foreground.targetKind === "AllowedApp") return true;
+  if (state.lease.status === "LeaseActive") return true;
+  const text = typeof message.content.text === "string" ? message.content.text : "";
+  return externalControlTopic.test(text);
+}
+
 function turnControlPackage(message: Parameters<AgentAction["handler"]>[1]): string | undefined {
   if (readTurnContext(message).observation?.sensitive === true) return undefined;
   const metadata = asRecord(message.content.metadata);
@@ -1915,7 +1925,10 @@ export function controlActions(
   };
   // spec/app/update/index.md, "Android's install permission is unsupported, required, starting or supported"
   turnNotes.set(action, (runtime, message) => {
-    const readiness = coordinator.snapshot(now()).tier === "TierNone" ? accessibilityOff : controlReadiness;
+    const state = coordinator.snapshot(now());
+    const readiness = needsExternalControlNote(state, message)
+      ? state.tier === "TierNone" ? accessibilityOff : controlReadiness
+      : undefined;
     const turn = deviceTurnFor(runtime, message);
     if (!turn || turn.message.content.source !== "device" || turn.message.roomId !== message.roomId ||
         turn.message.entityId !== message.entityId) return readiness;
@@ -1927,11 +1940,12 @@ export function controlActions(
     const rows = screen.text.split("\n").filter((line) => line.startsWith("Automatic updates "));
     const buttons = screen.controls.filter((control) => control.role === "button");
     if (!buttons.some(({ label }) => label === "Check for updates" || label === "Checking for updates")) return readiness;
+    const prefix = readiness ? readiness + "\n" : "";
     const needsPermission = buttons.some(({ label }) => label === "Allow automatic updates");
-    if (needsPermission && !rows.length) return readiness + "\nSettings > General offers Allow automatic updates. Permission is required.";
+    if (needsPermission && !rows.length) return prefix + "Settings > General offers Allow automatic updates. Permission is required.";
     if (needsPermission || rows.length !== 1) return readiness;
-    if (rows[0] === "Automatic updates Allowed") return readiness + "\nSettings > General reports Automatic updates: Allowed. Alpha can install its own updates while idle on Home. This row only reports permission.";
-    if (rows[0] === "Automatic updates Starting") return readiness + "\nSettings > General reports Automatic updates: Starting. Permission is not yet confirmed.";
+    if (rows[0] === "Automatic updates Allowed") return prefix + "Settings > General reports Automatic updates: Allowed. Alpha can install its own updates while idle on Home. This row only reports permission.";
+    if (rows[0] === "Automatic updates Starting") return prefix + "Settings > General reports Automatic updates: Starting. Permission is not yet confirmed.";
     return readiness;
   });
   return [action];

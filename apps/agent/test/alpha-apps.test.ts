@@ -2086,6 +2086,9 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     });
     expect(accessibilityOff).toMatchObject({ success: false, data: { code: "CONTROL_TIER_UNAVAILABLE" } });
     expect(accessibilityOff?.text).toContain("Settings > Accessibility");
+    expect(turnNotes.get(action)?.(runtime, emptyMessage("Set a 5 minute timer"))).toBeUndefined();
+    expect(turnNotes.get(action)?.(runtime, emptyMessage("How does Phone Use work?"))).toContain("Settings > Accessibility");
+    expect(turnNotes.get(action)?.(runtime, sharedFirefox)).toContain("Settings > Accessibility");
 
     const beforeTier = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
@@ -2707,6 +2710,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
         });
         controller.bindRuntime(runtime);
+        expect(planner).toBeUndefined();
+        const loopbackController = new AlphaLocalLlmController({
+          stateDirectory: dir, launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080" },
+        });
+        loopbackController.bindRuntime(runtime);
+        expect(planner).toBeDefined();
         let next = 0;
         const controlNote = turnNotes.get(actionOf(createAlphaAppsPlugin({}).plugin, CONTROL_ACTION_NAME));
         let currentNote: string | undefined;
@@ -2714,6 +2724,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: string,
           options: {
             readonly hosted?: boolean;
+            readonly cloudProvider?: boolean;
             readonly hostScreen?: string;
             readonly history?: readonly { role: string; content: string }[];
             readonly retryCue?: string;
@@ -2731,6 +2742,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly signed?: boolean;
             readonly sensitive?: boolean;
             readonly maxTokens?: number;
+            readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
               | "reminders" | "messages" | "drive" | "calendar" | "browser";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
@@ -2786,6 +2798,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             if (options.retryCue) messages.push({ role: "user", content: options.retryCue });
             const turn = {
               messages, tools: options.tools ?? [proposalTool], maxTokens: options.maxTokens,
+              ...(options.system === undefined ? {} : { system: options.system }),
               ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
               providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
             };
@@ -2804,7 +2817,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
                 ],
               };
               await planner.handler(runtime, {
-                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE", provider: "eliza-cloud",
+                phase: "pre_model", requestedModelType: "TEXT_LARGE", resolvedModelKey: "TEXT_LARGE",
+                provider: options.cloudProvider ? "eliza-cloud" : "alpha-local-llm",
                 roomId: options.otherRoom ? stringToUuid("different-room") : roomId, params,
               });
               return params;
@@ -3169,9 +3183,20 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           hostScreen: 'view: clock\nin front of the view: Add city\n- field "Search cities" (value "London")\nPress Unlisted',
         } as const;
         const readOnly = await ask(cityQuestion, picker);
-        expect(readOnly).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(readOnly).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
         expect(JSON.stringify(readOnly)).toMatch(/Add city.*Search cities/u);
         expect(JSON.stringify(readOnly)).not.toMatch(/London|New York|Unlisted|Close add city/u);
+        const slimmed = await ask(cityQuestion, { ...picker, system: "You are Alpha. " + "x".repeat(4000), maxTokens: 4096 });
+        expect(slimmed).toMatchObject({ toolChoice: "none", tools: [], maxTokens: 256 });
+        expect(String((slimmed as { system?: string }).system ?? "").length).toBeLessThan(200);
+        const contactSystem = "You are Alpha. " + "x".repeat(400) + "\n\nContact references beginning __ELIZA_CONTACT_ must stay opaque.";
+        const keptContactSystem = await ask(cityQuestion, { ...picker, system: contactSystem, maxTokens: 4096 });
+        expect((keptContactSystem as { system?: string }).system).toBe(contactSystem);
+        const cloudSystem = "You are Alpha. " + "x".repeat(4000);
+        const cloudRead = await ask(cityQuestion, { ...picker, cloudProvider: true, system: cloudSystem, maxTokens: 4096 });
+        expect(cloudRead).toMatchObject({ toolChoice: "auto", tools: [proposalTool], system: cloudSystem, maxTokens: 4096 });
+        const cloudCommand = await ask(typeCity, { ...city, hosted: true, cloudProvider: true, system: cloudSystem, maxTokens: 4096 });
+        expect(cloudCommand).toMatchObject({ toolChoice: "auto", tools: [proposalTool], system: cloudSystem, maxTokens: 4096 });
         const homeWithSheet = {
           view: "home", hosted: true, renderer: true,
           displayed: [{ role: "button", label: "Phone, 4 waiting", disabled: true },

@@ -8,7 +8,6 @@ import { entrySource } from "../src/main.vibe";
 import {
   ALPHA_APP_GUIDE_SECTIONS,
   ALPHA_BACK_NAVIGATION_VIEW,
-  ALPHA_DEFERRED_PROVIDER_NAMES,
   ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,
@@ -20,6 +19,15 @@ import {
   withBackNavigationView,
   withNotesAskFirst,
 } from "../src/plugins/index.ts";
+import {
+  compactLocalPromptText,
+  compactLocalUdsMessages,
+  DEFAULT_LOCAL_MAX_TOKENS,
+  LOCAL_PROMPT_HEAD_CHARS,
+  MAX_LOCAL_PROMPT_CHARS,
+  MAX_LOCAL_TOOLS_CHARS,
+} from "../src/plugins/local-llm.ts";
+import { SCREEN_READ_MAX_TOKENS, SCREEN_READ_SYSTEM_PROMPT } from "../src/plugins/screen-premodel.ts";
 import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
 
 const hostDir = path.resolve(import.meta.dirname, "../host");
@@ -38,10 +46,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       bio: string[];
     };
     expect(characterAdmitted(character.name, character.system.trim())).toBe(true);
-    expect(character.system.length).toBeLessThan(9000);
+    expect(character.system.length).toBeLessThan(4800);
     expect(character.system).toContain("when the page has little text, say it has little on it");
-    expect(character.system).toContain("open Inbox with `VIEWS`");
-    expect(character.system).toContain("you cannot clear it yourself");
+    expect(character.system).toContain("you cannot clear browsing history yourself");
+    expect(character.system).not.toContain("Setup Paths");
     expect(character.system).not.toContain("alpha-updates");
     expect(character.system).not.toContain("# Cue & Tag Protocol");
     expect(character.system).not.toMatch(/\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]/iu);
@@ -64,6 +72,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("DECIDE_PENDING_REVIEW");
     expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
     expect(character.system).toContain("cannot block a number yet");
+    expect(character.system).toContain("tap Add to Home to add");
+    expect(character.system).toContain("NEVER claim you cannot read or access an app without calling `tool_search` first");
     expect(character.system).toContain("`back` for go back/previous screen");
     expect(character.system).toContain("Being in Browser never blocks opening other apps with `VIEWS`");
     expect(character.system).toContain("Open Contacts with `VIEWS` (`contacts`)");
@@ -101,7 +111,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
-  it("freezes the ASCII-sorted Layer-0 core tool set, 26 direct device ops, exact 27 provider names, and macOS core parity", () => {
+  it("freezes the ASCII-sorted Layer-0 core tool set, 26 direct device ops, and macOS core parity", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(21);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
@@ -132,20 +142,6 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_availability");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_create_local");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("notes_folder_create");
-
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toHaveLength(27);
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("ALPHA_REMINDERS_SUMMARY");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_ACCESS");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_RECENT_CONTEXT");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("INBOX_ACCESS");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SLACK_ACCESS");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("TELEGRAM_ACCOUNT");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SIGNAL_ACCOUNT");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SAVED_NOTES");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("WALLET_CONTEXT");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("PENDING_REVIEWS");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).not.toContain("REMINDERS_CONTEXT");
-    expect(ALPHA_DEFERRED_PROVIDER_NAMES).not.toContain("NOTES_CONTEXT");
 
     const phoneTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }] } as unknown as AgentRuntimeLike);
     expect(phoneTools).toEqual([...ALPHA_LAYER0_DOMAIN_TOOLS]);
@@ -210,7 +206,6 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       readonly coreTools?: readonly string[];
       readonly directDeviceOps?: readonly string[];
       readonly appGuideSections?: readonly unknown[];
-      readonly deferredProviders?: readonly string[];
       readonly liveContextScopes?: readonly { readonly name: string; readonly minRole?: string; readonly ownerExclusive?: boolean }[];
     } | undefined;
     const fakeRuntime = {
@@ -232,7 +227,12 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(capturedProfile?.coreTools).toEqual(ALPHA_LAYER0_DOMAIN_TOOLS);
     expect(capturedProfile?.directDeviceOps).toEqual(ALPHA_DIRECT_DEVICE_OPS);
     expect(capturedProfile?.appGuideSections).toHaveLength(23);
-    expect(capturedProfile?.deferredProviders).toEqual(ALPHA_DEFERRED_PROVIDER_NAMES);
+    expect("deferredProviders" in (capturedProfile ?? {})).toBe(false);
+
+    const gated = createAlphaAppsPlugin({ timeZone: "America/Los_Angeles", enableMemoryGraph: false });
+    expect((gated.plugin.actions ?? []).some((action) => action.name === "MEMORY_GRAPH" || action.name === "SAFARI_COPILOT")).toBe(false);
+    expect((gated.plugin.providers ?? []).some((provider) => provider.name === "MEMORY_GRAPH_CONTEXT")).toBe(false);
+    expect((gated.plugin.routes ?? []).some((route) => route.path.startsWith("/api/alpha/memory") || route.path.startsWith("/api/alpha/safari"))).toBe(false);
 
     let initProfile: typeof capturedProfile;
     const { plugin } = createAlphaAppsPlugin({
@@ -355,5 +355,18 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     const remList = await reminders.handler(stubRuntime, ownerMsg, undefined, { parameters: { op: "list" } });
     expect(remList?.success).toBe(true);
     expect(remList?.turnComplete).toBeUndefined();
+  });
+
+  it("preserves local-llm compactor exports and exposes compact read-only screen prompt constants", () => {
+    expect(MAX_LOCAL_PROMPT_CHARS).toBe(2400);
+    expect(LOCAL_PROMPT_HEAD_CHARS).toBe(600);
+    expect(DEFAULT_LOCAL_MAX_TOKENS).toBe(192);
+    expect(MAX_LOCAL_TOOLS_CHARS).toBe(1600);
+    expect(compactLocalPromptText("hello", 100)).toBe("hello");
+    const compacted = compactLocalUdsMessages([{ role: "user", content: "x".repeat(3000) }], 500);
+    expect(String(compacted[0]?.content).length).toBeLessThanOrEqual(500);
+    expect(SCREEN_READ_SYSTEM_PROMPT.length).toBeLessThan(200);
+    expect(SCREEN_READ_SYSTEM_PROMPT).toContain("[answer]");
+    expect(SCREEN_READ_MAX_TOKENS).toBe(256);
   });
 });

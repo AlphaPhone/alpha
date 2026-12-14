@@ -100,36 +100,6 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "browser_find"
 ] as const;
 
-export const ALPHA_DEFERRED_PROVIDER_NAMES = [
-  "ACTIVE_WORKFLOWS",
-  "ALPHA_REMINDERS_SUMMARY",
-  "AVAILABLE_CODING_TOOLS",
-  "CALENDAR_CONTEXT",
-  "CLOCK_CONTEXT",
-  "CURRENT_TODOS",
-  "DRIVE_ACCESS",
-  "DRIVE_RECENT_CONTEXT",
-  "INBOX_ACCESS",
-  "MAPS_PHONE_POSITION",
-  "MEMORY_GRAPH_CONTEXT",
-  "PENDING_REVIEWS",
-  "PERSONAL_ASSISTANT_CLOCK",
-  "PERSONAL_ASSISTANT_GOALS",
-  "PERSONAL_ASSISTANT_REMINDERS",
-  "PERSONAL_ASSISTANT_ROUTINES",
-  "SAVED_NOTES",
-  "SHELL_HISTORY",
-  "SIGNAL_ACCOUNT",
-  "SLACK_ACCESS",
-  "TELEGRAM_ACCOUNT",
-  "WALLET_CONTEXT",
-  "alpha_device_control",
-  "computerCapabilities",
-  "computerState",
-  "scene",
-  "workflow_status",
-] as const;
-
 export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
   {
     "id": "guide.ask_alpha",
@@ -658,7 +628,6 @@ export interface AlphaPlannerProfile {
   readonly coreTools?: readonly string[];
   readonly directDeviceOps?: readonly string[];
   readonly appGuideSections?: readonly AlphaAppGuideSection[];
-  readonly deferredProviders?: readonly string[];
   readonly liveContextScopes?: readonly AlphaLiveContextScope[];
 }
 
@@ -696,7 +665,6 @@ export function registerAlphaHybridConfig(
     coreTools: selectAlphaCoreTools(runtime),
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
-    deferredProviders: ALPHA_DEFERRED_PROVIDER_NAMES,
     liveContextScopes: options.liveContextScopes,
   });
   void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {

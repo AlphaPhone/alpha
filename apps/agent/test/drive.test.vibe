@@ -7,7 +7,7 @@ import { AgentRuntime, Service, stringToUuid, type Action, type ActionResult, ty
 import { canonicalDriveApprovalDigest, driveAccessProvider, drivePlugin, drivePluginName, driveRecentContextProvider, type DriveApprovalBinding } from "@elizaos/plugin-drive"
 import { type Cloud, type Reply, qaGmail, said, scratch, startCloud } from "@repo/eliza-harness"
 import { allowedActions, bundledPlugins, corePlugins, driveChanges, googleAdmitted, launchViews, loadList, nativeDriveReview, packedPlugins } from "../gen/agent.effect.vibe"
-import { ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, searchAlphaAppGuide, withDriveReviews } from "../src/plugins/index.ts"
+import { ALPHA_APP_GUIDE_SECTIONS, searchAlphaAppGuide, withDriveReviews } from "../src/plugins/index.ts"
 import { type Running, call, launchFor, pinnedWorker, ready, socketBridge, startPhoneAgent, taskStorageKey } from "./phone.ts"
 
 module node {
@@ -283,8 +283,6 @@ describe("Alpha Drive plugin registration, consent policy, and app guide", () =>
       }
 
       expect(providerNames.sort()).toEqual(["DRIVE_ACCESS", "DRIVE_RECENT_CONTEXT"])
-      expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_ACCESS")
-      expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("DRIVE_RECENT_CONTEXT")
 
       expect(driveChanges).toBe(false)
       expect(googleAdmitted(false, false, false)).toBe(true)
