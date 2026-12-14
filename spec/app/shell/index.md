@@ -56,6 +56,10 @@ pure def stepRouteHasItsOwnNumber(before: Shell, after: Shell): bool =
 
 ### Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it
 
+When Android opens one of these standalone apps on a phone that does not
+admit it, the app says it is unavailable on this device and explains that
+it requires the Alpha Phone system image. No list, editor or dialer opens.
+
 ```quint
 pure def available(s: Shell, view: View): bool =
   if (view == Phone or view == Messages) s.image

@@ -5719,7 +5719,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
-  it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
+  it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     world.telephony.contacts = true;
@@ -5758,6 +5758,19 @@ describe("Browser hit-test", () => {
     expect(retryId()).toBeUndefined();
     expect(JSON.stringify(thinOffer())).not.toContain("Maya Chen");
     expect(requests.slice(started)).toEqual(Array.from({ length: 3 }, () => ({ query: "", cursor: undefined })));
+    const previous = thinOffer()?.controls.find(({ label }) => label === "Open contact in position 1")?.id;
+    expect(previous).toBeDefined();
+    world.image = false;
+    window.dispatchEvent(new Event("alpha-image-provisioning"));
+    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-image-unavailable", controls: [] });
+    await expect.element(maya).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(previous ?? "")).toBe("refused");
+    expect(requests).toHaveLength(started + 3);
+    world.image = true;
+    window.dispatchEvent(new Event("alpha-image-provisioning"));
+    await expect.element(maya).toBeVisible();
+    await expect.poll(() => requests.length).toBe(started + 4);
+    expect(thinBridge()?.perform(previous ?? "")).toBe("refused");
     expectUntouchedTelephony(world, originalPeople);
   }, 30_000);
 
@@ -7201,11 +7214,27 @@ describe("Browser hit-test", () => {
 
   // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/settings/licences.md, "Story: Read the licences"
   // spec/app/settings/preferences.md, "Story: Choose how Alpha looks"; spec/app/settings/preferences.md, "Story: Make the text larger or smaller"
+  it("Describes standalone access notices without granting access (spec/app/platform/index.md, \"Story: Reach the phone's native capabilities\")", async () => {
+    await page.viewport(390, 844);
+    for (const view of ["Phone", "Messages", "Contacts", "Camera", "Files"] as const) {
+      const world = { ...scene(), phone: true };
+      world.camera.permission = "denied";
+      world.files.access = "denied";
+      const opened = await openOver(fakeWorld(world), only(`view:${view}`, "notice"), { world, surface: { mode: "app", view } });
+      const id = view.toLowerCase();
+      const layer = view === "Camera" || view === "Files" ? `${id}-access` : `${id}-image-unavailable`;
+      await expect.poll(thinOffer).toMatchObject({ view: id, layer, controls: [] });
+      expect([world.telephony.contactPermissionRequests, world.camera.preview, world.files.access]).toEqual([0, undefined, "denied"]);
+      await opened.close();
+    }
+  }, 30_000);
+
   it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);
     const photos = { ...scene(), phone: true };
     const photosView = await openOver(fakeWorld(photos), only("view:Photos", "notice"), { world: photos, surface: { mode: "app", view: "Photos" } });
     await expect.element(page.getByRole("button", { name: "Allow access", exact: true })).toBeVisible();
+    await expect.poll(thinOffer).toMatchObject({ view: "photos", layer: "photos-access", controls: [] });
     expect(thinOffer()?.controls.find(({ label }) => label === "Allow access")).toBeUndefined();
     await page.getByRole("button", { name: "Allow access", exact: true }).click();
     await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toBeVisible();

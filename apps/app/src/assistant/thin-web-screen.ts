@@ -131,6 +131,7 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
   const layer = anchor?.getAttribute(layerMarker);
   if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
+  if (anchor.getAttribute(descriptionMarker) === "notice" && !screenFullyVisible(anchor)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
   const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
