@@ -250,6 +250,8 @@ class MessagesNotificationsTest {
         for (thread in listOf(
             normal.copy(senderName = alert),
             normal.copy(notificationDigestHint = "Payment received"),
+            normal.copy(messages = listOf(MessageBubble("in", false, "Deposit received: $75", "Now"))),
+            normal.copy(messages = listOf(MessageBubble("in", false, "Balance: -$14.20", "Now"))),
             normal.copy(phoneNumber = "55311", messages = listOf(MessageBubble("in", false, "Transfer of $1980", "Now"))),
             normal.copy(messages = listOf(MessageBubble("prior", false, alert, "Earlier")) + normal.messages),
             normal.copy(messages = listOf(MessageBubble("alert", false, alert, "Earlier")) +

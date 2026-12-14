@@ -168,7 +168,7 @@ class ChatKitTest {
         val client = BinderResidentAgentClient(probe, "guard-test")
         client.connect()
         val ordinary = listOf(ReplyDraftTurn("in", 10L, "How are you?"))
-        for (alert in listOf("Payment received", "Charged $84.13", "Transfer of $1980")) {
+        for (alert in listOf("Payment received", "Charged $84.13", "Transfer of $1980", "Deposit received: $75", "Balance: -$14.20")) {
             assertTrue(OtpRedactionGuard.looksLikeSensitiveThread("work", listOf(alert)))
             assertEquals("******", OtpRedactionGuard.redactCodes(alert))
             val turns = listOf(ReplyDraftTurn("out", 1L, alert)) + ordinary
