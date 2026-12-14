@@ -4,7 +4,7 @@ import { account } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
-import { drawPage } from "../steps.ts";
+import { drawPage, standalone } from "../steps.ts";
 import { behind } from "./shell.ts";
 import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDeviceReview, storageFull } from "./workflows.ts";
 
@@ -737,9 +737,11 @@ export const calendar: AreaFlows = {
         await capture.press("back");
         await page.waitForTimeout(1000);
         await shot("the days without the hidden calendar");
-        await capture.press("home");
-        await page.waitForTimeout(1500);
-        await shot("Home's cards without the hidden calendar");
+        if (!standalone(page, "Calendar")) {
+          await capture.press("home");
+          await page.locator("[data-alpha-home-layer]:not([inert])").waitFor();
+          await shot("Home's cards without the hidden calendar");
+        }
         await restart(capture);
         await shot("after a restart the calendar stays hidden");
         await month(page);

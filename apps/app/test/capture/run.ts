@@ -5,9 +5,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, type BrowserContext, type ConsoleMessage, type Page, chromium } from "playwright";
 import { type Plugin, build, createServer, createServerModuleRunner } from "vite";
+import { loadSuiteRegistry } from "../../android/suite/generate-suite.ts";
 import type * as SceneModule from "../fakes/scene.ts";
 import type * as ServeModule from "../fakes/serve.ts";
-import type { AreaFlows, Capture, Citation, Flow } from "./flow.ts";
+import type { AreaFlows, Capture, Citation, ControlAudit, Flow } from "./flow.ts";
 import { areaOf, stories } from "./stories.ts";
 
 process.env.ALPHA_FAKES = "1";
@@ -28,6 +29,7 @@ const { values: flags } = parseArgs({
     out: { type: "string" },
     workers: { type: "string" },
     video: { type: "boolean", default: true },
+    controls: { type: "boolean", default: false },
     walkthrough: { type: "boolean", default: false },
     plan: { type: "boolean", default: false },
     serve: { type: "boolean", default: false },
@@ -36,9 +38,11 @@ const { values: flags } = parseArgs({
   },
   allowNegative: true,
 });
+if (flags.workers !== undefined && (!Number.isSafeInteger(Number(flags.workers)) || Number(flags.workers) < 1)) throw new Error("Use a positive whole number of workers");
 
 /** One shot of a flow: the file, what it shows, and what the page said was wrong while it got there. */
 interface Shot {
+  readonly controls?: ControlAudit;
   readonly file: string;
   readonly label: string;
   readonly problems: readonly string[];
@@ -46,6 +50,7 @@ interface Shot {
 
 /** What one flow did, as it is kept beside its shots and read back for the report. */
 interface Walked {
+  readonly target?: AuditTarget;
   readonly area: string;
   readonly id: string;
   readonly title: string;
@@ -81,6 +86,7 @@ interface Coverage {
 }
 
 const out = path.resolve(flags.out ?? path.join(root, "captures"));
+type AuditTarget = { readonly mode: "launcher" } | { readonly mode: "app"; readonly view: string; readonly label: string };
 const catalog = stories(root);
 const known = new Set<string>(catalog);
 
@@ -122,17 +128,18 @@ async function loaded(load: (file: string) => Promise<Record<string, unknown>>):
   };
 }
 
-/** What a capture asks to walk: some areas, one flow, or everything. */
+/** What a capture asks to walk: some areas, named flows, or everything. */
 interface Asked {
   readonly area?: string;
   readonly flow?: string;
 }
 
-const chosen = (all: readonly AreaFlows[], { area: areas, flow: one }: Asked) => {
+const chosen = (all: readonly AreaFlows[], { area: areas, flow: selection }: Asked) => {
   const named = areas?.split(",");
+  const ids = selection?.split(",");
   return all
     .filter(({ area }) => named === undefined || named.includes(area))
-    .flatMap(({ area, flows }) => flows.filter((flow) => one === undefined || flow.id === one || `${area}/${flow.id}` === one).map((flow) => ({ area, flow })));
+    .flatMap(({ area, flows }) => flows.filter((flow) => !ids || ids.includes(flow.id) || ids.includes(`${area}/${flow.id}`)).map((flow) => ({ area, flow })));
 };
 
 const declared = (all: readonly AreaFlows[]): readonly Declared[] =>
@@ -178,6 +185,7 @@ async function built(): Promise<number> {
   const version = path.join(builds, String(versions.length));
   const phone: Plugin = { name: "alpha-capture-phone", transformIndexHtml: { order: "pre", handler: () => [{ tag: "script", attrs: { type: "module", src: "/test/fakes/page.ts" }, injectTo: "head-prepend" }] } };
   for (const [device, base, plugins] of [["phone", "/", [phone]], ["browser", "/browser/", []]] as const) {
+    if (flags.controls && device === "browser") continue;
     await build({ configFile: path.join(app, "vite.config.ts"), root: app, base, logLevel: "warn", plugins: [...plugins], build: { outDir: path.join(version, device), emptyOutDir: true, rolldownOptions: { output: { strictExecutionOrder: true } } } });
   }
   versions.push(version);
@@ -204,7 +212,8 @@ function servedFile(url: string): string {
 async function serve(worlds: Map<string, Served>, cache: string, asked: { answer?: (path: string, incoming: IncomingMessage, outgoing: ServerResponse) => void }): Promise<{ origin: string; load: (file: string) => Promise<Record<string, unknown>>; current: () => Fakes; refreshed: () => Promise<void>; close: () => Promise<void> }> {
   let builtFrom = await built();
   const keyOf = (incoming: IncomingMessage) => decodeURIComponent(/(?:^|;\s*)alpha-capture=([^;]+)/.exec(incoming.headers.cookie ?? "")?.[1] ?? "");
-  const server = await createServer({ configFile: path.join(app, "vite.config.ts"), root: app, cacheDir: path.join(app, "node_modules/.vite-capture", cache), logLevel: "error", appType: "custom", server: { middlewareMode: true, hmr: false, watch: { ignored: ["**/node_modules/**", "**/captures/**"] } } });
+  const external = fs.readdirSync(path.join(app, "node_modules/@elizaos")).map((name) => `@elizaos/${name}`);
+  const server = await createServer({ configFile: path.join(app, "vite.config.ts"), root: app, cacheDir: path.join(app, "node_modules/.vite-capture", cache), logLevel: "error", appType: "custom", ssr: { external }, server: { middlewareMode: true, hmr: false, watch: { ignored: ["**/node_modules/**", "**/captures/**"] } } });
   const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
   const flowsChanged = () => newest(["test/capture/**/*"]);
   let loadedFrom = flowsChanged();
@@ -279,10 +288,10 @@ async function overflow(page: Page): Promise<readonly string[]> {
   });
 }
 
-async function walk(browser: Browser, origins: { readonly app: string; readonly site?: string }, worlds: Map<string, Served>, fakes: Fakes, area: string, flow: Flow, filmed: boolean): Promise<Walked> {
+async function walk(browser: Browser, origins: { readonly app: string; readonly site?: string }, worlds: Map<string, Served>, fakes: Fakes, area: string, flow: Flow, filmed: boolean, target?: AuditTarget): Promise<Walked> {
   const started = Date.now();
-  const key = `${area}/${flow.id}`;
-  const folder = path.join(out, area, flow.id);
+  const key = `${target ? `controls/${target.mode}/` : ""}${area}/${flow.id}`;
+  const folder = path.join(out, key);
   fs.rmSync(folder, { recursive: true, force: true });
   fs.mkdirSync(folder, { recursive: true });
   const world = fakes.developed(fakes.scene());
@@ -315,9 +324,17 @@ async function walk(browser: Browser, origins: { readonly app: string; readonly 
       await settled(page);
       const file = `${String(shots.length + 1).padStart(2, "0")}-${slug(label)}.png`;
       await page.screenshot({ path: path.join(folder, file) });
-      shots.push({ file, label, problems: [...heard.splice(0), ...(await overflow(page))] });
+      const controls = target && await page.evaluate(async () => {
+        const host: typeof globalThis & { alphaCapture?: { auditControls: () => Promise<ControlAudit> } } = globalThis;
+        return host.alphaCapture?.auditControls();
+      });
+      shots.push({ file, label, ...(controls ? { controls } : {}), problems: [...heard.splice(0), ...(await overflow(page))] });
     },
     async home() {
+      if (target?.mode === "app") {
+        await page.locator(`[data-alpha-surface="app"][data-alpha-view="${target.view}"]`).waitFor();
+        return;
+      }
       const reachable = page.locator("[data-alpha-home-layer]:not([inert])");
       const skip = page.getByRole("button", { name: "Skip", exact: true });
       for (let quiet = 0, step = 0; quiet < 3 && step < 120; step += 1) {
@@ -330,11 +347,19 @@ async function walk(browser: Browser, origins: { readonly app: string; readonly 
       await reachable.first().waitFor();
     },
     async open(name) {
+      if (target?.mode === "app") {
+        if (name !== target.view && name !== target.label) throw new Error("This journey leaves the standalone app");
+        return capture.home();
+      }
       const exact = page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name, exact: true });
       const badged = page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) });
       await ((await exact.count()) > 0 ? exact : badged).first().click();
     },
     async press(button) {
+      if (target?.mode === "app") {
+        if (button === "home") throw new Error("This journey returns to the launcher");
+        await page.locator('html[data-alpha-can-go-back="true"], [data-alpha-app-back]').first().waitFor({ state: "attached" });
+      }
       await page.evaluate((one) => (globalThis as unknown as { alphaCapture: { pressButton: (b: string) => void } }).alphaCapture.pressButton(one), button);
     },
     async onPhone(change, argument = null) {
@@ -343,7 +368,8 @@ async function walk(browser: Browser, origins: { readonly app: string; readonly 
   };
   let failure: string | undefined;
   try {
-    if (flow.from !== "nowhere") await page.goto(`${origin}/${device === "browser" && flow.page !== "site" ? "browser/" : ""}`, { waitUntil: "domcontentloaded", timeout: 300_000 });
+    const entry = target?.mode === "app" ? `?surface=app&view=${encodeURIComponent(target.view)}` : device === "browser" && flow.page !== "site" ? "browser/" : "";
+    if (flow.from !== "nowhere") await page.goto(`${origin}/${entry}`, { waitUntil: "domcontentloaded", timeout: 300_000 });
     if (flow.page !== "site" && (flow.from ?? "home") === "home") await capture.home();
     await flow.run(capture);
   } catch (error) {
@@ -359,7 +385,7 @@ async function walk(browser: Browser, origins: { readonly app: string; readonly 
     await recording.saveAs(path.join(folder, video));
     fs.rmSync(path.join(folder, ".video"), { recursive: true, force: true });
   }
-  const walked: Walked = { area, id: flow.id, title: flow.title, stories: flow.stories, device, shots, ...(video === undefined ? {} : { video, filmed: screen }), ...(failure === undefined ? {} : { failure }), ms: Date.now() - started };
+  const walked: Walked = { area, id: flow.id, title: flow.title, stories: flow.stories, device, shots, ...(target ? { target } : {}), ...(video === undefined ? {} : { video, filmed: screen }), ...(failure === undefined ? {} : { failure }), ms: Date.now() - started };
   written(path.join(folder, "flow.json"), JSON.stringify(walked, null, 2));
   return walked;
 }
@@ -490,12 +516,12 @@ const shared = path.join(out, ".serve.json");
 /** The walker: the app's server, the site's and one Chromium, which walks what it is asked, `size` pages at once; an error a flow leaves uncaught is told, and the walk goes on. */
 async function walker(cache: string, size: number) {
   const stray = (error: unknown) => process.stderr.write(`a flow left an error no one caught: ${(error instanceof Error ? error.message : String(error)).split("\n")[0] ?? ""}\n`);
-  process.on("unhandledRejection", stray).on("uncaughtException", stray);
   const worlds = new Map<string, Served>();
   const asked: { answer?: (path: string, incoming: IncomingMessage, outgoing: ServerResponse) => void } = {};
   const { origin, load, current, refreshed, close } = await serve(worlds, cache, asked);
-  const sited = await site(cache);
+  const sited = flags.controls ? undefined : await site(cache);
   const browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
+  process.on("unhandledRejection", stray).on("uncaughtException", stray);
   const run = slots(size);
   const areas = async () => { await refreshed(); return loaded(load); };
   return {
@@ -504,18 +530,30 @@ async function walker(cache: string, size: number) {
     areas,
     walk: async (asked: Asked, filmed: boolean, each: (walked: Walked) => void) => {
       const { areas: walkable, broken } = await areas();
-      const blocked = Object.entries(broken).filter(([name]) => asked.area === undefined ? asked.flow?.split("/")[0] === name : asked.area.split(",").includes(name));
+      const blocked = Object.entries(broken).filter(([name]) => asked.area === undefined
+        ? (flags.controls && !asked.flow) || asked.flow?.split(",").some((one) => one.startsWith(`${name}/`))
+        : asked.area.split(",").includes(name));
       if (blocked.length > 0) throw new Error(blocked.map(([name, why]) => `${name}: ${why}`).join("\n"));
       const picked = chosen(walkable, asked);
-      return Promise.all(picked.map(({ area, flow }) => run(async () => {
-        const walked = await walk(browser, { app: origin, site: sited.origin }, worlds, current(), area, flow, filmed);
+      const tasks = flags.controls ? picked.flatMap(({ area, flow }) => {
+        if (flow.page === "site" || flow.device === "browser" || flow.from === "nowhere") return [];
+        const targets: AuditTarget[] = [{ mode: "launcher" }];
+        const standalone = suite.find((entry) => entry.id === area);
+        if (standalone?.view) {
+          targets.push({ mode: "app", view: standalone.view, label: standalone.label });
+        }
+        return targets.map((target) => ({ area, flow, target }));
+      }) : picked.map((item) => ({ ...item, target: undefined }));
+      return Promise.all(tasks.map(({ area, flow, target }) => run(async () => {
+        const walked = await walk(browser, { app: origin, ...(sited && { site: sited.origin }) }, worlds, current(), area, flow, filmed, target);
         each(walked);
         return walked;
       })));
     },
     close: async () => {
       await browser.close();
-      await sited.close();
+      process.off("unhandledRejection", stray).off("uncaughtException", stray);
+      await sited?.close();
       await close();
     },
   };
@@ -578,7 +616,45 @@ async function askedOf(incoming: IncomingMessage): Promise<{ asked: Asked; filme
 }
 
 const asked: Asked = { ...(flags.area === undefined ? {} : { area: flags.area }), ...(flags.flow === undefined ? {} : { flow: flags.flow }) };
+const suite = flags.controls ? loadSuiteRegistry().apps.filter(({ surface }) => surface === "app") : [];
 fs.mkdirSync(out, { recursive: true });
+if (flags.controls) {
+  if (flags.plan || flags.serve || flags.walkthrough) throw new Error("Control inventory needs a fresh phone walk");
+  const shape = await walker("controls", Number(flags.workers ?? 2));
+  try {
+    const walks = await shape.walk(asked, false, told);
+    const flows = walks.map(({ target, area, id, failure, shots }) => {
+      const steps = shots.map(({ controls }, index) => ({ step: index + 1, controls: controls ?? null }));
+      const expected = suite.find((entry) => entry.id === area)?.view;
+      const onSurface = (controls: ControlAudit) => target?.mode === "app"
+        ? controls.surface === "app" && controls.view === target.view
+        : controls.surface === "monolith" || controls.surface === "launcher";
+      const observed = steps.flatMap(({ controls }) => controls && onSurface(controls) && (!expected || controls.view === expected) ? [controls.status] : []);
+      const reached = observed.includes("ok");
+      const protectedOnly = observed.length > 0 && observed.every((status) => status === "protected");
+      const missing = steps.filter(({ controls }) => !controls || !onSurface(controls) || controls.status === "unavailable").length;
+      return { area, id, target: target?.mode, reached, protectedOnly, failed: failure !== undefined, missing, steps };
+    });
+    const unmatched = asked.flow?.split(",").filter((id) => !flows.some((one) => one.id === id || `${one.area}/${one.id}` === id)) ?? [];
+    const requested = suite.filter(({ id }) => (!asked.area || asked.area.split(",").includes(id))
+      && (!asked.flow || flows.some((one) => one.area === id)));
+    const unseen = requested.filter(({ id }) => !flows.some((one) => one.target === "app" && one.area === id && one.reached));
+    const protectedOnly = unseen.filter(({ id }) => flows.some((one) => one.target === "app" && one.area === id && one.protectedOnly)).map(({ id }) => id);
+    const unvisited = unseen.map(({ id }) => id).filter((id) => !protectedOnly.includes(id));
+    const report = path.join(out, "control-inventory.json");
+    written(report, JSON.stringify({ flows, protectedOnly, unvisited, unmatched }, null, 2));
+    const incomplete = flows.filter((one) => one.failed || !one.reached || one.missing > 0);
+    const readings = flows.flatMap(({ steps }) => steps.flatMap(({ controls }) => controls ? [controls] : []));
+    const gaps = readings.reduce((n, one) => n + one.gaps.length, 0);
+    const namedOnly = readings.reduce((n, one) => n + one.namedOnly, 0);
+    const summary = { out, report, walks: flows.length, incomplete: incomplete.length, readings: readings.length, gaps, namedOnly, protectedOnly, unvisited, unmatched };
+    process.stdout.write(flags.json ? `${JSON.stringify(summary)}\n` : `${readings.length} observations, ${gaps} missing or ambiguous controls, ${incomplete.length} incomplete walks in ${report}\n`);
+    if (!flows.length || incomplete.length || unvisited.length || unmatched.length) process.exitCode = 1;
+  } finally {
+    await shape.close();
+  }
+  process.exit(process.exitCode ?? 0);
+}
 let all: readonly Declared[];
 const origin = await sharedWalker();
 if (flags.serve) {
