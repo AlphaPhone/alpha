@@ -474,7 +474,12 @@ effect function openChange(row: Row, fields: Fields, owner: number, current: () 
 export effect function draftChange(operation: EventEdit, current: () => Promise<boolean>) {
   const approved = tryPromise(current) catch () => false
   if (!approved || !(try (try Device).showing())) return unopened
+  const gate = try OwnerReady
+  try gate.wait()
+  const still = tryPromise(current) catch () => false
+  if (!still || !(try (try Device).showing())) return unopened
   const form = try (try Editor.Machine).get()
+  if (gate.confirmed.get() !== form.owner) return unopened
   const inTheWay = form.form !== "NoForm" || form.banner !== "NoBanner" || form.unreadable
   const now = try (try Time).latest()
   const today = civilDay(now)
