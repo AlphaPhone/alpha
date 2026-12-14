@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__workflows.react.ts";
-import { type Change, type Event, maxName } from "../../gen/app__workflows.ts";
+import { type Change, type Event, changeable, maxName } from "../../gen/app__workflows.ts";
 import { Machine } from "../../gen/app__workflows.effect.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { bindScreenControlVisit, bindScreenFill, screenFullyVisible } from "../assistant/screen-dom.ts";
@@ -24,7 +24,7 @@ const labels = { TurnOn: "Turn on", TurnOff: "Turn off", Rename: "Rename", Remov
 
 function reviewCopy(change: Change, outcomeUnknown: boolean, name: string) {
   switch (change) {
-    case "TurnOn": return "Runs on schedule while device is on.";
+    case "TurnOn": return "Keep this phone on. Android may delay scheduled runs.";
     case "Rename": return `Rename to “${name}”`;
     case "Remove": return outcomeUnknown
       ? "Last run outcome unknown. Keeps history."
@@ -100,7 +100,7 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
   }>();
   if (state === undefined) return null;
   const request = (wanted: Change): Event => ({ type: "reviewChange", wanted, unfinished, interrupted });
-  const rename = model.can({ type: "editName", chars: state.renaming === 1 ? 0 : 1 }) && draft === undefined;
+  const rename = draft === undefined && !state.removed && changeable(state);
   const visit = renameTarget && snapshot.seen?.row === row && snapshot.seen.version === state.version
     && snapshot.seen.workflow.id === renameTarget.id && snapshot.seen.workflow.versionId === renameTarget.versionId
     && snapshot.seen.workflow.name === title ? snapshot.seen : undefined;
