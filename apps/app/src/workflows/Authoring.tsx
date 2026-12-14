@@ -351,7 +351,7 @@ function useAuthoringScreenBindings({
   readonly tell: (event: Event) => void;
 }) {
   const builderRef = useRef<HTMLElement>(null);
-  const nameVisit = useRef({});
+  const nameVisitRef = useRef({});
   const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
@@ -479,18 +479,18 @@ function useAuthoringScreenBindings({
     }, `${draftRevision}:${preset}`);
   };
   const typeName = (name: string) => {
-    nameVisit.current = {};
+    nameVisitRef.current = {};
     void runtime.runPromiseExit(renameDraft(name));
   };
   const bindName = (input: HTMLInputElement | null) => {
     if (!input || !draft.target) return;
     if (!mayOfferPrompt) return bindScreenControlVisit(input, false);
     const target = draft.target;
-    const visit = nameVisit.current;
+    const visit = nameVisitRef.current;
     const release = bindScreenControlVisit(input, visit);
     const unbind = bindScreenFill(input, (value) => {
       const form = builderRef.current;
-      const mounted = () => nameVisit.current === visit && form !== null && form.isConnected
+      const mounted = () => nameVisitRef.current === visit && form !== null && form.isConnected
         && form.contains(input) && builderRef.current === form && !input.disabled;
       const current = (live: Builder, words: DraftSnapshot) => mounted() && input.value === draft.name
         && words === draft && draftStamp(live) === draftRevision && !live.review.showing
