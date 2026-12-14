@@ -493,9 +493,12 @@ public final class ThinNotesObservation {
             && "calendar".equals(profile.app().id()) && "ai.alphacompute.calendar".equals(profile.app().applicationId());
     }
 
+    private static boolean calendarList(Profile profile, String layer) {
+        return signedCalendarApp(profile) && ("calendar-day".equals(layer) || "calendar-search".equals(layer));
+    }
+
     public static boolean resumesCalendarEventDraft(Profile profile, String layer, String role, String label) {
-        return signedCalendarApp(profile) && ("calendar-day".equals(layer) || "calendar-search".equals(layer))
-            && "button".equals(role) && RESUME_EVENT_DRAFT.equals(label);
+        return calendarList(profile, layer) && "button".equals(role) && RESUME_EVENT_DRAFT.equals(label);
     }
 
     public static boolean readsContactsList(Profile profile, String layer, String role, String label) {
@@ -1088,6 +1091,7 @@ public final class ThinNotesObservation {
             int scannerControls = 0;
             int browserTabPositions = 0;
             int lastMapResult = 0;
+            int lastEvent = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -1160,9 +1164,12 @@ public final class ThinNotesObservation {
                 if (browserFailed && (!"button".equals(role) || !"Edit address".equals(label) || id == null || control.length() != 3)) return null;
                 if (browserPositionLabel && (!opensBrowserTabPosition(profile, layer, role, label)
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
-                if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
-                    && (!signedCalendarApp(profile) || !"calendar-day".equals(layer)
-                        || !isCalendarEventPosition(role, label) || control.length() != 3 || id == null)) return null;
+                if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())) {
+                    if (!calendarList(profile, layer) || !namedButton || !isCalendarEventPosition(role, label)) return null;
+                    int position = Integer.parseInt(label.substring(CALENDAR_EVENT_POSITION.length() + 1));
+                    if (position <= lastEvent) return null;
+                    lastEvent = position;
+                }
                 if (label.stripLeading().regionMatches(true, 0, RESUME_EVENT_DRAFT, 0, RESUME_EVENT_DRAFT.length())
                     && (!resumesCalendarEventDraft(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
@@ -1512,6 +1519,7 @@ public final class ThinNotesObservation {
                 String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
                 allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
+            if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
             if (photoSections) {
                 boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));

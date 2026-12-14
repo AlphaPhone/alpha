@@ -3569,7 +3569,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(id, "123")));
     }
 
-    @Test public void admitsPrivateCalendarEventPositionsOnlyOnTheSignedDay() {
+    @Test public void admitsPrivateCalendarEventPositionsOnlyOnSignedCalendarLists() {
         var policy = AlphaSuitePolicy.defaults();
         var app = policy.ruleForView("Calendar");
         var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
@@ -3600,6 +3600,17 @@ public final class AlphaSuitePolicyTest {
         for (String layer : List.of("calendar-search", "calendar-event-detail", "calendar-new-event")) {
             assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", layer)));
         }
+        var search = displayed.replace("calendar-day", "calendar-search")
+            .replace("\"button\",\"label\":\"Today\"", "\"field\",\"label\":\"Search events\"");
+        var results = ThinNotesObservation.offer(calendar, search);
+        assertNotNull(results);
+        assertEquals(offer.controls().subList(1, 3), results.controls().subList(1, 3));
+        assertNull(ThinNotesObservation.offer(otherCarrier, search));
+        assertNull(ThinNotesObservation.offer(mislabeled, search));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace("Search events", "Search events in London")));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace(label, "Open event in position 4").replace(last, label)));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace(label, label + " private title")));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace("\"" + id + "\"}", "\"" + id + "\",\"value\":\"private title\"}")));
         for (String malformed : List.of("Open event in position 0", "Open event in position 01", "Open event in position 1000000000",
             "Open event in position 1 with a private title", "Open event in position 1 ", " open event in position 1", last)) {
             assertNull(ThinNotesObservation.offer(calendar, displayed.replace(label + "\"", malformed + "\"")));
