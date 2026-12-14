@@ -59,6 +59,8 @@ internal data object AssistantNewThreadControl : AssistantScreenControl {
     override val from = AssistantPanel.THREADS
 }
 
+private const val RUNTIME_STATUS = "Runtime status"
+
 internal enum class AssistantNavigationControl(
     override val label: String,
     override val from: AssistantPanel,
@@ -69,7 +71,8 @@ internal enum class AssistantNavigationControl(
     CLOSE_SEARCH("Close search", AssistantPanel.SEARCH, AssistantPanel.CHAT),
     OPEN_THREADS("Threads", AssistantPanel.CHAT, AssistantPanel.THREADS),
     CLOSE_THREADS("Close threads", AssistantPanel.THREADS, AssistantPanel.CHAT),
-    OPEN_RUNTIME("Runtime status", AssistantPanel.CHAT, AssistantPanel.RUNTIME),
+    OPEN_RUNTIME(RUNTIME_STATUS, AssistantPanel.CHAT, AssistantPanel.RUNTIME),
+    OPEN_RUNTIME_FROM_THREADS(RUNTIME_STATUS, AssistantPanel.THREADS, AssistantPanel.RUNTIME),
     CLOSE_RUNTIME("Close runtime status", AssistantPanel.RUNTIME, AssistantPanel.CHAT),
     CLOSE_VOICE_INPUT("Close voice input", AssistantPanel.VOICE_FALLBACK, AssistantPanel.CHAT),
 }
@@ -107,6 +110,18 @@ internal class AssistantScreenNavigation(
     fun drawerMeasured(width: Int) {
         drawerWidth = width
         current()
+    }
+
+    suspend fun openRuntimeFromThreads(
+        state: AssistantUiState,
+        closeDrawer: suspend () -> Boolean,
+        openRuntime: () -> Unit,
+    ): Boolean {
+        val visit = rendered.value.visit
+        if (currentState() !== state || !closeDrawer()) return false
+        if (rendered.value.visit !== visit || currentState() !== state) return false
+        openRuntime()
+        return true
     }
 
     fun committed(
@@ -159,6 +174,7 @@ internal class AssistantScreenNavigation(
                 (state.isVoiceSheetOpen != (it == AssistantPanel.VOICE_FALLBACK)) ||
                 (it == AssistantPanel.VOICE_FALLBACK && !state.canFillVoicePrompt) ||
                 (it != AssistantPanel.VOICE_FALLBACK && placements.keys.any { control -> control.from == AssistantPanel.VOICE_FALLBACK }) ||
+                (state.isRuntimeSheetOpen != (it == AssistantPanel.RUNTIME)) ||
                 (it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME))
         }
         val visible = placements.filter { (control, drawn) ->

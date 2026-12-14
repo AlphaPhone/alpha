@@ -141,6 +141,7 @@ public final class AlphaIpcContract {
         return id != null && CONVERSATION_ID.matcher(id).matches();
     }
 
+    public static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
         "(?i)(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen"
             + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
@@ -174,6 +175,12 @@ public final class AlphaIpcContract {
         } catch (RuntimeException unavailable) {
             return false;
         }
+    }
+
+    /** Both forms of Message Alpha address the local sheet, including when the literal is invalid. */
+    public static String localComposerDraft(String request) {
+        String literal = localDraft(request, "Message Alpha");
+        return literal == null ? localDraft(request, "Message Alpha" + SHEET_SUFFIX) : literal;
     }
 
     /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */

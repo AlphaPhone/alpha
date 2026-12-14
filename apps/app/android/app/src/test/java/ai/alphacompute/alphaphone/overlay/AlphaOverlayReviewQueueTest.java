@@ -459,13 +459,17 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Config(qualifiers = "w412dp-h915dp")
     @Test public void failedHistoryReadAndAnActiveTurnKeepTheOldDestinationAndEdits() throws Exception {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
-            var overlay = new AlphaFloatingOverlayController(activity.get(), () -> new AlphaAgentService.Session(5, "owner"));
+            var owner = new AlphaAgentService.Session(1, "owner");
+            var serving = new AtomicReference<>(owner);
+            var overlay = new AlphaFloatingOverlayController(activity.get(), serving::get);
             reopenSheetOverlay(overlay, activity.get());
             AlphaOverlayChatClient client = getField(overlay, "chatClient");
             client.configureAgentForTest(() -> null, null, null, 1000L, 20L);
-            client.activateConversation(chat("one", "room"), 5);
+            client.activateConversation(chat("one", "room"), owner.epoch());
             EditText editor = getField(overlay, "inputField");
             editor.setText("one");
             callInstanceMethod(overlay, "selectHistoryConversation",
@@ -481,7 +485,81 @@ public final class AlphaOverlayReviewQueueTest {
             assertEquals("one", client.activeConversationId());
             assertEquals("newer words", editor.getText().toString());
             assertTrue(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
-            client.close();
+            callInstanceMethod(overlay, "cancelActiveTurnAndResetUi");
+            overlay.setSeeScreenEnabledForTest(true);
+            var listing = new JSONArray();
+            for (int i = 1; i <= 6; i++) listing.put(new JSONObject().put("id", "private-" + i)
+                .put("roomId", "room-" + i).put("title", "Private subject").put("updatedAt", 10 - i));
+            var chats = new JSONObject().put("body", new JSONObject().put("conversations", listing).toString());
+            var messages = new JSONObject().put("body", """
+                {"messages":[{"id":"reply","text":"Restored answer","role":"assistant"}]}
+                """);
+            var paths = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            var channel = AlphaBrokerTurnBridgeTest.channelWithRoutes("""
+                [{"method":"GET","path":"/api/conversations"},{"method":"GET","path":"/api/conversations/private-1/messages"}]
+                """, null, (path, payload) -> {
+                    paths.add(path);
+                    return path.equals("/api/conversations") ? chats : messages;
+                });
+            try {
+                client.configureAgentForTest(() -> channel, null, null, 1000L, 20L);
+                View send = getField(overlay, "sendButton");
+                java.util.function.Consumer<String> submit = text -> {
+                    editor.setText(text);
+                    assertTrue(send.performClick());
+                    assertFalse(overlay.isTurnInFlight());
+                };
+                submit.accept("Press Add attachment");
+                submit.accept("Press Search chat");
+                submit.accept("Press Chat history on the Ask Alpha sheet");
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+                ViewGroup list = getField(overlay, "sheetHistoryList");
+                assertEquals(6, list.getChildCount());
+                submit.accept("What controls are on the Ask Alpha sheet?");
+                ViewGroup transcript = getField(overlay, "messagesList");
+                var descriptions = new ArrayList<View>();
+                transcript.getChildAt(transcript.getChildCount() - 1).findViewsWithText(descriptions,
+                    "Open chat in position 1", View.FIND_VIEWS_WITH_TEXT);
+                assertEquals(1, descriptions.size());
+                String answer = ((TextView) descriptions.get(0)).getText().toString();
+                assertFalse(answer.contains("Open chat in position 6"));
+                assertFalse(answer.contains("Private subject") || answer.contains("private-") || answer.contains("room-"));
+                String open = "Press Open chat in position 1 on the Ask Alpha sheet";
+                for (String position : List.of("01", "6", "1 private")) {
+                    String invalid = open.replace("1", position);
+                    submit.accept(invalid);
+                    assertEquals(invalid, editor.getText().toString());
+                }
+                var scroll = (View) list.getParent();
+                scroll.scrollTo(0, 1);
+                submit.accept(open);
+                assertEquals(open, editor.getText().toString());
+                scroll.scrollTo(0, 0);
+                serving.set(new AlphaAgentService.Session(1, "other"));
+                submit.accept(open);
+                assertEquals(open, editor.getText().toString());
+                serving.set(owner);
+                assertEquals(List.of("/api/conversations"), paths);
+                submit.accept(open);
+                editor.setText("Newer edit");
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("one", client.activeConversationId());
+                assertEquals("Newer edit", editor.getText().toString());
+                submit.accept(open);
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(List.of("/api/conversations", "/api/conversations/private-1/messages",
+                    "/api/conversations/private-1/messages"), paths);
+                assertEquals("private-1", client.activeConversationId());
+                assertEquals("room-1", client.draftRoute().room());
+                assertFalse(list.isShown());
+                assertNotNull(findTextView(transcript, "Restored answer"));
+            } finally {
+                channel.retire(owner.epoch());
+                client.close();
+            }
         }
     }
 
