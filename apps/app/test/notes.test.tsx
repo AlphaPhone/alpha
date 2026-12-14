@@ -946,9 +946,11 @@ describe("Notes", () => {
     world.ask.metadata = [];
     const { alpha, runtime } = await openDesignTranscript(world);
     await until(alpha, runtime, Composer, (state) => state.slot === "Open");
+    await control("Ask Alpha about this transcript");
     await press("Ask Alpha about this transcript");
-    await until(alpha, runtime, Conversation, (state) => state.ready && state.support.status === "Failed");
     await until(alpha, runtime, Shell, (state) => state.assistant === "Sheet");
+    await until(alpha, runtime, Conversation, (state) => state.ready && state.support.status === "Failed");
+    await until(alpha, runtime, Composer, (state) => state.editor.transcript && state.away === "Free");
     await rendered(() => expect(button("Send")?.disabled).toBe(false));
     const reads = world.ask.statusReads;
     await press("Send");
