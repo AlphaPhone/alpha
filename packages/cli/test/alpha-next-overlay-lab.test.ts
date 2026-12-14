@@ -1374,6 +1374,13 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(reopened.after(menu("Hide completed", "Show completed"))).toBe(false);
   expect(reopened.after(menu("Hide completed"))).toBe(true);
   expect(liveStep("reminders-list").after(reminders("", liveNode("Hide completed")))).toBe(false);
+  const day = (label: string, checked: boolean) => liveNode("",
+    'content-desc="' + label + '" clickable="true" enabled="true" checkable="true" checked="' + checked + '"', "Switch");
+  const tomorrow = liveStep("reminders-list", 9);
+  expect(tomorrow.after(reminders("", day("Today", false) + day("Tomorrow", true)))).toBe(true);
+  expect(tomorrow.after(reminders("", day("Today", true) + day("Tomorrow", true)))).toBe(false);
+  expect(tomorrow.after(reminders("", day("Tomorrow", true)))).toBe(false);
+  expect(liveStep("reminders-list").after(reminders("", day("Today", false) + day("Tomorrow", false)))).toBe(true);
   const matches = liveStep("reminders-search", 1);
   const found = "Search reminders\n\nVisible controls include Search reminders, Clear, Open reminder in position 2.";
   expect(matches.reply.test(found)).toBe(true);
@@ -1720,6 +1727,12 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")
     + liveNode(text, `content-desc="${label}" enabled="true"`, "EditText"));
   const readRename = liveStep("files-rename", 0);
+  const pdfName = liveStep("files-preview", 8);
+  expect(pdfName.after(rename("AlphaPages5594.pdf"))).toBe(true);
+  expect(pdfName.after(rename("Other.pdf"))).toBe(false);
+  const resumePdf = liveStep("files-preview", 11);
+  expect(resumePdf.after(filePage(2))).toBe(true);
+  expect(resumePdf.after(filePage(1))).toBe(false);
   expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel.")).toBe(true);
   expect(readRename.reply.test("Rename\nVisible controls include Name, Cancel, Rename.")).toBe(false);
   expect(readRename.after(rename("Row 01"))).toBe(true);

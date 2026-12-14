@@ -277,8 +277,8 @@ internal fun RemindersScreen(
     onSetPriorityFilter: (ReminderPriority) -> Unit,
     onSearchChange: (String) -> Unit,
     onQuickTitleChange: (String) -> Unit,
-    onQuickPresetChange: (String) -> Unit,
-    onQuickAddSubmit: (String?) -> Unit,
+    onQuickPresetChange: (QuickReminderDay?) -> Unit,
+    onQuickAddSubmit: () -> Unit,
     onOpenNewEditor: () -> Unit,
     onOpenEditEditor: (String) -> Unit,
     onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
@@ -627,13 +627,6 @@ internal fun RemindersScreen(
                     else -> {
                         val smartView = (uiState.navView as? ReminderNavView.Smart)?.view
                         val isCompletedView = smartView == ReminderSmartView.COMPLETED
-                        val defaultQuickDue = when (smartView) {
-                            ReminderSmartView.TODAY,
-                            ReminderSmartView.SCHEDULED,
-                            ReminderSmartView.OVERDUE,
-                            -> ReminderTimeMath.todayCivilDate(nowMs, zone)
-                            else -> null
-                        }
 
                         if (!isCompletedView) {
                             trackedItem("quick-add", reportControl) { placed ->
@@ -641,9 +634,6 @@ internal fun RemindersScreen(
                                     title = uiState.quickTitle,
                                     preset = uiState.quickPreset,
                                     onPresetChange = onQuickPresetChange,
-                                    defaultDueDate = defaultQuickDue,
-                                    nowMs = nowMs,
-                                    zone = zone,
                                     palette = palette,
                                     onTitleChange = onQuickTitleChange,
                                     onSubmit = onQuickAddSubmit,
@@ -1375,28 +1365,18 @@ private fun MyListRow(
 @Composable
 private fun OgQuickAddCard(
     title: String,
-    preset: String,
-    onPresetChange: (String) -> Unit,
-    defaultDueDate: String?,
-    nowMs: Long,
-    zone: ZoneId,
+    preset: QuickReminderDay?,
+    onPresetChange: (QuickReminderDay?) -> Unit,
     palette: OgRemindersPalette,
     onTitleChange: (String) -> Unit,
-    onSubmit: (String?) -> Unit,
+    onSubmit: () -> Unit,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
-    val today = remember(nowMs) { ReminderTimeMath.todayCivilDate(nowMs, zone) }
-    val tomorrow = remember(today) { ReminderTimeMath.addDays(today, 1) }
-    val resolvedDue = when (preset) {
-        "today" -> today
-        "tomorrow" -> tomorrow
-        else -> defaultDueDate
-    }
     val canAdd = title.trim().isNotEmpty()
 
     fun submitNow() {
         if (!canAdd) return
-        onSubmit(resolvedDue)
+        onSubmit()
     }
 
     Surface(
@@ -1451,18 +1431,16 @@ private fun OgQuickAddCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                OgToggleChip(
-                    label = "Today",
-                    selected = preset == "today",
-                    palette = palette,
-                    onClick = { onPresetChange(if (preset == "today") "default" else "today") },
-                )
-                OgToggleChip(
-                    label = "Tomorrow",
-                    selected = preset == "tomorrow",
-                    palette = palette,
-                    onClick = { onPresetChange(if (preset == "tomorrow") "default" else "tomorrow") },
-                )
+                for (day in QuickReminderDay.entries) {
+                    OgToggleChip(
+                        label = day.label,
+                        selected = preset == day,
+                        canClear = true,
+                        palette = palette,
+                        modifier = Modifier.onRemindersControlPlaced(day.label, onControlPlaced),
+                        onClick = { onPresetChange(day.toggled(preset)) },
+                    )
+                }
             }
         }
     }
@@ -1475,14 +1453,17 @@ private fun OgToggleChip(
     palette: OgRemindersPalette,
     modifier: Modifier = Modifier,
     containerColor: Color = palette.secondary,
+    canClear: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val chip = modifier.clip(CircleShape)
     Surface(
         shape = CircleShape,
         color = if (selected) palette.alphaBlue else containerColor,
-        modifier = modifier
-            .clip(CircleShape)
-            .selectable(selected = selected, role = Role.Button, onClick = onClick),
+        modifier = if (canClear) {
+            chip.toggleable(value = selected, role = Role.Switch) { onClick() }
+                .semantics { contentDescription = label }
+        } else chip.selectable(selected = selected, role = Role.Button, onClick = onClick),
     ) {
         Text(
             text = label,

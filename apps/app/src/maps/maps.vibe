@@ -969,10 +969,10 @@ const presence = started(effect {
   const navigation = try Navigation
   const store = try Atlas
   const checkNotification = effect {
-    if (!(try navigation.opened())) return
+    const journey = try navigation.opened()
+    if (journey === undefined) return
     const showable = (try device.showing()) && (try shell.get()).assistant !== "Full"
-    const { trip } = try screen.get()
-    try ignore(screen.send({ type: "openNotification", journey: trip.journey, showable }))
+    try ignore(screen.send({ type: "openNotification", journey, showable }))
   }
   try checkNotification
   const page = Stream.changes(Stream.concat(Stream.fromEffect(device.showing()), device.visible))

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
@@ -473,6 +474,9 @@ export async function startProvider(
     outgoing.write(frame({ ...named, object: "chat.completion.chunk", choices: [], usage: computedUsage }));
     outgoing.end(frame("[DONE]"));
   }
+  const endpoint = real?.key === null ? new URL(real.baseUrl) : undefined;
+  const localPath = endpoint?.protocol === "http:" && isLoopbackHost(endpoint.hostname) && !endpoint.username && !endpoint.password
+    ? "/local/" + randomBytes(24).toString("base64url") : undefined;
   const server = http.createServer((incoming, outgoing) => void (async () => {
     const method = (incoming.method ?? "GET").toUpperCase();
     const url = new URL(incoming.url ?? "/", "http://provider");
@@ -515,6 +519,9 @@ export async function startProvider(
       if (incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: { type: "authentication_error", message: "bad key" } });
       return json(outgoing, 200, modelsList(real?.model ?? scriptedModel));
     }
+    if (localPath && url.pathname === localPath + "/v1/chat/completions" && method === "POST") {
+      return completed(await readJson(incoming), outgoing);
+    }
     if (url.pathname === "/v1/chat/completions") {
       if (method !== "POST") return json(outgoing, 405, { error: { type: "invalid_request_error", message: "method_not_allowed" } }, { allow: "POST" });
       if (incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: { type: "authentication_error", message: "bad key" } });
@@ -534,5 +541,9 @@ export async function startProvider(
   }));
   const port = await new Promise<number>((done) => server.listen(0, "127.0.0.1", () => done((server.address() as AddressInfo).port)));
   const origin = `http://127.0.0.1:${port}`;
-  return { origin, stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
+  return {
+    origin,
+    localInference: localPath && origin + localPath,
+    stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }),
+  };
 }

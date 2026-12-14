@@ -294,6 +294,11 @@ describe("the eliza harness", () => {
         const request = question("caller-alias", [strictTool], true, "calculate");
         expect((await ask(url, "wrong", request)).status).toBe(401);
         expect((await ask(`${local.origin}/operator/model`, key, {})).status).toBe(403);
+        const resident = await fetch(`${local.localInference}/v1/chat/completions`, { method: "POST", body: JSON.stringify(request) });
+        expect(await resident.text()).toContain(called.function.name);
+        expect(upstream.heard.at(-1)).toEqual({ authorization: undefined, body: { ...request, model } });
+        expect((await ask(`${local.origin}/local/other/v1/chat/completions`, key, request)).status).toBe(404);
+        expect((await ask(`${local.localInference}/operator/asked`, key, {})).status).toBe(404);
         expect((await ask(url, key, request)).text).toContain(called.function.name);
         expect(upstream.heard.at(-1)).toEqual({ authorization: undefined, body: { ...request, model } });
 
@@ -333,6 +338,7 @@ describe("the eliza harness", () => {
     const before = process.env.ALPHA_MODEL_TIMING_LOG;
     process.env.ALPHA_MODEL_TIMING_LOG = log;
     try {
+      expect(provider.localInference).toBeUndefined();
       const url = `${provider.origin}/v1/chat/completions`;
       const asked = (stream: boolean, said: string, leaves = false) => ask(url, key, question("qwen-3.8-27b", [strictTool], stream, said), leaves);
       const whole = [(await asked(false, "what's 17 times 24")).status, (await asked(true, "what's 17 times 24")).status];

@@ -134,7 +134,9 @@ export async function serveQa(): Promise<void> {
     const { character } = await builtPack();
     const slack = asked.slack === true ? await startQaSlack(Date.now()) : undefined;
     if (slack !== undefined) slacks.set(id, slack);
-    const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))
+    const { localInference: _localInference, ...hosted } = cloud;
+    const service = asked.plan === "free-zero-balance" ? hosted : cloud;
+    const running = await startAgent(directory(id), cloudApi === undefined ? service : { ...service, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))
       .catch(async (cause: unknown) => { await retire(id, undefined); throw cause; });
     agents.set(id, running);
     if (slack !== undefined) await signedInToSlack(running, slack.origin).catch(async (cause: unknown) => { agents.delete(id); await retire(id, running); throw cause; });

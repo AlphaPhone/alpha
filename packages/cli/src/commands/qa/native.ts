@@ -1554,6 +1554,11 @@ const scrolledReminders: Matches = ({ field, has, visibleRows }) => field?.text 
   && !has("Orchid bench 01") && has("Orchid bench 14") && has("Scratch note 14") && !has("Save");
 const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("Back") && has("Sort and filter")
   && has("All clear") && !has("New list") && !has("Show completed") && !has("Hide completed") && field?.text === "";
+const quickDay = (day?: "Today" | "Tomorrow"): Matches => (ui) => emptyReminderList(ui)
+  && ui.selected("Today") === (day === "Today") && ui.selected("Tomorrow") === (day === "Tomorrow");
+function chooseQuickDay(label: "Today" | "Tomorrow", after: Matches) {
+  return reviewedReminderPress(label, "This toggles “" + label + "” for the quick reminder. It won’t save or schedule it.", after);
+}
 const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
 
@@ -1653,6 +1658,15 @@ const filesFilter = (query: string): Matches => ({ has, field }) => field?.descr
   && field.text === query && has("Close filter") && has("Clear filter") === (query !== "");
 const renameDraft = (name: string): Matches => ({ has, field, fields }) => has("Rename") && has("Cancel")
   && fields.length === 1 && field?.description === "Name" && field.text === name && field.attrs.includes('enabled="true"');
+function renameAndCancel(original: string, after: Matches): LiveStep[] {
+  return [
+    { prompt: "What controls are visible", reply: /^Rename\s+Visible controls include Name, Cancel\.$/u, after: renameDraft(original) },
+    { prompt: "Fill Name with Orchard", reply: /^Filled the rename draft\.$/u, after: renameDraft("Orchard"),
+      review: { title: "Fill “Name”", detail: "Set the name to “Orchard”.\n\nFiles\n\nThis edits the draft only. Only you can confirm the rename." } },
+    { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after,
+      review: { title: "Press “Cancel”", detail: "Files\n\nCancel closes Rename and discards the unsaved name." } },
+  ];
+}
 const signedOutInbox: Matches = ({ has, fields }) => fields.length === 0 && has("Inbox") && has("Sign in to Alpha")
   && has("Gmail reaches Alpha through your Alpha account.") && has("Sign in") && has("Try again");
 const emptyWallet: Matches = ({ has, fields }) => fields.length === 0 && has("Crypto") && has("Passes & Cards") && has("Refresh wallet")
@@ -1890,7 +1904,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-files-preview", app: "Files", initial: previewFolder,
-    criterion: "Ask Alpha opens the PDF and image by position, changes page, checks Details privately and returns to the same listing",
+    criterion: "Ask Alpha opens the PDF and image by position, checks Details privately and cancels a reviewed rename on the same PDF page",
     steps: [
       { prompt: "What controls are visible", after: previewFolder,
         reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u },
@@ -1903,6 +1917,10 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "What controls are visible", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
         after: ({ has }) => has(samplePdf) && has("Location") && has("Close") && !has("Preview") },
       { prompt: "Press Close", reply: /^Done\.$/u, after: previewPage(2) },
+      { prompt: "Press File actions", reply: /^Done\.$/u, after: ({ has }) => has("Rename") && has("Details") && !has("Location") },
+      { prompt: "Press Rename", shownPrompt: "Press Rename", reply: /^Done\.$/u, after: renameDraft(samplePdf),
+        review: { title: "Press “Rename”", detail: "Files\n\nThis opens the “Rename” dialog. Only you can confirm the change." } },
+      ...renameAndCancel(samplePdf, previewPage(2)),
       { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
       { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: ({ has, labels }) => has("Close preview") && has("File actions")
         && !has(samplePdf) && !has("Next page") && labels.filter((label) => label === sampleImage).length === 2 },
@@ -1913,14 +1931,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-rename", app: "Files",
     criterion: "Ask Alpha reads the listing Rename dialog, fills Name and cancels after review without changing the original folder",
     initial: renameDraft("Row 01"),
-    steps: [
-      { prompt: "What controls are visible", reply: /^Rename\s+Visible controls include Name, Cancel\.$/u, after: renameDraft("Row 01") },
-      { prompt: "Fill Name with Orchard", reply: /^Filled the rename draft\.$/u, after: renameDraft("Orchard"),
-        review: { title: "Fill “Name”", detail: "Set the name to “Orchard”.\n\nFiles\n\nThis edits the draft only. Only you can confirm the rename." } },
-      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u,
-        after: (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard"),
-        review: { title: "Press “Cancel”", detail: "Files\n\nCancel closes Rename and discards the unsaved name." } },
-    ],
+    steps: renameAndCancel("Row 01", (ui) => firstFolders(ui) && ui.has("Row 01") && !ui.has("Orchard")),
   },
   {
     id: "live-files-tools", app: "Files", criterion: "Ask Alpha reads Files tools, fills and clears Search files and closes the filter without opening a file",
@@ -2232,7 +2243,7 @@ export const liveJourneys: readonly LiveJourney[] = [
   },
   {
     id: "live-reminders-list", app: "Reminders",
-    criterion: "Ask Alpha opens the default list, reads the current sort and priority, shows completed reminders and restores the filter",
+    criterion: "Ask Alpha opens the default list, restores the completed filter and switches then clears the quick reminder day without saving",
     initial: restingReminders,
     steps: [
       { prompt: "What controls are visible", reply: /^Reminders\s+Visible controls include [^\n]*\bReminders\b/u, after: restingReminders },
@@ -2244,6 +2255,11 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Show completed", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "Tap Sort and filter", reply: /^Done\.$/, after: reminderFilters(true) },
       { prompt: "Press Hide completed", reply: /^Done\.$/, after: emptyReminderList },
+      chooseQuickDay("Tomorrow", quickDay("Tomorrow")),
+      { prompt: "What controls are visible", after: quickDay("Tomorrow"),
+        reply: /^Reminders\s+Visible controls include (?=.*Today \(off\))(?=.*Tomorrow \(on\))(?!.*\bAdd\b)/u },
+      chooseQuickDay("Today", quickDay("Today")),
+      chooseQuickDay("Today", quickDay()),
     ],
   },
   {

@@ -919,10 +919,11 @@ kind of review. The owner sees the exact first and last name. An edit or a
 retired form ends that approval. The receipt comes from Contacts' pending
 write and the address book's answer to it.
 The Files naming cards can offer their name field and cancellation.
-In native Files the **Rename** dialog opened from a listing offers only
-**Name** and **Cancel**, both after review. No name or path accompanies
-the controls. A draft opened from a preview offers nothing. Confirming
-the rename stays with the owner. In native Files the **Search files**
+In native Files the **Rename** dialog offers only **Name** and **Cancel**,
+both after review. It must come from the same listing or its drawn local
+PDF or image. A different file, page or listing ends the offer. No name
+or path accompanies the controls. Only the owner confirms the rename.
+In native Files the **Search files**
 button opens a field of the same name. **Filter files** in Files tools
 reaches that field too. Only the open field accepts a fill. **Clear
 filter** empties it, and **Close filter** returns to the listing. These
@@ -956,6 +957,10 @@ In Sort and filter, Ask Alpha can tell which sort and priority are
 selected in the current menu. Both the launcher and the native app
 keep those choices in the description. A question about the selection
 leaves the menu and reminders unchanged.
+In the native quick reminder card, the visible **Today** and **Tomorrow**
+switches report which override is on. After review a press switches the
+override or clears it. The title stays private and only the owner can add
+the reminder.
 In a native reminder's List picker, **Select list in position N** uses the
 fully visible row's position in the displayed order. After review it
 selects that list on the same draft without sharing names or identifiers

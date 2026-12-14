@@ -46,6 +46,7 @@ data class MapsUiState(
     val zoom: Double = 13.0,
     val userFix: MapsLocationFix? = null,
     val cameraFromFix: Boolean = false,
+    val autoCenterOnFirstFix: Boolean = true,
     val routeFromFix: Boolean = false,
     val beyondTurn: Boolean = false,
     val mapStyle: MapTileStyle? = null,
@@ -168,6 +169,7 @@ class MapsStore(
     private val persistence: SavedPlacesPersistence = InMemorySavedPlacesPersistence(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val cancelFinder: () -> Unit = {},
 ) {
     // spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"
     private fun readSaved(): List<SavedPlaceEntry>? = try {
@@ -209,42 +211,49 @@ class MapsStore(
     }
 
     fun updateSearchQuery(query: String) {
-        if (_uiState.value.isNavigating) return
-        if (query != _uiState.value.searchQuery) retireRequest()
-        _uiState.update { it.searchedText(query) }
+        replaceSearchOnScreen(uiState.value, query)
     }
 
     fun clearSearch() {
-        if (_uiState.value.isNavigating) return
-        retireRequest()
-        _uiState.update { it.clearedSearch() }
+        clearSearchOnScreen(uiState.value)
     }
 
     internal fun replaceSearchOnScreen(before: MapsUiState, query: String): MapsUiState? =
-        replaceScreenState(before, before.searchedText(query))
+        changeSearch(before, query, reset = query != before.searchQuery)
 
     internal fun clearSearchOnScreen(before: MapsUiState): MapsUiState? =
-        replaceScreenState(before, before.clearedSearch())
+        changeSearch(before, "", reset = true)
 
-    private fun replaceScreenState(before: MapsUiState, updated: MapsUiState): MapsUiState? {
+    // spec/app/maps/index.md, "Typing searches once the owner pauses for 350 milliseconds, and Enter searches at once"
+    private fun changeSearch(before: MapsUiState, query: String, reset: Boolean): MapsUiState? {
+        if (before.isNavigating) return null
+        val next = if (reset) before.newSearch(query) else before.withoutFinder()
+        return replaceScreenState(before, next, retire = reset)?.also { cancelFinder() }
+    }
+
+    private fun replaceScreenState(before: MapsUiState, updated: MapsUiState, retire: Boolean = true): MapsUiState? {
         if (_uiState.value !== before) return null
         val after = if (updated == before) before else updated
         if (!_uiState.compareAndSet(before, after)) return null
-        if (before !== after) requestId++
+        if (retire) requestId++
         return after
     }
 
-    private fun MapsUiState.searchedText(query: String) =
-        if (query == searchQuery) copy(statusMessage = null) else clearedSearch().copy(searchQuery = query)
+    private fun MapsUiState.withoutFinder() = copy(
+        isLocatingUser = false,
+        isFollowingUser = false,
+        autoCenterOnFirstFix = false,
+        statusMessage = null,
+    )
 
-    private fun MapsUiState.clearedSearch() = copy(
-        isSearching = false,
-        searchQuery = "",
+    private fun MapsUiState.newSearch(query: String, fetching: Boolean = false) = withoutFinder().copy(
+        isSearching = fetching,
+        isLoadingRoute = false,
+        searchQuery = query,
         searchResults = emptyList(),
         searchSource = null,
         searchAttribution = "",
         activeSheet = if (activeSheet == MapsSheet.SEARCH_RESULTS) MapsSheet.NONE else activeSheet,
-        statusMessage = null,
     )
 
     private fun MapsUiState.withoutPlace(sheet: MapsSheet = MapsSheet.NONE) = copy(
@@ -260,9 +269,9 @@ class MapsStore(
 
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
     internal fun openSearch(query: String, fetching: Boolean = false) {
-        _uiState.update {
-            if (it.isNavigating) it else it.withoutPlace().clearedSearch().copy(searchQuery = query.trim(), isSearching = fetching)
-        }
+        if (uiState.value.isNavigating) return
+        _uiState.update { it.withoutPlace().newSearch(query.trim(), fetching) }
+        cancelFinder()
     }
 
     suspend fun submitSearch(
@@ -276,7 +285,10 @@ class MapsStore(
     internal suspend fun search(explicitQuery: String, request: Long, searchCenter: GeoPoint? = null): List<MapPlace> {
         if (request != requestId || uiState.value.isNavigating) return emptyList()
         val trimmed = explicitQuery.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.isEmpty()) {
+            clearSearch()
+            return emptyList()
+        }
 
         val directCoord = MapsProjection.parseCoordinateQuery(trimmed)
         openSearch(if (directCoord == null) trimmed else "", fetching = directCoord == null)
@@ -825,7 +837,7 @@ class MapsStore(
             val hadLocation = state.userLocation != null
             val shouldSnap = state.isFollowingUser ||
                 state.isLocatingUser ||
-                (!hadLocation && state.selectedPlace == null && state.searchResults.isEmpty())
+                (!hadLocation && state.autoCenterOnFirstFix && state.selectedPlace == null && state.searchResults.isEmpty())
             val nextZoom = when {
                 !shouldSnap -> state.zoom
                 state.isLocatingUser || state.isFollowingUser -> {
@@ -1034,6 +1046,7 @@ class MapsStore(
                 statusMessage = null,
                 isLocatingUser = false,
                 isFollowingUser = it.isFollowingUser && !it.isLocatingUser,
+                autoCenterOnFirstFix = it.autoCenterOnFirstFix && !it.isLocatingUser,
             )
         }
     }

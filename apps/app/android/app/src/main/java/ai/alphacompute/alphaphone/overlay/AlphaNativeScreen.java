@@ -177,6 +177,7 @@ final class AlphaNativeScreen {
     private static final String REMINDERS_SEARCH = "reminders-search";
     private static final Control SEARCH_REMINDERS = new Control("field", "Search reminders");
     private static final String REMINDERS_LIST = "reminders-list";
+    private static final Set<String> REMINDER_QUICK_DAYS = Set.of("Today", "Tomorrow");
     private static final String REMINDERS_FILTERS = "reminders-filters";
     private static final Set<String> REMINDER_SORTS = Set.of("Due date", "Priority", "Title", "Created");
     private static final Set<String> REMINDER_PRIORITIES = Set.of("All priorities", "High priority", "Medium priority", "Low priority");
@@ -758,6 +759,7 @@ final class AlphaNativeScreen {
         if (NATIVE_REMINDERS.equals(app.activity())) {
             if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             if (REMINDERS_NEW_LIST.equals(layer)) return REMINDERS_CLOSE_LIST.equals(control) || "field".equals(control.role());
+            if (REMINDERS_LIST.equals(layer) && REMINDER_QUICK_DAYS.contains(control.label())) return true;
             return (remindersDraft(layer) || REMINDERS_LIST.equals(layer))
                 && (REMINDERS_BACK.equals(control) || "field".equals(control.role())
                     || "Date".equals(control.label()) || "Time".equals(control.label()));
@@ -947,10 +949,13 @@ final class AlphaNativeScreen {
                     continue;
                 }
                 Object role = extras.get("role");
+                boolean quickDay = NATIVE_REMINDERS.equals(activity) && REMINDERS_LIST.equals(place) && REMINDER_QUICK_DAYS.contains(label);
                 boolean alarmToggle = NATIVE_CLOCK.equals(activity) && clockAlarmDraft(place)
                     && (label.startsWith("Repeat on ") || "Vibrate".equals(label));
-                String state = alarmToggle && "toggle-on".equals(role) ? "on"
-                    : alarmToggle && "toggle-off".equals(role) ? "off" : null;
+                boolean toggle = alarmToggle || quickDay;
+                String state = toggle && "toggle-on".equals(role) ? "on"
+                    : toggle && "toggle-off".equals(role) ? "off" : null;
+                if (quickDay && (state == null || ("on".equals(state) && !selectedGroups.add(REMINDER_QUICK_DAYS)))) return null;
                 Control control = Control.parse(state == null ? role : "button", label);
                 if (control == null || !seen.add(control)) return null;
                 if (app == BROWSER && "browser-page".equals(place) &&
@@ -994,7 +999,7 @@ final class AlphaNativeScreen {
                     case "clock-timer" -> clockRows.addTimer(label);
                     default -> false;
                 };
-                if ((position || clockRow ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if ((position || clockRow || quickDay ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
                 if (recent != null) {
@@ -1462,6 +1467,9 @@ final class AlphaNativeScreen {
                 }
                 if ("contacts".equals(app) && contactsDraft(layer) && CONTACTS_CANCEL.equals(control)) {
                     return "Contacts\n\nCancel can discard unsaved changes to the current contact.";
+                }
+                if (REMINDERS_LIST.equals(layer) && REMINDER_QUICK_DAYS.contains(control.label())) {
+                    return "Reminders\n\nThis toggles “" + control.label() + "” for the quick reminder. It won’t save or schedule it.";
                 }
                 if ("reminders".equals(app) && remindersDraft(layer) && !REMINDERS_BACK.equals(control)) {
                     return "Reminders\n\nChanging “" + control.label()

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.SpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
@@ -107,7 +108,7 @@ class AssistantRichTextTest {
     @Test
     fun storeReadAloudAndReplyQuoteStripCardsAndMarkdown() = runTest {
         val spokenTexts = mutableListOf<String>()
-        val speech = object : AssistantSpeechOutput {
+        val speech = object : SpeechOutput {
             override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
                 spokenTexts += text
             }

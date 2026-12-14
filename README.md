@@ -271,8 +271,10 @@ ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run
 ```
 
 The harness accepts HTTP on `127.0.0.1` or `[::1]` with an explicit port
-and the path `/v1`. It sends the model ID and conversation to that server
-without an authorization header. Use synthetic data since QA records
+and the path `/v1`. A keyless loopback model runs through the resident
+agent’s local provider. The harness forwards the model ID and conversation
+to that server without an authorization header. Hosted models and the
+free account billing checks use the cloud path. Use synthetic data since QA records
 model output and tool arguments. Leave `ALPHA_DEV_MODEL` unset for scripted
 journeys.
 

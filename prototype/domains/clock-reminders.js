@@ -98,7 +98,7 @@ function initialRemindersState() {
     showCompleted: false,
     sortMenuOpen: false,
     quickTitle: "",
-    quickDay: "today", // "none" | "today" | "tomorrow"
+    quickDay: P.nativeSuite ? "none" : "today",
     manageListId: null,
     listDialog: null, // null | { id, name, color, icon }
     deleteListId: null,
@@ -1181,8 +1181,11 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
             ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
           </div>
           <div class="prod-row">
-            ${ui.chip({ label: "Today", active: rem.quickDay === "today", act: "rem-quick-day", attrs: { "data-day": "today" }, id: "rem-qday-today" })}
-            ${ui.chip({ label: "Tomorrow", active: rem.quickDay === "tomorrow", act: "rem-quick-day", attrs: { "data-day": "tomorrow" }, id: "rem-qday-tomorrow" })}
+            ${["Today", "Tomorrow"].map(label => {
+              const day = label.toLowerCase();
+              return ui.chip({ label, active: rem.quickDay === day, act: "rem-quick-day",
+                attrs: { "data-day": day, ...(!rem.sortMenuOpen && ui.native(label, true)) }, id: "rem-qday-" + day });
+            }).join("")}
           </div>
         </div>` : ""}
 
@@ -1559,12 +1562,17 @@ P.registerDomain("clock-reminders", {
     "clk-sw-reset": (S) => { S.clk.stopwatch = { running: false, elapsedMs: 0, lapStartMs: 0, laps: [] }; },
 
     /* Reminders */
-    "rem-open-view": (S, el) => { S.rem.view = el.dataset.view || "Overview"; S.rem.sortMenuOpen = false; S.rem.manageListId = null; },
+    "rem-open-view": (S, el) => {
+      S.rem.view = el.dataset.view || "Overview";
+      S.rem.sortMenuOpen = false;
+      S.rem.manageListId = null;
+      if (P.nativeSuite) S.rem.quickDay = "none";
+    },
     "rem-clear-search": (S) => { S.rem.searchQuery = ""; },
     "rem-back-overview": (S) => {
       S.rem.view = "Overview";
       S.rem.sortMenuOpen = false;
-      if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "today"; }
+      if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "none"; }
     },
     "rem-sort-toggle": (S) => { S.rem.sortMenuOpen = !S.rem.sortMenuOpen; },
     "rem-set-sort": (S, el) => {
@@ -1585,7 +1593,8 @@ P.registerDomain("clock-reminders", {
       const title = S.rem.quickTitle.trim();
       if (!title) return;
       const listId = S.rem.view.startsWith("List:") ? S.rem.view.slice(5) : "default";
-      const dueDate = S.rem.quickDay === "today" ? "2026-12-09" : S.rem.quickDay === "tomorrow" ? "2026-12-10" : "";
+      const defaultToday = P.nativeSuite && ["Smart:Today", "Smart:Scheduled", "Smart:Overdue"].includes(S.rem.view);
+      const dueDate = S.rem.quickDay === "tomorrow" ? "2026-12-10" : S.rem.quickDay === "today" || defaultToday ? "2026-12-09" : "";
       S.rem.items = [{
         ...(P.nativeSuite && { revision: nextRevision(S) }),
         id: `r-${Date.now()}`, title, notes: "", listId, dueDate, dueTime: "", overdue: false,
@@ -1593,6 +1602,7 @@ P.registerDomain("clock-reminders", {
         flagged: S.rem.view === "Smart:Flagged", done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
       }, ...S.rem.items];
       S.rem.quickTitle = "";
+      if (P.nativeSuite) S.rem.quickDay = "none";
       ctx.showToast(`Added "${title}"`);
     },
     "rem-toggle-done": (S, el, ctx) => {
@@ -1885,7 +1895,7 @@ P.registerDomain("clock-reminders", {
       }
       if (P.nativeSuite && S.rem.sortMenuOpen) { S.rem.sortMenuOpen = false; return true; }
       if (S.rem.view !== "Overview") {
-        if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "today"; }
+        if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "none"; }
         S.rem.view = "Overview";
         return true;
       }

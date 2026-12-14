@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.SpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
@@ -364,7 +365,7 @@ class AssistantStore(
     private var persistence: AssistantPersistence = InMemoryAssistantPersistence(),
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
     initialThreads: List<AssistantThread> = emptyList(),
-    private val speechOutput: AssistantSpeechOutput = NoOpSpeechOutput(),
+    private val speechOutput: SpeechOutput = NoOpSpeechOutput(),
     private val questions: ReplyQuestions = ReplyQuestions(),
     private val voiceAllowed: () -> Boolean = { true },
 ) {

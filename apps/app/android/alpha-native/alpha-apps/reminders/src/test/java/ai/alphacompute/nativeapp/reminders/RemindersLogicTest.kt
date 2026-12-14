@@ -59,14 +59,14 @@ class RemindersLogicTest {
         persistence: RemindersPersistence = InMemoryRemindersPersistence(),
         probe: BinderBrokerProbe = FakeRemindersProbe(connected = false),
         scheduler: RecordingAlarmScheduler = RecordingAlarmScheduler(),
-        nowMs: Long = fixedNowMs,
+        nowProvider: () -> Long = { fixedNowMs },
         owner: String? = null,
         current: () -> Boolean = { true },
     ): RemindersStore = RemindersStore(
         persistence = persistence,
         agentClient = RemindersAgentClient(probe),
         alarmScheduler = scheduler,
-        nowProvider = { nowMs },
+        nowProvider = nowProvider,
         zoneProvider = { utcZone },
         ownerScope = owner,
         sourceCurrent = current,
@@ -1063,7 +1063,8 @@ class RemindersLogicTest {
     fun screenActionsContextAndAgentOpenWorkEndToEnd() = runTest {
         val scheduler = RecordingAlarmScheduler()
         val persistence = InMemoryRemindersPersistence()
-        val store = newStore(persistence, scheduler = scheduler)
+        var now = fixedNowMs
+        val store = newStore(persistence, scheduler = scheduler, nowProvider = { now })
         val assistant = Any()
         val frames = RemindersScreenFrames()
         val overview = setOf(
@@ -1146,7 +1147,7 @@ class RemindersLogicTest {
         assertEquals("espresso", store.uiState.value.searchQuery)
         assertEquals(true, press(REMINDERS_CLEAR_SEARCH_LABEL))
 
-        val listControls = setOf(REMINDERS_BACK_LABEL, REMINDERS_NEW_LABEL, REMINDERS_FILTERS_LABEL, REMINDERS_QUICK_ADD_LABEL)
+        val listControls = setOf(REMINDERS_BACK_LABEL, REMINDERS_NEW_LABEL, REMINDERS_FILTERS_LABEL, REMINDERS_QUICK_ADD_LABEL, "Today", "Tomorrow")
         visibleAfter = listControls - REMINDERS_BACK_LABEL
         assertNull(press(DEFAULT_REMINDER_LIST_NAME))
         rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday()))
@@ -1206,8 +1207,35 @@ class RemindersLogicTest {
 
         assertEquals(true, fill(REMINDERS_QUICK_ADD_LABEL, "Buy espresso beans"))
         assertEquals("Buy espresso beans", store.uiState.value.quickTitle)
-        assertTrue(store.uiState.value.items.isEmpty())
-        assertFalse(offer().targets.any { it.label == "Add" || it.label == "Add quick reminder" })
+        suspend fun switchAndClearQuickDay() {
+            val quick = store.uiState.value
+            fun day(label: String, on: Boolean) =
+                offer().targets.single { it.label == label && it.role == (if (on) "toggle-on" else "toggle-off") }
+            val clippedDay = day("Tomorrow", false)
+            rendered = requireNotNull(frames.capture(quick, listControls - "Tomorrow", store.editorToday()))
+            assertEquals(false, actions.perform(assistant, rendered, clippedDay.id, ScreenInput.Press))
+            assertFalse(offer().targets.any { it.label == "Tomorrow" })
+            val yesterday = day("Today", false)
+            now += 86_400_000L
+            assertEquals(false, actions.perform(assistant, rendered, yesterday.id, ScreenInput.Press))
+            assertSame(quick, store.uiState.value)
+            now = fixedNowMs
+            rendered = requireNotNull(frames.capture(quick, listControls, store.editorToday()))
+            val tomorrow = day("Tomorrow", false)
+            assertEquals(true, actions.perform(assistant, rendered, tomorrow.id, ScreenInput.Press))
+            assertEquals(quick.copy(quickPreset = QuickReminderDay.TOMORROW), store.uiState.value)
+            assertEquals(false, actions.perform(assistant, rendered, tomorrow.id, ScreenInput.Press))
+            val today = day("Today", false)
+            assertEquals(true, actions.perform(assistant, rendered, today.id, ScreenInput.Press))
+            assertEquals(quick.copy(quickPreset = QuickReminderDay.TODAY), store.uiState.value)
+            val reset = day("Today", true)
+            assertEquals(true, actions.perform(assistant, rendered, reset.id, ScreenInput.Press))
+            assertEquals(quick, store.uiState.value)
+            assertTrue(scheduler.scheduled.isEmpty())
+            assertTrue(store.uiState.value.items.isEmpty())
+            assertFalse(offer().targets.any { it.label == "Add" || it.label == "Add quick reminder" })
+        }
+        switchAndClearQuickDay()
         val seeded = requireNotNull(store.quickCreateFromInput(null))
         assertEquals(1, store.uiState.value.items.size)
         rendered = requireNotNull(frames.capture(store.uiState.value, listControls, store.editorToday()))
@@ -1462,7 +1490,8 @@ class RemindersLogicTest {
 
     @Test
     fun invalidTimingAndQuickAddPreserveDraftAndDatePresetsRespectNoAlert() = runTest {
-        val store = newStore()
+        var now = fixedNowMs
+        val store = newStore(nowProvider = { now })
         store.openNewEditor("Check", "2028-02-29", 900)
         store.updateEditorDraft { it.copy(recurrence = ReminderRecurrence.WEEKLY, alertMinutes = null) }
         val draft = requireNotNull(store.uiState.value.editorDraft)
@@ -1485,6 +1514,11 @@ class RemindersLogicTest {
         assertNull(store.quickCreateFromInput("2026-02-29"))
         assertEquals("New", store.uiState.value.quickTitle)
         assertTrue(store.uiState.value.items.isEmpty())
+        store.openCustomList(DEFAULT_REMINDER_LIST_ID)
+        store.updateQuickPreset(QuickReminderDay.TOMORROW)
+        now = Instant.parse("2026-12-09T00:00:01Z").toEpochMilli()
+        assertEquals("2026-12-10", store.quickCreateFromInput()?.dueDate)
+        assertNull(store.uiState.value.quickPreset)
     }
 
     @Test
@@ -1697,7 +1731,7 @@ class RemindersLogicTest {
         store.openCustomList(list.id)
         store.updateSearch("Travel")
         store.updateQuickTitle("Pack")
-        store.updateQuickPreset("tomorrow")
+        store.updateQuickPreset(QuickReminderDay.TOMORROW)
         store.openNewEditor()
         store.updateEditorDraft {
             it.copy(title = "Board", notes = "Gate", flagged = true)
@@ -1714,7 +1748,7 @@ class RemindersLogicTest {
         assertEquals(ReminderEditorPage.PRIORITY, next.uiState.value.editorPage)
         assertEquals("Travel", next.uiState.value.searchQuery)
         assertEquals("Pack", next.uiState.value.quickTitle)
-        assertEquals("tomorrow", next.uiState.value.quickPreset)
+        assertEquals(QuickReminderDay.TOMORROW, next.uiState.value.quickPreset)
         assertTrue(disk.loadItems().isEmpty())
         next.closeEditor()
         next.openListEditor(list)

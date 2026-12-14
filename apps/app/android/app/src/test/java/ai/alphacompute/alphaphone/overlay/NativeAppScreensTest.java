@@ -268,6 +268,26 @@ public final class NativeAppScreensTest {
             for (String name : List.of("Title", "Notes")) checkReview(layer, field(name));
         }
         checkReview("reminders-list", field("New reminder..."));
+        var today = new Control("toggle-off", "Today");
+        var tomorrow = new Control("toggle-on", "Tomorrow");
+        var quick = parse("reminders", "reminders-list", today, tomorrow);
+        var days = screen(quick).getJSONArray("controls");
+        for (int i = 0; i < days.length(); i++) {
+            var day = days.getJSONObject(i);
+            assertEquals("toggle", day.getString("role"));
+            assertEquals(i == 0 ? "off" : "on", day.getString("value"));
+            assertEquals("destructive", day.getString("consequence"));
+            var press = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", day.getString("label")));
+            assertNotNull(quick.measured(press));
+            assertTrue(press.draftReviewDetail("reminders", "reminders-list").contains(day.getString("label")));
+        }
+        assertNotNull(parse("reminders", "reminders-list", today, new Control("toggle-off", "Tomorrow")));
+        assertNull(parse("reminders", "reminders-list", new Control("toggle-on", "Today"), tomorrow));
+        assertNull(parse("reminders", "reminders-list", today, button("Tomorrow")));
+        assertNull(parse("reminders", "reminders-list", new Control("toggle-off", "Add")));
+        assertNull(parse("reminders", "reminders-overview", today));
+        assertNull(parse("reminders", "reminders-editor", tomorrow));
         for (String layer : List.of("reminders-editor", "reminders-edit-editor")) {
             checkReview(layer, button("Date"));
             checkReview(layer, button("Time"));

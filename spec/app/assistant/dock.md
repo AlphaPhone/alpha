@@ -590,6 +590,8 @@ pure def lawTheFrameEndsAtTheWindowOtherwise(visible: int, height: int): bool =
 
 As on v121, a tap in the resting bar's field types there: the bar rises
 above the keyboard and the page keeps its place behind it.
+While the software keyboard is up, the page fades to the background
+behind the typing bar so a button cannot peek through the gap below it.
 
 ```quint
 pure def focused(detent: S::Detent): List[Effect] = if (detent == S::Bar) List(Raise({ detent: S::Typing })) else List()

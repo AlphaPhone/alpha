@@ -31,15 +31,18 @@ public final class ThinMapsTransportPlugin extends Plugin {
     }
 
     @Override protected void handleOnNewIntent(Intent intent) {
-        ThinNavigationService.offerFromIntent(intent);
+        boolean open = ThinNavigationService.offerFromIntent(intent);
         super.handleOnNewIntent(intent);
+        if (open && getBridge() != null) getBridge().triggerWindowJSEvent("alpha:maps-open");
     }
 
     @PluginMethod public void consumeNavigationOpen(PluginCall call) {
         Activity activity = getActivity();
-        boolean open = !destroyed && activity != null && !activity.isFinishing() && !activity.isDestroyed()
-            && ThinNavigationService.consumeShowMaps();
-        call.resolve(new JSObject().put("open", open));
+        String session = !destroyed && activity != null && !activity.isFinishing() && !activity.isDestroyed()
+            ? ThinNavigationService.consumeShowMaps(navigationStops) : null;
+        JSObject result = new JSObject().put("open", session != null);
+        if (session != null) result.put("sessionId", session);
+        call.resolve(result);
     }
 
     @PluginMethod public void clearNavigationOpen(PluginCall call) {

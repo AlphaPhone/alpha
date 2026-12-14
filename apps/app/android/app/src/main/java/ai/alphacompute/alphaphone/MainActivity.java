@@ -18,7 +18,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
-import android.os.SystemClock;
 import android.util.Log;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -61,7 +60,6 @@ public class MainActivity extends BridgeActivity {
  private static int nextTextAsk;
  private static OfferedAsk offeringAsk;
  private static volatile WeakReference<MainActivity> livePage = new WeakReference<>(null);
- private static final NavigationOpenRequest navigationOpen = new NavigationOpenRequest();
  private static boolean handoffUnavailable;
  private static int unansweredFrontStarts;
  private boolean homeTask;
@@ -729,17 +727,11 @@ public class MainActivity extends BridgeActivity {
 
  private boolean captureNavigationOpen(Intent intent) {
   if (isAssistantSurface() || intent == null || isFrontStart(intent)) return false;
-  if (AlphaNavigationService.ACTION_SHOW_MAPS.equals(intent.getAction())) {
-   navigationOpen.offer(SystemClock.elapsedRealtime());
-   intent.setAction(Intent.ACTION_MAIN);
-   return true;
-  }
-  if (isHome(intent)) navigationOpen.clear();
-  return false;
+  if (isHome(intent)) AlphaNavigationService.clearShowMaps();
+  return AlphaNavigationService.offerFromIntent(intent);
  }
 
- boolean consumeNavigationOpen() { return !isAssistantSurface() && navigationOpen.consume(SystemClock.elapsedRealtime()); }
- void clearNavigationOpen() { if (!isAssistantSurface()) navigationOpen.clear(); }
+ void clearNavigationOpen() { if (!isAssistantSurface()) AlphaNavigationService.clearShowMaps(); }
 
  private void signalNavigationOpen() {
   if (getBridge() != null && getBridge().getWebView() != null && !isAssistantSurface()) {

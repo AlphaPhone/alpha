@@ -107,6 +107,8 @@ export interface Cloud {
   readonly model: string;
   /** Where the scripted model is told what to say and asked what it heard (`/operator/model`, `/operator/asked`). */
   readonly provider: string;
+  /** Private chat endpoint of a keyless loopback model, used only for resident inference. */
+  readonly localInference?: string;
   /** Bearer key for the loopback provider, available only to opted-in local probes. */
   readonly trajectoryToken?: () => string;
   /** Origin of the loopback Cartesia voice emulator when `startCloud` was started with emulated speech. */
@@ -608,6 +610,7 @@ export async function startCloud(
       local: activeGateway.origin,
       model,
       provider: provider.origin,
+      ...(provider.localInference && { localInference: provider.localInference }),
       ...(trajectories === undefined ? {} : { trajectoryToken: () => providerKey }),
       ...(activeVoice === undefined ? {} : { speech: activeVoice.origin }),
       owners,
@@ -710,6 +713,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   );
   const decisionChildEnv = collectDecisionChildEnv(process.env, devOptions);
   const envAdditions: Record<string, string> = {
+    ...(cloud.localInference && { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: cloud.localInference }),
     ...(browserNotesSpeech === undefined ? {} : { ALPHA_BROWSER_NOTES_SPEECH_SOCKET: browserNotesSpeech }),
     ...(devOptions?.decisionProvider === undefined ? {} : { ALPHA_DECISION_PROVIDER: devOptions.decisionProvider }),
   };
