@@ -31,6 +31,11 @@ module node {
   }
 
   /** @throws {never} */
+  export function reviewDeadline(): AbortSignal {
+    return AbortSignal.timeout(30_000)
+  }
+
+  /** @throws {never} */
   export function reviewDigest(card: string): string {
     return createHash("sha256").update(card).digest("hex")
   }
@@ -122,7 +127,7 @@ module node {
       : { kind: "refused", status: response.status, body }
   }
 }
-import { cloudForward, connectDriveCapabilities, driveQaBroker, driveQaModel, makePlace, newReviewTurn, readJson, removeTree, reviewDigest, signInSession } from node
+import { cloudForward, connectDriveCapabilities, driveQaBroker, driveQaModel, makePlace, newReviewTurn, readJson, removeTree, reviewDeadline, reviewDigest, signInSession } from node
 
 const ownerEmail = "owner@alpha.test"
 const here = import.meta.dirname
@@ -577,7 +582,7 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
       for (const role of ["writer", "commenter"]) {
         const turn = newReviewTurn()
         const scope = { action, room: owner.roomId, turn }
-        const signal = AbortSignal.timeout(30_000)
+        const signal = reviewDeadline()
         const phone = (body: object) => route.handler({ body: { ...scope, ...body }, parameters: new Map(), query: new Map(), headers: new Map(), signal })
         const pending = revoke.handler(runtime, message(turn), undefined, { parameters: target, abortSignal: signal })
         const prepared = await phone({ phase: "prepare" })
