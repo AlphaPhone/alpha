@@ -459,9 +459,9 @@ describe("Settings", () => {
     await press("Restart Alpha");
     await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("3 records"));
     world.signedIn = false;
-    expect(button("Archive and restart")?.querySelector('[data-quint="archive"]')?.getAttribute("data-story"))
+    expect(button("Archive and restart")?.dataset.story)
       .toBe('spec/app/account/records.md, "Story: Restart after a failure that kept records"');
-    await press("Archive and restart");
+    await press("Archive and restart", "archive");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Alpha couldn’t confirm the recovery"));
     expect(recovery.tokens).toEqual([]);
     await press("Close review");
@@ -469,9 +469,9 @@ describe("Settings", () => {
 
     await press("Restart Alpha");
     await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("3 records"));
-    expect(button("Archive and restart")?.querySelector('[data-quint="archive"]')?.getAttribute("data-story"))
+    expect(button("Archive and restart")?.dataset.story)
       .toBe('spec/app/account/records.md, "Story: Restart after a failure that kept records"');
-    await press("Archive and restart");
+    await press("Archive and restart", "archive");
     await vi.waitFor(() => {
       expect(recovery.tokens).toEqual(["1.check"]);
       if (archived === recovery.retained) expect(recovery.starts).toBe(1);

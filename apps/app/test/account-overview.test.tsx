@@ -135,9 +135,9 @@ describe("Account Overview polish", () => {
 
     await press("Review kept records");
     await vi.waitFor(() => expect(document.body.textContent).toContain("2 records kept. Archive and restart."));
-    expect(button("Archive and restart")?.querySelector('[data-quint="archive"]')?.getAttribute("data-story"))
+    expect(button("Archive and restart")?.dataset.story)
       .toBe('spec/app/account/records.md, "Story: Restart after a failure that kept records"');
-    await pressOnTop("Archive and restart");
+    await pressOnTop("Archive and restart", "archive");
     await awaitState(runtime, Resident.Machine, (r) => r.phase === "Up");
 
     await vi.waitFor(() => {

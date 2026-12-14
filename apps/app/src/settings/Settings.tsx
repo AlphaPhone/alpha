@@ -711,7 +711,8 @@ function Activity({ runtime, alpha, common }: PageProps) {
       <ConfirmDialog screen="asks"
         open={review.showing && (canConfirm || archiving)}
         title="Restart Alpha?"
-        confirmLabel={<span data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"' data-quint="archive">Archive and restart</span>}
+        confirmLabel="Archive and restart"
+        data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"' data-quint="archive"
         destructive
         loading={archiving}
         onConfirm={() => { if (canConfirm) void records.send(archive); }}
