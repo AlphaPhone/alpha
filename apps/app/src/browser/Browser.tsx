@@ -1,7 +1,7 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 // spec/app/browser/library.md, "Story: Keep bookmarks"
 import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, type BrowserTabCard, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
-import { type BrowserPageBinding, sensitiveReadingUrl } from "@elizaos/os-bridges";
+import { type BrowserPageBinding, type BrowserPageGuard, browserNavigationId, sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
 import { Effect, Exit, Option } from "effect";
 import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
@@ -18,6 +18,7 @@ import { useMachine as useLibrary } from "../../gen/app__browser__library.react.
 import { askRead, type Library as LibraryState } from "../../gen/app__browser__library.ts";
 import { useMachine as useReader } from "../../gen/app__browser__reading.react.ts";
 import type { Machine as ReaderMachine } from "../../gen/app__browser__reading.effect.vibe";
+import { busy as sharingPage } from "../../gen/app__browser__share.ts";
 import { Machine as ShareMachine } from "../../gen/app__browser__share.effect.vibe";
 import type { Machine as SiteMachine } from "../../gen/app__browser__site.effect.vibe";
 import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
@@ -136,6 +137,10 @@ function BrowserPagePlace({ runtime }: Pick<BrowserProps, "runtime">) {
   return <div key={assistant} data-alpha-browser-page="" aria-hidden ref={attach} className="absolute inset-x-0 top-0 bottom-0" />;
 }
 
+type FailedAddress = BrowserPageGuard & { readonly failure: string };
+type AddressPage = BrowserPageBinding | FailedAddress;
+type AddressDraft = { readonly text: string; readonly revision: number; readonly page: AddressPage | undefined };
+
 interface BrowserThinInput {
   readonly runtime: BrowserProps["runtime"];
   readonly tabs: State;
@@ -158,7 +163,7 @@ interface BrowserThinInput {
   readonly screenWithheld: boolean;
   readonly shownAddress: string | undefined;
   readonly nativePage: ReturnType<Effect.Success<typeof TabHost>["session"]["info"]>;
-  readonly draft: { readonly text: string; readonly revision: number; readonly page: BrowserPageBinding | undefined };
+  readonly draft: AddressDraft;
   readonly changeDraft: (text: string) => void;
   readonly seek: (text: string) => void;
 }
@@ -310,16 +315,35 @@ function useBrowserThinBindings({
   const findPage = findShown ? committedPage : undefined;
   const findSteps = findPage?.navigation !== undefined && nativeFindSteps() && state.find.status === "Loaded"
     && state.matches > 1 && state.position > 0 && state.position <= state.matches && finding !== "";
-  const addressPage = editing && loadedPage !== undefined && draft.page !== undefined && tabHost.session.current(draft.page, tabId)
-    ? draft.page : undefined;
+  const failureAt = (current: State, shown: BrowserThinInput["state"], sharing: BrowserThinInput["shareState"]): FailedAddress | undefined => {
+    if (shown.phase !== "Failed" || shown.kind !== "Normal" || !standalone || !native || tabHost.web !== undefined
+      || !current.hydrated || current.erasing !== "Kept" || current.selected !== tab || !current.native.includes(tab)
+      || current.privates.includes(tab) || (current.layer !== "Uncovered" && current.layer !== "Address")
+      || !sharing || sharingPage(sharing) || reviewed !== undefined || review.held !== undefined || screenWithheld) return;
+    const { session } = tabHost;
+    const info = session.info(tabId);
+    if (!info || !session.has(tabId) || session.isPrivate(tabId) || info.session !== session.session || info.id !== tabId
+      || info.private !== false || info.loading !== false || info.committed !== false || !info.error
+      || info.navigation === undefined || browserNavigationId(info.navigation) <= 0
+      || !info.url?.startsWith("https://") || info.url !== shownAddress) return;
+    const failure = JSON.stringify([tab, current.restore.ticket, shown.load, info.navigation, session.revision(tabId)]);
+    return { failure, session: session.session, id: tabId, url: info.url, navigation: info.navigation };
+  };
+  const failed = failureAt(tabs, state, shareState);
+  const addressTarget = loadedPage ?? failed;
+  const sameFailure = (captured: FailedAddress, next: FailedAddress | undefined) =>
+    next?.failure === captured.failure && next.session === captured.session && next.url === captured.url;
+  const addressPage = editing && draft.page !== undefined && ("failure" in draft.page
+    ? sameFailure(draft.page, failed)
+    : loadedPage !== undefined && tabHost.session.current(draft.page, tabId)) ? draft.page : undefined;
   const libraryInFront = standalone && tabs.layer === "Library" && libraryState?.confirming === false
     && reviewed === undefined && review.held === undefined;
-  const loadedLayer = findPage !== undefined ? "browser-find" : !loadedControls ? undefined
+  const loadedLayer = findPage !== undefined ? "browser-find" : addressPage !== undefined ? "browser-loaded-address"
+    : failed && tabs.layer === "Uncovered" ? "browser-failed" : !loadedControls ? undefined
     : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher"
-      : addressPage !== undefined ? "browser-loaded-address"
-      : libraryInFront ? "browser-library" : undefined;
+    : libraryInFront ? "browser-library" : undefined;
   const menuInFront = loadedPage !== undefined && tabs.layer === "Menu" && browserCan({ type: "cover", layer: "Library" });
-  const loadedVisit = loadedLayer === undefined && !menuInFront ? undefined : JSON.stringify([tab, state.load, nativePage?.navigation]);
+  const loadedVisit = loadedLayer === undefined && !menuInFront ? undefined : failed?.failure ?? JSON.stringify([tab, state.load, nativePage?.navigation]);
   const currentTabVisit = (root: HTMLElement, layer: State["layer"]) => {
     if (browserRootRef.current !== root) return undefined;
     const [current, sharing] = runtime.runSync(Effect.all([
@@ -328,7 +352,7 @@ function useBrowserThinBindings({
     const shown = page.runSync(Effect.flatMap(PageMachine, (model) => model.get()));
     const ready = !sharing.handoff.showing && review.held === undefined && current.selected === tab && current.layer === layer && current.erasing === "Kept"
       && shown.load === state.load && !current.privates.includes(tab);
-    return ready ? { tabs: current, page: shown } : undefined;
+    return ready ? { tabs: current, page: shown, sharing } : undefined;
   };
   const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: State["layer"], finding = false) => {
     if (root.dataset.alphaThinReady !== loadedVisit) return undefined;
@@ -378,23 +402,29 @@ function useBrowserThinBindings({
     if (exposed !== control) return undefined;
     return (anchor) => anchor === root && currentLoadedVisit(root, captured, "Uncovered") !== undefined;
   });
-  const bindAddressDestination = (element: HTMLButtonElement | null, captured: BrowserPageBinding, from: "Uncovered" | "Address") => {
+  const currentAddress = (root: HTMLElement, captured: AddressPage, layer: "Uncovered" | "Address") => {
+    if (!("failure" in captured)) return currentLoadedVisit(root, captured, layer) !== undefined;
+    const current = currentTabVisit(root, layer);
+    return current !== undefined && root.dataset.alphaThinReady === captured.failure
+      && sameFailure(captured, failureAt(current.tabs, current.page, current.sharing));
+  };
+  const bindAddressDestination = (element: HTMLButtonElement | null, captured: AddressPage, from: "Uncovered" | "Address") => {
     if (element === null) return;
     return thinScreenDestination(element, () => {
       const root = browserRootRef.current;
-      if (root === null || currentLoadedVisit(root, captured, from) === undefined) return undefined;
+      if (root === null || !currentAddress(root, captured, from)) return undefined;
       const to = from === "Uncovered" ? "Address" : "Uncovered";
-      return (anchor) => anchor === root && currentLoadedVisit(root, captured, to) !== undefined;
+      return (anchor) => anchor === root && currentAddress(root, captured, to);
     });
   };
   const bindAddressField = (input: HTMLInputElement | null) => {
     if (input === null || addressPage === undefined) return;
     return bindScreenFill(input, (text) => {
       const root = browserRootRef.current;
-      if (root === null || input.value !== draft.text || currentLoadedVisit(root, addressPage, "Address") === undefined) return undefined;
+      if (root === null || input.value !== draft.text || !currentAddress(root, addressPage, "Address")) return undefined;
       return {
         apply: () => changeDraft(text),
-        confirmed: () => input.value === text && currentLoadedVisit(root, addressPage, "Address") !== undefined,
+        confirmed: () => input.value === text && currentAddress(root, addressPage, "Address"),
       };
     });
   };
@@ -406,7 +436,7 @@ function useBrowserThinBindings({
       const editor = button.closest<HTMLElement>("[data-alpha-draft-revision]");
       if (root === null || !input || editor === null) return undefined;
       const current = () => {
-        if (addressPage !== undefined) return currentLoadedVisit(root, addressPage, "Address") !== undefined;
+        if (addressPage !== undefined) return currentAddress(root, addressPage, "Address");
         const info = tabHost.web === undefined ? tabHost.session.info(tabId) : tabHost.web.info(tabId);
         return editor.dataset.alphaBrowserAddressTab === String(tab) && currentTabVisit(root, "Address")?.page.phase === "Blank"
           && info?.url === undefined && tabHost.session.pageBinding(tabId) === undefined;
@@ -495,7 +525,7 @@ function useBrowserThinBindings({
     });
   };
   return {
-    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
+    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, addressTarget, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
     bindMenuDestination, bindBlankEdit, bindMenuClose, bindAddressDestination, bindAddressField, bindAddressClear, bindNewTab,
     bindFindOpen, bindFindField, bindFindClose, findSteps, bindFindStep,
   };
@@ -543,7 +573,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const libraryRows = runtime.runSync(LibraryRows);
   const pagesRevision = useSyncExternalStore(pages.subscribe, pages.version, pages.version);
   const bookmarks = useSyncExternalStore(libraryRows.subscribe, libraryRows.snapshot, libraryRows.snapshot);
-  const [draft, setDraft] = useState<{ readonly text: string; readonly revision: number; readonly page: BrowserPageBinding | undefined }>({ text: "", revision: 0, page: undefined });
+  const [draft, setDraft] = useState<AddressDraft>({ text: "", revision: 0, page: undefined });
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
   const changeDraft = (text: string) => { setDraft((current) => ({ ...current, text, revision: current.revision + 1 })); setRefusal(undefined); };
   const { review } = runtime.runSync(PageReading);
@@ -642,7 +672,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
     native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft, seek,
   });
   const {
-    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
+    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, addressTarget, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
     bindMenuDestination, bindBlankEdit, bindMenuClose, bindAddressDestination, bindAddressField, bindAddressClear, bindNewTab,
     bindFindOpen, bindFindField, bindFindClose, findSteps, bindFindStep,
   } = thin;
@@ -655,7 +685,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
     : { runtime, tabs, pages, tabHost, review, standalone, current: currentRetained };
   const pickTab = (one: number) => tell(one === tab ? { type: "uncover" } : { type: "pick", tab: one })?.();
   const cards = buildBrowserTabCards(tabs, tab, tabHost, retainedSource, pickTab);
-  const edit = () => { setRefusal(undefined); setDraft((current) => ({ text: shownAddress ?? "", revision: current.revision + 1, page: loadedPage })); void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions); };
+  const edit = () => { setRefusal(undefined); setDraft((current) => ({ text: shownAddress ?? "", revision: current.revision + 1, page: addressTarget })); void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions); };
   const offered: BrowserMenuItem[] = [];
   if (native || can({ type: "reload" })) offered.push({ label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } });
   if (canOpenTab(tabs, "Normal")) offered.push({ label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() });
@@ -675,7 +705,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
           ? <BrowserAddressBar leading={leading} value={draft.text}
               thinAddress={thinBlank ? { returnTo: "browser-blank", tab, revision: draft.revision, clearRef: bindAddressClear }
                 : addressPage !== undefined && loadedVisit !== undefined ? {
-                    returnTo: "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
+                    returnTo: "failure" in addressPage ? "browser-failed" : "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
                     cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),
                   } : undefined}
               onValueChange={changeDraft} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
@@ -690,8 +720,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
               tabs={tabs.open.length}
               onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
               thinEdit={blankEdit ? { layer: "browser-address", ref: bindBlankEdit }
-                : loadedPage !== undefined && loadedLayer === "browser-page" && loadedVisit !== undefined
-                  ? { layer: "browser-loaded-address", visit: loadedVisit, ref: (element) => bindAddressDestination(element, loadedPage, "Uncovered") } : undefined}
+                : addressTarget !== undefined && (loadedLayer === "browser-page" || loadedLayer === "browser-failed") && loadedVisit !== undefined
+                  ? { layer: "browser-loaded-address", visit: loadedVisit, ref: (element) => bindAddressDestination(element, addressTarget, "Uncovered") } : undefined}
               onStop={can({ type: "stop" }) ? () => void send({ type: "stop" }) : undefined}
               onBack={can({ type: "goBack" }) ? () => void send({ type: "goBack" }) : undefined}
               onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
