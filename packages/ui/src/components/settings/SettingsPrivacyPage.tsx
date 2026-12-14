@@ -84,7 +84,7 @@ export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, re
       ) : null}
       {showAccessSetup ? (
         <ListGroup>
-          <SettingsNavRow title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
+          <SettingsNavRow data-screen-observe-only="" title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
         </ListGroup>
       ) : null}
       <ListGroup>
