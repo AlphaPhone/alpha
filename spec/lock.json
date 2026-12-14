@@ -1710,7 +1710,7 @@
         "6b4cc5d64b63"
       ],
       "Story: Have the agent running / Only the owner can start the agent from Account when a retry needs their decision": [
-        "f3ef25c5d175",
+        "2faf94994396",
         "06c7328f79bf",
         "771627bcc4de"
       ],
@@ -1843,8 +1843,8 @@
         "18f32e62d418"
       ],
       "Story: Come back after a failure / A down agent that failed or could not start joins immediately when the phone reports it running": [
-        "e9c22379378a",
-        "83d0501198cd",
+        "1bba39427926",
+        "2ae7435a3571",
         "3d71bb0bc6ec"
       ],
       "Story: Come back after a failure / A failed start is shown recovering while it waits for its first retry": [
@@ -1912,7 +1912,7 @@
         "bf63a91f97fd"
       ],
       "Story: Reopen Alpha / Reopening ends whatever was in flight, keeps an agent waiting for review, a stop not confirmed, an update's pause and an erase, and otherwise makes the first start again": [
-        "4a61e36d218e",
+        "6903c15c2c10",
         "94ae9dc79e9d",
         "480eb487f7e9"
       ],
@@ -1925,6 +1925,11 @@
         "e3b0c44298fc",
         "1ca80fcb2f96",
         "3d71bb0bc6ec"
+      ],
+      "Story: Reopen Alpha / Rechecking the phone keeps the current stop and retires a superseded retry": [
+        "7a619dfed923",
+        "66e6180d43ed",
+        "f550ceb43a60"
       ]
     },
     "spec/app/account/provider.md": {
@@ -4453,7 +4458,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "38cf2b1246a6",
+        "f9461b59cf73",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -5728,7 +5733,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / One layer at a time covers the page, and Back uncovers it": [
-        "3ff5dd0575ce",
+        "cff865d4403a",
         "58e4959d0347",
         "f572a25ad185"
       ],
@@ -5924,7 +5929,7 @@
     },
     "spec/app/browser/library.md": {
       "@document": [
-        "2bc95ad2d63c"
+        "eec18ec39069"
       ],
       "## Story: Keep bookmarks": [
         "90999a19d3de"
@@ -6835,7 +6840,7 @@
         "f284cc19d841"
       ],
       "Story: Keep my draft through a restart / The owner restores the draft offered, read against the event as it now is, or discards it": [
-        "538645e6245b",
+        "72dec00dcc90",
         "60191cb086aa",
         "f284cc19d841"
       ],
@@ -8209,7 +8214,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "5af485e27a52"
+        "e7f2f2dbcd81"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -20379,9 +20384,9 @@
         "4c98667a400d",
         "18fa6bfb8819"
       ],
-      "Story: Hear what my agent tells me on my phone / The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's": [
-        "8f27d210f1e1",
-        "0c4914dd355a"
+      "Story: Hear what my agent tells me on my phone / The phone shows only agent notices whose links the installed build can open": [
+        "0b903de2bd8d",
+        "5bb42ca65105"
       ],
       "Story: Hear what my agent tells me on my phone / A tap opens what its notice is about only when the phone showed that notice for the account signed in now": [
         "c345652aca64",
@@ -25710,7 +25715,7 @@
         "885df43e13c8"
       ],
       "Story: Find a workflow / From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters": [
-        "f6eb9adba497",
+        "d2a72b310299",
         "f84547349240",
         "955c580059f6"
       ],

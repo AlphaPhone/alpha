@@ -9,7 +9,7 @@ import { behind } from "./shell.ts";
 const statement = "monthly-statement";
 const listed = (page: Page) => page.getByRole("list", { name: "Workflows" });
 const row = (page: Page, name: string) => listed(page).getByRole("button", { name: new RegExp(`^${name}`) });
-const actions = (page: Page, label = "Workflow actions") => page.locator(`summary[aria-label='${label}']`);
+const actions = (page: Page, label = "Workflow actions") => page.getByRole("button", { name: label, exact: true });
 const review = (page: Page) => page.getByRole("group", { name: "Review workflow change" });
 
 /** Opens Workflows from Home and waits for its list. */
@@ -386,7 +386,7 @@ function movedOn(world: Capture["world"], version: number) {
 /** Proposes removing the open workflow, and confirms it. */
 async function removing(page: Page, confirm = true) {
   await actions(page).click();
-  await page.getByRole("button", { name: "Remove workflow" }).click();
+  await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
   await review(page).waitFor();
   if (confirm) await review(page).getByRole("button", { name: "Remove" }).click();
 }
@@ -647,18 +647,21 @@ export const workflows: AreaFlows = {
         await shot("Monthly statement: its steps, never run");
         await actions(page).click();
         await shot("workflow actions");
-        await page.getByRole("button", { name: "Change" }).click();
-        await page.getByRole("textbox", { name: "Workflow name" }).fill("Monthly statement for the household account, read and summarised");
+        await page.getByRole("menuitem", { name: "Change", exact: true }).click();
+        const renamed = "Monthly statement for the household account, read and summarised";
+        await page.getByRole("textbox", { name: "Workflow name" }).fill(renamed);
         await shot("renaming, a long name");
         await page.getByRole("button", { name: "Review", exact: true }).click();
         await shot("rename reviewed");
         await review(page).getByRole("button", { name: "Rename" }).click();
-        await page.getByText(/Your agent didn’t apply|Waiting for your agent|household/).first().waitFor();
+        await page.getByRole("heading", { name: renamed, exact: true }).first().waitFor();
         await shot("after the rename");
-        await page.getByRole("switch", { name: /^Turn .* on or off$/ }).click();
-        await page.getByRole("switch", { name: /^Turn .* on or off$/, checked: true }).waitFor().catch(() => undefined);
+        const name = `Turn ${renamed} on or off`;
+        await page.getByRole("switch", { name, exact: true, checked: false }).click();
+        await page.getByRole("switch", { name, exact: true, checked: true }).waitFor();
         await shot("turned on with one tap");
-        await page.getByRole("switch", { name: /^Turn .* on or off$/ }).click();
+        await page.getByRole("switch", { name, exact: true, checked: true }).click();
+        await page.getByRole("switch", { name, exact: true, checked: false }).waitFor();
         await shot("turned off again");
       },
     },
@@ -683,7 +686,7 @@ export const workflows: AreaFlows = {
         await filter(page, "All types", "Removed");
         await openRow(capture, "Monthly statement");
         await actions(page).click();
-        await page.getByRole("button", { name: "Restore workflow" }).click();
+        await page.getByRole("menuitem", { name: "Restore workflow", exact: true }).click();
         await shot("restore reviewed: comes back paused");
         await review(page).getByRole("button", { name: "Confirm restore" }).click();
         await page.getByRole("button", { name: "Run now" }).waitFor();
@@ -709,7 +712,7 @@ export const workflows: AreaFlows = {
         await page.getByRole("button", { name: "Allow a different change" }).click();
         await shot("let go: the workflow can be changed again");
         await actions(page).click();
-        await page.getByRole("button", { name: "Remove workflow" }).click();
+        await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
         await review(page).getByRole("button", { name: "Remove" }).click();
         await page.getByText("Your agent didn’t confirm the change.").waitFor();
         await restarted(capture);
@@ -1041,7 +1044,7 @@ export const workflows: AreaFlows = {
         await shot("paused");
         await actions(page, "More automation actions").click();
         await shot("its actions");
-        await page.getByRole("button", { name: "Edit prompt" }).click();
+        await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
         await page.getByRole("textbox", { name: "Instructions" }).fill("Check the desk for anything left over from yesterday and tell me what to clear first.");
         await shot("editing its instructions");
         await page.getByRole("button", { name: "Review", exact: true }).click();
@@ -1055,7 +1058,7 @@ export const workflows: AreaFlows = {
         await page.getByText("The agent ran it.").waitFor();
         await shot("the agent ran it");
         await actions(page, "More automation actions").click();
-        await page.getByRole("button", { name: "Delete prompt" }).click();
+        await page.getByRole("menuitem", { name: "Delete prompt", exact: true }).click();
         await shot("delete reviewed");
         await page.getByRole("button", { name: "Confirm Delete prompt" }).click();
         await page.getByText("This item is no longer listed").waitFor();
@@ -1123,7 +1126,7 @@ export const workflows: AreaFlows = {
         for (const [name, what] of [["Passport reminder", "Once at its time"], ["When mail arrives", "On its event"]] as const) {
           await openRow(capture, name);
           await actions(page, "More automation actions").click();
-          await page.getByRole("button", { name: "Edit prompt" }).click();
+          await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
           await page.getByRole("textbox", { name: "Instructions" }).waitFor();
           await shot(`${name} in the editor: ${what}, only its name and instructions to change`);
           await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1177,7 +1180,7 @@ export const workflows: AreaFlows = {
         });
         const act = async (name: string, standing: string) => {
           await actions(page, "More automation actions").click();
-          await page.getByRole("button", { name, exact: true }).click();
+          await page.getByRole("menuitem", { name, exact: true }).click();
           await page.getByText(standing).first().waitFor();
         };
         await workflowsList(capture);
@@ -1185,18 +1188,19 @@ export const workflows: AreaFlows = {
         await shot("an agent reminder, due on its date");
         await actions(page, "More automation actions").click();
         await shot("its actions");
-        await page.getByRole("button", { name: "Snooze 10 minutes" }).click();
+        await page.getByRole("menuitem", { name: "Snooze 10 minutes", exact: true }).click();
         await page.getByText("Scheduled").first().waitFor();
         await shot("snoozed ten minutes");
         await act("Complete", "Completed");
-        await actions(page, "More automation actions").click();
+        await page.getByRole("button", { name: "Reopen", exact: true }).waitFor();
         await shot("marked done: only Reopen offered");
-        await page.getByRole("button", { name: "Reopen" }).click();
+        await page.getByRole("button", { name: "Reopen", exact: true }).click();
         await page.getByText("Scheduled").first().waitFor();
         await shot("reopened");
         await act("Dismiss", "Dismissed");
         await shot("dismissed");
-        await act("Reopen", "Scheduled");
+        await page.getByRole("button", { name: "Reopen", exact: true }).click();
+        await page.getByText("Scheduled").first().waitFor();
         await act("Skip", "Skipped");
         await shot("skipped");
         await capture.press("back");
@@ -1574,7 +1578,7 @@ export const workflows: AreaFlows = {
         await agent(page, "GET", /\/lifecycle-mutations\/[^/]+$/, (_body, path) => ({ json: { mutationId: lastSegment(path), receipt } }));
         const remove = async () => {
           await actions(page).click();
-          await page.getByRole("button", { name: "Remove workflow" }).click();
+          await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
           await review(page).getByRole("button", { name: "Remove" }).click();
         };
         await workflowsList(capture);
@@ -1618,7 +1622,7 @@ export const workflows: AreaFlows = {
         await openRow(capture, "Monthly statement");
         await page.getByRole("region", { name: "Run history" }).waitFor();
         await actions(page).click();
-        await page.getByRole("button", { name: "Remove workflow" }).click();
+        await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
         await shot("remove reviewed: a run was interrupted, its outcome unknown");
         await review(page).getByRole("button", { name: "Cancel" }).click();
         await page.getByRole("switch", { name: "Turn Monthly statement on or off" }).click();
@@ -1870,7 +1874,7 @@ export const workflows: AreaFlows = {
         await page.mouse.wheel(0, -600);
         await openRow(capture, "Inbox sweep");
         await actions(page, "More automation actions").click();
-        await page.getByRole("button", { name: "Edit prompt" }).click();
+        await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
         await shot("a saved schedule the editor cannot express");
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
         await capture.press("back");
@@ -2183,7 +2187,7 @@ export const workflows: AreaFlows = {
         await shot("restarted with it on its way: no change shown, Remove offered afresh");
         await actions(page).click();
         await shot("its actions: every change offered as if none were on its way");
-        await page.getByRole("button", { name: "Remove workflow" }).click();
+        await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
         const before = lost.asked();
         await review(page).getByRole("button", { name: "Remove" }).click();
         await page.getByText("Your agent didn’t confirm the change.").waitFor();
@@ -2999,7 +3003,7 @@ export const workflows: AreaFlows = {
         await capture.press("back");
         await openRow(capture, "Desk check");
         await actions(page, "More automation actions").click();
-        await page.getByRole("button", { name: "Edit prompt" }).click();
+        await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
         await page.getByRole("textbox", { name: "Instructions" }).fill("Check the desk and the window");
         await page.getByRole("button", { name: "Review", exact: true }).click();
         await page.getByRole("button", { name: "Save changes" }).waitFor();
@@ -3085,7 +3089,7 @@ export const workflows: AreaFlows = {
         await shot("rows that ended, the failed one marked only by its word");
         for (const name of ["A reminder that expired", "A reminder that failed", "A reminder that was dismissed"]) {
           await openRow(capture, name);
-          await actions(page, "More automation actions").click();
+          await page.getByRole("button", { name: "Reopen", exact: true }).waitFor();
           await shot(`${name}: only Reopen offered`);
           await backToList(capture);
         }
@@ -3220,7 +3224,7 @@ export const workflows: AreaFlows = {
         await workflowsList(capture);
         await openRow(capture, "Desk check");
         await actions(page, "More automation actions").click();
-        await page.getByRole("button", { name: "Edit prompt" }).click();
+        await page.getByRole("menuitem", { name: "Edit prompt", exact: true }).click();
         await page.getByRole("textbox", { name: "Instructions" }).fill("An edit never reviewed");
         await shot("an edit being written");
         await restarted(capture);

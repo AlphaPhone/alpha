@@ -1232,7 +1232,7 @@ class PhoneLogicTest {
 
         store.startCall("4155550142")
         assertNull(store.uiState.value.activeCall)
-        assertNotNull(store.uiState.value.phoneStatusMessage)
+        assertNotNull(store.uiState.value.callNotice)
         assertEquals(initialCount, calls.size)
         assertTrue(store.uiState.value.recents.isEmpty())
         store.onTelecomChanged(ActiveCallState("Maya Lin", "4155550142"))
@@ -1598,6 +1598,25 @@ class PhoneLogicTest {
         assertTrue(provider.placedNumbers.isEmpty())
     }
 
+    // spec/app/phone/index.md, "With the dialer role a call is placed through Telecom, and counts as started only when Telecom accepted it"
+    @Test
+    fun directPlacementRequiresKnownOrdinaryNumberServiceAndNoLiveCall() {
+        val unknown = listOf(true, false, null)
+        assertEquals("system", externalDialer("alpha", "system", "other", true))
+        assertNull(externalDialer("alpha", null, "other", true))
+        assertNull(externalDialer("alpha", "alpha", "alpha", false))
+        assertEquals("system", externalDialer("alpha", "system", "alpha", false))
+        assertEquals("other", externalDialer("alpha", "system", "other", false))
+        for (canPlace in listOf(true, false)) for (live in unknown) for (service in unknown) for (emergency in unknown) {
+            val route = ownerCallRoute(canPlace, live, service, emergency)
+            assertEquals(canPlace && live == false && service == true && emergency == false, route == CallRoute.DIRECT)
+            if (live == true) assertEquals(CallRoute.BLOCKED, route)
+            else if (emergency == true) assertEquals(CallRoute.DIALER, route)
+            else if (service == false) assertEquals(CallRoute.BLOCKED, route)
+            else if (!canPlace || live == null || service == null || emergency == null) assertEquals(CallRoute.DIALER, route)
+        }
+    }
+
     @Test
     fun onlyAcceptedPlacementClearsTheSubmittedNumber() {
         val denied = createStore(FakePhoneSystemProvider())
@@ -1609,7 +1628,64 @@ class PhoneLogicTest {
         accepted.startCall("5550102")
         assertEquals("5550101", accepted.uiState.value.dialInput)
         accepted.startCall("5550101")
+        assertEquals("5550101", accepted.uiState.value.dialInput)
+        accepted.leavePhone()
+        accepted.startCall("5550101")
         assertEquals("", accepted.uiState.value.dialInput)
+    }
+
+    // spec/app/phone/index.md, "A handoff can run only once until Android definitively refuses it or Phone opens again"
+    @Test
+    fun oneOwnerHandoffSurvivesASecondTapAndAnEmptyTelecomUpdate() {
+        for (outcome in CallPlaceOutcome.entries) {
+            val provider = FakePhoneSystemProvider(placeOutcome = outcome)
+            val store = createStore(provider)
+            store.prefillDialFromIntent("5550101")
+            val before = store.uiState.value
+            store.startCall("5550101")
+            store.onTelecomChanged(null)
+            assertFalse(store.canCallFromScreen(before, "5550101", null))
+            assertEquals(outcome == CallPlaceOutcome.FAILED, store.uiState.value.canRequestCall)
+            assertEquals(if (outcome == CallPlaceOutcome.TELECOM_PLACED) "" else "5550101", store.uiState.value.dialInput)
+            if (outcome == CallPlaceOutcome.UNKNOWN) assertNotNull(store.uiState.value.callNotice)
+            store.startCall("5550101")
+            val count = if (outcome == CallPlaceOutcome.FAILED) 2 else 1
+            assertEquals(count, provider.placedNumbers.size)
+            store.leavePhone()
+            assertNull(store.uiState.value.callNotice)
+            store.startCall("5550102")
+            assertEquals(count + 1, provider.placedNumbers.size)
+        }
+    }
+
+    // spec/app/phone/index.md, "The dialer's answer counts only while the same showing lasts"
+    @Test
+    fun theCallIsClaimedBeforeDispatchAndALateAnswerCannotClearTheNextVisit() {
+        val calls = mutableListOf<String>()
+        lateinit var store: PhoneStore
+        val provider = object : PhoneSystemProvider by FakePhoneSystemProvider() {
+            override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome {
+                calls += phoneNumber
+                if (calls.size == 1) {
+                    store.startCall("5550199")
+                    store.leavePhone()
+                    store.startCall("5550101")
+                    return CallPlaceOutcome.TELECOM_PLACED
+                }
+                throw IllegalStateException("lost answer")
+            }
+        }
+        store = createStore(provider)
+        store.prefillDialFromIntent("5550101")
+        store.startCall("5550101")
+        assertEquals(listOf("5550101", "5550101"), calls)
+        assertEquals("5550101", store.uiState.value.dialInput)
+        assertNotNull(store.uiState.value.callNotice)
+        assertFalse(store.uiState.value.canRequestCall)
+        store.onTelecomChanged(ActiveCallState("Ada", "5550101"))
+        assertFalse(store.uiState.value.canRequestCall)
+        store.onTelecomChanged(null)
+        assertTrue(store.uiState.value.canRequestCall)
     }
 
     @Test

@@ -50,7 +50,8 @@ let showing: Booted | undefined;
  */
 async function show([{ App }, { boot }, { native }, { browserPlatform, phonePlatform }]: Code) {
   const previous = showing;
-  const alpha = boot(native() ? phonePlatform() : browserPlatform(location.origin), undefined, native(), previous);
+  const phone = native();
+  const alpha = boot(phone ? phonePlatform() : browserPlatform(location.origin), undefined, { requireNativeSignIn: phone, previous });
   latest = alpha;
   if (previous) await alpha.ready();
   if (alpha !== latest) return alpha.dispose();

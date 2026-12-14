@@ -76,7 +76,7 @@ async function openReminders({ page, open }: Capture) {
 const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first().click();
 /** The row of the reminder titled `title`, whose name runs on into its notes and due date. */
 const row = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title.replace(/[()]/g, "\\$&")}`) }).first().click();
-const editor = (page: Page) => page.getByRole("dialog");
+const editor = (page: Page) => page.getByRole("group", { name: /^(New|Edit) reminder$/ });
 const undo = (page: Page) => page.getByRole("button", { name: "Undo", exact: true });
 const banner = (page: Page) => page.getByRole("alertdialog", { name: /^Due reminder:/ });
 /** The Sort and filter menu opened, and its item named `name` picked. */
@@ -85,10 +85,14 @@ async function sortBy(page: Page, name: string) {
   await page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("menuitemradio", { name, exact: true })).click();
 }
 
-/** `option` chosen in the editor's select named `name`. */
-async function choose(page: Page, name: string, option: string | RegExp) {
-  await editor(page).getByRole("combobox", { name }).click();
-  await page.getByRole("option", { name: option }).click();
+/** Open the setting's own page, then return to the editor with the chosen value. */
+async function choose({ page, shot }: Capture, name: "Repeat" | "Alert" | "Priority" | "List", option: string) {
+  await editor(page).getByRole("button", { name: new RegExp(`^${name}\\b`) }).click();
+  const choice = page.getByRole("button", { name: option, exact: true });
+  await choice.waitFor();
+  await shot(`${name} choices`);
+  await choice.click();
+  await editor(page).waitFor();
 }
 
 export const reminders: AreaFlows = {
@@ -189,7 +193,7 @@ export const reminders: AreaFlows = {
         await tap(page, "Flag Book the car service");
         await shot("flagged");
         await row(page, "Book the car service");
-        await choose(page, "Reminder list", "Work");
+        await choose(capture, "List", "Work");
         await shot("moving it to Work");
         await tap(page, "Save");
         await editor(page).waitFor({ state: "detached" });
@@ -230,52 +234,49 @@ export const reminders: AreaFlows = {
       title: "The reminder editor: every field, a conflict, a draft across a restart",
       stories: ['spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"'],
       world(world) {
+        list(world, "work", "Work", "violet", "work");
         held(world, "r-trip", "Pack for the trip", { dueDate: day(3), notes: "Charger, passport" });
       },
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);
         await tap(page, "New reminder");
+        const form = editor(page);
+        await form.waitFor();
         await shot("a new reminder, Save off until a title");
-        const sheet = editor(page);
-        await sheet.getByLabel("Title").fill("Renew the car insurance before it lapses at the end of the month");
-        await sheet.getByLabel("Notes").fill("Compare two quotes first");
-        await sheet.getByRole("switch", { name: "Due date" }).click();
-        await sheet.getByRole("button", { name: "Next week" }).click();
-        await sheet.getByRole("switch", { name: "Due time" }).click();
-        await choose(page, "Repeat", "Monthly");
-        await choose(page, "Alert timing", "1 hour before");
-        await sheet.getByRole("button", { name: "High" }).click();
-        await sheet.getByRole("switch", { name: "Flagged" }).click();
-        await shot("dated, timed, monthly, high, flagged");
-        for (const sub of ["Find the policy number", "Get a quote", "Pay"]) {
-          await sheet.getByPlaceholder("Add subtask…").fill(sub);
-          await sheet.getByRole("button", { name: "Add subtask" }).click();
-        }
-        await sheet.getByLabel("Toggle subtask Find the policy number").click();
-        await sheet.getByRole("button", { name: "Remove subtask Pay" }).click();
-        await sheet.getByPlaceholder("Add subtask…").scrollIntoViewIfNeeded();
-        await shot("subtasks: one done, one removed");
-        await sheet.getByRole("button", { name: "Save" }).click();
-        await sheet.waitFor({ state: "detached" });
+        await form.getByLabel("Title").fill("Renew the car insurance before it lapses at the end of the month");
+        await form.getByLabel("Notes").fill("Compare two quotes first");
+        await form.getByRole("switch", { name: "Date", exact: true }).click();
+        await form.getByLabel("Due date").fill(day(7));
+        await form.getByRole("switch", { name: "Time", exact: true }).click();
+        await form.getByLabel("Due time").fill("14:30");
+        await shot("dated and timed");
+        await choose(capture, "Repeat", "Monthly");
+        await choose(capture, "Alert", "1 hour before");
+        await choose(capture, "List", "Work");
+        await choose(capture, "Priority", "High");
+        await shot("monthly, high priority, in Work");
+        await form.getByRole("button", { name: "Save" }).click();
+        await page.getByRole("region", { name: "Smart lists" }).waitFor();
         await shot("saved on the overview");
         await tap(page, /Scheduled$/);
         await row(page, "Pack for the trip");
-        await sheet.getByLabel("Title").fill("Pack for the trip: warm clothes");
+        await form.getByLabel("Title").fill("Pack for the trip: warm clothes");
         await shot("an unsaved edit");
         const trip = world.reminders.items.find((item) => item.id === "r-trip");
         if (trip !== undefined) Object.assign(trip, { title: "Pack for the trip (from chat)", revision: 2, updatedAtMs: Date.now() });
         world.reminders.version += 1;
         await page.reload();
-        await sheet.waitFor();
+        await form.locator('input[value="Pack for the trip: warm clothes"]').waitFor();
         await shot("after a restart the draft is still open");
-        await sheet.getByRole("button", { name: "Save" }).click();
-        await page.getByText("This reminder changed elsewhere while you were editing it.").waitFor();
+        await form.getByRole("button", { name: "Save" }).click();
+        await form.getByRole("button", { name: "Use saved" }).waitFor();
         await shot("changed elsewhere: keep mine or use saved");
-        await tap(page, "Use saved reminder");
+        await tap(page, "Use saved");
+        await form.locator('input[value="Pack for the trip (from chat)"]').waitFor();
         await shot("the saved reminder taken");
         await capture.press("back");
-        await sheet.waitFor({ state: "detached" });
+        await form.waitFor({ state: "detached" });
         await shot("Back closed the editor");
       },
     },

@@ -26,6 +26,7 @@ import {
   type StopwatchStamp,
   type TimerMeta,
   alarmMetaOf,
+  isAlarmSound,
   normalizeSound,
   timerMetaOf,
 } from "./records.ts"
@@ -389,10 +390,13 @@ function mergeAlarms(
       continue
     }
 
+    const echoedDefaults = localMeta?.incomplete === true && localItem?.revision === record.revision
+      && localMeta.updatedAtMs === record.updatedAtMs && localMeta.label === record.label && localMeta.sound === record.sound
     nextAlarms.push(fromWireAlarm(record, localId, now, localItem))
     nextAlarmMeta.set(localId, {
       label: record.label,
       sound: normalizeSound(record.sound),
+      ...(!isAlarmSound(record.sound) || echoedDefaults ? { incomplete: true } : {}),
       remoteId: record.id,
       updatedAtMs: record.updatedAtMs,
     })

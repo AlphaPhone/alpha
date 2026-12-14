@@ -1514,6 +1514,17 @@ class BrowserLogicTest {
         act("Tabs")
         val card = "Open tab in position 3"
         fun target(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
+        assertFalse(requireNotNull(offer()).targets.any { it.label == card })
+        val origin = RetainedPage(Any(), 1)
+        retained[tabId] = origin
+        val oldAddress = target(card)
+        retained[tabId] = origin.copy(navigation = 2)
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), oldAddress, ScreenInput.Press))
+        val unshared = target(card)
+        retained.remove(tabId)
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), unshared, ScreenInput.Press))
+        assertFalse(requireNotNull(offer()).targets.any { it.label == card })
+        retained[tabId] = origin.copy(navigation = 3)
         val covered = target(card)
         visible.remove(other)
         assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), covered, ScreenInput.Press))
@@ -1543,6 +1554,7 @@ class BrowserLogicTest {
         assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
         assertEquals(before.tabs, store.uiState.value.tabs)
         assertEquals(before.history, store.uiState.value.history)
+        retained.remove(tabId)
         act("Tabs")
         assertEquals(setOf("Back to page", "New tab"), requireNotNull(offer()).targets.map { it.label }.toSet())
         retained[tabId] = RetainedPage(Any(), 1)
@@ -1560,6 +1572,37 @@ class BrowserLogicTest {
         store.openNewTab(isPrivate = true)
         render()
         assertNull(offer())
+    }
+
+    @Test
+    fun tabCardsKeepOriginalPositionsWithinTheSignedControlsEvenWithLaterTabs() {
+        val store = createStore()
+        repeat(6) { requireNotNull(store.openNewTab()) }
+        val retained = mutableMapOf<String, RetainedPage>()
+        fun addPage(index: Int): String {
+            val url = "https://example.org/page/$index"
+            val id = requireNotNull(store.openUrlInNewTab(url))
+            store.onWebPageFinished(id, url, "Page $index", false, false)
+            store.onWebPageTextExtracted(id, url, "Local page")
+            retained[id] = RetainedPage(Any(), 1)
+            return id
+        }
+        val eighth = addPage(8)
+        val ninth = addPage(9)
+        val current = addPage(10)
+        val visible = mutableSetOf(eighth, ninth)
+        val frames = BrowserScreenFrames({ visible }, { retained[it.id] }).apply { foregroundChanged(true) }
+        store.setActiveSheet(BrowserSheet.TABS)
+        fun labels(): Set<String> {
+            val frame = requireNotNull(frames.capture(store.uiState.value))
+            return requireNotNull(store.browserScreenSurface(frame, frames)).controls.map { it.label }.toSet()
+        }
+        assertEquals(setOf("New tab", "Back to page", "Open tab in position 8"), labels())
+        visible.remove(eighth)
+        assertEquals(setOf("New tab", "Back to page"), labels())
+        assertEquals(current, store.uiState.value.activeTabId)
+        store.selectTab(ninth)
+        assertEquals(ninth, store.uiState.value.activeTabId)
     }
 
     @Test
@@ -1706,6 +1749,18 @@ class BrowserLogicTest {
         val first = page("https://en.example.org/wiki/Cats", "Cats")
         val second = page("https://search.test/?q=opaque", "Search title")
         val original = store.uiState.value.tabs.map { it.id }
+        val fromOldAddress = requireNotNull(bind())
+        assertTrue(fromOldAddress.send("browser_tab_new"))
+        fromOldAddress.addressChanged(second)
+        assertFalse(fromOldAddress.send("browser_tab_new", commit = true))
+        for (operation in listOf("browser_tab_switch", "browser_tab_close")) {
+            val target = requireNotNull(bind())
+            assertTrue(target.send(operation, "Example"))
+            target.addressChanged(first)
+            assertFalse(target.send(operation, "Example", commit = true))
+        }
+        assertEquals(original, store.uiState.value.tabs.map { it.id })
+        assertEquals(second, store.uiState.value.activeTabId)
         val switch = requireNotNull(bind())
         assertFalse(switch.send("browser_tab_switch", "Example", commit = true))
         assertFalse(switch.send("browser_tab_switch", "Example", currentOwner = session(2)))

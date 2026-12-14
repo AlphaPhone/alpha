@@ -67,6 +67,7 @@ function initialClockState() {
       { id: "tok", city: "Tokyo", region: "Japan", offsetHrs: 17, abbr: "JST", dayDelta: "Tomorrow" },
     ],
     alarmMenuId: null,
+    alarmRevision: 0,
     alarmEditor: null, // null | { id, hour, minute, ampm, days[], label, sound, snoozeMin, vibrate }
     missedAlarms: [], // [{ id, time, label }]
     mutedAlertId: null,
@@ -538,6 +539,14 @@ function renderAlarmPicker(ed) {
   });
 }
 
+function editAlarm(change) {
+  return ({ clk }, el) => {
+    if (!clk.alarmEditor) return;
+    clk.alarmRevision++;
+    change(clk.alarmEditor, el);
+  };
+}
+
 function chooseAlarmOption(ed, field, label) {
   const matches = alarmChoices.get(field)?.options.filter(option => option.label.toLowerCase() === label.trim().toLowerCase());
   if (!ed || matches?.length !== 1) return;
@@ -588,8 +597,8 @@ function renderAlarmEditorSheet(clk) {
       </div>
 
       <div class="prod-field-group">
-        <label class="prod-field-label" for="clk-ed-label">${P.nativeSuite ? "Alarm label" : "Label"}</label>
-        <input id="clk-ed-label" class="field" placeholder="Alarm label" value="${esc(ed.label)}" data-input="clk-alarm-ed" data-field="label" data-proto-id="clk-ed-label"${P.nativeSuite ? ' data-native-control="Alarm label"' : ""}>
+        <label class="prod-field-label" for="clk-ed-label">Alarm label</label>
+        <input id="clk-ed-label" maxlength="200" class="field" placeholder="Alarm label" value="${esc(ed.label)}" data-input="clk-alarm-ed" data-field="label" data-proto-id="clk-ed-label"${P.nativeSuite ? ' data-native-control="Alarm label"' : ""}>
       </div>
 
       <div class="prod-row-between">
@@ -1410,18 +1419,18 @@ P.registerDomain("clock-reminders", {
     "clk-alarm-menu": (S, el) => { S.clk.alarmMenuId = S.clk.alarmMenuId === el.dataset.id ? null : el.dataset.id; },
     "clk-alarm-new": (S) => {
       S.clk.alarmMenuId = null;
+      S.clk.alarmRevision++;
       S.clk.alarmEditor = { id: null, hour: 7, minute: P.nativeSuite ? 0 : 30, ampm: "AM", days: P.nativeSuite ? [] : [1, 2, 3, 4, 5], label: "", sound: "radar", snoozeMin: 10, vibrate: true };
     },
     "clk-alarm-edit": (S, el) => {
       const a = S.clk.alarms.find((x) => x.id === el.dataset.id);
       if (!a) return;
       S.clk.alarmMenuId = null;
+      S.clk.alarmRevision++;
       S.clk.alarmEditor = { ...a, days: [...a.days], status: "Idle", original: a };
     },
     "clk-alarm-ed-cancel": (S) => { S.clk.alarmEditor = null; },
-    "clk-ed-step": (S, el) => {
-      const ed = S.clk.alarmEditor;
-      if (!ed) return;
+    "clk-ed-step": editAlarm((ed, el) => {
       const d = Number(el.dataset.delta || 1);
       if (el.dataset.part === "hour") {
         if (P.nativeSuite && ((ed.hour === 11 && d === 1) || (ed.hour === 12 && d === -1))) {
@@ -1429,27 +1438,23 @@ P.registerDomain("clock-reminders", {
         }
         ed.hour = ((ed.hour - 1 + d + 12) % 12) + 1;
       } else ed.minute = (ed.minute + d + 60) % 60;
-    },
-    "clk-ed-ampm": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.ampm = S.clk.alarmEditor.ampm === "AM" ? "PM" : "AM"; },
-    "clk-ed-day": (S, el) => {
-      const ed = S.clk.alarmEditor;
-      if (!ed) return;
+    }),
+    "clk-ed-ampm": editAlarm(ed => { ed.ampm = ed.ampm === "AM" ? "PM" : "AM"; }),
+    "clk-ed-day": editAlarm((ed, el) => {
       const d = Number(el.dataset.day);
       ed.days = ed.days.includes(d) ? ed.days.filter((x) => x !== d) : [...ed.days, d].sort();
-    },
-    "clk-ed-day-preset": (S, el) => {
-      const ed = S.clk.alarmEditor;
-      if (!ed) return;
+    }),
+    "clk-ed-day-preset": editAlarm((ed, el) => {
       ed.days = el.dataset.days ? el.dataset.days.split(",").map(Number) : [];
-    },
-    "clk-ed-mute": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = "silent"; },
+    }),
+    "clk-ed-mute": editAlarm(ed => { ed.sound = "silent"; }),
     "clk-ed-choice-open": (S, el) => {
       const ed = S.clk.alarmEditor;
       if (ed && !ed.picker && alarmChoices.has(el.dataset.field)) ed.picker = el.dataset.field;
     },
     "clk-ed-choice-close": (S) => { delete S.clk.alarmEditor?.picker; },
-    "clk-ed-choice-pick": (S, el) => chooseAlarmOption(S.clk.alarmEditor, S.clk.alarmEditor?.picker, el.value),
-    "clk-ed-vibrate": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.vibrate = !S.clk.alarmEditor.vibrate; },
+    "clk-ed-choice-pick": editAlarm((ed, el) => chooseAlarmOption(ed, ed.picker, el.value)),
+    "clk-ed-vibrate": editAlarm(ed => { ed.vibrate = !ed.vibrate; }),
     "clk-alarm-ed-save": (S, _el, ctx) => {
       if (!currentAlarmDraft(S.clk, ctx)) return;
       const { original, ...ed } = S.clk.alarmEditor;
@@ -1787,7 +1792,7 @@ P.registerDomain("clock-reminders", {
 
   inputs: {
     "clk-city-search": (S, el) => { S.clk.citySearch = el.value; },
-    "clk-alarm-ed": (S, el) => { if (S.clk.alarmEditor) S.clk.alarmEditor[el.dataset.field] = el.value; },
+    "clk-alarm-ed": editAlarm((ed, el) => { ed.label = el.value; }),
     "clk-nt": (S, el) => { if (S.clk.newTimerPage) S.clk.newTimerPage[el.dataset.field] = el.value; },
     "rem-search": (S, el) => { S.rem.searchQuery = el.value; },
     "rem-quick": (S, el) => { S.rem.quickTitle = el.value; },
@@ -1796,11 +1801,10 @@ P.registerDomain("clock-reminders", {
   },
 
   changes: {
-    "clk-alarm-ed": (S, el) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = el.value; },
-    "clk-ed-choice": (S, el) => {
-      const ed = S.clk.alarmEditor;
-      if (ed && !ed.picker) chooseAlarmOption(ed, el.dataset.field, el.value);
-    },
+    "clk-alarm-ed": editAlarm((ed, el) => { ed.sound = el.value; }),
+    "clk-ed-choice": editAlarm((ed, el) => {
+      if (!ed.picker) chooseAlarmOption(ed, el.dataset.field, el.value);
+    }),
     "rem-ed": (S, el) => { if (S.rem.editor) S.rem.editor[el.dataset.field] = el.value; },
   },
 
