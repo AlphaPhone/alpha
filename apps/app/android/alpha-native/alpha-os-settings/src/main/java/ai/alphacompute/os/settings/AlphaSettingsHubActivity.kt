@@ -374,6 +374,7 @@ private fun AlphaSettingsNavApp(
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
                     onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
                     onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onCheckPayment = { viewModel.checkPayment(reviewed) },
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
                     onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },

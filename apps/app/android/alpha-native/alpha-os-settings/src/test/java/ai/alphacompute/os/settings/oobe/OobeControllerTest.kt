@@ -165,6 +165,7 @@ class OobeControllerTest {
         var screenLockOpenedCount = 0
         var biometricEnrollOpenedCount = 0
         var homeLaunchedCount = 0
+        var homeAvailable = true
 
         override fun isUserUnlocked(): Boolean = userUnlocked
         override fun isDeviceProvisioned(): Boolean = deviceProvisioned
@@ -187,7 +188,7 @@ class OobeControllerTest {
 
         override fun launchHome(): Boolean {
             homeLaunchedCount += 1
-            return true
+            return homeAvailable
         }
 
         override fun readDeviceBasics(): OobeDeviceBasics = deviceBasics
@@ -387,6 +388,23 @@ class OobeControllerTest {
             assertNull(account.state.value.emailSignIn.attemptId)
         }
         account.close()
+    }
+
+    @Test
+    fun manualSetupCanRetryHomeAfterSavingTheCompletedSteps() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter().apply { homeAvailable = false }
+        val controller = OobeController(preferences = prefs, systemAdapter = system)
+        controller.start(AlphaThemeMode.InkDark)
+        controller.goToStep(OobeStep.ALL_SET)
+        assertFalse(controller.completeOnboarding())
+        assertTrue(prefs.isOobeCompleted())
+        assertEquals(OobeStep.ALL_SET, controller.state.value.step)
+        assertFalse(controller.state.value.errorMessage.isNullOrBlank())
+        system.homeAvailable = true
+        assertTrue(controller.completeOnboarding())
+        assertTrue(controller.state.value.errorMessage == null)
+        assertEquals(2, system.homeLaunchedCount)
     }
 
     @Test

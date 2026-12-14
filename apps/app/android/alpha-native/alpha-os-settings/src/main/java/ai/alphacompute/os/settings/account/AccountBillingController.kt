@@ -250,6 +250,7 @@ data class EmailSignInFlowState(
     val email: String = "",
     val awaitingCode: Boolean = false,
     val awaitingSecondFactor: Boolean = false,
+    val fromGoogle: Boolean = false,
     val secondFactorMethod: String? = null,
     val attemptId: Int? = null,
     val busy: Boolean = false,
@@ -289,6 +290,7 @@ data class AccountBillingUiState(
     val awaitingSignInReturn: Boolean = false,
     val awaitingBillingPageReturn: Boolean = false,
     val checkoutPendingUntil: Long? = null,
+    private val hasPaymentReceipt: Boolean = false,
     val codePending: Boolean = false,
     private val checkedCode: ((String) -> Boolean)? = null,
     val googleLeaseUpgradeNeeded: Boolean = false,
@@ -316,6 +318,10 @@ data class AccountBillingUiState(
             return current.accountStatus == "active" && current.planSource == "free" && current.balanceUsdMicros == 0L &&
                 !current.canFundChat && !codePending && checkoutPendingUntil == null && !awaitingBillingPageReturn && busyAction == null
         }
+
+    internal val canCheckPayment: Boolean
+        get() = hasPaymentReceipt && checkoutPendingUntil != null && signIn.signedIn &&
+            !loading && busyAction == null && !awaitingBillingPageReturn
 
     internal val canEditGoogle: Boolean
         get() = loaded && platformConnected && !loading && busyAction == null &&
@@ -458,6 +464,7 @@ class AccountBillingController(
     private var pendingCheckout: Checkout? = null
     private var billingReturnJob: Job? = null
     private var billingVisit = Any()
+    private var signInVisit = Any()
     private var accountPageVisible = false
     private var referralReadVisit: Any? = null
 
@@ -571,8 +578,16 @@ class AccountBillingController(
                 scope.launch {
                     when (eventName) {
                         AlphaIpcContract.CREDENTIAL_RETIRED -> {
+                            signInVisit = Any()
                             _state.value = AccountBillingUiState(loaded = true, busyAction = _state.value.busyAction)
                             refresh(force = true, triggerAgentRehandshake = false, retryAccountChange = true, requireSignInCheck = true)
+                        }
+                        "signInReadinessChanged" -> {
+                            val methods = SettingsJson.parseObject(eventPayload) ?: return@launch
+                            if (methods.str("environment") != "production" || methods.bool("methodsKnown") == null) return@launch
+                            _state.update { state ->
+                                if (state.isSignedIn) state else state.copy(signIn = state.signIn.withMethods(methods))
+                            }
                         }
                         "signInSettled" -> {
                             val verdict = SettingsJson.parseObject(eventPayload)?.str("verdict")
@@ -655,7 +670,12 @@ class AccountBillingController(
                 refresh(force = false, triggerAgentRehandshake = false, retryAccountChange = true, observedAccount = account)
                 return false
             }
-            if (!snapshot.isSignedIn && !account.signedIn) return false
+            if (!snapshot.isSignedIn && !account.signedIn) {
+                _state.update { current ->
+                    if (current === snapshot) current.copy(signIn = account) else current
+                }
+                return false
+            }
             retireAccount(account)
             refresh(force = false, triggerAgentRehandshake = false, retryAccountChange = true, observedAccount = account)
             return false
@@ -663,6 +683,7 @@ class AccountBillingController(
     }
 
     private fun retireAccount(account: SignInAccountInfo) {
+        signInVisit = Any()
         pendingCheckout = null
         _state.value = AccountBillingUiState(
             loaded = true,
@@ -671,6 +692,27 @@ class AccountBillingController(
             signIn = account,
             agentRecoveryStatus = if (account.signedIn) AgentRecoveryStatus.NEEDS_RETRY else AgentRecoveryStatus.SIGNED_OUT,
         )
+    }
+
+    private suspend fun matchesCheckoutOwner(checkout: Checkout): Boolean {
+        val shown = _state.value.signIn
+        return checkout.owner.sameAccount(shown) && matchesReviewedAccount(shown)
+    }
+
+    private fun checkableCheckout(owner: SignInAccountInfo): Checkout? = pendingCheckout?.takeIf {
+        it.receipt != null && !it.awaitingPlan && !it.completed && it.owner.sameAccount(owner) &&
+            reservations.active(owner, clockMs()) == it.hold
+    }
+
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    fun checkPayment(reviewed: AccountBillingUiState) {
+        if (reviewed !== _state.value || !reviewed.canCheckPayment || actionJob?.isActive == true || billingReturnJob?.isActive == true) return
+        val pending = pendingCheckout
+        if (pending != null && pending.owner.sameAccount(reviewed.signIn) && clockMs() >= pending.deadline) {
+            return expireCheckout(pending)
+        }
+        val checkout = checkableCheckout(reviewed.signIn) ?: return refresh()
+        reconcileCheckout(checkout, consumeReturn = false, triggerAgentRehandshake = false)
     }
 
     private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
@@ -698,10 +740,15 @@ class AccountBillingController(
         }
         val checkout = if (eventPayload == null) pending else pending.copy(receipt = receipt.copy(visit = BrowserVisit.RETURNED))
         pendingCheckout = checkout
+        reconcileCheckout(checkout, receipt.visit != BrowserVisit.UNOPENED, triggerAgentRehandshake)
+    }
+
+    private fun reconcileCheckout(checkout: Checkout, consumeReturn: Boolean, triggerAgentRehandshake: Boolean) {
+        _state.update { it.copy(hasPaymentReceipt = false) }
         billingReturnJob = scope.launch {
-            if (receipt.visit != BrowserVisit.UNOPENED) bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
+            if (consumeReturn) bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
             refreshJob?.join()
-            if (!checkout.awaitingPlan && pendingCheckout === checkout && matchesReviewedAccount(checkout.owner)) {
+            if (!checkout.awaitingPlan && pendingCheckout === checkout && matchesCheckoutOwner(checkout)) {
                 confirmCheckout(checkout)
             }
             refreshJob?.join()
@@ -736,7 +783,7 @@ class AccountBillingController(
             bodyJson = SettingsJson.obj("sessionId" to SettingsJson.quote(receipt.session)),
             expectedCredentialId = checkout.owner.credentialId,
         )
-        val sameOwner = matchesReviewedAccount(checkout.owner)
+        val sameOwner = matchesCheckoutOwner(checkout)
         if (pendingCheckout !== checkout) return
         if (!sameOwner) {
             pendingCheckout = checkout.copy(awaitingPlan = true)
@@ -755,7 +802,7 @@ class AccountBillingController(
             else -> checkout.copy(awaitingPlan = true)
         }
         val message = when {
-            answer is CheckoutAnswer.Completed -> "Subscription confirmed. Updating plan..."
+            answer is CheckoutAnswer.Completed -> "Subscription confirmed."
             receipt.visit == BrowserVisit.UNOPENED -> CHECKOUT_UNOPENED
             expired -> CHECKOUT_EXPIRED
             open != null -> "Payment is still pending."
@@ -813,7 +860,7 @@ class AccountBillingController(
         refreshJob = scope.launch {
             reservations.restore()
             val observedCodes = reservations.changes.value.codes
-            val signInRaw = if (observedAccount == null) readSignIn() else null
+            val signInRaw = if (observedAccount == null) readSignIn(retry = force && !_state.value.isSignedIn) else null
             val signInInfo = observedAccount ?: parseSignInStatus(signInRaw)
             if (signInInfo.retired()) {
                 currentCoroutineContext().ensureActive()
@@ -1075,6 +1122,7 @@ class AccountBillingController(
                         else -> current.statusMessage
                     },
                     checkoutPendingUntil = reservations.active(resolvedSignIn, clockMs())?.deadline,
+                    hasPaymentReceipt = checkableCheckout(resolvedSignIn) != null,
                     awaitingBillingPageReturn = current.awaitingBillingPageReturn && resolvedSignIn.sameAccount(current.signIn),
                     profile = if (cloudSignedOut) null else profile,
                     plan = if (cloudSignedOut) null else plan,
@@ -1116,11 +1164,25 @@ class AccountBillingController(
     }
 
     fun startGoogleSignIn() {
+        val shown = _state.value
+        if (shown.isSignedIn || !shown.signIn.googleEnabled || shown.emailSignIn.busy || shown.emailSignIn.attemptId != null) return
+        val session = bridge.residentSession.value
+        val visit = signInVisit
         launchAction("google-sign-in") {
+            if (visit !== signInVisit) return@launchAction
             _state.update { it.copy(awaitingSignInReturn = true) }
-            val reply = invokeSignInMethod("startGoogle", PRODUCTION_ENV_JSON)
+            val reply = invokeSignInMethod("startGoogle", PRODUCTION_ENV_JSON) {
+                signInVisit === visit && !state.value.isSignedIn && bridge.residentSession.value === session
+            }
             val err = reply?.str("error")
             val verdict = reply?.str("verdict")
+            val attempt = reply?.integer("attempt")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+            if (visit !== signInVisit) {
+                if (reply != null && attempt != null && verdict == "factor-asked" && !reply.hasFailure() && reply.bool("ok") != false) {
+                    cancelClosedEmailAttempt(attempt, shown.signIn, session)
+                }
+                return@launchAction
+            }
             when {
                 reply == null || !err.isNullOrBlank() || reply.bool("ok") == false -> {
                     _state.update {
@@ -1129,6 +1191,19 @@ class AccountBillingController(
                             errorMessage = formatSignInFailure(err, reply?.str("message"), "Unable to start Google sign-in."),
                         )
                     }
+                }
+                verdict == "factor-asked" -> {
+                    val current = _state.value
+                    _state.update { it.copy(awaitingSignInReturn = false) }
+                    if (current.isSignedIn || current.emailSignIn !== shown.emailSignIn ||
+                        bridge.residentSession.value !== session) return@launchAction
+                    if (attempt == null) {
+                        _state.update { it.copy(errorMessage = "Restart Google sign-in to verify your account.") }
+                        return@launchAction
+                    }
+                    // Only this browser call owns the challenge. Its platform event carries the same receipt.
+                    emailSession = session
+                    requestSecondFactor(EmailSignInFlowState(active = true, fromGoogle = true, attemptId = attempt), attempt, reply)
                 }
                 verdict == "ended" -> {
                     val problem = reply.str("problem")
@@ -1168,9 +1243,10 @@ class AccountBillingController(
     }
 
     fun closeEmailSignInForm() {
+        signInVisit = Any()
         val current = _state.value
         val session = emailSession
-        _state.update { it.copy(emailSignIn = EmailSignInFlowState()) }
+        _state.update { it.copy(awaitingSignInReturn = false, emailSignIn = EmailSignInFlowState()) }
         current.emailSignIn.attemptId?.let { attempt ->
             scope.launch { cancelClosedEmailAttempt(attempt, current.signIn, session) }
         }
@@ -1194,8 +1270,10 @@ class AccountBillingController(
     }
 
     fun startEmailSignIn(rawEmail: String) {
-        val owner = _state.value.signIn
-        if (_state.value.isSignedIn || _state.value.emailSignIn.busy) return
+        val shown = _state.value
+        val owner = shown.signIn
+        if (shown.isSignedIn || !owner.emailEnabled || shown.emailSignIn.busy || shown.emailSignIn.attemptId != null ||
+            shown.busyAction == "google-sign-in") return
         val email = rawEmail.trim()
         if (!email.contains('@') || email.length < 5) {
             _state.update {
@@ -1262,8 +1340,27 @@ class AccountBillingController(
         requestSmsCode(flow, attempt)
     }
 
-    private fun EmailSignInFlowState.restart(feedback: String) =
-        EmailSignInFlowState(active = true, email = email, feedback = feedback)
+    private fun AccountBillingUiState.restartCode(flow: EmailSignInFlowState, feedback: String): AccountBillingUiState =
+        if (flow.fromGoogle) copy(emailSignIn = EmailSignInFlowState(), errorMessage = "Restart Google sign-in to verify your account.")
+        else copy(emailSignIn = EmailSignInFlowState(active = true, email = flow.email, feedback = feedback))
+
+    private fun requestSecondFactor(flow: EmailSignInFlowState, attempt: Int, reply: SettingsJsonValue.Obj) {
+        val factors = reply.arr("factors")?.strings().orEmpty()
+        val factor = listOf("totp", "sms").firstOrNull { it in factors }
+        if (factor == null) {
+            _state.update { it.restartCode(flow, "Request a new verification code.") }
+            return
+        }
+        val challenge = flow.copy(
+            awaitingCode = factor == "totp",
+            awaitingSecondFactor = true,
+            secondFactorMethod = factor,
+            busy = false,
+            feedback = if (factor == "totp") "Enter your authenticator code." else null,
+        )
+        if (factor == "sms") requestSmsCode(challenge, attempt)
+        else _state.update { it.copy(emailSignIn = challenge) }
+    }
 
     private fun SettingsJsonValue.Obj.terminalSignInFailure(attempt: Int): String? {
         if ("attempt" in entries && integer("attempt") != attempt.toLong()) return null
@@ -1289,8 +1386,10 @@ class AccountBillingController(
             val sent = reply != null && !reply.hasFailure() && reply.bool("ok") != false &&
                 reply.integer("attempt") == attempt.toLong()
             _state.update {
-                if (it.emailSignIn !== pending) it else it.copy(
-                    emailSignIn = if (ended != null) flow.restart(ended) else pending.copy(
+                if (it.emailSignIn !== pending) return@update it
+                if (ended != null) return@update it.restartCode(flow, ended)
+                it.copy(
+                    emailSignIn = pending.copy(
                         awaitingCode = sent,
                         busy = false,
                         feedback = if (sent) "Enter the code sent to your phone." else "Couldn’t send the SMS code. Try again.",
@@ -1348,7 +1447,7 @@ class AccountBillingController(
             val verdict = reply?.str("verdict")
             val ended = reply?.terminalSignInFailure(attempt)
             when {
-                ended != null -> _state.update { it.copy(emailSignIn = currentFlow.restart(ended)) }
+                ended != null -> _state.update { it.restartCode(currentFlow, ended) }
                 reply == null || reply.hasFailure() || reply.bool("ok") == false ||
                     ("attempt" in reply.entries && reply.integer("attempt") != attempt.toLong()) -> {
                     _state.update {
@@ -1360,25 +1459,7 @@ class AccountBillingController(
                         )
                     }
                 }
-                verdict == "factor-asked" -> {
-                    val factors = reply.arr("factors")?.strings().orEmpty()
-                    val factor = listOf("totp", "sms").firstOrNull { it in factors }
-                    if (factor == null) {
-                        _state.update { it.copy(emailSignIn = currentFlow.restart("Request a new verification code.")) }
-                        return@launch
-                    }
-                    val challenge = currentFlow.copy(
-                        awaitingCode = factor == "totp",
-                        awaitingSecondFactor = true,
-                        secondFactorMethod = factor,
-                        feedback = if (factor == "totp") "Enter your authenticator code." else "Request a new verification code.",
-                    )
-                    if (factor == "sms") {
-                        requestSmsCode(challenge, attempt)
-                    } else {
-                        _state.update { it.copy(emailSignIn = challenge) }
-                    }
-                }
+                verdict == "factor-asked" -> requestSecondFactor(currentFlow, attempt, reply)
                 verdict == "try-again" -> {
                     val retryReason = reply.str("retry")
                     _state.update {
@@ -1408,8 +1489,11 @@ class AccountBillingController(
         }
     }
 
-    private suspend fun readSignIn() = bridge.signInCall("status", PRODUCTION_ENV_JSON)
-        ?: bridge.corePluginCall("ElizaSignIn", "status", PRODUCTION_ENV_JSON).result?.let { SettingsJson.encode(it) }
+    private suspend fun readSignIn(retry: Boolean = false): String? {
+        val args = if (retry) """{"environment":"production","retry":true}""" else PRODUCTION_ENV_JSON
+        return bridge.signInCall("status", args)
+            ?: bridge.corePluginCall("ElizaSignIn", "status", args).result?.let { SettingsJson.encode(it) }
+    }
 
     private fun SignInAccountInfo.sameAccount(other: SignInAccountInfo): Boolean =
         signedIn && other.signedIn && credentialId == other.credentialId &&
@@ -1675,7 +1759,12 @@ class AccountBillingController(
                         if (pendingCheckout !== checkout) return@launchAction
                         if (!opened) pendingCheckout = checkout.copy(receipt = receipt.copy(visit = BrowserVisit.UNOPENED))
                         if (canOpenBilling(reviewed) && billingVisit === visit) {
-                            _state.update { it.copy(statusMessage = if (opened) "Opened checkout in browser." else CHECKOUT_UNOPENED) }
+                            _state.update {
+                                it.copy(
+                                    statusMessage = if (opened) "Opened checkout in browser." else CHECKOUT_UNOPENED,
+                                    hasPaymentReceipt = opened && checkableCheckout(it.signIn) != null,
+                                )
+                            }
                         }
                         if (!opened) handleBillingReturned(null)
                         return@launchAction
@@ -2550,9 +2639,17 @@ class AccountBillingController(
                 organizationId = account?.str("organizationId") ?: root.str("organizationId"),
                 credentialId = account?.str("credentialId") ?: root.str("credentialId"),
                 keyExpiresAtMs = account?.long("keyExpiresAt") ?: root.long("keyExpiresAt"),
-                emailEnabled = root.bool("email") ?: true,
-                smsEnabled = root.bool("sms") ?: true,
-                googleEnabled = root.bool("google") ?: true,
+            ).withMethods(root)
+        }
+
+        private fun SignInAccountInfo.withMethods(root: SettingsJsonValue.Obj): SignInAccountInfo {
+            val known = root.bool("methodsKnown")
+            fun enabled(key: String, fallback: Boolean) =
+                known != false && (root.bool(key) ?: (known == null && fallback))
+            return copy(
+                emailEnabled = enabled("email", emailEnabled),
+                smsEnabled = enabled("sms", smsEnabled),
+                googleEnabled = enabled("google", googleEnabled),
             )
         }
 

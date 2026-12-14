@@ -122,6 +122,7 @@ fun AccountBillingScreen(
     onVerifyEmailCode: (String) -> Unit,
     onSignOut: () -> Unit,
     onChoosePlan: (String) -> Unit,
+    onCheckPayment: () -> Unit,
     onOpenBillingPortal: () -> Unit,
     onOpenInvoice: (String) -> Unit,
     onCancelSubscription: () -> Unit,
@@ -352,60 +353,64 @@ fun AccountBillingScreen(
                         }
 
                         if (!state.isSignedIn) {
-                            Button(
-                                onClick = onOpenSignIn,
-                                enabled = !anyBusy && state.platformConnected,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Login,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sign in to Alpha Cloud")
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = onStartGoogleSignIn,
-                                    enabled = !anyBusy && state.platformConnected && state.signIn.googleEnabled,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("Google")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (state.emailSignIn.active) {
-                                            onCloseEmailSignIn()
-                                        } else {
-                                            onOpenEmailSignIn()
-                                        }
-                                    },
-                                    enabled = !anyBusy && state.platformConnected && state.signIn.emailEnabled,
-                                    modifier = Modifier.weight(1f),
+                            if (state.emailSignIn.attemptId == null) {
+                                Button(
+                                    onClick = onOpenSignIn,
+                                    enabled = !anyBusy && !state.emailSignIn.busy && state.platformConnected,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Email,
+                                        imageVector = Icons.AutoMirrored.Rounded.Login,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (state.emailSignIn.active) "Hide email" else "Email code")
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Sign in to Alpha Cloud")
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onStartGoogleSignIn,
+                                        enabled = !anyBusy && !state.emailSignIn.busy && state.platformConnected && state.signIn.googleEnabled,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Google")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (state.emailSignIn.active) {
+                                                onCloseEmailSignIn()
+                                            } else {
+                                                onOpenEmailSignIn()
+                                            }
+                                        },
+                                        enabled = !anyBusy && !state.emailSignIn.busy && state.platformConnected && state.signIn.emailEnabled,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Email,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (state.emailSignIn.active) "Hide email" else "Email code")
+                                    }
                                 }
                             }
                             if (state.emailSignIn.active) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = emailInput,
-                                        onValueChange = { emailInput = it },
-                                        label = { Text("Email address") },
-                                        singleLine = true,
-                                        enabled = !state.emailSignIn.busy && state.emailSignIn.attemptId == null,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+                                    if (!state.emailSignIn.fromGoogle) {
+                                        OutlinedTextField(
+                                            value = emailInput,
+                                            onValueChange = { emailInput = it },
+                                            label = { Text("Email address") },
+                                            singleLine = true,
+                                            enabled = !state.emailSignIn.busy && state.emailSignIn.attemptId == null,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                     if (state.emailSignIn.awaitingCode) {
                                         OutlinedTextField(
                                             value = otpInput,
@@ -439,7 +444,11 @@ fun AccountBillingScreen(
                                                 else -> onSendEmailCode(emailInput)
                                             }
                                         },
-                                        enabled = !state.emailSignIn.busy && (!state.emailSignIn.awaitingCode || otpInput.isNotBlank()),
+                                        enabled = !anyBusy && !state.emailSignIn.busy && when {
+                                            state.emailSignIn.needsSmsDelivery -> true
+                                            state.emailSignIn.awaitingCode -> otpInput.isNotBlank()
+                                            else -> state.signIn.emailEnabled && emailInput.isNotBlank()
+                                        },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
@@ -450,6 +459,11 @@ fun AccountBillingScreen(
                                                 else -> "Send sign-in code"
                                             },
                                         )
+                                    }
+                                    if (state.emailSignIn.attemptId != null) {
+                                        TextButton(onClick = onCloseEmailSignIn, enabled = !state.emailSignIn.busy) {
+                                            Text("Cancel")
+                                        }
                                     }
                                 }
                             }
@@ -758,6 +772,9 @@ fun AccountBillingScreen(
                             }
 
                             state.checkoutNotice?.let { Text(it) }
+                            if (state.canCheckPayment) {
+                                OutlinedButton(onClick = onCheckPayment) { Text("Check payment status") }
+                            }
                             state.codeNotice?.let { Text(it) }
                             val usagePct = plan?.usagePercent
                             if (usagePct != null) {

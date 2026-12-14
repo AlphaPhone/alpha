@@ -398,6 +398,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun chooseBillingPlan(planKey: String, reviewed: AccountBillingUiState) = accountController.chooseBillingPlan(planKey, reviewed)
 
+    fun checkPayment(reviewed: AccountBillingUiState) = accountController.checkPayment(reviewed)
+
     fun decidePlanSwitch(review: PlanSwitchReview, confirm: Boolean) = accountController.decidePlanSwitch(review, confirm)
 
     fun enterBilling() = accountController.enterBilling()
@@ -570,7 +572,11 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun goToOobeStep(step: OobeStep) = oobeController.goToStep(step)
 
-    fun skipOobeSignIn() = oobeController.skipSignIn()
+    fun skipOobeSignIn() {
+        val account = accountController.state.value
+        if (account.busyAction != null || account.emailSignIn.busy) return
+        oobeController.skipSignIn()
+    }
 
     fun selectOobeAiOption(option: OobeAiOption) = oobeController.selectAiOption(option)
 
