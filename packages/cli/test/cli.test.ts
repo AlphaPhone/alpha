@@ -602,7 +602,9 @@ sys.exit(2)
     })).digest("hex"),
   });
 
+  let pixelFixtureActive = false;
   const usePixelReleaseFixture = (dir: string, storageToken: string) => {
+    if (pixelFixtureActive) throw new Error("A Pixel release fixture is still active");
     const fakeGh = path.resolve(import.meta.dirname, "fakes/pixel_bundle_github.py");
     fs.writeFileSync(path.join(dir, "gh"), '#!/bin/sh\nexec python3 -I -S "$BUNDLE_TEST_GH_CLI" "$@"\n', { mode: 0o700 });
     vi.stubEnv("BUNDLE_TEST_GITHUB", dir);
@@ -613,16 +615,33 @@ sys.exit(2)
     let markRestored!: () => void;
     const environmentRestored = new Promise<void>((resolve) => { markRestored = resolve; });
     onTestFinished(() => environmentRestored, 180_000);
+    pixelFixtureActive = true;
     return () => {
       try {
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
         fs.rmSync(dir, { recursive: true, force: true });
       } finally {
+        pixelFixtureActive = false;
         markRestored();
       }
     };
   };
+
+  test('Refuses overlapping Pixel publication fixtures before replacing the active GitHub environment (spec/release/os.md, "Story: Publish a signed OS update")', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-overlap-"));
+    const cleanup = usePixelReleaseFixture(dir, "first");
+    try {
+      const next = path.join(dir, "next");
+      fs.mkdirSync(next);
+      expect(() => usePixelReleaseFixture(next, "second")()).toThrow("A Pixel release fixture is still active");
+      expect(fs.existsSync(path.join(next, "gh"))).toBe(false);
+      expect(process.env.BUNDLE_TEST_GITHUB).toBe(dir);
+      expect(process.env.PIXEL_STORAGE_TOKEN).toBe("first");
+    } finally {
+      cleanup();
+    }
+  });
 
   test('Download the published launcher and signed Pixel for a green source, then publish a later OS using that launcher (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-download-"));
