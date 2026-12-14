@@ -3,7 +3,7 @@ import { deviceOperationTypes } from "@elizaos/agent"
 import { deviceTurnFor, readTurnContext, turnNotes, type AgentModule } from "@elizaos/agent-host"
 import { ChannelType, type Action, type ActionResult, type IAgentRuntime, type Memory } from "@elizaos/core"
 import { Option, Schema } from "effect"
-import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
+import { slackConversationGuidance, slackSearchGuidance, slackSendGuidance, slackSummaryGuidance } from "../../gen/agent.effect.vibe"
 import { PROPOSE_DEVICE_ACTION } from "./local-compactor.ts"
 import { turnDay } from "./turn-day.vibe"
 import { asRecord } from "./types.ts"
@@ -397,10 +397,10 @@ export function withSlackActions(module: AgentModule, timeZone?: string, planner
     }
     if (action.name === listAction || action.name === readAction) {
       withDirectSlackRead(action)
-      action.description += ` ${slackSearchGuidance}`
+      action.description += ` ${slackConversationGuidance} ${slackSummaryGuidance}`
     }
     if (action.name === searchAction) {
-      action.description += ` ${slackSearchGuidance}`
+      action.description += ` ${slackSearchGuidance} ${slackSummaryGuidance}`
       withLocalSearchDates(action, timeZone)
     }
     if (action.name === sendAction) {
