@@ -20,6 +20,22 @@ public final class AlphaSystemPlugin extends SystemPlugin {
   return false;
  }
 
+ // spec/app/startup/recovery.md, "A failure before the page has drawn, or a failure to draw at any time, shows the failure screen once, cancels every dialog open on its surface, and is recorded"
+ @PluginMethod
+ public void recordRendererFailure(PluginCall call) {
+  if (!"startup".equals(call.getString("kind")) || !"FailedToStart".equals(call.getString("errorClass"))) {
+   call.reject("Unknown startup failure", "INVALID_ARGUMENT");
+   return;
+  }
+  try {
+   ai.eliza.plugins.system.crash.CrashLog.recordRenderer(getContext(), "startup", "FailedToStart");
+  } catch (Exception unavailable) {
+   call.reject("Could not record startup failure", "UNAVAILABLE");
+   return;
+  }
+  call.resolve();
+ }
+
  @PluginMethod
  public void setStreamLevel(PluginCall call) {
   try {
