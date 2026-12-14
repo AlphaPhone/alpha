@@ -1046,15 +1046,21 @@ public final class AlphaAgentService extends AgentService {
         return;
       }
       if (shouldStartCloudAgentOnPreferenceChange(state, true)) {
+        if (pausedForUpdate()) return;
         AlphaControlRuntimeBridge.attach(appContext);
         try {
           AgentService.start(appContext);
-          return;
-        } catch (IllegalStateException ignored) {
+        } catch (IllegalStateException deferred) {
+          Log.w(TAG, "Resident start deferred after sign-in");
         }
+        return;
       }
     }
-    AgentService.credentialChanged(appContext);
+    try {
+      AgentService.credentialChanged(appContext);
+    } catch (IllegalStateException deferred) {
+      Log.w(TAG, "Resident credential update deferred");
+    }
   }
 
   /**
