@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { startDecisionProviders } from "./fakes/decision-providers.ts";
 import {
   DECISION_MODEL_ENV_KEYS,
   DECISION_MODEL_TYPE,
   type DecisionModelClient,
   type DecisionParams,
   createCloudflareClefClient,
+  createDecisionModelFromEnv,
   createTypeSafeJevClient,
   estimateDecisionCostUsd,
   formatDecisionModelStatus,
@@ -222,44 +224,13 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
   });
 
   it("calls Cloudflare Workers AI Clef 2 endpoint and unwraps result envelope", async () => {
-    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      expect(url).toBe("https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run/@cf/cloudflare/clef-2");
-      const headers = init?.headers as Record<string, string>;
-      expect(headers.authorization).toBe("Bearer cf-tok");
-      const bodyText = typeof init?.body === "string" ? init.body : "";
-      const parsed = JSON.parse(bodyText) as {
-        state: unknown;
-        questions: Record<string, unknown>;
-        images?: { content_type: string; base64: string }[];
-      };
-      expect(parsed.images).toEqual([{ content_type: "image/png", base64: TINY_PNG_BASE64 }]);
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            success: true,
-            result: {
-              model: "clef-2",
-              answers: {
-                route: {
-                  type: "choice",
-                  choice: "tools",
-                  probabilities: { tools: 0.94, chat: 0.06 },
-                  confidence: 0.94,
-                },
-              },
-              usage: { input_tokens: 420, output_tokens: 0 },
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    });
-
+    const server = await startDecisionProviders();
+    onTestFinished(() => server.stop());
     const client = createCloudflareClefClient({
       accountId: "acct-1",
       apiToken: "cf-tok",
       model: "clef-2",
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      fetchImpl: server.redirectFrom("https://api.cloudflare.com"),
     });
     const out = await client.decide({
       state: { prompt: "Set a 5 minute timer" },
@@ -272,6 +243,11 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
       },
       images: [{ data: TINY_PNG_BASE64, mediaType: "image/png" }],
     });
+    expect(server.requests.list()).toMatchObject([{
+      method: "POST",
+      path: "/client/v4/accounts/acct-1/ai/run/@cf/cloudflare/clef-2",
+      body: { model: "clef-2", images: [{ content_type: "image/png", base64: TINY_PNG_BASE64 }] },
+    }]);
     expect(out.provider).toBe("cloudflare-workers-ai");
     expect(out.model).toBe("clef-2");
     expect(out.answers.route).toEqual({
@@ -285,34 +261,13 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
   });
 
   it("calls TypeSafe AI Jev endpoint with beta image header only when opted in", async () => {
-    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      expect(url).toBe("https://api.typesafe.ai/v1/systemone");
-      const headers = init?.headers as Record<string, string>;
-      expect(headers.authorization).toBe("Bearer jev-key");
-      expect(headers["TypeSafe-Danger-Zone-Images"]).toBe("true");
-      const bodyText = typeof init?.body === "string" ? init.body : "";
-      const parsed = JSON.parse(bodyText) as {
-        assets?: Record<string, string>;
-      };
-      expect(parsed.assets).toEqual({ img_1: `data:image/png;base64,${TINY_PNG_BASE64}` });
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            model: "jev-latest",
-            answers: {
-              urgent: { type: "noul", noul: 0.91 },
-            },
-            usage: { input_tokens: 310, output_tokens: 0 },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    });
-
+    const server = await startDecisionProviders();
+    onTestFinished(() => server.stop());
+    const fetchImpl = server.redirectFrom("https://api.typesafe.ai");
     const restrictedClient = createTypeSafeJevClient({
       apiKey: "jev-key",
       allowBetaImages: false,
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      fetchImpl,
     });
     await expect(
       restrictedClient.decide({
@@ -322,20 +277,62 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
       }),
     ).rejects.toThrow(/allowBetaImages=true/);
 
+    expect(server.requests.size).toBe(0);
     const client = createTypeSafeJevClient({
       apiKey: "jev-key",
       allowBetaImages: true,
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      fetchImpl,
     });
     const out = await client.decide({
       state: { prompt: "Check screen" },
       questions: { urgent: { type: "noul", instructions: "Urgent?" } },
       images: [{ data: TINY_PNG_BASE64, mediaType: "image/png" }],
     });
+    expect(server.requests.list()).toMatchObject([{
+      method: "POST",
+      path: "/v1/systemone",
+      headers: { "typesafe-danger-zone-images": "true" },
+      body: {
+        model: "jev-latest",
+        state: { prompt: "Check screen", imageAssetRefs: ["img_1"] },
+        assets: { img_1: `data:image/png;base64,${TINY_PNG_BASE64}` },
+      },
+    }]);
     expect(out.provider).toBe("typesafe-ai");
     expect(out.model).toBe("jev-latest");
     expect(out.answers.urgent).toEqual({ type: "noul", noul: 0.91 });
     expect(out.usage.inputTokens).toBe(310);
+  });
+
+  it("routes configured Clef and Jev aliases to the local provider and recovers after a one-shot rate limit", async () => {
+    const server = await startDecisionProviders();
+    onTestFinished(() => server.stop());
+    const local = server.redirectFrom(server.origin);
+    const params: DecisionParams = {
+      state: { prompt: "Check screen" },
+      questions: { urgent: { type: "noul", instructions: "Urgent?" } },
+    };
+    const configs = [
+      { CLOUDFLARE_ACCOUNT_ID: "acct-1", CLOUDFLARE_API_TOKEN: "cf-tok", CLOUDFLARE_AI_BASE_URL: server.clefBase },
+      { TYPESAFE_API_KEY: "jev-key", TYPESAFE_API_BASE_URL: server.origin },
+      { JEV_API_KEY: "jev-key", TYPESAFE_BASE_URL: server.origin },
+    ];
+    const denied = createTypeSafeJevClient({ apiKey: "wrong-key", baseUrl: server.origin, fetchImpl: local });
+    await expect(denied.decide(params)).rejects.toThrow("TypeSafe Jev HTTP 401");
+    server.faults.arm({ method: "POST", path: "/v1/systemone", status: 429, remaining: 1 });
+    for (const env of configs) {
+      const client = createDecisionModelFromEnv(env, local);
+      if (!client) throw new Error("Configured decision provider did not resolve");
+      if (env.TYPESAFE_API_KEY) await expect(client.decide(params)).rejects.toThrow("TypeSafe Jev HTTP 429");
+      const result = await client.decide(params);
+      expect(result.provider).toBe(env.CLOUDFLARE_ACCOUNT_ID ? "cloudflare-workers-ai" : "typesafe-ai");
+      expect(result.answers.urgent).toEqual({ type: "noul", noul: 0.91 });
+    }
+    expect(server.getState().accepted).toBe(3);
+    for (const request of server.requests.list()) {
+      expect(request.headers).not.toHaveProperty("typesafe-danger-zone-images");
+      expect(request.body).not.toHaveProperty("assets");
+    }
   });
 
   it("registers only DECISION model type and is wired into plugins/index.ts without touching TEXT_LARGE or TEXT_SMALL", async () => {
