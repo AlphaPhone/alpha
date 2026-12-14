@@ -268,6 +268,33 @@ function heard(): Stream.Stream<boolean> {
   })
 }
 
+// spec/app/platform/index.md, "Alpha is the browser page off the phone, the Alpha image where the phone's host says so, and the launcher otherwise"
+/** Subscribe before the first read and keep provisioning and foreground checks in dispatch order. */
+function imageChecks(): Stream.Stream<unknown> {
+  return Stream.callback<unknown>((queue) => effect {
+    const source = pages()
+    const host = page()
+    let visible = showing()
+    const check = (change: unknown) => { Queue.offerUnsafe(queue, change) }
+    const foreground = (change: unknown) => {
+      const now = showing()
+      if (now && !visible) check(change)
+      visible = now
+    }
+    try acquireRelease(
+      sync(() => {
+        source.addEventListener("visibilitychange", foreground)
+        host.addEventListener("alpha-image-provisioning", check)
+        check(undefined)
+      }),
+      () => sync(() => {
+        source.removeEventListener("visibilitychange", foreground)
+        host.removeEventListener("alpha-image-provisioning", check)
+      }),
+    )
+  })
+}
+
 const key = "alpha.textScale"
 
 // spec/app/sample/size.md, "Story: Read Alpha at my size": the sample reads, applies and persists the page scale through this device service.
@@ -293,7 +320,7 @@ effect function paged() {
     mark: (name: string, value: string | undefined) => sync(() => marked(name, value)),
     buttons,
     textAskVisits: Stream.suspend(() => Stream.merge(Stream.fromEventListener(page(), "alpha-text-ask"), Stream.fromEventListener(page(), "focus"))),
-    imageChanges: Stream.suspend(() => Stream.fromEventListener(page(), "alpha-image-provisioning")),
+    imageChanges: imageChecks(),
     uncaught: Stream.suspend(() => Stream.fromEventListener(page(), "error")),
     visible: heard(),
     showing: () => sync(showing),
@@ -337,12 +364,13 @@ export const phoneDevice = Layer.effect(Device, effect {
     agentConsent: (consent: GoogleConsent) => registered(alphaDevice) ? Effect.map(Effect.option(tryPromise(() => alpha().setAgentGoogleConsent(consent))), Option.isSome) : succeed(true),
     copyText: (text: string) => registered(alphaDevice) ? Effect.map(Effect.option(tryPromise(() => alpha().copyText({ text }))), Option.isSome) : succeed(false),
     effect capabilities() {
-      let available = registered(telephony)
-      if (available && isAndroidNative()) {
+      const hasTelephony = registered(telephony)
+      let admitted = !isAndroidNative()
+      if (hasTelephony && !admitted) {
         const provisioning = timeout(tryPromise(() => alpha().imageProvisioning()), "5 seconds") catch () => undefined
-        available = provisioning?.admitted === true
+        admitted = provisioning?.admitted === true
       }
-      const variant = variantOf(native(), available)
+      const variant = variantOf(native(), hasTelephony, admitted)
       return { image: variant === "Image", contacts: reachable("ImageOnly", variant) && registered(contacts) }
     },
   }

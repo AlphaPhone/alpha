@@ -356,7 +356,7 @@
         "4edf375b515d"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "626e63ffe55c",
+        "41cfadc7699f",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -381,7 +381,7 @@
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
-        "3f19cafdbf82",
+        "d0d6e209f7b3",
         "c3c2025522c5"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
@@ -1691,179 +1691,179 @@
       ],
       "Story: Have the agent running / The resident agent is down, starting, up, stopping, stopped without the phone confirming it, or waiting for a review of what it kept": [
         "2ed0190b066e",
-        "772ca88db8a5",
-        "21bec86b0fd3"
+        "55db72bad28f",
+        "0a60708db89d"
       ],
       "Story: Have the agent running / A start takes the next number and launches the agent, or joins the one the phone already runs": [
-        "99f2cc84457d",
-        "70cf7c99f36d",
-        "9a4cb21bfc13"
+        "958d69531164",
+        "2b0cb4642ae8",
+        "6ef310d5f803"
       ],
       "Story: Have the agent running / The first start is made by itself when Alpha opens": [
         "e3b0c44298fc",
-        "21cc3481600a",
-        "d562d92d7506"
+        "6ff7b8fde99a",
+        "a57f44979713"
       ],
       "Story: Have the agent running / The first start is made unless something holds the agent": [
         "e3b0c44298fc",
         "a66d1d6dc855",
-        "adb4a12948ee"
+        "82983b7b5659"
       ],
       "Story: Have the agent running / After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself": [
         "39c5cfff7cf6",
-        "dea43dafe7c2",
-        "764498f30819"
+        "605ff7966852",
+        "9abcd9297d0b"
       ],
       "Story: Have the agent running / Only the owner starts an agent that waits for them": [
         "e3b0c44298fc",
-        "ba81d488e3a9",
-        "3f6e9d97f3fe"
+        "c88ac00c5477",
+        "df16e151cca5"
       ],
       "Story: Have the agent running / A down agent always waits for something: its first start, a retry, the owner, or whatever holds it": [
         "e3b0c44298fc",
         "db2609fcb2b6",
-        "32e13b6d2dfe"
+        "d0e21f4e931b"
       ],
       "Story: Have the agent running / Only the newest start is answered: the agent came up, crashed, kept records to review, or was refused for good": [
         "f81143d8f87b",
         "abad9111daa4",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / A start refused for a reason another start cannot fix asks the owner at once": [
         "e3b0c44298fc",
         "b49e2010a386",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / A cancelled start stops the agent only if that start launched it": [
-        "41eab6c01431",
-        "656d36b6f4da",
-        "ab4493e54992"
+        "e402cfba684d",
+        "ee9a07a3998c",
+        "13ff35aa2ffd"
       ],
       "Story: Have the agent running / The agent is down once the phone confirms that it stopped, and a stop it did not confirm is shown and can be tried again": [
         "e3b0c44298fc",
-        "0347e821762f",
-        "d562d92d7506"
+        "5b26da8483a0",
+        "a57f44979713"
       ],
       "Story: Have the agent running / Every start takes the next number, and none is made while something holds the agent": [
         "e3b0c44298fc",
         "bcd7f15084fc",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / Every stop takes the next number and names the start it stops": [
         "e3b0c44298fc",
-        "5511546f641e",
-        "d562d92d7506"
+        "01112917b0e2",
+        "a57f44979713"
       ],
       "Story: Have the agent running / A launch is owned only while it is starting": [
         "e3b0c44298fc",
         "7c81204d6898",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / The owner sees starting, ready, recovering, stopped or offline": [
         "f063c8b92410",
         "2f60306186c4",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / The agent can be ready": [
         "e3b0c44298fc",
         "3a9744bda849",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "Story: Have the agent running / A first start can be shown as starting": [
         "e3b0c44298fc",
         "afcfa28805dd",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "Story: Have the agent running / A start that joined a running agent can be cancelled and leave it running": [
         "e3b0c44298fc",
         "eac966bc2d2e",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / A start that launched the agent can be cancelled, and then waits for the owner": [
         "e3b0c44298fc",
         "9555cd711ed3",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Have the agent running / A start can be refused for good and ask the owner": [
         "e3b0c44298fc",
         "18976ed1c3c7",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "## Story: Come back after a failure": [
         "807f0f2d24d4"
       ],
       "Story: Come back after a failure / A down agent that failed is started again after 3, 10, 30 and then 60 seconds, four times at most": [
         "c139cb8bc169",
-        "46b14924709e",
-        "d562d92d7506"
+        "110d105a1022",
+        "a57f44979713"
       ],
       "Story: Come back after a failure / Automatic starts are counted, and never more than four are made before the agent is up or the owner starts it": [
         "e3b0c44298fc",
         "b1d048671c04",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Come back after a failure / The wait grows and stays between three seconds and a minute, and comes due within a minute or when the clock goes back": [
         "e3b0c44298fc",
         "637201f6c8e2",
-        "32e13b6d2dfe"
+        "d0e21f4e931b"
       ],
       "Story: Come back after a failure / A down agent with automatic starts left is started again": [
         "e3b0c44298fc",
         "2e24444e5f97",
-        "32e13b6d2dfe"
+        "d0e21f4e931b"
       ],
       "Story: Come back after a failure / A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds": [
         "d6bebd294de3",
         "3bcdbad8b013",
-        "bb23985e1c75"
+        "86b351eecc43"
       ],
       "Story: Come back after a failure / An agent found dead is down, or waits for a review of what it kept": [
         "37ea892ff107",
         "d0718042c043",
-        "7855f4a8c43e"
+        "9e37e794dcb9"
       ],
       "Story: Come back after a failure / An agent that leaves up is always unbound": [
         "e3b0c44298fc",
         "55375ca1f18f",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Come back after a failure / The agent is checked only while it is up": [
         "07d7c5b35ade",
         "a69548c74da4",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Come back after a failure / The owner can be asked to start the agent after four automatic starts": [
         "e3b0c44298fc",
         "8491dbd5f7c1",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Come back after a failure / An agent that was up can be found dead, and is shown recovering before it is started again": [
         "e3b0c44298fc",
         "92ab384bfc8c",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "Story: Come back after a failure / A down agent that failed or could not start joins immediately when the phone reports it running": [
         "e9c22379378a",
         "83d0501198cd",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Come back after a failure / A failed start is shown recovering while it waits for its first retry": [
         "e3b0c44298fc",
         "4db194283659",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "## Story: Restart after a failure that kept records": [
         "aea54267f7c5"
       ],
       "Story: Restart after a failure that kept records / A review ends only once the records are archived, or Alpha is erased, and the agent then starts unless something holds it": [
         "ec63c067d363",
-        "801f07ad0cac",
-        "d562d92d7506"
+        "d2aaa02da021",
+        "a57f44979713"
       ],
       "Story: Restart after a failure that kept records / An agent can wait for a review of what it kept": [
         "e3b0c44298fc",
         "5bb06e8172df",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "## Story: Change what the agent runs on": [
         "47e71efb524c"
@@ -1871,42 +1871,42 @@
       "Story: Change what the agent runs on / A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down": [
         "e00a648101a3",
         "e99034d7df51",
-        "5d3a4942b045"
+        "ed0d04e8363d"
       ],
       "Story: Change what the agent runs on / The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key": [
         "e3b0c44298fc",
-        "2dbe2a488c5b",
-        "827aaa2ed133"
+        "039a5c0fe0bc",
+        "404d6e4a3806"
       ],
       "Story: Change what the agent runs on / Erasing Alpha stops the agent, and nothing starts it again": [
         "ff762750bcb1",
         "0afc1b7d6589",
-        "777bc98ba8ff"
+        "6436809aa65a"
       ],
       "Story: Change what the agent runs on / A start has no reason yet, a stop is for a cancel, a change or an erase, an agent down for a change is held, and only erasing makes the reason an erase": [
         "66c0799bd2c1",
         "ec8ea877fd53",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Change what the agent runs on / An agent can be down for a sign-in change": [
         "e3b0c44298fc",
         "498f2c74ec98",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "Story: Change what the agent runs on / A change can wait on a stop the phone did not confirm": [
         "e3b0c44298fc",
         "510d1a3c5163",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "Story: Change what the agent runs on / A change can end after a stop tried again, with the agent started on the new key": [
         "e3b0c44298fc",
         "dcb943ce3789",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Change what the agent runs on / An agent that was running can be stopped for good by erasing Alpha": [
         "e3b0c44298fc",
         "0e3b0472777b",
-        "cc52484c71a6"
+        "4dcab0f27dee"
       ],
       "## Story: Reopen Alpha": [
         "bf63a91f97fd"
@@ -1914,17 +1914,17 @@
       "Story: Reopen Alpha / Reopening ends whatever was in flight, keeps an agent waiting for review, a stop not confirmed, an update's pause and an erase, and otherwise makes the first start again": [
         "4a61e36d218e",
         "9d0350312b70",
-        "f93ddbb4fabc"
+        "5fb8b70fdb34"
       ],
       "Story: Reopen Alpha / An update's pause can hold the agent across a restart": [
         "e3b0c44298fc",
         "7f8673e363ba",
-        "d562d92d7506"
+        "a57f44979713"
       ],
       "Story: Reopen Alpha / A stop the phone never confirmed is over once the phone restarted": [
         "e3b0c44298fc",
         "1ca80fcb2f96",
-        "d562d92d7506"
+        "a57f44979713"
       ]
     },
     "spec/app/account/provider.md": {
@@ -2324,7 +2324,7 @@
         "db73b76aacc5"
       ],
       "Story: Sign out / Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out": [
-        "ac2fc784df5d",
+        "cf6df7acb361",
         "ea2da5e28d4f",
         "7087d80e250e"
       ],
@@ -2362,7 +2362,7 @@
         "4939fe0a9402"
       ],
       "Story: Renew my sign-in / Only Cloud refusing the sign-in itself ends it: a refusal by the agent or another service never does, and neither does the phone's clock": [
-        "93324a38f5c7",
+        "14c62dbda80d",
         "32121a202ddd",
         "93d2eb953f82"
       ],
@@ -3799,7 +3799,7 @@
         "d39cd317dce6"
       ],
       "Story: Reuse words from a message / Only text in the recorded message showing can be copied; only an answer from Alpha can be offered to Inbox": [
-        "3c9e0d50e11a",
+        "409b5371685c",
         "76a498c07865"
       ],
       "## Story: Act on Alpha's newest answer": [
@@ -4453,7 +4453,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "2e5873f46723",
+        "73c8b4d699cc",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -6432,7 +6432,7 @@
         "9799ce98290d"
       ],
       "Story: Approve what the agent changes / The request is read again at the tap; a newer revision is shown as updated, and nothing is sent": [
-        "b73f72f49007",
+        "1a23e466663e",
         "59b242756c8d",
         "ca86d854b012"
       ],
@@ -6518,7 +6518,7 @@
         "469b1bc1b54b"
       ],
       "Story: Read where a Calendar request stands / The status follows the request's state and whether its owner was verified": [
-        "fff5eedd2de9",
+        "24721b2755df",
         "9a83c504b3e3"
       ],
       "Story: Read where a Calendar request stands / A card is complete only with known fields, a valid time and, for a change, a verified target": [
@@ -8209,7 +8209,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "e678f3cca01c"
+        "5af485e27a52"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -10252,7 +10252,7 @@
         "3c29a3530277"
       ],
       "Story: Let the agent read my files / A reviewed exact path opens its file or folder; a shown position is bound to the same path at review": [
-        "c0b9f39f7b23",
+        "edbc368924e4",
         "06f3b0d51ccf",
         "8d66abfb0034"
       ],
@@ -20284,7 +20284,7 @@
         "a8c7bc313a2e"
       ],
       "## Story: Talk to the resident agent": [
-        "6ef24d759ec3"
+        "256855e0217a"
       ],
       "Story: Talk to the resident agent / The agent hears the device headers a request names, on the phone as in a browser": [
         "3b24d2efaaa5",
@@ -23778,7 +23778,7 @@
         "50686ff59465"
       ],
       "Story: Settings rows / Native Settings shows when no compatible Core update is offered": [
-        "c0ce705e734f",
+        "b55ea49aafa6",
         "9caeb16ff179"
       ],
       "## Story: Ask Alpha about my version and updates": [
