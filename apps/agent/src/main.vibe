@@ -312,7 +312,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     'import { fileURLToPath, pathToFileURL } from "node:url"',
     `import { runAgentCli } from "../../packages/agent-host/dist/src/cli.js"`,
     'import { configurePlannerProfile } from "../../packages/agent-host/dist/src/conversation/planner-profile.js"',
-    'import { turnReadsFirst, turnReplyChecks } from "../../packages/agent-host/dist/src/conversation/planning.js"',
+    'import { turnElsewhere, turnReadsFirst, turnReplyChecks } from "../../packages/agent-host/dist/src/conversation/planning.js"',
     'import { startStore as openEarlierPGlite } from "../../packages/agent-host/dist/src/storage/migrate.js"',
     'import { Effect } from "effect"',
     ...(includesSpeech ? [
@@ -390,7 +390,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         factory = `(context) => { for (const [setting, value, secret] of ${settings}) { const given = value ?? context.launch.environment?.[setting]; if (given) context.runtime.setSetting(setting, given, secret); } return Effect.map(${moduleFactory}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
       }
       if (name === slackModuleName) {
-        factory = `(context) => Effect.map((${factory})(context), (module) => withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnReadsFirst, turnReplyChecks }))`
+        factory = `(context) => Effect.map((${factory})(context), (module) => withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnElsewhere, turnReadsFirst, turnReplyChecks }))`
       }
       if (name === localSpeechModule) {
         const named = JSON.stringify(localSpeechModule)

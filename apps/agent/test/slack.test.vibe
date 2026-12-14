@@ -72,10 +72,50 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     expect(await ask("Read this conversation", "messages_read_selected")).toMatchObject({ success: true, data: { type: "messages_read_selected" } })
   })
 
+  it("rejects list, search and unrelated history before an isolated Slackbot read can expand", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const owner = stringToUuid("slack-owner")
+    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = {
+      owner, turnElsewhere: new WeakMap(), turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap(),
+    }
+    const action = (name: string): Action => ({
+      name, description: name, validate: async () => true,
+      handler: async () => { throw new Error("A rejected action must not run") },
+    })
+    const list = action("SLACK_LIST_CONVERSATIONS")
+    const read = action("SLACK_READ_MESSAGES")
+    const search = action("SLACK_SEARCH_MESSAGES")
+    withSlackActions({ name: "slack", plugin: { name: "slack", description: "Slack", actions: [read, list, search] } }, "UTC", planner)
+    const ask = (text: string) => ({ entityId: owner, roomId: runtime.agentId, content: { source: "device", text } })
+    const listGuard = planner.turnElsewhere.get(list)
+    const readGuard = planner.turnElsewhere.get(read)
+    const searchGuard = planner.turnElsewhere.get(search)
+    if (!listGuard || !readGuard || !searchGuard) throw new Error("Missing Slackbot scope check")
+    expect(read.description).not.toContain("Use SLACK_LIST_CONVERSATIONS with section direct")
+    for (const words of [
+      "Summarize the latest message from Slackbot in one sentence without quoting it",
+      "Read my last DM from <@USLACKBOT>", "What did @Slackbot say in Slack?",
+    ]) {
+      const request = ask(words)
+      const refusal = { code: "SLACKBOT_DIRECT_ONLY" }
+      expect(listGuard(runtime, request, { section: "direct", limit: 50 })).toMatchObject(refusal)
+      expect(searchGuard(runtime, request, { query: "Slackbot" })).toMatchObject(refusal)
+      expect(readGuard(runtime, request, { person: "Casey", limit: 20 })).toMatchObject(refusal)
+      expect(readGuard(runtime, request, { person: "Slackbot", channel: "general", limit: 20 })).toMatchObject(refusal)
+      expect(readGuard(runtime, request, { person: "USLACKBOT", limit: 20 })).toBeUndefined()
+      expect(listGuard(runtime, { ...request, entityId: stringToUuid("other") }, {})).toBeUndefined()
+    }
+    for (const text of ["What's unread in Slack?", "Read the last message from Slackbot in #general",
+      "Read the last message from Slackbot and check email", "What did Casey say on Slack?"]) {
+      expect(listGuard(runtime, ask(text), {})).toBeUndefined()
+      expect(searchGuard(runtime, ask(text), { query: "Slackbot" })).toBeUndefined()
+    }
+  })
+
   it("asks for current unread conversations without broadening another Slack or phone request", async () => {
     const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
     const owner = stringToUuid("slack-owner")
-    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
+    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnElsewhere: new WeakMap(), turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
     const selections: unknown[] = []
     let page: { workspace: string; uncounted: number; conversations: { title: string; kind: string; counted: boolean; unread: number; unreadAtLeast: boolean }[] } | undefined
     const list: Action = {
@@ -217,7 +257,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
   it("requires member IDs for the direct peer and the latest incoming Slackbot message", async () => {
     const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
     const owner = stringToUuid("slack-owner")
-    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
+    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnElsewhere: new WeakMap(), turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
     const read: Action = {
       name: "SLACK_READ_MESSAGES", description: "Read Slack messages.", validate: async () => true,
       handler: async () => ({ success: false }),
@@ -275,7 +315,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
       const seenQueries: string[] = []
       const seenWindows: unknown[] = []
-      const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner: stringToUuid("slack-owner"), turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
+      const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner: stringToUuid("slack-owner"), turnElsewhere: new WeakMap(), turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
       const module = withSlackActions({
         name: "@elizaos/plugin-slack",
         plugin: {
@@ -605,7 +645,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       { name: "alpha-apps", module: "alphaAppsModuleWith" },
     )
     expect(source).toContain("withSlackActions")
-    expect(source).toContain('import { turnReadsFirst, turnReplyChecks } from "../../packages/agent-host/dist/src/conversation/planning.js"')
-    expect(source).toContain("withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnReadsFirst, turnReplyChecks })")
+    expect(source).toContain('import { turnElsewhere, turnReadsFirst, turnReplyChecks } from "../../packages/agent-host/dist/src/conversation/planning.js"')
+    expect(source).toContain("withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnElsewhere, turnReadsFirst, turnReplyChecks })")
   })
 })
