@@ -4094,17 +4094,17 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(enabled)).toContain("Search cities");
         expect(JSON.stringify(enabled)).not.toMatch(/Region|Close add city|London|description is partial/u);
         const oneButton = "Name one enabled button here in two words";
-        const tabs = {
+        const browserTabs = {
           view: "browser", reading: { layer: "browser-switcher", text: "Tabs" },
           displayed: [
             { role: "button", label: "Back to page" }, { role: "button", label: "New tab", disabled: true },
             { role: "button", label: "Open tab in position 1" },
           ],
         } as const;
-        expect(await ask(oneButton, tabs)).toMatchObject({ text: "[answer] No match", toolCalls: [] });
-        expect(await ask("Identify an available button on this screen", tabs))
+        expect(await ask(oneButton, browserTabs)).toMatchObject({ text: "[answer] No match", toolCalls: [] });
+        expect(await ask("Identify an available button on this screen", browserTabs))
           .toMatchObject({ text: "[answer] Back to page", toolCalls: [] });
-        const canAdd = { ...tabs, displayed: [
+        const canAdd = { ...browserTabs, displayed: [
           { role: "field", label: "Find tabs", value: "private query" },
           { role: "button", label: "Close all", consequence: "destructive" },
           { role: "button", label: "New tab" },
