@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -484,14 +485,21 @@ class FilesLogicTest {
         }
     }
 
-    private fun FilesStore.screenHandlers(scan: () -> Boolean = { false }) = FilesScreenHandlers(
+    private fun FilesStore.screenHandlers(
+        read: (FileEntry) -> FileEntry? = { it },
+        render: (FileEntry) -> QuickPreviewState = { QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5) },
+        scan: () -> Boolean = { false },
+    ) = FilesScreenHandlers(
         selectSection = ::selectSection,
         openDirectory = ::navigateToDirectory,
         openFolder = { navigateToDirectory(requireNotNull(it.path)) },
         browseStorage = ::browseStorage,
         navigateBack = { if (!navigateUp()) returnToHome() },
         refresh = { replaceEntries(sampleEntries) },
-        openPreview = { setPreviewState(QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5)) },
+        readPreviewSource = { frame, path ->
+            if (uiState.value !== frame.state) null else frame.state.entries.singleOrNull { it.path == path }?.let(read)
+        },
+        openPreview = { setPreviewState(render(it)) },
         closePreview = ::closePreview,
         stepPage = { delta ->
             val current = uiState.value.previewState as QuickPreviewState.Pdf
@@ -688,14 +696,29 @@ class FilesLogicTest {
     }
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+    // spec/app/files/preview.md, "Story: Look at a file"
     @Test
     fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
         val store = FilesStore()
-        val handlers = store.screenHandlers()
+        var replacement: FileEntry? = null
+        var damaged = false
+        val handlers = store.screenHandlers(
+            read = { replacement ?: it },
+            render = {
+                when {
+                    damaged -> QuickPreviewState.Error(it, "Unable to decode")
+                    it.kind == FileKind.IMAGE -> QuickPreviewState.Image(it, 400, 300)
+                    else -> QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5)
+                }
+            },
+        )
         val firstFolder = "Open folder in position 1"
+        val pdfRow = "Open PDF in position 2"
+        val imageRow = "Open image in position 3"
+        val filtered = "Open image in position 1"
         val ancestor = "Open breadcrumb in position 2"
         val labels = setOf(
-            ancestor, FILES_INTERNAL_LABEL,
+            ancestor, FILES_INTERNAL_LABEL, pdfRow, imageRow, filtered,
             firstFolder, FILES_NEW_FOLDER_LABEL, FILES_FOLDER_NAME_LABEL, FILES_CANCEL_LABEL,
             FILES_RENAME_LABEL, FILES_NAME_LABEL,
             FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
@@ -870,6 +893,50 @@ class FilesLogicTest {
         assertEquals(true, actions.perform(caller, scrolled, day.id, ScreenInput.Press))
         assertEquals("$documents/Day 61", store.uiState.value.currentDirectoryPath)
         assertEquals(true, act(FILES_UP_FOLDER_LABEL))
+        val pdfId = FilesEntryIdentity(1, 7, sampleEntries[1].sizeBytes, 5, 2, 5, 2)
+        val pdf = sampleEntries[1].copy(previewIdentity = pdfId)
+        val image = sampleEntries[3].copy(previewIdentity = pdfId.copy(inode = 8, size = sampleEntries[3].sizeBytes))
+        val listed = listOf(sampleEntries.first(), pdf, image, sampleEntries[2])
+        store.replaceEntries(listed)
+        val rows = setOf(imageRow, pdfRow, firstFolder, filtered, "Open PDF in position 4", "Open image in position 2")
+        val source = frame(rows)
+        val buttons = requireNotNull(actions.offer(caller, source)).targets
+        assertEquals(listOf(firstFolder, pdfRow, imageRow), buttons.map { it.label })
+        assertEquals(false, actions.perform(caller, frame(rows - imageRow), buttons.last().id, ScreenInput.Press))
+        replacement = pdf.copy(previewIdentity = pdfId.copy(inode = 17))
+        assertEquals(false, act(pdfRow))
+        assertNull(store.uiState.value.previewState)
+        replacement = null
+        beforeDraw = { replacement = pdf.copy(previewIdentity = pdfId.copy(changedNs = 3)) }
+        assertNull(act(pdfRow))
+        beforeDraw = {}
+        replacement = null
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+        assertEquals(true, act(pdfRow))
+        assertEquals(QuickPreviewState.Pdf(pdf, 0, 5), store.uiState.value.previewState)
+        assertTrue(FilesContextBuilder.fromState(store.uiState.value).metadata.isEmpty())
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+        val old = frame(rows)
+        val imageAction = requireNotNull(actions.offer(caller, old)).targets.last()
+        store.openFilter()
+        store.updateSearch("diagram")
+        assertEquals(false, actions.perform(caller, frame(), imageAction.id, ScreenInput.Press))
+        store.toggleLayoutMode()
+        damaged = true
+        assertNull(withTimeoutOrNull(3_000) { act(filtered) })
+        assertTrue(store.uiState.value.previewState is QuickPreviewState.Error)
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+        damaged = false
+        ready = false
+        assertNull(withTimeoutOrNull(3_000) { act(filtered) })
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+        ready = true
+        assertEquals(true, act(filtered))
+        assertEquals(QuickPreviewState.Image(image, 400, 300), store.uiState.value.previewState)
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+        assertEquals(listOf(image), store.uiState.value.visibleEntries)
+        assertEquals(true, act(FILES_CLEAR_FILTER_LABEL))
+        assertEquals(true, act(FILES_CLOSE_FILTER_LABEL))
         store.replaceEntries(sampleEntries)
 
         store.selectSection(FilesSection.TRASH)

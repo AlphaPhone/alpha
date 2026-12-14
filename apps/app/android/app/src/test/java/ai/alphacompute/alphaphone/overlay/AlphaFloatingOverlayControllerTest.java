@@ -2704,6 +2704,24 @@ public final class AlphaFloatingOverlayControllerTest {
             var storage = nativeAction("files", layer, "button", "Internal storage");
             var crumb = nativeAction("files", layer, "button", "Open breadcrumb in position 2");
             assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb), 8));
+            for (String type : List.of("PDF", "image")) {
+                String prefix = "Open " + type + " in position ";
+                var file = nativeAction("files", layer, "button", prefix + "2");
+                var listing = AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb, file), 8);
+                assertNotNull(listing);
+                var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                    .put("role", "button").put("label", prefix + "2");
+                assertNotNull(listing.measured(AlphaNativeScreen.Operation.parse(request)));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(row, nativeAction("files", layer, "button", prefix + "61")), 8));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "field", prefix + "2")), 8));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-home", "button", prefix + "2")), 8));
+                file.getExtras().putString("name", "private");
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(file), 8));
+            }
+            for (String invalid : List.of("Open text in position 1", "Open PDF in position 0", "Open image in position 02",
+                "Open PDF in position 1000000000", "Open image in position 2 private")) {
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "button", invalid)), 8));
+            }
             crumb.getExtras().putString("path", "private");
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(crumb), 8));
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(

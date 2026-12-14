@@ -40,13 +40,36 @@ internal const val FILES_FOLDER_NAME_LABEL = "Folder name"
 internal const val FILES_NAME_LABEL = "Name"
 internal const val FILES_CANCEL_LABEL = "Cancel"
 private const val FILES_CONTROL_LIMIT = 16
-internal const val FOLDER_PREFIX = "Open folder in position "
 
 internal fun breadcrumbLabel(index: Int): String =
     if (index == 0) FILES_INTERNAL_LABEL else "Open breadcrumb in position ${index + 1}"
 
-internal fun FileEntry.folderLabel(index: Int): String? =
-    if (isDirectory && path != null && index + 1 in screenRowPositions) "$FOLDER_PREFIX${index + 1}" else null
+internal enum class FilesRow(private val prefix: String) {
+    FOLDER("Open folder in position "),
+    PDF("Open PDF in position "),
+    IMAGE("Open image in position ");
+
+    companion object {
+        fun position(label: String): Int? {
+            val row = entries.firstOrNull { label.startsWith(it.prefix) } ?: return null
+            return label.substring(row.prefix.length).toIntOrNull()?.takeIf { it in screenRowPositions }
+        }
+
+        fun label(entry: FileEntry, index: Int): String? {
+            if (index + 1 !in screenRowPositions || entry.path == null || entry.uriString != null ||
+                entry.isMediaStore || entry.trashOrigin != null || entry.trashRevision != null
+            ) return null
+            val row = when {
+                entry.isDirectory -> FOLDER
+                entry.previewIdentity == null -> return null
+                entry.kind == FileKind.PDF -> PDF
+                entry.kind == FileKind.IMAGE -> IMAGE
+                else -> return null
+            }
+            return row.prefix + (index + 1)
+        }
+    }
+}
 
 internal class FilesControlGroup {
     companion object {
@@ -105,6 +128,7 @@ internal class FilesScreenHandlers(
     val browseStorage: (FilesUiState) -> Boolean,
     val navigateBack: () -> Unit,
     val refresh: () -> Unit,
+    val readPreviewSource: suspend (FilesScreenFrame, String) -> FileEntry?,
     val openPreview: (FileEntry) -> Unit,
     val closePreview: () -> Unit,
     val stepPage: (Int) -> Boolean,
@@ -143,6 +167,23 @@ internal fun FilesStore.filesScreenSurface(
         }
     fun menu(label: String, target: FilesMenu) =
         change(label, { setMenu(target) }) { it.state.menu == target && it.visible.isNotEmpty() }
+    // spec/app/files/preview.md, "Story: Look at a file"
+    fun previewRow(label: String, path: String, entry: FileEntry) = button(label) {
+        if (handlers.readPreviewSource(frame, path) != entry) return@button false
+        handlers.openPreview(entry)
+        var drawn: FilesScreenFrame? = null
+        val loaded = confirm { rendered ->
+            val page = rendered.state.previewState
+            drawn = rendered
+            rendered.previewReady && FILES_CLOSE_PREVIEW_LABEL in rendered.visible && page?.entry === entry &&
+                when (page) {
+                    is QuickPreviewState.Pdf -> entry.kind == FileKind.PDF && page.pageIndex == 0 && page.pageCount > 0
+                    is QuickPreviewState.Image -> entry.kind == FileKind.IMAGE && page.width > 0 && page.height > 0
+                    else -> false
+                }
+        }
+        if (loaded != true) loaded else true.takeIf { drawn?.let { handlers.readPreviewSource(it, path) } == entry }
+    }
     fun listingMatches(candidate: FilesUiState, section: FilesSection, path: String): Boolean =
         candidate.section == section && candidate.currentDirectoryPath == path &&
             !candidate.atHome && candidate.menu == null && !candidate.isLoading && candidate.previewState == null &&
@@ -374,20 +415,24 @@ internal fun FilesStore.filesScreenSurface(
                         }
                     }
                     val entries = state.visibleEntries
-                    val folders = frame.visible.mapNotNull { label ->
-                        val position = label.substringAfter(FOLDER_PREFIX, "").toIntOrNull() ?: return@mapNotNull null
+                    val rows = frame.visible.mapNotNull { label ->
+                        val position = FilesRow.position(label) ?: return@mapNotNull null
                         val entry = entries.getOrNull(position - 1) ?: return@mapNotNull null
-                        position.takeIf { entry.folderLabel(position - 1) == label }
+                        if (FilesRow.label(entry, position - 1) == label) position to label else null
                     }
-                    for (position in folders.sorted()) {
+                    for ((position, label) in rows.sortedBy { it.first }) {
                         if (controls.size >= FILES_CONTROL_LIMIT) break
                         val entry = entries[position - 1]
                         val path = entry.path ?: continue
                         if (FilesOrganizer.parentPath(state.rootPath, path) != state.currentDirectoryPath ||
                             FilesOrganizer.normalizePath(path) != path || path.substringAfterLast('/') in setOf(".", "..")
                         ) continue
-                        change("$FOLDER_PREFIX$position", { handlers.openFolder(entry) }) {
-                            listingMatches(it.state, FilesSection.BROWSE, path) && !it.state.showsFilter
+                        if (entry.isDirectory) {
+                            change(label, { handlers.openFolder(entry) }) {
+                                listingMatches(it.state, FilesSection.BROWSE, path) && !it.state.showsFilter
+                            }
+                        } else if (state.listing == FilesListing.READY) {
+                            previewRow(label, path, entry)
                         }
                     }
                 }

@@ -16,11 +16,16 @@ import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructStat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -106,16 +111,26 @@ object AndroidFilesRepository {
         }
     }
 
+    private fun StructStat.identity() = FilesEntryIdentity(
+        st_dev, st_ino, st_size, st_mtim.tv_sec, st_mtim.tv_nsec, st_ctim.tv_sec, st_ctim.tv_nsec,
+    )
+
+    private fun previewIdentity(path: String) = runCatching {
+        Os.lstat(path).takeIf { OsConstants.S_ISREG(it.st_mode) }?.identity()
+    }.getOrNull()
+
+    private fun Bitmap.matchesPreview(entry: FileEntry): Boolean {
+        val listed = entry.previewIdentity ?: return true
+        if (entry.path != null && previewIdentity(entry.path) == listed) return true
+        recycle()
+        return false
+    }
+
     internal suspend fun reviewEntry(path: String): FilesReviewedEntry? = withContext(Dispatchers.IO) {
         val entry = requestedEntry(path) ?: return@withContext null
-        val stat = android.system.Os.lstat(path)
-        if (!android.system.OsConstants.S_ISREG(stat.st_mode) && !android.system.OsConstants.S_ISDIR(stat.st_mode)) {
-            return@withContext null
-        }
-        FilesReviewedEntry(path, entry, FilesEntryIdentity(
-            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec,
-            stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec,
-        ))
+        val stat = Os.lstat(path)
+        if (!OsConstants.S_ISREG(stat.st_mode) && !OsConstants.S_ISDIR(stat.st_mode)) return@withContext null
+        FilesReviewedEntry(path, entry, stat.identity())
     }
 
     internal suspend fun requestedEntry(path: String): FileEntry? = withContext(Dispatchers.IO) {
@@ -265,7 +280,7 @@ object AndroidFilesRepository {
             val bitmap = openInputStream(context, entry)?.use {
                 BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
             } ?: return@runCatching null
-            ImagePreviewLoaded(bitmap = bitmap, width = w, height = h)
+            ImagePreviewLoaded(bitmap = bitmap, width = w, height = h).takeIf { bitmap.matchesPreview(entry) }
         }.getOrNull()
     }
 
@@ -287,7 +302,7 @@ object AndroidFilesRepository {
                         val bitmap = createBitmap(renderW, renderH)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        PdfRenderedPage(bitmap = bitmap, pageIndex = safeIndex, pageCount = count)
+                        PdfRenderedPage(bitmap = bitmap, pageIndex = safeIndex, pageCount = count).takeIf { bitmap.matchesPreview(entry) }
                     }
                 }
             }
@@ -517,6 +532,8 @@ object AndroidFilesRepository {
     internal fun fileToEntry(file: File): FileEntry {
         val isDir = file.isDirectory
         val mime = if (isDir) "inode/directory" else FilesOrganizer.inferMimeType(file.name)
+        val kind = FilesOrganizer.classifyKind(file.name, mime, isDir)
+        val identity = if (kind == FileKind.IMAGE || kind == FileKind.PDF) previewIdentity(file.absolutePath) else null
         val count = if (isDir) runCatching { file.list()?.size }.getOrNull() else null
         return FileEntry(
             id = "file:${file.absolutePath}",
@@ -524,12 +541,14 @@ object AndroidFilesRepository {
             path = file.absolutePath,
             uriString = null,
             isDirectory = isDir,
-            sizeBytes = if (isDir) 0L else file.length().coerceAtLeast(0L),
+            sizeBytes = if (isDir) 0L else identity?.size ?: file.length().coerceAtLeast(0L),
             lastModifiedMs = file.lastModified(),
             mimeType = mime,
+            kind = kind,
             childCount = count,
             canWrite = file.canWrite(),
             isMediaStore = false,
+            previewIdentity = identity,
         )
     }
 
@@ -598,12 +617,19 @@ object AndroidFilesRepository {
         return results
     }
 
+    private inline fun <T : Closeable> T.forRevision(entry: FileEntry, descriptor: T.() -> FileDescriptor): T? {
+        val listed = entry.previewIdentity ?: return this
+        if (runCatching { Os.fstat(descriptor()).identity() }.getOrNull() == listed) return this
+        close()
+        return null
+    }
+
     private fun openInputStream(context: Context, entry: FileEntry) =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
             runCatching { context.contentResolver.openInputStream(raw.toUri()) }.getOrNull()
         } ?: entry.path?.let { path ->
             val file = File(path)
-            if (file.isFile && file.canRead()) runCatching { file.inputStream() }.getOrNull() else null
+            if (file.isFile && file.canRead()) runCatching { file.inputStream().forRevision(entry) { fd } }.getOrNull() else null
         }
 
     private fun openReadOnlyPfd(context: Context, entry: FileEntry): ParcelFileDescriptor? =
@@ -612,7 +638,9 @@ object AndroidFilesRepository {
         } ?: entry.path?.let { path ->
             val file = File(path)
             if (file.isFile && file.canRead()) {
-                runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
+                runCatching {
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).forRevision(entry) { fileDescriptor }
+                }.getOrNull()
             } else {
                 null
             }

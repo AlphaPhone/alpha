@@ -395,8 +395,10 @@ Confirmation waits for that child's mounted listing, including an empty
 folder.
 
 In the native Files app this includes the filtered storage listing and
-both grid and list layouts. Only fully visible child folders are eligible,
-at any settled scroll position. A cached row outside the visible list
+both grid and list layouts. Only fully visible child folders and
+[PDF and image previews](./preview.md) are eligible, at any settled
+scroll position. The row number counts every entry, including types
+that cannot open in the built-in viewer. A cached row outside the visible list
 cannot be named or pressed, even when the app retains its last drawing.
 The offer carries at most 16 controls, keeping
 the visible toolbar and filter controls first. Names and paths stay private.

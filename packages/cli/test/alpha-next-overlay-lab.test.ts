@@ -1701,6 +1701,20 @@ test('live replies settle only on repeated idle answers and keep private drafts 
     expect(trail.reply.test(path.replace("Open breadcrumb in position 2", label))).toBe(false);
   }
   const root = liveStep("files-breadcrumbs");
+  const preview = liveStep("files-preview", 0);
+  const previewList = "Files\nVisible controls include Files options, Parent folder, Internal storage, Open PDF in position 1, Open image in position 2.";
+  expect(preview.reply.test(previewList)).toBe(true);
+  expect(preview.reply.test(previewList.replace("PDF", "AlphaPages5594.pdf"))).toBe(false);
+  const filePage = (page: number, file = "AlphaPages5594.pdf") => liveUi(pkg,
+    ["Close preview", "File actions", file, "Previous page", "Next page", "Page " + page + " of 2"].map((label) => liveNode(label)).join(""));
+  expect(liveStep("files-preview", 1).after(filePage(1))).toBe(true);
+  expect(liveStep("files-preview", 2).after(filePage(1))).toBe(false);
+  expect(liveStep("files-preview", 2).after(filePage(2))).toBe(true);
+  expect(liveStep("files-preview", 6).after(filePage(2, "Other.pdf"))).toBe(false);
+  expect(liveStep("files-preview", 6).after(filePage(1))).toBe(false);
+  const info = liveStep("files-preview", 5);
+  expect(info.reply.test("File details\nVisible controls include Close, Rename, Delete.")).toBe(true);
+  expect(info.reply.test("File details\nVisible controls include Close, AlphaPages5594.pdf.")).toBe(false);
   expect(root.after(folderList(1, 3, 0, 108))).toBe(false);
   expect(root.after(liveUi(pkg, liveNode("All files") + liveNode("Internal storage") + liveNode("Files options")))).toBe(true);
   const rename = (text: string, label = "Name") => liveUi(pkg, liveNode("Rename") + liveNode("Cancel")

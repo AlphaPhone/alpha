@@ -1416,9 +1416,15 @@ function renderFiles(S, ctx) {
   const main = native && !F.toolsOpen;
   const tools = native && F.toolsOpen;
   const filter = main && F.filterOpen;
-  const folderLabel = (item, index) => main && loc.kind === "Folder" && item.kind === "Folder" &&
-    [...item.path, item.name].every(part => part && part !== "." && part !== ".." && !part.includes("/"))
-    ? `Open folder in position ${index + 1}` : "";
+  const rowStory = 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"';
+  const rowLabel = (item, index) => {
+    if (!main || loc.kind !== "Folder" || item.errorState || item.textLines ||
+        [...item.path, item.name].some(part => !part || part === "." || part === ".." || part.includes("/"))) return "";
+    const kind = item.kind === "Folder" ? "folder"
+      : item.pdfPages?.length ? "PDF"
+      : item.kind === "Image" && item.scene ? "image" : "";
+    return kind ? `Open ${kind} in position ${index + 1}` : "";
+  };
 
   const headerTitle = F.selecting
     ? `${F.selectedIds.length} selected`
@@ -1613,8 +1619,8 @@ function renderFiles(S, ctx) {
           ? `<div class="mw-files-grid" data-proto-id="files-grid-view">
               ${listed.map((item, index) => {
                 const sel = F.selectedIds.includes(item.id);
-                const label = folderLabel(item, index);
-                return `<button type="button" class="mw-file-grid-card${sel ? " selected" : ""}" data-act="${F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview")}" data-id="${esc(item.id)}" data-proto-id="fl-grid-${esc(item.id)}"${label ? ` data-native-control="${label}"` : ""}>
+                const label = rowLabel(item, index);
+                return `<button type="button" class="mw-file-grid-card${sel ? " selected" : ""}" data-act="${F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview")}" data-id="${esc(item.id)}" data-proto-id="fl-grid-${esc(item.id)}"${label ? ` data-native-control="${label}" data-story='${rowStory}' data-quint="screenStepAllowed"` : ""}>
                   ${icon(fileIconName(item), "ico-lg")}
                   <span class="mw-file-grid-name">${esc(item.name)}</span>
                   <span style="font-size:var(--text-2xs);color:var(--muted-foreground)">${item.kind === "Folder" ? "Folder" : fmtBytes(item.bytes)}</span>
@@ -1626,6 +1632,7 @@ function renderFiles(S, ctx) {
                 id: "files-list-view",
                 rows: listed.map((item, index) => {
                   const sel = F.selectedIds.includes(item.id);
+                  const label = rowLabel(item, index);
                   return ui.listRow({
                     title: esc(item.name),
                     detail: item.kind === "Folder" ? `Folder · ${item.modifiedLabel}` : `${fmtBytes(item.bytes)} · ${item.modifiedLabel}`,
@@ -1634,7 +1641,7 @@ function renderFiles(S, ctx) {
                       : `<span class="list-row-icon">${icon(fileIconName(item), "ico-sm")}</span>`,
                     trailing: F.selecting ? "" : icon("chevronRight", "ico-sm"),
                     act: F.selecting ? "fl-toggle-select" : (item.kind === "Folder" ? "fl-open-folder" : "fl-open-preview"),
-                    attrs: { "data-id": item.id, ...ui.native(folderLabel(item, index)) },
+                    attrs: { "data-id": item.id, ...ui.native(label), ...(label && { "data-story": rowStory, "data-quint": "screenStepAllowed" }) },
                     selected: sel,
                     id: `fl-row-${item.id}`,
                   });

@@ -79,6 +79,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private val visit = MutableStateFlow<FilesVisit?>(null)
     private var displayedState: FilesUiState? = null
     private var displayedBitmap: Bitmap? = null
+    private var drawnBitmap: Bitmap? = null
     private val placements = ScreenPlacements(FilesControlGroup.MAIN) { currentScreen() }
     private val mounted = MutableStateFlow<FilesScreenFrame?>(null)
     private var listingJob: Deferred<FilesUiState?>? = null
@@ -111,6 +112,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             syncPermissions()
             refreshHomeOverview()
             refreshActiveListing()
+        },
+        readPreviewSource = { frame, path ->
+            AndroidFilesRepository.requestedEntry(path)?.takeIf { filesFrame() === frame }
         },
         openPreview = ::openBuiltInPreview,
         closePreview = ::closePreview,
@@ -211,7 +215,10 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         val root = FilesOrganizer.normalizePath(AndroidFilesRepository.externalRootPath())
         val place = task.place?.takeIf { it.rootPath == root && AlphaCrossAppIntents.isUnlocked(this) }
         task.place = null
-        store = FilesStore(place ?: FilesUiState(rootPath = root, currentDirectoryPath = root)) { previewBitmap = null }
+        store = FilesStore(place ?: FilesUiState(rootPath = root, currentDirectoryPath = root)) {
+            previewBitmap = null
+            drawnBitmap = null
+        }
         syncPermissions()
         if (place == null) handleIncomingIntent(intent)
 
@@ -318,6 +325,12 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         },
                         onCloseInfo = store::closeInfo,
                         onPreviewEntry = { entry -> openBuiltInPreview(entry) },
+                        onPreviewDrawn = { image ->
+                            if (image === previewBitmap && image !== drawnBitmap) {
+                                drawnBitmap = image
+                                currentScreen()
+                            }
+                        },
                         onClosePreview = { closePreview() },
                         onStepPdfPage = { delta -> stepPdfPage(delta) },
                         onCopyPreviewText = { text -> copyToClipboard(text) },
@@ -455,10 +468,10 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             val group = state.controlGroup
             val rowBottom = rowViewportBottom()
             val visible = placements.visible(group) { label, bounds ->
-                group !== FilesControlGroup.MAIN || !label.startsWith(FOLDER_PREFIX) || bounds.bottom <= rowBottom
+                group !== FilesControlGroup.MAIN || FilesRow.position(label) == null || bounds.bottom <= rowBottom
             }
             val ready = when (state.previewState) {
-                is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null
+                is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null && drawnBitmap === displayedBitmap
                 is QuickPreviewState.Text -> true
                 else -> false
             }
