@@ -1391,21 +1391,29 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     /** Scroll a cached container node or the active viewport along the requested direction. */
-    public boolean scrollNode(String nodeId, String direction) {
-        if (isForegroundProtectedOrBlockedForCapture()) return false;
+    boolean scrollNode(
+        String nodeId, String direction, String owner, int windowId, int revision, BooleanSupplier current
+    ) {
         int action = ("up".equals(direction) || "left".equals(direction))
             ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
         if (nodeId != null) {
-            AccessibilityNodeInfo node = lookupNode(nodeId);
-            if (node == null || !node.refresh() || isNodeSensitive(node)) return false;
-            return node.performAction(action);
+            ActionTarget target = lookupActionTarget(nodeId, revision);
+            if (target == null) return false;
+            AccessibilityNodeInfo node = target.cached().node();
+            return node.refresh() && node.getWindowId() == windowId && nodeBelongsTo(node, owner)
+                && !isNodeSensitive(node) && current.getAsBoolean() && node.performAction(action);
         }
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || isSelfNode(root) || isNodeSensitive(root)) return false;
-        if (root.isScrollable() && root.performAction(action)) return true;
+        if (root == null || root.getWindowId() != windowId || !nodeBelongsTo(root, owner)
+            || isSelfNode(root) || isNodeSensitive(root)) return false;
+        if (root.isScrollable()) {
+            if (!current.getAsBoolean()) return false;
+            if (root.performAction(action)) return true;
+        }
         AccessibilityNodeInfo scrollable = findScrollableDescendant(root, 128);
-        return scrollable != null && scrollable.performAction(action);
+        return scrollable != null && scrollable.getWindowId() == windowId && nodeBelongsTo(scrollable, owner)
+            && current.getAsBoolean() && scrollable.performAction(action);
     }
 
     private static AccessibilityNodeInfo findScrollableDescendant(AccessibilityNodeInfo root, int maxVisited) {
@@ -1429,23 +1437,27 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     /** Dispatch a single-stroke tap or long-press gesture at screen coordinates. */
-    public boolean dispatchPointGesture(float x, float y, long durationMs) {
+    boolean dispatchPointGesture(float x, float y, long durationMs, BooleanSupplier current) {
         Path path = new Path();
         path.moveTo(x, y);
-        return dispatchStroke(path, Math.max(50L, Math.min(2_000L, durationMs)));
+        return dispatchStroke(path, Math.max(50L, Math.min(2_000L, durationMs)), current);
     }
 
     /** Dispatch a single-stroke swipe gesture between two screen coordinates. */
-    public boolean dispatchSwipeGesture(float startX, float startY, float endX, float endY, long durationMs) {
+    boolean dispatchSwipeGesture(float startX, float startY, float endX, float endY, long durationMs, BooleanSupplier current) {
         Path path = new Path();
         path.moveTo(startX, startY);
         path.lineTo(endX, endY);
-        return dispatchStroke(path, Math.max(50L, Math.min(2_000L, durationMs)));
+        return dispatchStroke(path, Math.max(50L, Math.min(2_000L, durationMs)), current);
     }
 
     /** Perform an allowlisted global system action. */
     public boolean runGlobalAction(String action) {
-        if (!interactiveOwner(this) || isForegroundProtectedOrBlockedForCapture()) return false;
+        return runGlobalAction(action, () -> interactiveOwner(this) && !isForegroundProtectedOrBlockedForCapture());
+    }
+
+    boolean runGlobalAction(String action, BooleanSupplier current) {
+        if (!current.getAsBoolean()) return false;
         if ("back".equals(action)) return performGlobalAction(GLOBAL_ACTION_BACK);
         if ("home".equals(action)) return performGlobalAction(GLOBAL_ACTION_HOME);
         if ("recents".equals(action)) return performGlobalAction(GLOBAL_ACTION_RECENTS);
@@ -1458,10 +1470,19 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private record CaptureTarget(String owner, int id) {}
 
+    boolean canActOnWindow(String owner, int id, int revision) {
+        return revision > 0 && new CaptureTarget(owner, id).equals(captureTarget(false, true)) && localRevision.get() == revision;
+    }
+
     private CaptureTarget captureTarget(boolean wholeDisplay) {
+        return captureTarget(wholeDisplay, false);
+    }
+
+    private CaptureTarget captureTarget(boolean wholeDisplay, boolean requireFocus) {
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
-        if (primary == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY)) {
+        if (primary == null || (requireFocus && !primary.isFocused())
+            || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY)) {
             return null;
         }
         AccessibilityNodeInfo root = primary.getRoot();
@@ -1694,14 +1715,6 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         this.activeWindowFlagSecure = secure;
     }
 
-    private AccessibilityNodeInfo lookupNode(String nodeId) {
-        if (nodeId == null || nodeId.isBlank()) return null;
-        synchronized (nodeCacheLock) {
-            CachedNode cached = liveNodes.get(nodeId);
-            return cached == null ? null : cached.node();
-        }
-    }
-
     private ActionTarget lookupActionTarget(String nodeId, int expectedRevision) {
         if (nodeId == null || nodeId.isBlank() || expectedRevision <= 0) return null;
         synchronized (nodeCacheLock) {
@@ -1730,11 +1743,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
-    private boolean dispatchStroke(Path path, long durationMs) {
-        if (isForegroundProtectedOrBlockedForCapture()) return false;
+    private boolean dispatchStroke(Path path, long durationMs, BooleanSupplier current) {
         GestureDescription.Builder builder = new GestureDescription.Builder();
         builder.addStroke(new GestureDescription.StrokeDescription(path, 0L, durationMs));
         CompletableFuture<Boolean> done = new CompletableFuture<>();
+        if (!current.getAsBoolean()) return false;
         boolean accepted = dispatchGesture(builder.build(), new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {

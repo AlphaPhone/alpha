@@ -20,6 +20,7 @@ public final class VirtualDisplaySessionManagerTest {
         boolean supportsPerDisplayInput = true;
         boolean supportsCapture = true;
         boolean launchSucceeds = true;
+        Runnable afterCreate = () -> {};
         int nextDisplayId = 10;
         final Set<Integer> activeDisplays = new LinkedHashSet<>();
         final List<String> launches = new ArrayList<>();
@@ -47,6 +48,7 @@ public final class VirtualDisplaySessionManagerTest {
             if (!supportsVd) return Display.INVALID_DISPLAY;
             int id = nextDisplayId++;
             activeDisplays.add(id);
+            afterCreate.run();
             return id;
         }
 
@@ -78,6 +80,44 @@ public final class VirtualDisplaySessionManagerTest {
         public boolean injectMotionEventOnDisplay(int displayId, int action, float x, float y, long downTime, long eventTime) {
             motionDisplays.add(displayId);
             return true;
+        }
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Test
+    public void revokedDisplayCreationDoesNotLaunchOrReplaceThePriorSession() throws Exception {
+        String pkg = "org.mozilla.firefox";
+        var host = new FakeBridgeHost();
+        var manager = new VirtualDisplaySessionManager(host, null);
+        var live = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) ->
+            java.util.concurrent.CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(
+                200, "{\"snapshotId\":7}".getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+            null, null, live::get, 0L, null, manager, null);
+        var create = new org.json.JSONObject().put("type", "virtual_display_create").put("packageName", pkg);
+        check("done".equals(executor.executeOperation(create, 0, pkg).outcome), "an authorized launch needs no snapshot");
+        var original = manager.currentSnapshot();
+        host.afterCreate = () -> live.set(false);
+        var refused = executor.executeOperation(create, 0, pkg);
+        check("refused".equals(refused.outcome) && "SCREEN_CHANGED".equals(refused.refusalCode),
+            "losing access while preparing the display refuses launch, including fallback");
+        check(host.launches.size() == 1 && manager.currentSnapshot() == original
+            && host.activeDisplays.equals(Set.of(original.displayId)), "release only the uncommitted display");
+
+        live.set(true);
+        var screen = new AlphaAccessibilityService.CapturedObservation(1, pkg, "Browser", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 5, List.of());
+        check(executor.postObservation(null, screen, null, AlphaUiControlExecutor.ObservationBody.TARGET,
+            null, () -> true, null) == 7, "current package known");
+        for (String type : List.of("ui_global_action", "ui_scroll")) {
+            var op = new org.json.JSONObject().put("type", type).put("direction", "down").put("action", "back");
+            check("INVALID_DISPLAY_ID".equals(executor.executeOperation(op, 7, pkg).refusalCode),
+                "virtual " + type + " cannot act on the phone");
+        }
+        for (String type : List.of("ui_click", "ui_gesture", "ui_key_event", "virtual_display_launch", "app_open_url")) {
+            var op = new org.json.JSONObject().put("type", type).put("displayId", Display.DEFAULT_DISPLAY);
+            check("INVALID_DISPLAY_ID".equals(executor.executeOperation(op, 7, pkg).refusalCode),
+                "cannot substitute the default display for " + type);
         }
     }
 

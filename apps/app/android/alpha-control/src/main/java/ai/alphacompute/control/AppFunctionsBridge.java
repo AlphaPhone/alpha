@@ -28,7 +28,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -264,6 +267,11 @@ public final class AppFunctionsBridge {
 
     /** Validate and execute a single typed AppFunction call on a non-blocked target package. */
     public ExecutionOutcome execute(String packageName, String functionId, JSONObject rawParameters) {
+        return execute(packageName, functionId, rawParameters, () -> true);
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    ExecutionOutcome execute(String packageName, String functionId, JSONObject rawParameters, BooleanSupplier current) {
         if (!isAvailable()) {
             return ExecutionOutcome.refused("APP_FUNCTIONS_UNAVAILABLE");
         }
@@ -284,6 +292,8 @@ public final class AppFunctionsBridge {
                 .get(Math.min(timeoutMs, 2_000L), TimeUnit.MILLISECONDS);
             if (enabled == null) return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
             if (!enabled) return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
+            if (Thread.currentThread().isInterrupted()) return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
+            if (!current.getAsBoolean()) return ExecutionOutcome.refused("STALE_SNAPSHOT");
             if (Thread.currentThread().isInterrupted()) return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
             return backend.executeFunction(pkg, fnId, validatedParams, timeoutMs);
         } catch (InterruptedException interrupted) {
@@ -476,6 +486,32 @@ public final class AppFunctionsBridge {
         return map;
     }
 
+    // spec/app/control/index.md, "Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix"
+    private static Object primitiveResult(int count, IntFunction<Object> read) throws JSONException {
+        if (count == 1) return checkedPrimitive(read.apply(0));
+        JSONArray items = new JSONArray();
+        for (int i = 0; i < Math.min(count, MAX_RESULT_ARRAY_ITEMS); i++) {
+            items.put(checkedPrimitive(read.apply(i)));
+        }
+        return items;
+    }
+
+    private static Object checkedPrimitive(Object value) throws JSONException {
+        if (value instanceof Double number && !Double.isFinite(number)) {
+            throw new JSONException("Invalid AppFunction number");
+        }
+        return value;
+    }
+
+    static <T> DocumentView[] wrapDocuments(T[] raw, Function<T, DocumentView> wrap) {
+        if (raw == null) return null;
+        DocumentView[] documents = new DocumentView[Math.min(raw.length, MAX_RESULT_ARRAY_ITEMS)];
+        for (int i = 0; i < documents.length; i++) {
+            if (raw[i] != null) documents[i] = wrap.apply(raw[i]);
+        }
+        return documents;
+    }
+
     static JSONObject documentViewToJson(DocumentView doc, int depth) throws JSONException {
         JSONObject obj = new JSONObject();
         if (doc == null || depth > 3) return obj;
@@ -498,17 +534,17 @@ public final class AppFunctionsBridge {
             }
             long[] longs = doc.longArray(prop);
             if (longs != null && longs.length > 0) {
-                obj.put(prop, longs.length == 1 ? longs[0] : new JSONArray(longs));
+                obj.put(prop, primitiveResult(longs.length, i -> longs[i]));
                 continue;
             }
             double[] doubles = doc.doubleArray(prop);
             if (doubles != null && doubles.length > 0) {
-                obj.put(prop, doubles.length == 1 ? doubles[0] : new JSONArray(doubles));
+                obj.put(prop, primitiveResult(doubles.length, i -> doubles[i]));
                 continue;
             }
             boolean[] bools = doc.booleanArray(prop);
             if (bools != null && bools.length > 0) {
-                obj.put(prop, bools.length == 1 ? bools[0] : new JSONArray(bools));
+                obj.put(prop, primitiveResult(bools.length, i -> bools[i]));
                 continue;
             }
             DocumentView[] nestedDocs = doc.documentArray(prop);
@@ -823,13 +859,7 @@ public final class AppFunctionsBridge {
 
                 @Override
                 public DocumentView[] documentArray(String prop) {
-                    GenericDocument[] raw = doc.getPropertyDocumentArray(prop);
-                    if (raw == null) return null;
-                    DocumentView[] wrapped = new DocumentView[raw.length];
-                    for (int i = 0; i < raw.length; i++) {
-                        wrapped[i] = raw[i] == null ? null : wrapGenericDocument(raw[i]);
-                    }
-                    return wrapped;
+                    return wrapDocuments(doc.getPropertyDocumentArray(prop), Api36Backend::wrapGenericDocument);
                 }
             };
         }
