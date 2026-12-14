@@ -2721,6 +2721,56 @@ class BrowserLogicTest {
         sharing.pause()
     }
 
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun automaticTabRestorationDoesNotGiveANewOwnerPageAccessOrAddressControls() = runTest {
+        val db = InMemoryBrowserPersistence()
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        var shown: ForegroundContextSnapshot? = null
+        fun share(store: BrowserStore) = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, { true }, { shown = it }, { shown = null },
+        ).also { it.resume() }
+        val first = createStore(db, sessions = sessions)
+        val sharing = share(first)
+        val id = first.uiState.value.activeTabId
+        val url = "https://reader.example.org/article"
+        assertTrue(first.navigateActiveTab(url))
+        first.onWebPageFinished(id, url, "Article", false, false)
+        first.onWebPageTextExtracted(id, url, "First visit")
+        runCurrent()
+        assertEquals(id, shown?.browserPage?.tabId)
+        sessions.value = session(2, "b")
+        first.ownerChanged()
+        runCurrent()
+        assertNull(shown?.browserPage)
+        sharing.pause()
+
+        for (offline in listOf(false, true)) {
+            val next = createStore(db, sessions = sessions)
+            next.enter(true, first.forRecreation()) { error("Replayed the launch") }
+            val restored = share(next)
+            runCurrent()
+            fun finish() {
+                val load = requireNotNull(next.onWebPageStarted(id, url))
+                if (offline) next.onWebNavigationError(id, "Offline", load)
+                else {
+                    assertTrue(next.onWebPageFinished(load, url, "Article", false, false, true))
+                    next.onWebPageTextExtracted(id, url, "New visit")
+                }
+                runCurrent()
+            }
+            finish()
+            assertNull(shown?.browserPage)
+            assertFalse(restored.permitsScreen(requireNotNull(next.uiState.value.activeTab)))
+            if (offline) next.retryFailedPage(next.uiState.value) else next.reloadOrStop()
+            finish()
+            assertTrue(restored.permitsScreen(requireNotNull(next.uiState.value.activeTab)))
+            assertEquals(if (offline) null else id, shown?.browserPage?.tabId)
+            restored.pause()
+        }
+    }
+
     @Test
     fun pageReadBudgetIncludesMainThreadDelayAndRejectsLateResultsAndClockRollback() = runTest {
         var now = 1_000L
