@@ -687,8 +687,43 @@ public final class AlphaOgCoreSheetParityTest {
             assertNotNull(clipboard);
             assertNotNull(clipboard.getPrimaryClip());
             assertEquals("Explain quantum dots", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+            assertEquals("Copied", copyBtn.getContentDescription());
+            assertFalse(copyBtn.isEnabled());
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(1_300));
+            assertNull(findByContentDescription(messagesList, "Copied"));
 
+            assertEquals(0, input.length());
+            // This test attaches a window directly, without an Activity to send window focus.
+            Object host = org.robolectric.util.ReflectionHelpers.callInstanceMethod(input, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainFrame();
+            assertTrue("Attached window received focus", input.hasWindowFocus());
+            assertTrue("Composer received input focus", input.requestFocus());
+            assertTrue("Empty input offered Paste on hold", input.performLongClick());
+            View paste = collectTextViews(root).stream()
+                .filter(label -> app.getString(android.R.string.paste).contentEquals(label.getText()))
+                .findFirst().orElseThrow();
+            assertEquals("", input.getText().toString());
+            paste.performClick();
+            assertEquals("Explain quantum dots", input.getText().toString());
+            assertEquals(2, messagesList.getChildCount());
+            assertFalse(controller.isTurnInFlight());
+            input.setText("new draft");
+            paste.performClick();
+            assertEquals("new draft", input.getText().toString());
+            input.setText("");
+
+            // A delayed copy confirmation must never dismiss another message or overwrite a later copy.
+            assistantBubble.performClick();
+            View copyAnswer = findByContentDescription(messagesList, "Copy");
+            assertNotNull(copyAnswer);
+            copyAnswer.performClick();
+            assertEquals("Copied", copyAnswer.getContentDescription());
+            assertEquals("Quantum dots are nanoscale semiconductors.", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             userBubble.performClick();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(1_300));
+            assertNotNull(findByContentDescription(messagesList, "Copy"));
             findByContentDescription(messagesList, "Edit and resend").performClick();
             assertEquals("Explain quantum dots", input.getText().toString());
             assertEquals(View.VISIBLE, quoteBar.getVisibility());

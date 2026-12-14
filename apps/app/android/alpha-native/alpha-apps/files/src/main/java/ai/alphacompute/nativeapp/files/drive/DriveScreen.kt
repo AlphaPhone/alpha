@@ -89,7 +89,8 @@ internal data class DriveAccessPrompt(
     val retryOnly: Boolean = false,
 )
 
-internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean): DriveAccessPrompt? = when {
+internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean, signInRequired: Boolean = false): DriveAccessPrompt? = when {
+    state == null && signInRequired -> DriveAccessPrompt("Sign in to Alpha", false)
     state == null && connecting -> DriveAccessPrompt("Connecting to Alpha…", true)
     state == null -> DriveAccessPrompt("Alpha isn’t ready", false, "Account settings")
     state.account != null -> null
@@ -147,7 +148,9 @@ private fun DriveAccessPanel(prompt: DriveAccessPrompt, retry: () -> Unit, setti
 }
 
 @Composable
-internal fun DriveScreen(store: DriveStore?, connecting: Boolean, retry: () -> Unit, settings: () -> Unit) {
+internal fun DriveScreen(
+    store: DriveStore?, connecting: Boolean, retry: () -> Unit, settings: () -> Unit, signInRequired: Boolean,
+) {
     Surface(Modifier.fillMaxSize()) {
         Column(
             Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp),
@@ -157,7 +160,7 @@ internal fun DriveScreen(store: DriveStore?, connecting: Boolean, retry: () -> U
             if (store != null && shown != null) {
                 BackHandler(shown.canGoBack || shown.writing) { store.back(shown) }
             }
-            val prompt = driveAccessPrompt(shown, connecting)
+            val prompt = driveAccessPrompt(shown, connecting, signInRequired)
             if (prompt != null) {
                 DriveAccessPanel(prompt, { if (store == null) retry() else store.connect() }, settings)
                 return@Column

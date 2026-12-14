@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ipc.AndroidTextToSpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
+import ai.alphacompute.ipc.AlphaClipboard
 import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
@@ -383,7 +384,13 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onCaptureScreenshot = { if (currentEditor()) captureCurrentScreenshot() },
                     onDismissAttachmentNotice = { if (currentEditor()) store.clearAttachmentNotice() },
                     onToggleTurnSelection = { if (currentEditor()) store.toggleTurnSelection(it) },
-                    onClearTurnSelection = { if (currentEditor()) store.clearTurnSelection() },
+                    onClearTurnSelection = {
+                        if (currentEditor() && uiState.selectedTurnId == store.uiState.value.selectedTurnId) store.clearTurnSelection()
+                    },
+                    onCopyMessage = { words ->
+                        currentEditor() && store.currentScreenState() === uiState && !isFinishing && !isDestroyed &&
+                            AlphaClipboard.copy(this@AssistantActivity, words)
+                    },
                     onReplyToTurn = { if (currentEditor()) store.startReplyToTurn(it) },
                     onClearReplyQuote = { if (currentEditor()) store.clearReplyQuote() },
                     onEditTurn = { if (currentEditor()) store.startEditingTurn(it) },

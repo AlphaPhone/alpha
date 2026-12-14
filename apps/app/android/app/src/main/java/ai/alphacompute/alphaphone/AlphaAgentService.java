@@ -349,6 +349,26 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  // spec/app/platform/index.md, "Story: Talk to the resident agent"
+  private static final java.util.Set<String> SIGN_IN_HINT_APPS = java.util.Set.of(
+      "ai.alphacompute.native.files", "ai.alphacompute.native.inbox", "ai.alphacompute.native.signal",
+      "ai.alphacompute.native.slack", "ai.alphacompute.native.telegram", "ai.alphacompute.native.wallet",
+      "ai.alphacompute.native.workflows");
+
+  static void describeSignIn(JSONObject status, String caller, BooleanSupplier signedOut) {
+    status.remove("signInRequired");
+    if (caller == null || !SIGN_IN_HINT_APPS.contains(caller) || !Boolean.TRUE.equals(status.opt("available"))
+        || status.has("ownerScope")) return;
+    boolean stopped = "stopped".equals(status.opt("state")) && !status.has("failure");
+    boolean credential = "failed".equals(status.opt("state")) && "credential".equals(status.opt("failure"));
+    if (!stopped && !credential) return;
+    try {
+      if (signedOut.getAsBoolean()) status.put("signInRequired", true);
+    } catch (JSONException | RuntimeException unavailable) {
+      // A missing or unreadable store cannot establish that the owner signed out.
+    }
+  }
+
   public static JSONObject suiteStatus(Context context) {
     return suiteStatus(context, null);
   }
@@ -371,6 +391,9 @@ public final class AlphaAgentService extends AgentService {
     Session loopback = bridge != null && serving != null && serving.equals(bridge.session())
         && bridge.current().getAsBoolean() ? bridge.session() : null;
     describeSuiteSession(result, serving, loopback, servingProvider(context, serving));
+    describeSignIn(result, verifiedPackage, () -> AlphaIpcContract.isInteractiveAndUnlocked(context)
+        && !held(context) && "cloud".equals(resolvedLlmMode(context)) && !pausedForUpdate()
+        && DeviceCustody.deviceOnly(context, BuildConfig.CLOUD_API_ORIGIN));
     AlphaAssistantDraftVisit.describe(result, context, serving, verifiedPackage);
     describeCalendarChange(result, serving, verifiedPackage);
     return result;

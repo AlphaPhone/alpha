@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ui.assist
 
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
+import ai.alphacompute.nativeapp.common.ui.MessageCopyAction
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
@@ -159,7 +160,7 @@ fun AssistSheetScreen(
     onDismissMessageActions: () -> Unit = {},
     onQuoteMessage: (String) -> Unit = {},
     onClearReplyQuote: () -> Unit = {},
-    onCopyMessage: (String) -> Unit = {},
+    onCopyMessage: (String) -> Boolean = { false },
     onEditMessage: (Int) -> Unit = {},
     onCancelEditing: () -> Unit = {},
     onReadAloudTurn: ((Int) -> Unit)? = null,
@@ -521,6 +522,7 @@ fun AssistSheetScreen(
                                                 onToggleActions = onToggleMessageActions,
                                                 onQuote = onQuoteMessage,
                                                 onCopy = onCopyMessage,
+                                                onCopied = onDismissMessageActions,
                                                 onEdit = onEditMessage,
                                                 onReadAloud = onReadAloudTurn.takeIf { state.canReadAloud },
                                                 onFork = onForkFromTurn.takeIf { state.canSwitchChat && !turn.isError && !turn.isLocal && !turn.isPending },
@@ -1050,7 +1052,8 @@ private fun AssistTurnSection(
     readingAloudTurnId: Int?,
     onToggleActions: (String) -> Unit,
     onQuote: (String) -> Unit,
-    onCopy: (String) -> Unit,
+    onCopy: (String) -> Boolean,
+    onCopied: () -> Unit,
     onEdit: (Int) -> Unit,
     onReadAloud: ((Int) -> Unit)?,
     onFork: ((turnId: Int, includeAssistantReply: Boolean) -> Unit)?,
@@ -1145,7 +1148,9 @@ private fun AssistTurnSection(
                     isOwner = true,
                     readAloudActive = false,
                     onReply = { onQuote(turn.userPrompt) },
-                    onCopy = { onCopy(turn.userPrompt) },
+                    copyText = turn.userPrompt,
+                    onCopy = onCopy,
+                    onCopied = onCopied,
                     onEdit = { onEdit(turn.id) },
                     onFork = onFork?.let { fork -> { fork(turn.id, false) } },
                     onReadAloud = null,
@@ -1349,7 +1354,9 @@ private fun AssistTurnSection(
                         isOwner = false,
                         readAloudActive = readingAloudTurnId == turn.id,
                         onReply = { onQuote(cleanAssistantText) },
-                        onCopy = { onCopy(cleanAssistantText) },
+                        copyText = cleanAssistantText,
+                        onCopy = onCopy,
+                        onCopied = onCopied,
                         onEdit = null,
                         onFork = onFork?.let { fork -> { fork(turn.id, true) } },
                         onReadAloud = if (turn.isError) null else onReadAloud?.let { read -> { read(turn.id) } },
@@ -1506,7 +1513,9 @@ private fun MessageActionsRow(
     isOwner: Boolean,
     readAloudActive: Boolean,
     onReply: () -> Unit,
-    onCopy: () -> Unit,
+    copyText: String,
+    onCopy: (String) -> Boolean,
+    onCopied: () -> Unit,
     onEdit: (() -> Unit)?,
     onFork: (() -> Unit)?,
     onReadAloud: (() -> Unit)?,
@@ -1529,12 +1538,12 @@ private fun MessageActionsRow(
                 tint = tokens.ink,
                 onClick = onReply,
             )
-            ActionPillItem(
-                icon = AlphaLucideIcons.Copy,
-                label = "Copy",
-                tint = tokens.ink,
-                onClick = onCopy,
-            )
+            MessageCopyAction(copyText, onCopy, onCopied) { label, modifier, copy ->
+                ActionPillItem(
+                    icon = AlphaLucideIcons.Copy, label = label,
+                    tint = tokens.ink, modifier = modifier, onClick = copy,
+                )
+            }
             if (onEdit != null) {
                 ActionPillItem(
                     icon = AlphaLucideIcons.Pencil,
@@ -1566,9 +1575,10 @@ private fun ActionPillItem(
     tint: androidx.compose.ui.graphics.Color,
     onClick: () -> Unit,
     contentDesc: String? = label,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)

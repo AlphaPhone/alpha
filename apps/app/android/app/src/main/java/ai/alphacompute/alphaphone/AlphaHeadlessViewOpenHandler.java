@@ -3183,9 +3183,10 @@ public final class AlphaHeadlessViewOpenHandler {
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
             if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            if ("updates".equals(route.settingsRoute()) && !OS_SETTINGS_PACKAGE.equals(pkg)) continue;
             if (OS_SETTINGS_PACKAGE.equals(pkg)) {
                 String settingsRoute = route.settingsRoute() == null ? "hub" : route.settingsRoute();
-                if (executor.launchSettingsRoute(pkg, settingsRoute) || executor.launchPackage(pkg)) {
+                if (executor.launchSettingsRoute(pkg, settingsRoute) || (!"updates".equals(settingsRoute) && executor.launchPackage(pkg))) {
                     recordLaunchedView(route.canonicalViewId(), executor.origin());
                     executor.collapseOverlay();
                     return true;
@@ -3522,7 +3523,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
                 try {
                     if (!mayLaunch()) return false;
-                    appContext.startActivity(intent);
+                    Bundle options = "updates".equals(route) && Build.VERSION.SDK_INT >= 35
+                        ? ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+                        : null;
+                    appContext.startActivity(intent, options);
                     return true;
                 } catch (RuntimeException unavailable) {
                     return false;

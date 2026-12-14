@@ -273,7 +273,7 @@ effect function readReferralAt(ticket: number): Model.Event!!Needs {
   return { ...failure, ok: try slot.storeReferral(page.id, ticket, found.code) }
 }
 
-function referralFailure(cause: unknown): Model.Applied {
+export function referralFailure(cause: unknown): Model.Applied {
   if (!(cause instanceof CloudError)) return "CodeUnknown"
   const refused = cause.failure
   if (refused.tag === "CloudRefused") {

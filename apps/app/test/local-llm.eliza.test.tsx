@@ -36,7 +36,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   }, 20_000);
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-  it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  it('describes foreground screens offline without asking the model (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => exerciseOfflineAgent("panels"), 420_000);
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => exerciseOfflineAgent("actions"), 420_000);
+
+  async function exerciseOfflineAgent(journey: "panels" | "actions") {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
     const preload = path.join(stateDir, "phone-shaped-uuid.mjs");
     fs.writeFileSync(preload, String.raw`
@@ -790,6 +795,13 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(modeRes.status).toBe(200);
       expect(modeRes.body).toMatchObject({ ok: true, mode: "local", activeModelId: "gemma-4-e2b-it-q4" });
 
+      const deleteModel = async () => {
+        const deleted = await agentCall(agent, "POST", "/api/alpha/local-llm/delete", { modelId: "gemma-4-e2b-it-q4" });
+        expect(deleted.status).toBe(200);
+        expect(deleted.body).toMatchObject({ ok: true, deletedModelId: "gemma-4-e2b-it-q4" });
+        expect(observedOps).toContain("unload");
+      };
+
       const created = await agentCall(agent, "POST", "/api/conversations", { title: "Offline Gemma 4" });
       expect(created.status).toBe(201);
       const conversationId = ((created.body as { conversation?: { id?: string } }).conversation?.id) ?? "";
@@ -867,14 +879,6 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         expect(request.startsWith(replyRequest)).toBe(true);
       }
 
-      const openPanelConversation = async (batch: number) => {
-        const createdPanel = await agentCall(agent, "POST", "/api/conversations", { title: `Foreground panels ${batch}` }, deviceHeaders);
-        expect(createdPanel.status).toBe(201);
-        return Schema.decodeUnknownSync(Schema.Struct({
-          conversation: Schema.Struct({ id: Schema.NonEmptyString }),
-        }))(createdPanel.body).conversation.id;
-      };
-      let panelsId = await openPanelConversation(0);
       const visibleScreens = [
         { view: "calendar", layer: "calendar-calendars", title: "Calendars", button: "Close calendars",
           reply: "Calendars is open in Calendar. I can see Close calendars." },
@@ -1269,27 +1273,39 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, field, toggle, reply, question, options }] of visibleScreens.entries()) {
-        if (index > 0 && index % 25 === 0) panelsId = await openPanelConversation(index / 25);
-        const revision = index + 3;
-        const answer = await agentStream(agent, `/api/conversations/${panelsId}/messages/stream`, {
-          text: question ?? visibleQuestion,
-          metadata: encodeTurnContext({
-            observation: { view, revision, sensitive: false },
-            screen: { view, layer, revision, controls: [
-              ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
-              ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
-              ...(toggle === undefined ? [] : [{ role: "toggle" as const, label: toggle }]),
-              ...(options ?? []),
-            ],
-              text: title, truncated: false },
-          }, { optionalFields: true }),
-        }, deviceHeaders);
-        expect(answer.status).toBe(200);
-        const result = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
-        expect(result, `Visible screen ${index} · ${view}/${layer}`).toMatchObject({ kind: "Done", text: reply });
+      if (journey === "panels") {
+        const openPanelConversation = async (batch: number) => {
+          const createdPanel = await agentCall(agent, "POST", "/api/conversations", { title: `Foreground panels ${batch}` }, deviceHeaders);
+          expect(createdPanel.status).toBe(201);
+          return Schema.decodeUnknownSync(Schema.Struct({
+            conversation: Schema.Struct({ id: Schema.NonEmptyString }),
+          }))(createdPanel.body).conversation.id;
+        };
+        let panelsId = await openPanelConversation(0);
+        for (const [index, { view, layer, title, button, field, toggle, reply, question, options }] of visibleScreens.entries()) {
+          if (index > 0 && index % 25 === 0) panelsId = await openPanelConversation(index / 25);
+          const revision = index + 3;
+          const answer = await agentStream(agent, `/api/conversations/${panelsId}/messages/stream`, {
+            text: question ?? visibleQuestion,
+            metadata: encodeTurnContext({
+              observation: { view, revision, sensitive: false },
+              screen: { view, layer, revision, controls: [
+                ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
+                ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
+                ...(toggle === undefined ? [] : [{ role: "toggle" as const, label: toggle }]),
+                ...(options ?? []),
+              ],
+                text: title, truncated: false },
+            }, { optionalFields: true }),
+          }, deviceHeaders);
+          expect(answer.status).toBe(200);
+          const result = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
+          expect(result, `Visible screen ${index} · ${view}/${layer}`).toMatchObject({ kind: "Done", text: reply });
+        }
+        expect(inferredScreenAnswers).toEqual([]);
+        await deleteModel();
+        return;
       }
-      expect(inferredScreenAnswers).toEqual([]);
 
       const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
         text: `What contact formats are ${phone} and ${email}?`,
@@ -1422,15 +1438,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(controlReply).toMatchObject({ kind: "Done", text: "I clicked More information in Firefox completely offline.",
         actionResults: [{ action: "DEVICE_CONTROL", data: { status: "done", pressAccepted: true, ...expectedFirefox } }] });
 
-      const deleted = await agentCall(agent, "POST", "/api/alpha/local-llm/delete", { modelId: "gemma-4-e2b-it-q4" });
-      expect(deleted.status).toBe(200);
-      expect(deleted.body).toMatchObject({ ok: true, deletedModelId: "gemma-4-e2b-it-q4" });
-      expect(observedOps).toContain("unload");
+      await deleteModel();
     } finally {
       await agent.stop();
       await new Promise<void>((resolve) => mockUdsServer.close(() => resolve()));
     }
-  }, 420_000);
+  }
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("supports loopback OpenAI-compatible local inference URL with Qwen 3.5 SSE streaming", async () => {

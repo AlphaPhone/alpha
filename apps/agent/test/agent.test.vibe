@@ -456,9 +456,12 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const controller = new TurnController(runtime)
     const { conversation } = try Schema.decodeUnknownEffect(Created)(try promise(() => runtime.request("/api/conversations", { title: "Ask Alpha about Slack" })))
     try promise(() => controller.bind(conversation))
-    const ask = effect (prompt: string, replies: readonly Reply[], timeZone = "UTC") => {
+    const ask = effect (prompt: string, replies: readonly Reply[], timeZone = "UTC", badges = false) => {
       for (const reply of replies) try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", { body: { prompt, system, reply } }))
-      const answer = try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone } } }, { stream: { onPreview: () => {} } }))
+      const observation = { view: "home", revision: 1, sensitive: false, timeZone }
+      const screen = { view: "home", revision: 1, text: "Home", truncated: false,
+        controls: [{ role: "button", label: "Messages", value: "8 unread" }, { role: "button", label: "Slack", value: "2 unread" }] }
+      const answer = try promise(() => controller.send({ text: prompt, metadata: { observation, ...(badges ? { screen } : {}) } }, { stream: { onPreview: () => {} } }))
       if (answer.kind !== "Replied") {
         const code = answer.kind === "AgentFailed" ? answer.code : answer.kind === "NotAccepted" ? answer.refusal?.code : undefined
         throw new SlackTurnFailed({ message: [prompt, answer.kind, code].filter(Boolean).join(" — ") })
@@ -472,7 +475,11 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const posts = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/chat.postMessage"))
 
     const todayQuery = "to:me on:" + today
-    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [...search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
+    const missed: Reply = { kind: "text", parts: ["[answer] I cannot access Slack from Home."] }
+    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [
+      missed, ...search("to:me on:today", "to:me on:YYYY-MM-DD"),
+      { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] },
+    ], "UTC", true)
     const calls = try heard()
     const firstEvidence = JSON.stringify(calls)
     const examined = (try reads()).requests.map(({ body }) => body)
@@ -482,7 +489,23 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       expect(firstEvidence.includes(incoming), JSON.stringify({ calls: calls.length, returned, who })).toBe(true)
       expect(firstEvidence).toContain("Maya Chen")
       expect([outgoing, publicPost, "Grabbing coffee and joining in 5."].every((text) => !firstEvidence.includes(text))).toBe(true)
+      expect(firstEvidence).toContain("8 unread")
+      expect(firstEvidence).toContain("No matching search ran.")
+      expect(who).not.toContain("cannot access")
       expect(who).toContain("Maya Chen sent you a direct message today.")
+    })
+
+    const retry = try ask("Did I receive any Slack DMs today?", [
+      missed,
+      { kind: "text", parts: ["[answer] The badge says two."] },
+    ], "UTC", true)
+    const afterRetry = try heard()
+    const readsAfterRetry = try reads()
+    try slackCheck(() => {
+      expect(retry.text).toContain("verify your Slack messages")
+      expect(retry.actionResults).toEqual([])
+      expect(afterRetry.length - calls.length).toBe(2)
+      expect(readsAfterRetry.requests).toHaveLength(1)
     })
 
     const since = new Date(Number(ts) * 1000 - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)

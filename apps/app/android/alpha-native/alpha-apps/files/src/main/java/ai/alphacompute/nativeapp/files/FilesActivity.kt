@@ -497,7 +497,16 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             frame.state === store.uiState.value && deadline > SystemClock.elapsedRealtime() && storageGranted() &&
             AlphaCrossAppIntents.isUnlocked(this)
         if (!current()) return null
-        request.entry?.let { return if (openRequestedEntry(it)) "open" else null }
+        request.entry?.let { entry ->
+            if (!openRequestedEntry(entry)) return null
+            if (entry.previewIdentity != null) {
+                val drawn = filesFrame() ?: return null
+                if (drawn.visit !== frame.visit || !drawn.previewReady || drawn.state.previewState?.entry !== entry ||
+                    !request.stillPresent(this) || filesFrame() !== drawn
+                ) return null
+            }
+            return "open".takeIf { owner === filesOwner() && deadline > SystemClock.elapsedRealtime() }
+        }
         request.filter?.let { filter ->
             if (filter.directory != null && AndroidFilesRepository.requestedEntry(filter.directory)?.isDirectory != true) return null
             if (!current()) return null

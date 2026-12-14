@@ -1,4 +1,5 @@
 // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
+import type { ScreenDescription } from "@elizaos/agent";
 import type { AgentRuntimeLike } from "./types.ts";
 
 export interface AlphaAppGuideSection {
@@ -7,6 +8,27 @@ export interface AlphaAppGuideSection {
   readonly heading: string;
   readonly keywords: readonly string[];
   readonly content: string;
+}
+
+export const launcherPanels: ReadonlyMap<string, string> = new Map([["launcher-home-menu", "Home menu"], ["launcher-apps", "Apps list"]]);
+
+export function homeEditTarget(request: string): string | undefined {
+  const target = /^(?:put|add|move|remove) (?:my |the )?([\p{L}\p{N} ]{1,100}) (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request)?.[1];
+  return target && !/\b(?:and|then|instead|unless|without)\b/iu.test(target) ? target.toLowerCase() : undefined;
+}
+
+export function currentHomeInstructions(
+  request: string, screen: ScreenDescription, declared: readonly string[] = [],
+): string | undefined {
+  const target = homeEditTarget(request);
+  if (!target || screen.truncated) return undefined;
+  const launcher = screen.view === "launcher" && (screen.layer === "launcher-home-menu" || screen.layer === "launcher-apps")
+    && launcherPanels.get(screen.layer) === screen.text ? screen.layer : undefined;
+  if (!launcher && (screen.view !== "home" || screen.layer !== undefined)) return undefined;
+  const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
+    || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
+    || declared.includes(target);
+  return tile ? homeTileInstructions(request, launcher) : undefined;
 }
 
 export function homeTileInstructions(request = "", launcher?: "launcher-home-menu" | "launcher-apps" | "launcher"): string {

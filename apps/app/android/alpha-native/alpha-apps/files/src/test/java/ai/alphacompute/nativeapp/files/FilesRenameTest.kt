@@ -13,13 +13,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-// spec/app/files/index.md, "Story: Change my files"
-// spec/app/files/preview.md, "Rename, Move to and Move to Trash act on the storage-backed preview still showing"
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class FilesRenameTest {
     @get:Rule val sandbox = TemporaryFolder()
 
+    // spec/app/files/preview.md, "Rename, Move to and Move to Trash act on the storage-backed preview still showing"
     @Test fun ownerConfirmationCannotRenameAReplacementAtTheReviewedPath() = runTest {
         val context = RuntimeEnvironment.getApplication()
         for (suffix in listOf("pdf", "png")) {
@@ -38,6 +37,7 @@ class FilesRenameTest {
         }
     }
 
+    // spec/app/files/index.md, "Story: Change my files"
     @Test fun unchangedLocalFileCanBeRenamedAndReturnsTheCurrentEntry() = runTest {
         val source = sandbox.newFile("plan.pdf").apply { writeText("original") }
         val shown = AndroidFilesRepository.fileToEntry(source)

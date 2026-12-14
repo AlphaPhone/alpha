@@ -937,6 +937,22 @@ pure def noteIsTrouble(s: Updates): bool =
 
 ### Native Settings shows when no compatible Core update is offered
 
+An explicit request from the signed Core app to open Alpha updates on
+Android 15 or later starts one channel check when the destination becomes
+active. Settings verifies the caller for each launch, including later
+intents delivered to the same activity. A restored screen, ordinary visit
+or unverified link only refreshes local status. A pending installation or
+unavailable Core prevents another check. A check cannot start an install
+or open the Android system updater.
+
+Settings identifies the installed Core app separately from Android. A
+current or available result requires the installed Core build and a live
+reply from its update coordinator. When the connection drops or the build
+changes, clear idle offers and results while preserving any installation
+already in progress. A running APK needs no restart unless the coordinator
+explicitly requests one. An offer alone establishes neither the uploaded
+APK's signature nor readiness for automatic OS updates.
+
 When Headless Core checks a complete channel response that has no well-formed
 Core release for its signing root, Core answers without a selected offer and
 native Settings reports "No compatible Core update offered" with no install

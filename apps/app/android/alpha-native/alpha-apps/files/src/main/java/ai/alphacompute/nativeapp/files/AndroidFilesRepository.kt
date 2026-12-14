@@ -98,7 +98,7 @@ object AndroidFilesRepository {
         directoryPath: String,
         current: () -> Boolean = { false },
     ): List<FileEntry> = withContext(Dispatchers.IO) {
-        when (section) {
+        val rows = when (section) {
             FilesSection.RECENTS -> loadRecents(context)
             FilesSection.DOWNLOADS -> loadDownloads(context)
             FilesSection.IMAGES -> queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
@@ -111,6 +111,19 @@ object AndroidFilesRepository {
                 files + queryTrashedFiles(context).filter(FilesTrashActions::canManage)
             }
         }
+        if (section == FilesSection.BROWSE || section == FilesSection.TRASH ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !runCatching { Environment.isExternalStorageManager() }.getOrDefault(false))
+        ) return@withContext rows
+        val root = externalRootPath()
+        rows.map { bindMediaPreview(it, root, ::previewIdentity) }
+    }
+
+    internal fun bindMediaPreview(row: FileEntry, root: String, read: (String) -> FilesEntryIdentity?): FileEntry {
+        val path = row.path
+        if (!row.isMediaStore || path == null || !path.startsWith("$root/") ||
+            (row.kind != FileKind.PDF && row.kind != FileKind.IMAGE)
+        ) return row
+        return row.copy(previewIdentity = read(path))
     }
 
     private fun StructStat.identity() = FilesEntryIdentity(
@@ -134,6 +147,13 @@ object AndroidFilesRepository {
         if (!OsConstants.S_ISREG(stat.st_mode) && !OsConstants.S_ISDIR(stat.st_mode)) return@withContext null
         FilesReviewedEntry(path, entry, stat.identity())
     }
+
+    internal suspend fun reviewForOpen(context: Context, path: String, listed: FileEntry?): FilesReviewedEntry? =
+        withContext(Dispatchers.IO) {
+            val file = reviewEntry(path) ?: return@withContext null
+            if (listed?.isMediaStore != true) file
+            else file.forMediaRow(listed) { matchesTransferMedia(context, it) }
+        }
 
     internal suspend fun requestedEntry(path: String): FileEntry? = withContext(Dispatchers.IO) {
         val file = File(path)

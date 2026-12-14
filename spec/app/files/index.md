@@ -949,6 +949,12 @@ The same folder opens at its full path, when it would disturb no selection
 or other work. A reviewed path can open outside the folder showing. If it
 has changed or the phone no longer admits Files, it does not open.
 
+For a PDF or image listed by Android's media index, Files keeps the local
+file revision from the listing. It checks the indexed row and the same
+local revision before approval, before opening and after drawing the
+preview. A missing, changed or unverified match cannot confirm an open.
+The row, path and revision stay inside Files.
+
 ```quint
 pure def canOpenReviewed(s: Files, request: int, file: F::Item, openedTrail: List[int], previewing: bool, guarded: bool, by: Actor): bool =
   by == Phone and request > 0

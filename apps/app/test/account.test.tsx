@@ -429,8 +429,24 @@ describe("Account", () => {
 
     // spec/app/account/session.md, "Story: Keep my sign-in across a restart"; spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts": a cold start with the same credential keeps the sign-in, and a rotated credential takes a new one with its codes bound to it
     for (const dispose of disposers.splice(0)) await dispose();
-    const cold = await bootAccount({ signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId });
+    // spec/app/account/google.md, "Story: Keep Google to its sign-in"
+    const status = Promise.withResolvers<void>();
+    const cold = await bootAccount({
+      signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId,
+      holdSignInStatus: status.promise,
+      googleAccounts: scene.googleAccounts.map((entry) => ({ ...entry, connectionId: "refreshed-grant" })),
+    });
+    try {
+      await vi.waitFor(() => expect(cold.scene.holdSignInStatus).toBeUndefined());
+      await waitFor(cold.runtime, Google.Machine, (g) => g.list.status === "Loading" || g.list.status === "Failed");
+    } finally {
+      status.resolve();
+    }
     await waitFor(cold.runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    await waitFor(cold.runtime, Google.Machine, (g) => g.list.status !== "Loading");
+    expect(await cold.runtime.runPromise(Google.Machine.use((m) => m.get()))).toMatchObject({
+      list: { status: "Loaded" }, links: [{ id: accountIdNumber("refreshed-grant") }],
+    });
     const same = await cold.runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([same.account, same.signIn, same.restored]).toEqual([reread.account, reread.signIn, false]);
 
@@ -983,6 +999,22 @@ describe("Account", () => {
     await submitInput("#account-referral-code", "FRIEND-2026");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
     expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
+  });
+
+  // spec/app/account/codes.md, "Story: Share or apply a referral"
+  it.each([
+    { status: 409, error: "referral_already_applied", notice: "ReferralUsed", message: "Referral already applied" },
+    { status: 409, error: "billing_state_conflict", notice: "ReferralRefused", message: "Couldn’t apply referral" },
+    { status: 404, error: "not_found", notice: "ReferralInvalid", message: "Invalid referral code" },
+    { status: 503, error: "service_unavailable", notice: "OutcomeUnknown", message: "Rechecking plan…" },
+  ])("reports the referral outcome for $error in Billing", async ({ status, error, notice, message }) => {
+    const { alpha, scene, runtime } = await bootFreeAccount({ applyReferralFailure: { status, error } });
+    await openAccountTab(alpha, "Billing");
+    await submitInput("#account-referral-code", "FRIEND-2026");
+    await waitFor(runtime, Codes.Machine, (c) => c.notice !== "Quiet");
+    expect((await runtime.runPromise(Codes.Machine.use((m) => m.get()))).notice).toBe(notice);
+    expect(scene.codeCredentials).toEqual([scene.credentialId]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain(message));
   });
 
   // spec/app/account/codes.md, "Story: Keep codes to their sign-in"

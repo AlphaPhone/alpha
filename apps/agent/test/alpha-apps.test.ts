@@ -3264,6 +3264,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(guidance).toHaveProperty("text", expect.stringContaining(step));
           expect(guidance).toMatchObject({ toolCalls: [] });
           expect(await ask(words, { ...home, hosted: true })).toMatchObject({ tools: [], toolChoice: "none" });
+          await ask(words, { ...home, cloudProvider: true });
+          expect(currentNote).toContain("Add to Home");
+          expect(currentNote).toContain(step);
         }
         // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
         const drawer = { view: "launcher", displayed: [{ role: "field", label: "Search apps" }],
@@ -3280,6 +3283,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(hosted).toMatchObject({ tools: [], toolChoice: "none", messages: [{}] });
           expect(hosted).toHaveProperty("messages.0.content", expect.stringContaining(step));
           expect(JSON.stringify([guidance, hosted])).not.toMatch(/Add to Home|Tap Done/u);
+          await ask(words, { ...surface, cloudProvider: true });
+          expect(currentNote).toContain(step);
+          expect(currentNote).not.toContain("Add to Home");
         }
         for (const mismatch of [
           { sensitive: true }, { signed: false }, { asReply: true }, { attached: true },
@@ -3289,8 +3295,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         expect(await ask("Move the meeting location to my home", homeMenu)).toMatchObject(inference);
         expect(await ask("Put Wallet on my Home screen", maps)).toMatchObject(inference);
+        for (const invalid of [{ sensitive: true }, { signed: false }, { attached: true }, { withoutScreen: true },
+          { reading: { text: "Home", truncated: true } }]) {
+          await ask("Add Maps to my home screen", { ...home, ...invalid, cloudProvider: true });
+          expect(currentNote).toBeUndefined();
+        }
         const meeting = "Move the meeting location to my home";
         expect(await ask(meeting, home)).toMatchObject(inference);
+        expect(currentNote).toBeUndefined();
         expect(await ask(meeting, { ...home, hosted: true })).toMatchObject({ toolChoice: "auto", tools: [proposalTool] });
         expect(await ask("Tap Camera", home)).toMatchObject(proposal({ type: "screen_press", label: "Camera" }));
         const reviewedField = { role: "field", label: "Message", consequence: "destructive" } as const;

@@ -394,6 +394,7 @@ public final class AlphaOverlayRichTextTest {
             assertNotNull(clipboard.getPrimaryClip());
             String copied = clipboard.getPrimaryClip().getItemAt(0).getText().toString();
             assertEquals("Try Sightglass for espresso nearby.", copied);
+            assertEquals("Copied", copyBtn.getContentDescription());
 
             View openMapsBtn = findByContentDescription(messagesList, "Open in Maps");
             assertNotNull(openMapsBtn);

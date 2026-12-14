@@ -36,6 +36,7 @@ import ai.alphacompute.nativeipc.SandboxedPlayStateMachine
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalContext
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -102,6 +103,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableIntStateOf(0)
     private var driveFocusRequest by mutableStateOf<Int?>(null)
+    private var pendingUpdateCheck: Int? = null
     private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,7 +112,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
         devicePrivacyController.refresh()
         if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
-            applyLaunchIntent(intent)
+            applyLaunchIntent(intent, newIntent = false)
         }
 
         setContent {
@@ -148,6 +150,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                         foregroundVisit = { foregroundVisitToken },
                         requestedRoute = requestedRoute,
                         routeRequestNonce = routeRequestNonce,
+                        takeUpdateCheck = ::takeUpdateCheck,
                         driveFocusRequest = driveFocusRequest,
                         onDriveFocusHandled = { if (driveFocusRequest == it) driveFocusRequest = null },
                         routeFrames = routeFrames,
@@ -164,9 +167,10 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        pendingUpdateCheck = null
         if (!shouldConsumeLaunch(intent.flags)) return
         setIntent(intent)
-        applyLaunchIntent(intent)
+        applyLaunchIntent(intent, newIntent = true)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -195,11 +199,35 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         screenRendered(visit())
     }
 
-    private fun applyLaunchIntent(launchIntent: Intent?) {
+    override fun onStop() {
+        pendingUpdateCheck = null
+        super.onStop()
+    }
+
+    private fun trustedUpdateEntry(newIntent: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < 35) return false
+        return runCatching {
+            val caller = if (newIntent) currentCaller else initialCaller
+            caller.getPackage() == AlphaIpcContract.CORE_PACKAGE &&
+                caller.uid == packageManager.getPackageUid(AlphaIpcContract.CORE_PACKAGE, 0) &&
+                AlphaIpcContract.hasSameSignatureAsCore(this)
+        }.getOrDefault(false)
+    }
+
+    private fun takeUpdateCheck(nonce: Int): Boolean {
+        if (pendingUpdateCheck != nonce) return false
+        pendingUpdateCheck = null
+        return nonce == routeRequestNonce && AlphaIpcContract.isInteractiveAndUnlocked(this)
+    }
+
+    private fun applyLaunchIntent(launchIntent: Intent?, newIntent: Boolean) {
         val page = launchIntent?.getStringExtra(EXTRA_ROUTE)
         shortcutRoute(page, launchIntent?.getStringExtra(EXTRA_THEME))?.let { route ->
             requestedRoute = route
             routeRequestNonce += 1
+            if (page == AlphaSettingsRoute.UPDATES && launchIntent?.action == "ai.alphacompute.os.settings.OPEN" &&
+                trustedUpdateEntry(newIntent)
+            ) pendingUpdateCheck = routeRequestNonce
         }
         // Navigation only. The owner still chooses the level of access and confirms in Google.
         driveFocusRequest = routeRequestNonce.takeIf {
@@ -216,6 +244,7 @@ private fun AlphaSettingsNavApp(
     foregroundVisit: () -> Any?,
     requestedRoute: String?,
     routeRequestNonce: Int,
+    takeUpdateCheck: (Int) -> Boolean,
     driveFocusRequest: Int?,
     onDriveFocusHandled: (Int) -> Unit,
     routeFrames: SettingsRouteFrames<NavBackStackEntry>,
@@ -348,8 +377,12 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.UPDATES) { entry ->
-            LaunchedEffect(entry) {
-                entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.observeSystemUpdates() }
+            LaunchedEffect(entry, routeRequestNonce) {
+                entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    viewModel.observeSystemUpdates {
+                        takeUpdateCheck(routeRequestNonce) && navController.presents(entry)
+                    }
+                }
             }
             val refresh = remember(entry, navController) {
                 UpdateRefreshVisit(
