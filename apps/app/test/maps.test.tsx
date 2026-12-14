@@ -717,9 +717,9 @@ describe("Maps on a phone", () => {
     await later(alpha, 350);
     await until(alpha, runtime, Screen, (s) => s.query === "gallery" && s.search.status === "Loaded");
     expect(results()).toEqual(["Harbour Gallery"]);
-    expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search")).toEqual([
-      expect.objectContaining({ body: expect.objectContaining({ query: "gallery" }) }),
-    ]);
+    const searches = world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search");
+    expect(searches).toHaveLength(1);
+    expect(searches[0].body).toMatchObject({ query: "gallery" });
   });
 
   it("The location disclosure closes on Back, on leaving Maps and once Android allows location, and Recenter shows it again (spec/app/maps/index.md, \"Story: Use my location\")", async () => {
