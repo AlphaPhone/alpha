@@ -402,6 +402,8 @@ current search to finish counting. Each step waits for its own result on
 that tab, with the same text and count. The first and last positions wrap
 to each other. Hosts that report only search positions offer the field and
 Close. The screen offer withholds the query, match count and page content.
+The page or its native error message stays visible through the Browser
+surface, including after a theme change or a return to Browser.
 The phone draws a shown page below Alpha, at its
 full size whether or not the find bar is open, so Ask Alpha's bar is always
 drawn over the page, and the find bar with its ring and its shadow. Only
