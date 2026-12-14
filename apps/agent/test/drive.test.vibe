@@ -233,10 +233,11 @@ const deferredDriveTool = (action: string, args: Record<string, unknown>): reado
   { kind: "tool", name: "run_action", input: { action, args } },
 ]
 
-type HostedReads = { readonly broker: string; readonly titles: readonly string[] }
+type HostedReads = { readonly broker: string | undefined; readonly titles: readonly string[] }
 
 effect function startDriveCloud(reads?: HostedReads): { readonly cloud: Cloud; readonly state: string; readonly sessionToken: string }!! {
-  const model = reads === undefined ? undefined : try orDie(tryPromise(() => driveQaModel(reads.broker)))
+  const broker = reads?.broker
+  const model = broker === undefined ? undefined : try orDie(tryPromise(() => driveQaModel(broker)))
   const mailbox = try orDie(Effect.try(() => qaGmail(Date.now(), ownerEmail)))
   const seed = reads === undefined ? mailbox : { ...mailbox, drive: { files: reads.titles.map((name, index) => ({
     id: `read-${index}`, name, mimeType: "text/plain", parents: ["root"],
@@ -309,97 +310,113 @@ effect function acquireDriveCloud(reads?: HostedReads) {
 }
 
 describe("Google Drive agent providers, consent gating, and emulator execution", () => {
-  const broker = driveQaBroker()
-  if (broker !== undefined) {
-    it.live('checks hosted Drive reads before and after read-only consent (spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds")', () => scoped(effect {
-      const juniper = `Juniper ${newReviewTurn().slice(0, 8)}.txt`
-      const other = `Orchid ${newReviewTurn().slice(0, 8)}.txt`
-      const env = try acquireDriveCloud({ broker, titles: [juniper, other] })
-      const key = { ...env.cloud.owners.get(ownerEmail)!, token: env.sessionToken }
-      const google = env.cloud.local + "/api/v1/eliza/google"
-      const account = async (read: boolean) => {
-        const rows = await said<{ connected: boolean; connectionId: string; grantedCapabilities: string[] }[]>(
-          google + "/accounts?side=owner", { headers: { authorization: `Bearer ${env.sessionToken}` } },
-        )
-        const connected = rows.filter((row) => row.connected)
-        expect(connected).toHaveLength(1)
-        const grant = connected[0]!
-        expect(grant.connectionId).toBeTruthy()
-        expect(grant.grantedCapabilities).toContain("google.gmail.triage")
-        expect(grant.grantedCapabilities.includes("google.drive.read")).toBe(read)
-        expect(grant.grantedCapabilities).not.toContain("google.drive.write")
-        const listed = await cloudForward(env.cloud.local, env.sessionToken, {
-          method: "GET", path: `/api/v1/eliza/google/drive/files?side=owner&grantId=${encodeURIComponent(grant.connectionId)}&pageSize=2`,
-        })
-        expect(listed).toMatchObject(read ? { kind: "answered", status: 200 } : { kind: "refused", status: 403 })
-        return grant.connectionId
-      }
-      const grantId = try tryPromise(() => account(false))
-      const agent = try acquireRelease(
-        tryPromise(async () => {
-          const place = makePlace(env.state, "hosted-reads")
-          const launch = await launchFor(env.cloud, key, place, {
-            workflowWorker: await pinnedWorker(), google: { gmailChanges: false, calendarEdits: false, driveChanges: false },
-          })
-          return startPhoneAgent(launch, place, env.cloud, key, taskStorageKey())
-        }),
-        (started) => promise(() => started.stop()),
+  it.live('checks hosted Drive reads before and after read-only consent (spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds")', () => scoped(effect {
+    const broker = driveQaBroker()
+    const juniper = `Juniper ${newReviewTurn().slice(0, 8)}.txt`
+    const other = `Orchid ${newReviewTurn().slice(0, 8)}.txt`
+    const env = try acquireDriveCloud({ broker, titles: [juniper, other] })
+    const key = { ...env.cloud.owners.get(ownerEmail)!, token: env.sessionToken }
+    const google = env.cloud.local + "/api/v1/eliza/google"
+    const account = async (read: boolean) => {
+      const rows = await said<{ connected: boolean; connectionId: string; grantedCapabilities: string[] }[]>(
+        google + "/accounts?side=owner", { headers: { authorization: `Bearer ${env.sessionToken}` } },
       )
-      try tryPromise(() => ready(agent))
-      const api = client(agent)
-      const ask = effect (mode: "missing" | "list" | "search") => {
-        const search = mode === "search"
-        const action = search ? "DRIVE_SEARCH_FILES" : "DRIVE_LIST_FILES"
-        const text = search ? "Search Google Drive for Juniper and give me the exact matching file name."
-          : "List my Google Drive files and give me their exact names."
-        const turns = new TurnController(api)
-        const created = try promise(() => api.request("/api/conversations", { title: "Drive" }))
-        const { conversation } = try Schema.decodeUnknownEffect(Created)(created)
-        try promise(() => turns.bind(conversation))
-        try tryPromise(async () => {
-          const turn = newReviewTurn()
-          const request = turns.send({ text, metadata: { driveReviewTurn: turn } }, { stream: { onPreview: () => {} } })
-          if (mode !== "missing") {
-            const scope = { turn, room: conversation.roomId, action }
-            const prepare = () => call(agent, "POST", nativeDriveReview, { ...scope, phase: "prepare" })
-            const early = request.then(() => Promise.reject(new Error("Drive answered without the requested review")))
-            let prepared = await Promise.race([prepare(), early])
-            for (let retry = 0; retry < 2 && prepared.status === 409; retry++) prepared = await Promise.race([prepare(), early])
-            expect(prepared.status).toBe(200)
-            const { card, digest } = JSON.parse(prepared.body) as { card: string; digest: string }
-            expect(reviewDigest(card)).toBe(digest)
-            const offered = JSON.parse(card) as { expiresAt: number; parameters: Record<string, unknown> }
-            expect(offered).toMatchObject({ ...scope, account: ownerEmail })
-            expect(offered.expiresAt).toBeGreaterThan(Date.now())
-            const { accountId, limit, query, action: operation, ...extra } = offered.parameters
-            expect(accountId).toBe(grantId)
-            if (operation !== undefined) expect(operation).toBe(search ? "search_files" : "list_files")
-            expect(extra).toEqual({})
-            expect(query).toBe(search ? "Juniper" : undefined)
-            if (limit !== undefined) expect(Number.isSafeInteger(limit) && Number(limit) >= 1 && Number(limit) <= 50).toBe(true)
-            const decision = await call(agent, "POST", nativeDriveReview, { ...scope, phase: "decide", approved: true, digest })
-            expect(decision.status).toBe(200)
-          }
-          const outcome = await request
-          if (outcome.kind !== "Replied") throw new Error(`Drive ${mode} ended as ${outcome.kind}`)
-          const reply = outcome.reply
-          const results = reply.actionResults.filter((entry) => entry.action.startsWith("DRIVE_"))
-          expect(results.map((entry) => entry.action)).toEqual([action])
-          const refusal = (results[0]?.data as { refusal?: string } | undefined)?.refusal
-          expect(refusal).toBe(mode === "missing" ? "not-connected" : undefined)
-          if (mode === "missing") expect(reply.text).toMatch(/connect|permission|access/i)
-          expect(reply.text.includes(juniper)).toBe(mode !== "missing")
-          expect(reply.text.includes(other)).toBe(mode === "list")
+      const connected = rows.filter((row) => row.connected)
+      expect(connected).toHaveLength(1)
+      const grant = connected[0]!
+      expect(grant.connectionId).toBeTruthy()
+      expect(grant.grantedCapabilities).toContain("google.gmail.triage")
+      expect(grant.grantedCapabilities.includes("google.drive.read")).toBe(read)
+      expect(grant.grantedCapabilities).not.toContain("google.drive.write")
+      const listed = await cloudForward(env.cloud.local, env.sessionToken, {
+        method: "GET", path: `/api/v1/eliza/google/drive/files?side=owner&grantId=${encodeURIComponent(grant.connectionId)}&pageSize=2`,
+      })
+      expect(listed).toMatchObject(read ? { kind: "answered", status: 200 } : { kind: "refused", status: 403 })
+      return grant.connectionId
+    }
+    const grantId = try tryPromise(() => account(false))
+    const agent = try acquireRelease(
+      tryPromise(async () => {
+        const place = makePlace(env.state, "hosted-reads")
+        const launch = await launchFor(env.cloud, key, place, {
+          workflowWorker: await pinnedWorker(), google: { gmailChanges: false, calendarEdits: false, driveChanges: false },
         })
-      }
-      try ask("missing")
-      try tryPromise(() => connectDriveCapabilities(env.cloud.local, env.sessionToken, ownerEmail, env.cloud.provider, true))
-      const updated = try tryPromise(() => account(true))
-      try Effect.try(() => expect(updated).toBe(grantId))
-      try ask("search")
-      try ask("list")
-    }), 300_000)
-  }
+        return startPhoneAgent(launch, place, env.cloud, key, taskStorageKey())
+      }),
+      (started) => promise(() => started.stop()),
+    )
+    try tryPromise(() => ready(agent))
+    const api = client(agent)
+    const heard = () => said<{ role: string; content?: unknown }[][]>(`${env.cloud.provider}/operator/asked`)
+    const ask = effect (mode: "missing" | "list" | "search") => {
+      const search = mode === "search"
+      const action = search ? "DRIVE_SEARCH_FILES" : "DRIVE_LIST_FILES"
+      const text = search ? "Search Google Drive for Juniper and give me the exact matching file name."
+        : "List my Google Drive files and give me their exact names."
+      const turns = new TurnController(api)
+      const created = try promise(() => api.request("/api/conversations", { title: "Drive" }))
+      const { conversation } = try Schema.decodeUnknownEffect(Created)(created)
+      try promise(() => turns.bind(conversation))
+      try tryPromise(async () => {
+        const before = broker === undefined ? (await heard()).length : undefined
+        if (before !== undefined) {
+          const tools = deferredDriveTool(action, search ? { query: "Juniper" } : { limit: 20 })
+          const answer = mode === "missing" ? "Connect Google Drive first." : search ? juniper : `${juniper}, ${other}`
+          for (const reply of [...tools, { kind: "text" as const, parts: [`[answer] ${answer}`] }]) {
+            await said<unknown>(`${env.cloud.provider}/operator/model`, { body: { system: "", prompt: text, reply } })
+          }
+        }
+        const turn = newReviewTurn()
+        const request = turns.send({ text, metadata: { driveReviewTurn: turn } }, { stream: { onPreview: () => {} } })
+        if (mode !== "missing") {
+          const scope = { turn, room: conversation.roomId, action }
+          const prepare = () => call(agent, "POST", nativeDriveReview, { ...scope, phase: "prepare" })
+          const early = request.then(() => Promise.reject(new Error("Drive answered without the requested review")))
+          let prepared = await Promise.race([prepare(), early])
+          for (let retry = 0; retry < 2 && prepared.status === 409; retry++) prepared = await Promise.race([prepare(), early])
+          expect(prepared.status).toBe(200)
+          const { card, digest } = JSON.parse(prepared.body) as { card: string; digest: string }
+          expect(reviewDigest(card)).toBe(digest)
+          const offered = JSON.parse(card) as { expiresAt: number; parameters: Record<string, unknown> }
+          expect(offered).toMatchObject({ ...scope, account: ownerEmail })
+          expect(offered.expiresAt).toBeGreaterThan(Date.now())
+          const { accountId, limit, query, action: operation, ...extra } = offered.parameters
+          expect(accountId).toBe(grantId)
+          if (operation !== undefined) expect(operation).toBe(search ? "search_files" : "list_files")
+          expect(extra).toEqual({})
+          expect(query).toBe(search ? "Juniper" : undefined)
+          if (limit !== undefined) expect(Number.isSafeInteger(limit) && Number(limit) >= 1 && Number(limit) <= 50).toBe(true)
+          const decision = await call(agent, "POST", nativeDriveReview, { ...scope, phase: "decide", approved: true, digest })
+          expect(decision.status).toBe(200)
+        }
+        const outcome = await request
+        if (outcome.kind !== "Replied") throw new Error(`Drive ${mode} ended as ${outcome.kind}`)
+        if (before !== undefined) {
+          const calls = (await heard()).slice(before)
+          const tools = calls.flatMap((messages) => messages.filter(({ role }) => role === "tool"))
+          expect(tools.length).toBeGreaterThan(0)
+          const data = JSON.stringify(tools.map(({ content }) => content))
+          expect(data.includes("<<<UNTRUSTED_DRIVE_DATA")).toBe(mode !== "missing")
+          expect(data.includes(juniper)).toBe(mode !== "missing")
+          expect(data.includes(other)).toBe(mode === "list")
+        }
+        const reply = outcome.reply
+        const results = reply.actionResults.filter((entry) => entry.action.startsWith("DRIVE_"))
+        expect(results.map((entry) => entry.action)).toEqual([action])
+        const refusal = (results[0]?.data as { refusal?: string } | undefined)?.refusal
+        expect(refusal).toBe(mode === "missing" ? "not-connected" : undefined)
+        if (mode === "missing") expect(reply.text).toMatch(/connect|permission|access/i)
+        expect(reply.text.includes(juniper)).toBe(mode !== "missing")
+        expect(reply.text.includes(other)).toBe(mode === "list")
+      })
+    }
+    try ask("missing")
+    try tryPromise(() => connectDriveCapabilities(env.cloud.local, env.sessionToken, ownerEmail, env.cloud.provider, true))
+    const updated = try tryPromise(() => account(true))
+    try Effect.try(() => expect(updated).toBe(grantId))
+    try ask("search")
+    try ask("list")
+  }), 300_000)
 
   it.live("compares the SDK Drive contract with the phone wrapper that withholds provider data and rejects forged approvals", () => scoped(effect {
     const env = try acquireDriveCloud()
