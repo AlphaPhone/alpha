@@ -7,7 +7,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
-import { alwaysTheConnectionKeepsItsRules, alwaysTheTripKeepsItsRules, canAnswerRoute } from "../gen/app__maps.ts";
+import { alwaysTheConnectionKeepsItsRules, alwaysTheTripKeepsItsRules, canAnswerRoute, canLocationFix } from "../gen/app__maps.ts";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
@@ -594,10 +594,35 @@ describe("Maps on a phone", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.service === "Running");
     await seen(false);
     await until(alpha, runtime, Screen, (s) => s.trip.away);
+    const active = world.maps.guidance.session;
+    expect(active).toBeDefined();
+    const notice = Promise.withResolvers<void>();
+    world.maps.arrivalAnswer = notice.promise;
+    onTestFinished(() => notice.resolve());
     move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived");
-    await until(alpha, runtime, Screen, () => world.maps.guidance.session === undefined && world.maps.guidance.arrivals.length === 1);
+    await expect.poll(() => world.maps.guidance.arrivals).toEqual(["Arrived at Harbour Cafe."]);
+    expect(world.maps.guidance.session).toBe(active);
+    await drawn(() => notice.resolve());
+    await expect.poll(() => world.maps.guidance.session).toBeUndefined();
     expect(world.maps.guidance.arrivals).toEqual(["Arrived at Harbour Cafe."]);
+  });
+
+  it('Stops the matching journey even if the arrival notice fails (spec/app/maps/index.md, "Arriving with Maps away is told once on the phone")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.service === "Running");
+    const notice = Promise.withResolvers<void>();
+    onTestFinished(() => notice.resolve());
+    world.maps.arrivalAnswer = notice.promise;
+    await seen(false);
+    await until(alpha, runtime, Screen, (s) => s.trip.away);
+    move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived" && s.link.locator === "Nobody");
+    await expect.poll(() => world.maps.guidance.arrivals).toHaveLength(1);
+    expect(world.maps.guidance.session).toBe("alpha-maps-1");
+    await drawn(() => notice.reject(new Error("Notification unavailable")));
+    await expect.poll(() => world.maps.guidance.session).toBeUndefined();
+    expect(world.maps.guidance.arrivals).toHaveLength(1);
   });
 
   async function openPromptMapsWithHarbour() {
@@ -673,6 +698,28 @@ describe("Maps on a phone", () => {
     await showMaps(alpha);
     await until(alpha, runtime, Screen, (s) => s.link.account !== 0 && s.search.status === "Loaded" && s.results === 2);
     expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+  });
+
+  it('Retires a handed query as soon as the owner edits it, before coverage arrives (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation")', async () => {
+    const world = scene();
+    const coverage = Promise.withResolvers<void>();
+    onTestFinished(() => coverage.resolve());
+    world.maps.coverageAnswer = coverage.promise;
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.known && s.link.coverage.status === "Loading");
+    await drawn(() => runtime.runPromise(handedOver("harbour", 0)));
+    await until(alpha, runtime, Screen, (s) => s.handedOver && s.waitingProvider);
+    await typeMapSearch("gallery");
+    await until(alpha, runtime, Screen, (s) => s.pausing && s.typing === "gallery");
+    await drawn(() => coverage.resolve());
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+    const typing = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect([typing.handedOver, typing.waitingProvider, typing.query, typing.search.status]).toEqual([false, false, "", "Idle"]);
+    await later(alpha, 350);
+    await until(alpha, runtime, Screen, (s) => s.query === "gallery" && s.search.status === "Loaded");
+    expect(results()).toEqual(["Harbour Gallery"]);
+    expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search")).toEqual([
+      expect.objectContaining({ body: expect.objectContaining({ query: "gallery" }) }),
+    ]);
   });
 
   it("The location disclosure closes on Back, on leaving Maps and once Android allows location, and Recenter shows it again (spec/app/maps/index.md, \"Story: Use my location\")", async () => {
@@ -1167,6 +1214,99 @@ describe("Maps in a browser", () => {
     expect(secondWorld.maps.watches.size).toBe(0);
   });
 
+  it('Clear, repeat search and Back reject a late location fix (spec/app/maps/index.md, "A fix goes to whoever holds the location"; spec/app/maps/index.md, "Story: Search for a place")', async () => {
+    const world = { ...scene(), phone: true };
+    const here = world.maps.here;
+    world.maps.here = undefined;
+    world.platform.network.failing = true;
+
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.quiet);
+    const current = () => runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    const retiredBy = async (action: () => Promise<unknown>) => {
+
+      await expect.poll(() => world.maps.watches.size).toBe(1);
+
+      const session = (await current()).link.session;
+
+      await action();
+
+      await expect.poll(() => world.maps.watches.size).toBe(0);
+
+      const after = await current();
+      expect([after.quiet, after.link.locator, canLocationFix(after, session, "Along")]).toEqual([false, "Nobody", false]);
+    };
+
+    await press("Search");
+
+    await until(alpha, runtime, Screen, (s) => s.searching);
+
+    await retiredBy(() => hardware("back"));
+
+    expect((await current()).searching).toBe(false);
+    world.maps.here = here;
+
+    expect(document.activeElement?.getAttribute("aria-label")).not.toBe("Search Maps");
+    await searchFor(alpha, runtime, "harbour");
+    world.maps.here = undefined;
+
+    const first = (await current()).search;
+
+    await press("Recenter");
+
+    await retiredBy(() => enter("Search Maps"));
+
+    expect((await current()).search).toEqual(first);
+    expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+
+    await press("Recenter");
+
+    await retiredBy(() => typeMapSearch(""));
+
+    expect((await current()).query).toBe("");
+    expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search")).toHaveLength(1);
+
+    await hardware("back");
+
+    await until(alpha, runtime, Screen, (s) => !s.searching);
+    const pin = () => drawn(() => runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "menuPin", lat: 43_731_000, lng: 7_421_000 }))));
+
+    await pin();
+
+    await until(alpha, runtime, Screen, (s) => s.place !== 0);
+
+    await press("Recenter");
+
+    await retiredBy(() => hardware("back"));
+
+    expect((await current()).place).toBe(0);
+
+    await seen(false);
+
+    await until(alpha, runtime, Screen, (s) => s.trip.away);
+
+    await seen(true);
+
+    await until(alpha, runtime, Screen, (s) => s.quiet);
+
+    const opening = (await current()).link.session;
+
+    await pin();
+
+    await until(alpha, runtime, Screen, (s) => s.place !== 0);
+
+    await press("Directions");
+
+    await until(alpha, runtime, Screen, (s) => s.directions);
+
+    const directions = await current();
+    expect([directions.link.session, directions.quiet]).toEqual([opening, false]);
+
+    await later(alpha, 16_000);
+
+    await until(alpha, runtime, Screen, (s) => s.missedFix && s.link.locator === "Nobody");
+    expect(world.maps.watches.size).toBe(0);
+  });
+
   it('Never searches typed coordinates on pause, clears search results on empty input, and clears search text on Back (spec/app/maps/index.md, "Recent searches are the last five, newest first, each once"; spec/app/maps/index.md, "Typing searches once the owner pauses for 350 milliseconds, and Enter searches at once")', async () => {
     const world = scene();
     const { alpha, runtime } = await openMaps(world);
@@ -1193,6 +1333,13 @@ describe("Maps in a browser", () => {
     const first = await openMaps(unofferedWorld, false);
     await until(first.alpha, first.runtime, Screen, (s) => s.link.unoffered);
     expect(document.body.textContent).toContain("Maps unavailable");
+    const reads = unofferedWorld.maps.coverageReads;
+    await drawn(() => { window.dispatchEvent(new Event("online")); });
+    await later(first.alpha, 100);
+    expect(unofferedWorld.maps.coverageReads).toBe(reads);
+    await typeMapSearch("harbour");
+    await enter("Search Maps");
+    await expect.poll(() => unofferedWorld.maps.coverageReads).toBe(reads + 1);
     await first.close();
 
     const googleWorld = scene();

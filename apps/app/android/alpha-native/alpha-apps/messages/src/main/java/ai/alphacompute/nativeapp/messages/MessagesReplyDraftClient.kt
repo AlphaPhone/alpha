@@ -65,7 +65,7 @@ object MessagesReplyDraftCodec {
     }
 
     internal fun prepareRequest(thread: MessageThread): PreparedReplyDraftRequest? {
-        if (MessagesOrganizer.looksLikeSensitiveOtp(thread)) return null
+        if (thread.privateContent) return null
         val baseEpochMs = if (thread.lastUpdatedEpochSec > 0L) {
             thread.lastUpdatedEpochSec * 1_000L
         } else {
@@ -98,8 +98,8 @@ object MessagesReplyDraftCodec {
         if (tail.isEmpty() || tail.last().direction != "in") return null
         val participant = sanitizeParticipant(thread.senderName)
         val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
-        if ((participant != null && MessagesOrganizer.containsCredential(participant)) ||
-            tail.any { MessagesOrganizer.containsCredential(it.body, shortCode) }
+        if ((participant != null && MessagesOrganizer.containsPrivateText(participant)) ||
+            tail.any { MessagesOrganizer.containsPrivateText(it.body, shortCode) }
         ) return null
 
         return PreparedReplyDraftRequest(

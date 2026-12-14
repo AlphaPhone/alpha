@@ -636,6 +636,8 @@ class MapsStore(
     }
 
     fun advanceNavigationStep() {
+        val shown = uiState.value
+        if (shown.isNavigating && shown.activeStepIndex == shown.activeRoute?.steps?.lastIndex) retireRequest()
         _uiState.update { state ->
             if (!state.isNavigating) return@update state
             val maxIndex = (state.activeRoute?.steps?.size ?: 1) - 1
@@ -765,6 +767,7 @@ class MapsStore(
         accuracyMeters: Float?,
         isApproximate: Boolean = false,
         capturedAtMs: Long = elapsedMs(),
+        onArrival: (MapPlace) -> Unit = {},
     ): Boolean {
         val fix = MapsLocationFix(point, accuracyMeters, isApproximate, capturedAtMs)
         val now = elapsedMs()
@@ -776,7 +779,12 @@ class MapsStore(
         val progress = if (previous.isNavigating && route != null && previous.selectedPlace != null) {
             route.progress(previous.activeStepIndex, previous.selectedPlace.point, fix, now)
         } else null
-        if (progress == GuidanceProgress.ARRIVED) retireRequest()
+        if (progress == GuidanceProgress.ARRIVED) {
+            retireRequest()
+            val arriving = uiState.value
+            previous.selectedPlace?.let(onArrival)
+            if (uiState.value !== arriving) return false
+        }
         _uiState.update { state ->
             val hadLocation = state.userLocation != null
             val shouldSnap = state.isFollowingUser ||
@@ -824,9 +832,9 @@ class MapsStore(
 
     fun expireFix() {
         if (uiState.value.userFix?.fresh(elapsedMs()) == false) {
-            val wasNavigating = uiState.value.isNavigating
-            forgetLocation(available = uiState.value.locationPermissionGranted)
-            if (wasNavigating) showStatusMessage(PRECISE_GUIDANCE_MESSAGE)
+            if (uiState.value.isNavigating) {
+                _uiState.update { it.copy(userFix = null, beyondTurn = false, statusMessage = PRECISE_GUIDANCE_MESSAGE) }
+            } else forgetLocation(available = uiState.value.locationPermissionGranted)
         }
     }
 
@@ -838,10 +846,12 @@ class MapsStore(
         }
     }
 
-    private fun forgetLocation(available: Boolean) {
+    internal fun releaseGuidanceFix() = forgetLocation(uiState.value.locationPermissionGranted, keepDirections = true)
+
+    private fun forgetLocation(available: Boolean, keepDirections: Boolean = false) {
         retireRequest()
         _uiState.update { state ->
-            val discardRoute = state.routeFromFix || state.isNavigating
+            val discardRoute = !keepDirections && (state.routeFromFix || state.isNavigating)
             state.copy(
                 userFix = null,
                 cameraCenter = if (state.cameraFromFix) {
@@ -854,8 +864,8 @@ class MapsStore(
                 isNavigating = false,
                 beyondTurn = false,
                 activeRoute = if (discardRoute) null else state.activeRoute,
-                routeFromFix = false,
-                activeStepIndex = 0,
+                routeFromFix = keepDirections && state.routeFromFix,
+                activeStepIndex = if (keepDirections) state.activeStepIndex else 0,
                 activeSheet = if (state.activeSheet == MapsSheet.DIRECTIONS && (discardRoute || state.activeRoute == null)) {
                     if (state.selectedPlace != null) MapsSheet.PLACE_DETAIL else MapsSheet.NONE
                 } else state.activeSheet,

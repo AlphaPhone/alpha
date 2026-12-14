@@ -150,8 +150,9 @@ public final class NotificationPrivacyFilter {
                     + "cvv|cvc|iban|pin\\s+(?:number|changed)|ssn|social\\s+security|"
                     + "fraud\\s+alert|suspicious\\s+charge|atm\\s+withdrawal|"
                     + "payment\\s+(?:sent|received|declined|authorized)|withdrawal|ach\\s+transfer|"
-                    + "transaction\\s+alert|(?:charge|transfer)\\s+of\\s+\\$?\\d|"
-                    + "(?:balance\\s+is|deposited|withdrawn|spent|charged)\\s+\\$?\\d)\\b");
+                    + "transaction\\s+alert|(?:(?:charge|transfer)\\s+of|balance\\s+is|deposited|withdrawn|charged|"
+                    + "spent(?!\\s+\\d+(?:[.,]\\d+)?\\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\b))"
+                    + "\\s+(?:[+-]\\s*)?(?:\\p{Sc}\\s*(?:[+-]\\s*)?)?\\d+)\\b");
 
     private NotificationPrivacyFilter() {}
 
@@ -221,27 +222,23 @@ public final class NotificationPrivacyFilter {
         if (stripped.isEmpty() && spaced.isEmpty()) {
             return Sensitivity.CLEAR;
         }
-        final boolean hasOtpContext = OTP_CONTEXT_PATTERN.matcher(stripped).find()
-                || OTP_CONTEXT_PATTERN.matcher(spaced).find();
-        final boolean hasOtpDigits = hasOtpContext && (OTP_DIGITS_PATTERN.matcher(stripped).find()
-                || OTP_DIGITS_PATTERN.matcher(spaced).find()
-                || GROUPED_OTP_PATTERN.matcher(stripped).find()
-                || GROUPED_OTP_PATTERN.matcher(spaced).find());
-        if (hasOtpDigits
-                || OTP_DIRECT_PHRASE_PATTERN.matcher(stripped).find()
-                || OTP_DIRECT_PHRASE_PATTERN.matcher(spaced).find()) {
+        final String alternate = stripped.equals(spaced) ? null : spaced;
+        if (matchesEither(OTP_DIRECT_PHRASE_PATTERN, stripped, alternate)
+                || (matchesEither(OTP_CONTEXT_PATTERN, stripped, alternate)
+                    && (matchesEither(OTP_DIGITS_PATTERN, stripped, alternate)
+                        || matchesEither(GROUPED_OTP_PATTERN, stripped, alternate)))) {
             return Sensitivity.OTP_CODE;
         }
-        if (PAIRING_URI_PATTERN.matcher(stripped).find()
-                || CREDENTIAL_CONTENT_PATTERN.matcher(stripped).find()
-                || CREDENTIAL_CONTENT_PATTERN.matcher(spaced).find()) {
+        if (matchesEither(PAIRING_URI_PATTERN, stripped, alternate)
+                || matchesEither(CREDENTIAL_CONTENT_PATTERN, stripped, alternate)) {
             return Sensitivity.CREDENTIAL;
         }
-        if (FINANCIAL_CONTENT_PATTERN.matcher(stripped).find()
-                || FINANCIAL_CONTENT_PATTERN.matcher(spaced).find()) {
-            return Sensitivity.FINANCIAL;
-        }
-        return Sensitivity.CLEAR;
+        return matchesEither(FINANCIAL_CONTENT_PATTERN, stripped, alternate)
+                ? Sensitivity.FINANCIAL : Sensitivity.CLEAR;
+    }
+
+    private static boolean matchesEither(Pattern pattern, String text, String alternate) {
+        return pattern.matcher(text).find() || (alternate != null && pattern.matcher(alternate).find());
     }
 
     /** Returns true when {@code text} contains OTP, credential, or financial indicators. */
