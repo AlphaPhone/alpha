@@ -377,7 +377,7 @@ effect function adoptPreviousDraft(scope: string, state: Build.Builder): boolean
       if ((ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
       if (Build.previousSaveKept(previous, held, recorded) && pending !== undefined && existingSave === undefined) {
         if ((try store.get(saveKey(scope))) !== undefined || (try store.get(draftKey(scope))) !== existingDraft) return false
-        try store.set(saveKey(scope), JSON.stringify({ id: 1, expected: pending }))
+        try store.set(saveKey(scope), JSON.stringify({ id: 1, held: 0, expected: pending }))
         if (!(try matchesPreviousSave(try store.get(saveKey(scope)), pending))) return false
       }
       if (existingDraft === undefined) {
@@ -526,16 +526,16 @@ effect function keep(write: number, owner: number, retry: boolean): Build.Event!
 }
 
 // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
-effect function retireSubmission(scope: string, submission: string, held?: number) {
+effect function retireSubmission(scope: string, submission: string, outcome: "confirmed" | "released" = "released") {
   const store = try KeyValueStore.KeyValueStore
   const receipt = saveKey(scope)
   if ((try store.get(receipt)) !== submission) return
-  if (held !== undefined) {
+  if (outcome === "confirmed") {
     const saved = try Schema.decodeUnknownEffect(Saved)(submission)
     const key = draftKey(scope)
     const bytes = try store.get(key)
     const current = bytes === undefined ? undefined : try decodeDraft(bytes)
-    if (current !== undefined && current.held === (saved.held ?? held)) {
+    if (current !== undefined && current.held === saved.held) {
       const { held: _held, ...spec } = current
       if ((try workflowSha({ ...spec, name: spec.name.trim() })) === saved.expected.specDigest
         && (try store.get(receipt)) === submission && (try store.get(key)) === bytes) try store.remove(key)
@@ -589,8 +589,9 @@ effect function save(id: number, revision: number): Build.Event!!Needs {
     if (expected.specDigest !== specDigest || expected.compilerRevision !== catalog.compilerRevision) return "unknown"
     if ((ownerAt() catch () => "") !== scope) return "refused"
     if ((try store.get(key)) !== value) return "unknown"
-    const recorded = JSON.stringify({ id, expected, held: state.save.again ? previous?.held ?? words.held : words.held })
-    try store.set(key, recorded)
+    const recorded = state.save.again ? value : JSON.stringify({ id, expected, held: words.held })
+    if (recorded === undefined) return "unknown"
+    if (!state.save.again) try store.set(key, recorded)
     submission = recorded
     const held = { ...words, submission: recorded }
     if (!box.replace(words, held)) return "unknown"
@@ -602,7 +603,7 @@ effect function save(id: number, revision: number): Build.Event!!Needs {
     ? "refused" : "unknown"
   if (outcome === "unknown" || !(try stillCurrent)) return lost
   if (submission !== undefined && (outcome === "accepted" || !state.save.again)) {
-    try ignore(retireSubmission(scope, submission, outcome === "accepted" ? words.held : undefined))
+    try ignore(retireSubmission(scope, submission, outcome === "accepted" ? "confirmed" : "released"))
   }
   if (outcome === "accepted") {
     const current = box.snapshot()
@@ -627,13 +628,17 @@ effect function checked(ticket: number, id: number): Build.Event!!Needs {
     || !(try ownsSave(scope, state.owner))) return failed
   const { workflow } = try WorkflowsApi
   const answer = (workflow.phoneSaveReceipt(previous.expected) catch () => undefined)
+  const updated = answer === null && words.catalog !== undefined && words.catalog.compilerRevision !== previous.expected.compilerRevision
+  if (answer === null && !updated) {
+    const reviewed = validatePhoneWorkflowSpec(specification(state, words)) catch () => undefined
+    if (reviewed === undefined || (workflowSha(reviewed) catch () => undefined) !== previous.expected.specDigest) return failed
+  }
   const live = try (try Build.Machine).get()
   if (answer === undefined || !(try ownsSave(scope, state.owner)) || live.owner !== state.owner
     || !Build.canSaveChecked(live, ticket) || live.save.attempt.id !== id || (store.get(saveKey(scope)) catch () => null) !== raw) return failed
-  const updated = answer === null && words.catalog !== undefined && words.catalog.compilerRevision !== previous.expected.compilerRevision
   if (updated) try ignore(retireSubmission(scope, raw))
   if (answer !== null) {
-    try ignore(retireSubmission(scope, raw, words.held))
+    try ignore(retireSubmission(scope, raw, "confirmed"))
     const current = box.snapshot()
     if (current.owner !== state.owner || current.submission !== raw
       || !box.replace(current, { ...blank, owner: state.owner, zone: words.zone, catalog: words.catalog })) return failed
