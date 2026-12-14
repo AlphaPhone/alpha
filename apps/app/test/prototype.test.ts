@@ -304,6 +304,7 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await sharing.getAttribute("aria-checked")).toBe("true");
   await sharing.click();
   expect(await ask("What controls are visible")).toContain("Turn on See screen");
+  expect(await ask("Which fields are visible?")).toContain("Turn on See screen");
   expect(await ask("Press Back")).toContain("Turn on See screen");
   const local = "Fill Message Alpha with private text";
   await submit(local);
@@ -498,7 +499,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   expect(await button("Pause").count()).toBe(2);
 });
 
-it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files")', async () => {
+it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { phone, page, submit, ask } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
@@ -509,10 +510,15 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await phone.getByRole("button", { name: "Rename", exact: true }).click();
   const name = phone.getByRole("textbox", { name: "Name", exact: true });
   const original = await name.inputValue();
-  expect((await ask("What controls are visible")).trim()).toMatch(/^Rename\s+Name \(field\), Cancel$/);
+  const controls = (await ask("What controls are visible")).trim();
+  expect(controls).toMatch(/^Rename\s+Name \(field\), Cancel$/);
   await submit("Fill Name with Orchard");
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
+  expect(await name.inputValue()).toBe("Orchard");
+  for (const question of ["Which fields are visible?", "What buttons are available?", "Which controls can you see on the current screen right now?", "Which panel is open and which fields are on it?"]) {
+    expect((await ask(question)).trim()).toBe(controls);
+  }
   expect(await name.inputValue()).toBe("Orchard");
   await submit("Press Cancel");
   await approve.click();

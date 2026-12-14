@@ -864,7 +864,9 @@ function bootPrototype(config = {}) {
   }
 
   function screenReply(text) {
-    const read = /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?|what controls are visible)[.?!]?$/i.test(text);
+    const read = /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
+      || /^(?:what|which) (?:controls|buttons|fields) (?:are (?:visible|available)|(?:are (?:(?:visible|available) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/i.test(text)
+      || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
     const press = /^(?:press|tap|click) (.+)$/i.exec(text);
     const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
     const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(text);

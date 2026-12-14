@@ -82,7 +82,9 @@ export interface ScreenVisit {
   readonly homeLabel?: string
 }
 
-const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What controls are (?:visible|available))(?: right now)?[?.!]?$/iu
+const explicitScreenRead = /^(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?$/iu
+const controlQuestion = /^(?:what|which) (?:controls|buttons|fields) (?:are (?:visible|available)|(?:are (?:(?:visible|available) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/iu
+const panelQuestion = /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/iu
 const listSections = /^(?:please )?(?:(?:name|list|show) (?:the |my )?(?:wallet )?(?:tabs|sections)|(?:what|which) (?:wallet )?(?:tabs|sections) (?:are (?:visible|available)|can (?:I|you) see))(?: here)?[.!?]?$/iu
 const nameViewAndPair = /^(?:please )?(?:name|describe|identify) (?:this|the current|my current) (?:view|screen|app) and (?:list|name|show) (?:two|2) (?:controls|things I can interact with)(?: here)?[.!?]?$/iu
 const readAgenda = /^(?:(?:please )?(?:read|describe) (?:the |my )?(?:home )?agenda card|what does (?:the |my )?(?:home )?agenda card(?: on (?:my |the )?home(?: screen)?)? say)[.!?]?$/iu
@@ -157,7 +159,7 @@ export function screenReadCommand(words: string, captured: CapturedScreen | unde
     && captured.place.layer === undefined && captured.description.text.split("\n").includes("No notes")
     && captured.place.root.querySelector('[data-alpha-subview="notes-list"]') !== null
   const focus = readAgenda.test(request) ? "agenda" : listSections.test(request) || (pair && !listNotes) ? "sections" : "screen"
-  if (focus === "screen" && !listNotes && !explicitScreenRead.test(request) && !/^what am I looking at(?: right now)?[?.!]?$/iu.test(request)) return undefined
+  if (focus === "screen" && !listNotes && !explicitScreenRead.test(request) && !controlQuestion.test(request) && !panelQuestion.test(request)) return undefined
   if (focus === "sections" && captured !== undefined && captured.description.layer !== walletSectionsLayer) return undefined
   if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
   if (focus === "agenda" && (captured.description.view !== "home" || captured.description.layer !== undefined)) return { kind: "unavailable" }
