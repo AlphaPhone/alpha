@@ -739,6 +739,10 @@ in place. The title value stays out of screen descriptions.
 An approved fill of an existing checklist Item changes that row's text while
 keeping its tick and the neighboring rows. The Item labels distinguish the
 rows by order without carrying the previous text in the description.
+While a saved checklist is saving, only those fields and an empty New item
+can be offered for the exact draft being written. Approval still applies to
+one Title or Item replacement. A change or the end of that save retires the
+offer. Filling confirms the local field and makes no claim about the write.
 Check item and Uncheck item need approval for one row and confirm its visible
 checkmark. Their labels use the row’s position and keep its text on the phone.
 Note titles, contents, privately entered values, recording, linked
