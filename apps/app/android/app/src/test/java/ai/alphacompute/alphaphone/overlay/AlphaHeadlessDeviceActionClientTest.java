@@ -1620,7 +1620,6 @@ public final class AlphaHeadlessDeviceActionClientTest {
         return origin;
     }
 
-    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
     private static JSONObject calendarTerminal(String user, String id) throws Exception {
         var data = new JSONObject().put("proposalId", id).put("state", "pending").put("executed", false)
             .put("approvalRequired", false).put("directRequest", true).put("awaitingDeviceExecution", true);
@@ -1629,6 +1628,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             .put("actionResults", new JSONArray().put(action));
     }
 
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
     @Test public void aRoutedCalendarRequestRequiresTheSameTerminalIdsAcceptedByItsClient() throws Exception {
         var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "a".repeat(64));
         String key = "00000000-1234-4abc-9000-000000000001";
@@ -1657,6 +1657,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
     }
 
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
     @Test public void calendarEditBindsTheOfferedCallAndRechecksTheVisitBeforeOpening() throws Exception {
         for (String scenario : List.of("match", "reviewed", "decline", "unbound", "invalid-version", "unknown-field",
             "request", "conversation", "reply", "terminal", "conflict", "owner", "agent", "installation", "enrollment",
@@ -3239,6 +3240,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> true));
     }
 
+    // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
     @Test public void calendarReadsRequireAnExactLiveTurnAndPublishOnlyAfterItsOwnReceipt() throws Exception {
         for (String scenario : List.of("day", "next", "availability", "old-offer", "other-thread", "wrong-capability",
             "stale-authority", "direct-availability", "claim-changed", "omitted-event", "stale-owner", "retired")) {
