@@ -589,6 +589,15 @@ pure val messageActionHoldMillis = 500
 
 ### Only text in the recorded message showing can be copied; only an answer from Alpha can be offered to Inbox
 
+Copy takes the owner's words or the readable text of Alpha's reply. An
+answer with no readable words has no Copy action. The action confirms a
+write in place. If Android reports a failure, the owner can retry without
+losing the message. A pending confirmation cannot close a different menu.
+Holding the bubble's message input offers Paste when the clipboard has
+content, including in an empty draft. A deliberate Paste inserts text at
+the selection. It never sends a message. The edit menu belongs to the
+current draft and closes when the sheet loses focus or changes chats.
+
 The offer carries text only. Inbox displays it with its destination
 before the owner chooses whether it goes into a draft.
 

@@ -184,7 +184,14 @@ not a tool the model sees, and the press sentence beside it excluded Home. So
 the prompt tells the agent that tap, press or click followed by the whole name
 of a control the screen description lists, Home's tiles included, is
 `PROPOSE_DEVICE_ACTION` with a `screen_press` of that whole label, never VIEWS, and
-that a request to open or show an app on Home is VIEWS. When the person asks
+that a request to open or show an app on Home is VIEWS.
+A request for an app task uses its dedicated action even when a matching
+control is visible. Stopping guidance uses MAPS_NAVIGATION_STOP. Opening
+a Files result by position uses files_open with its one-based shown index.
+A new nearby search calls MAPS_PLACE and reports only its returned places
+and distances. A question about installing an offered update leaves the
+choice with the person and makes no device proposal. Opening Files shows
+the root. All files is a separate destination. When the person asks
 to start a new text and gives only its recipient, the system prompt directs
 the model to open the addressed conversation with an empty composer. A
 request to create a contact with only a phone number once met an unnecessary
@@ -281,7 +288,11 @@ and capability boundaries: exact labels for connecting Gmail (`Inbox >
 Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
 settings change or nonexistent providers), Calendar, Slack, Telegram,
 Voice/Listening, and Permissions; Home editing, which the agent cannot do
-itself and answers without opening any view; saving a password; clearing
+itself and answers without opening any view, using the current screen’s
+guide for the Home editor or the Android launcher. Both Cloud and local
+answers follow the controls on that surface. This includes Add to Home
+in the classic editor and dragging from the Apps list in the launcher.
+The guide also covers saving a password; clearing
 Browser history; and Contacts access, which Contacts asks for and App
 Permissions does not hold (without these paths the model gave a generic
 Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
@@ -698,10 +709,18 @@ a named person a short quoted message uses those exact words as the body,
 even if the owner calls them a title. It goes to the Slack draft review
 and is posted only upon approval.
 
+A direct question about Slack messages received today or yesterday needs
+a search for that local day in the current turn. Neither a Home badge nor
+a previous answer establishes who wrote. If the first answer skips that
+search, the host asks once more. A refusal is reported as such. Without
+a matching lookup Alpha says it could not verify the messages.
+
 A Slack history request stays in Slack. To summarize a message from
 Slackbot, verify the conversation and sender there. If Slack is signed
 out or no conversation matches, say so. A missing result never permits
 a substitute read of phone texts, even after another Slack lookup.
+The system members' IDs and mentions identify Slack even when a
+conversation is missing.
 
 ```quint
 pure val slackSearchGuidance: str = "The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."

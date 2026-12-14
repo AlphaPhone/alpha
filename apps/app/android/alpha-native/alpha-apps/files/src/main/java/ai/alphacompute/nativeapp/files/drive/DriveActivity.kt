@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -93,7 +94,11 @@ class DriveActivity : ComponentActivity() {
         setContent {
             val theme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = theme) {
-                key(store) { DriveScreen(store, connecting, ::reconnect, ::openSettings) }
+                val required by probe.signInRequired.collectAsStateWithLifecycle()
+                val binder by platform.collectAsStateWithLifecycle()
+                val signIn = required && probe.isConnected && binder?.isBinderAlive == true &&
+                    AlphaCrossAppIntents.isUnlocked(this@DriveActivity)
+                key(store) { DriveScreen(store, connecting, ::reconnect, ::openSettings, signIn) }
             }
         }
     }

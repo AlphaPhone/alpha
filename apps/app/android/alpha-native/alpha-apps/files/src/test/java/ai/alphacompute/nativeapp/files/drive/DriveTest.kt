@@ -163,6 +163,8 @@ class DriveTest {
 
     @Test fun entryDistinguishesMissingCoreFromMissingReadAccessAndKeepsUnconfirmedChangesVisible() {
         assertEquals(DriveAccessPrompt("Connecting to Alpha…", true), driveAccessPrompt(null, true))
+        assertEquals(DriveAccessPrompt("Sign in to Alpha", false), driveAccessPrompt(null, true, signInRequired = true))
+        assertEquals("Connect Google", driveAccessPrompt(DriveState(), false, signInRequired = true)?.action)
         val noSession = requireNotNull(driveAccessPrompt(null, false))
         assertEquals("Account settings", noSession.action)
         assertFalse(noSession.loading)

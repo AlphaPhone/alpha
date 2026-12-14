@@ -5,7 +5,7 @@ import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, viewHostService
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { localTimeLeft } from "../../gen/agent.ts";
-import { homeTileInstructions } from "./app-guide.ts";
+import { currentHomeInstructions, homeEditTarget, launcherPanels } from "./app-guide.ts";
 import {
   HOST_CONTACT_KINDS,
   HOST_CUE_END,
@@ -218,8 +218,7 @@ async function screenTarget(
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
   const sms = /^send ([\p{L}][\p{L}'\u2019-]*(?: [\p{L}][\p{L}'\u2019-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
-  const homeEdit = /^(?:put|add|move|remove) (?:my |the )?([\p{L}\p{N} ]{1,100}) (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request)?.[1];
-  if (homeEdit && /\b(?:and|then|instead|unless|without)\b/iu.test(homeEdit)) return undefined;
+  const homeEdit = homeEditTarget(request);
   if (!opening && !systemCheck && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
   const name = opening || systemCheck ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
   const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
@@ -244,15 +243,8 @@ async function screenTarget(
   }
   if (homeEdit) {
     if (!screen || turn.ownerText !== request || turn.message.content.text !== request) return undefined;
-    const launcher = screen.view === "launcher" && !screen.truncated
-      && (screen.layer === "launcher-home-menu" || screen.layer === "launcher-apps")
-      && nativePanelTitles.get("launcher")?.get(screen.layer) === screen.text ? screen.layer : undefined;
-    if (!launcher && (screen.view !== "home" || screen.layer !== undefined)) return undefined;
-    const target = homeEdit.toLowerCase();
-    const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
-      || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
-      || serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(target);
-    return tile ? { type: "instructions", instructions: homeTileInstructions(request, launcher) } : undefined;
+    const instructions = currentHomeInstructions(request, screen, serviceOf(runtime, viewHostServiceKey)?.declaredNames?.());
+    return instructions ? { type: "instructions", instructions } : undefined;
   }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
@@ -656,7 +648,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
 ]);
 
 const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
-  ["launcher", new Map([["launcher-home-menu", "Home menu"], ["launcher-apps", "Apps list"]])],
+  ["launcher", launcherPanels],
   ["browser", new Map([
     ["browser-bookmarks", "Bookmarks"],
     ["browser-history", "History"],

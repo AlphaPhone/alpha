@@ -14,13 +14,13 @@ import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.control.AlphaUiControlExecutor;
+import ai.alphacompute.ipc.AlphaClipboard;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.BroadcastReceiver;
-import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentCallbacks;
 import android.content.ComponentName;
@@ -63,6 +63,7 @@ import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.ActionMode;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -782,6 +783,7 @@ public final class AlphaFloatingOverlayController implements
     private TranscriptScroll messagesScroll;
     private LinearLayout messagesList;
     private EditText inputField;
+    private HorizontalScrollView editActions;
     private ImageButton sendButton;
 
     private AlphaShimmerLabelView activeAssistantBubble;
@@ -4743,6 +4745,7 @@ public final class AlphaFloatingOverlayController implements
         sheetCard = null;
         if (inferenceNotice != null) inferenceNotice.close();
         inferenceNotice = null;
+        dismissEditActions();
         sheetFooterContainer = null;
         compactKeyboard = false;
         sheetLayoutParamsUpdateCount = 0;
@@ -5496,7 +5499,16 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private FrameLayout buildSheetView(Context hostContext) {
-        FrameLayout scrim = new FrameLayout(hostContext);
+        FrameLayout scrim = new FrameLayout(hostContext) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN && editActions != null) {
+                    Rect bounds = new Rect();
+                    if (!editActions.getGlobalVisibleRect(bounds)
+                        || !bounds.contains((int) event.getRawX(), (int) event.getRawY())) dismissEditActions();
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
         scrim.setBackgroundColor(activePalette.isDark() ? COLOR_SCRIM_DARK : COLOR_SCRIM_LIGHT);
         scrim.setClickable(true);
         scrim.setOnClickListener(view -> {
@@ -5874,7 +5886,20 @@ public final class AlphaFloatingOverlayController implements
         composer.addView(attachBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         attachButton = attachBtn;
 
-        EditText input = new EditText(hostContext);
+        EditText input = new EditText(hostContext) {
+            @Override public ActionMode startActionMode(ActionMode.Callback callback, int type) {
+                ActionMode nativeMenu = super.startActionMode(callback, type);
+                // A WindowManager overlay has no Activity decor to present the text toolbar.
+                if (nativeMenu == null && type == ActionMode.TYPE_FLOATING) showEditActions(this);
+                return nativeMenu;
+            }
+
+            @Override public void onWindowFocusChanged(boolean focused) {
+                super.onWindowFocusChanged(focused);
+                if (!focused && this == inputField) dismissEditActions();
+            }
+        };
+        input.setOnLongClickListener(view -> input.length() == 0 && showEditActions(input));
         input.setId(R.id.alpha_overlay_input);
         input.setContentDescription("Message Alpha");
         input.setHint("Message Alpha");
@@ -5896,6 +5921,7 @@ public final class AlphaFloatingOverlayController implements
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 if (inputField != input) return;
+                dismissEditActions();
                 if (s.length() == 0) {
                     secureDrafts.remove(activeBackup);
                     activeBackup = null;
@@ -6824,6 +6850,7 @@ public final class AlphaFloatingOverlayController implements
         if (inputField != null) inputField.setText("");
         pendingAttachments.clear();
         renderPendingAttachmentsStrip();
+        dismissEditActions();
         if (sheetPresentation != null) sheetPresentation = new Object();
         capturedScreen = null;
         AlphaAccessibilityService.clearAssistWebUri();
@@ -7433,6 +7460,10 @@ public final class AlphaFloatingOverlayController implements
 
     private void handleSheetBackAction() {
         if (mode != Mode.SHEET || sheetDismissing) return;
+        if (editActions != null) {
+            dismissEditActions();
+            return;
+        }
         if (sheetSearchBar != null && sheetSearchBar.getVisibility() == View.VISIBLE) {
             closeSheetSearchBar(true);
             return;
@@ -7904,6 +7935,74 @@ public final class AlphaFloatingOverlayController implements
         return mode == Mode.SHEET && !sheetDismissing && !keyguardHidden && !isDeviceLocked() && !isSensitiveHidden()
             && !protectedForeground && !pickerHidden && !screenConsentHidden && screenFocusYield == null
             && externalScreenReveal == null && shownOnSheet(source) && source.isEnabled();
+    }
+
+    // spec/app/assistant/chats.md, "Story: Reuse words from a message"
+    private boolean showEditActions(EditText input) {
+        if (input != inputField || !activeComposerSource(input) || !input.hasWindowFocus()
+            || sheetFooterContainer == null || composerBar == null || !input.requestFocus()) return false;
+        int at = sheetFooterContainer.indexOfChild(composerBar);
+        if (at < 0) return false;
+        dismissEditActions();
+        closeExpandedMessageActions();
+
+        var actions = new LinearLayout(input.getContext());
+        actions.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
+        if (input.hasSelection()) {
+            addEditAction(actions, input, android.R.string.cut, android.R.id.cut);
+            addEditAction(actions, input, android.R.string.copy, android.R.id.copy);
+        }
+        if (hasPaste(input)) addEditAction(actions, input, android.R.string.paste, android.R.id.pasteAsPlainText);
+        if (Math.abs(input.getSelectionEnd() - input.getSelectionStart()) < input.length()) {
+            addEditAction(actions, input, android.R.string.selectAll, android.R.id.selectAll);
+        }
+        if (actions.getChildCount() == 0) return false;
+
+        editActions = new HorizontalScrollView(input.getContext());
+        editActions.setHorizontalScrollBarEnabled(false);
+        editActions.addView(actions);
+        var params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMarginStart(dp(40));
+        params.bottomMargin = dp(6);
+        sheetFooterContainer.addView(editActions, at, params);
+        return true;
+    }
+
+    private static boolean hasPaste(EditText input) {
+        try {
+            var clipboard = input.getContext().getSystemService(ClipboardManager.class);
+            return clipboard != null && clipboard.hasPrimaryClip();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private void addEditAction(LinearLayout row, EditText input, int label, int operation) {
+        TextView item = new TextView(input.getContext());
+        item.setText(label);
+        item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        item.setTextColor(activePalette.ink());
+        item.setGravity(Gravity.CENTER);
+        item.setMinHeight(dp(46));
+        item.setPadding(dp(14), 0, dp(14), 0);
+        item.setOnClickListener(view -> {
+            if (editActions == null || row.getParent() != editActions || input != inputField
+                || !activeComposerSource(input) || !input.isFocused() || !input.hasWindowFocus()) return;
+            dismissEditActions();
+            // Use Android's selection and input pipeline. Only a deliberate Paste reads the clip.
+            try {
+                input.onTextContextMenuItem(operation);
+                if (operation == android.R.id.selectAll && input.hasSelection()) showEditActions(input);
+            } catch (RuntimeException unavailable) {
+                Toast.makeText(appContext, "Clipboard unavailable", Toast.LENGTH_SHORT).show();
+            }
+        });
+        row.addView(item);
+    }
+
+    private void dismissEditActions() {
+        if (editActions != null && editActions.getParent() instanceof ViewGroup parent) parent.removeView(editActions);
+        editActions = null;
     }
 
     private void handleComposerActionClicked() {
@@ -9588,20 +9687,16 @@ public final class AlphaFloatingOverlayController implements
         closeExpandedMessageActions();
         closeAttachMediaSheet();
         expandedActionsMessageId = entry.id;
-        if (entry.actionsBar == null) {
-            entry.actionsBar = buildMessageActionsRow(entry);
-            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            barLp.topMargin = dp(6);
-            if (!entry.user) {
-                barLp.setMarginStart(dp(30));
-            }
-            entry.container.addView(entry.actionsBar, barLp);
-        } else {
-            entry.actionsBar.setVisibility(View.VISIBLE);
+        entry.actionsBar = buildMessageActionsRow(entry);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        barLp.topMargin = dp(6);
+        if (!entry.user) {
+            barLp.setMarginStart(dp(30));
         }
+        entry.container.addView(entry.actionsBar, barLp);
         updateMessageReadAloudUi();
     }
 
@@ -9609,7 +9704,10 @@ public final class AlphaFloatingOverlayController implements
         if (expandedActionsMessageId.isEmpty()) return;
         for (MessageEntry entry : messageEntries) {
             if (entry.actionsBar != null) {
-                entry.actionsBar.setVisibility(View.GONE);
+                entry.container.removeView(entry.actionsBar);
+                entry.actionsBar = null;
+                entry.readAloudIcon = null;
+                entry.readAloudAction = null;
             }
         }
         expandedActionsMessageId = "";
@@ -9623,9 +9721,9 @@ public final class AlphaFloatingOverlayController implements
         row.setPadding(dp(4), dp(4), dp(4), dp(4));
         row.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
 
-        row.addView(createMessageActionButton(ctx, "Reply", "Reply", R.drawable.ic_alpha_lucide_corner_up_left, activePalette.ink(), () -> {
-            String replyText = entry.user ? entry.text : messagePlainText(entry.text);
-            quotedMessageText = replyText;
+        String words = entry.user ? entry.text : messagePlainText(entry.text);
+        row.addView(createMessageActionButton(ctx, "Reply", "Reply", R.drawable.ic_alpha_lucide_corner_up_left, activePalette.ink(), ignored -> {
+            quotedMessageText = words;
             editingMessageId = "";
             renderQuoteEditBar();
             closeExpandedMessageActions();
@@ -9634,13 +9732,13 @@ public final class AlphaFloatingOverlayController implements
             }
         }));
 
-        row.addView(createMessageActionButton(ctx, "Copy", "Copy", R.drawable.ic_alpha_lucide_copy, activePalette.ink(), () -> {
-            copyTextToClipboard(entry.user ? entry.text : messagePlainText(entry.text));
-            closeExpandedMessageActions();
-        }));
+        if (!words.isBlank()) {
+            row.addView(createMessageActionButton(ctx, "Copy", "Copy", R.drawable.ic_alpha_lucide_copy,
+                activePalette.ink(), label -> copyMessage(entry, label, words)));
+        }
 
         if (entry.user) {
-            row.addView(createMessageActionButton(ctx, "Edit", "Edit and resend", R.drawable.ic_alpha_lucide_pencil, activePalette.ink(), () -> {
+            row.addView(createMessageActionButton(ctx, "Edit", "Edit and resend", R.drawable.ic_alpha_lucide_pencil, activePalette.ink(), ignored -> {
                 editingMessageId = entry.id;
                 quotedMessageText = "";
                 renderQuoteEditBar();
@@ -9658,7 +9756,7 @@ public final class AlphaFloatingOverlayController implements
                 "Read aloud",
                 R.drawable.ic_alpha_lucide_audio_lines,
                 activePalette.accent(),
-                () -> toggleReadMessageAloud(entry)
+                ignored -> toggleReadMessageAloud(entry)
             );
             if (readWrap.getChildCount() >= 2 && readWrap.getChildAt(0) instanceof ImageView icon && readWrap.getChildAt(1) instanceof TextView label) {
                 entry.readAloudIcon = icon;
@@ -9676,14 +9774,13 @@ public final class AlphaFloatingOverlayController implements
         String contentDesc,
         int iconRes,
         int tintColor,
-        Runnable onClick
+        Consumer<TextView> onClick
     ) {
         LinearLayout btn = new LinearLayout(ctx);
         btn.setOrientation(LinearLayout.HORIZONTAL);
         btn.setGravity(Gravity.CENTER_VERTICAL);
         btn.setContentDescription(contentDesc);
         btn.setPadding(dp(8), dp(6), dp(8), dp(6));
-        btn.setOnClickListener(view -> onClick.run());
 
         ImageView icon = new ImageView(ctx);
         icon.setImageResource(iconRes);
@@ -9698,14 +9795,13 @@ public final class AlphaFloatingOverlayController implements
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         text.setTypeface(Typeface.DEFAULT_BOLD);
         btn.addView(text);
+        btn.setOnClickListener(view -> onClick.accept(text));
         return btn;
     }
 
     private static String messagePlainText(String raw) {
-        String plain = AlphaOverlayRichText.toPlainText(raw);
-        if (!plain.isEmpty()) return plain;
-        String spoken = AlphaOverlayRichText.toSpokenText(raw);
-        return !spoken.isEmpty() ? spoken : (raw == null ? "" : raw);
+        var parsed = AlphaOverlayRichText.parse(raw, false);
+        return parsed.plainText().isBlank() ? parsed.spokenText() : parsed.plainText();
     }
 
     private void toggleReadMessageAloud(MessageEntry entry) {
@@ -9807,14 +9903,23 @@ public final class AlphaFloatingOverlayController implements
         updateSheetComposerMode();
     }
 
-    private void copyTextToClipboard(String text) {
-        if (text == null || text.isEmpty()) return;
-        ClipboardManager clipboard = appContext.getSystemService(ClipboardManager.class);
-        if (clipboard == null) return;
-        try {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Ask Alpha", text));
-        } catch (RuntimeException ignored) {
-        }
+    // spec/app/assistant/chats.md, "Story: Reuse words from a message"
+    private void copyMessage(MessageEntry entry, TextView label, String words) {
+        LinearLayout bar = entry.actionsBar;
+        if (bar == null || !(label.getParent() instanceof View button) || button.getParent() != bar
+            || !button.isEnabled() || !entry.id.equals(expandedActionsMessageId) || !messageEntries.contains(entry)) return;
+
+        boolean copied = AlphaClipboard.copy(appContext, words);
+        button.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        label.setText(copied ? "Copied" : "Retry copy");
+        button.setContentDescription(copied ? "Copied" : "Couldn’t copy. Retry");
+        if (!copied) return;
+        button.setEnabled(false);
+        mainHandler.postDelayed(() -> {
+            if (entry.actionsBar == bar && entry.id.equals(expandedActionsMessageId) && messageEntries.contains(entry)) {
+                closeExpandedMessageActions();
+            }
+        }, 1200L);
     }
 
     // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
@@ -9890,6 +9995,7 @@ public final class AlphaFloatingOverlayController implements
             retireScreenshot();
             updateComposerActionButton();
         }
+        dismissEditActions();
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
         if (next == Mode.SHEET && replyChoices != null) {
             bindReplyChoices(replyChoices.entry(), replyChoices.scope(), replyChoices.rows());

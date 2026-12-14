@@ -453,7 +453,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshSystemUpdates(): Deferred<SystemUpdatesUiState?>? = updatesController.refresh()
 
-    suspend fun observeSystemUpdates() = updatesController.observeWhileVisible()
+    suspend fun observeSystemUpdates(checkOnEntry: () -> Boolean) = updatesController.observeWhileVisible(checkOnEntry)
 
     fun continueCoreUpdate(id: String, launch: (String) -> Unit) = updatesController.continueInAndroid(id, launch)
 

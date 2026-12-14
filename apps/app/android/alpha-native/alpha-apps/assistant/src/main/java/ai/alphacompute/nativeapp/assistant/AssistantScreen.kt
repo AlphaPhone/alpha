@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.ui.MessageCopyAction
 import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.ExpandedComposerMinHeight
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
@@ -12,9 +13,6 @@ import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -202,6 +200,7 @@ internal fun AssistantScreen(
     onDismissAttachmentNotice: () -> Unit = {},
     onToggleTurnSelection: (String) -> Unit = {},
     onClearTurnSelection: () -> Unit = {},
+    onCopyMessage: (String) -> Boolean,
     onReplyToTurn: (String) -> Unit = {},
     onClearReplyQuote: () -> Unit = {},
     onEditTurn: (String) -> Unit = {},
@@ -626,6 +625,7 @@ internal fun AssistantScreen(
                                     onReply = { onReplyToTurn(turn.id) },
                                     onEdit = if (uiState.canStartEmptyThread) ({ onEditTurn(turn.id) }) else null,
                                     onFork = if (uiState.canChangeThread) ({ onForkFromTurn(turn.id) }) else null,
+                                    onCopy = onCopyMessage,
                                     onActionComplete = onClearTurnSelection,
                                 )
                                 TurnAuthor.ASSISTANT -> AssistantTurnBlock(
@@ -641,6 +641,7 @@ internal fun AssistantScreen(
                                             uiState.canAnswer(turn)
                                     },
                                     onSelectChoice = { name, index -> onSelectChoice(turn, name, index) },
+                                    onCopy = onCopyMessage,
                                     onActionComplete = onClearTurnSelection,
                                 )
                             }
@@ -805,9 +806,9 @@ private fun UserTurnBubble(
     onReply: () -> Unit,
     onEdit: (() -> Unit)?,
     onFork: (() -> Unit)?,
+    onCopy: (String) -> Boolean,
     onActionComplete: () -> Unit,
 ) {
-    val context = LocalContext.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
@@ -869,10 +870,9 @@ private fun UserTurnBubble(
                 isOwner = true,
                 isReadingAloud = false,
                 onReply = onReply,
-                onCopy = {
-                    copyAssistantText(context, turn.text)
-                    onActionComplete()
-                },
+                copyText = turn.text,
+                onCopy = onCopy,
+                onCopied = onActionComplete,
                 onEdit = onEdit,
                 onToggleReadAloud = null,
             )
@@ -892,6 +892,7 @@ private fun AssistantTurnBlock(
     onFork: (() -> Unit)?,
     questionAvailable: ((String) -> Boolean)?,
     onSelectChoice: (String, Int) -> Unit,
+    onCopy: (String) -> Boolean,
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1019,11 +1020,9 @@ private fun AssistantTurnBlock(
                 isOwner = false,
                 isReadingAloud = isReadingAloud,
                 onReply = onReply,
-                onCopy = {
-                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText }
-                    copyAssistantText(context, cleanCopy)
-                    onActionComplete()
-                },
+                copyText = parsed.plainText.ifBlank { parsed.spokenText },
+                onCopy = onCopy,
+                onCopied = onActionComplete,
                 onEdit = null,
                 onToggleReadAloud = onToggleReadAloud,
             )
@@ -1094,7 +1093,9 @@ private fun MessageActionsPillRow(
     isOwner: Boolean,
     isReadingAloud: Boolean,
     onReply: () -> Unit,
-    onCopy: () -> Unit,
+    copyText: String,
+    onCopy: (String) -> Boolean,
+    onCopied: () -> Unit,
     onEdit: (() -> Unit)?,
     onToggleReadAloud: (() -> Unit)?,
 ) {
@@ -1113,11 +1114,12 @@ private fun MessageActionsPillRow(
                 label = "Reply",
                 onClick = onReply,
             )
-            ActionPillItem(
-                icon = Icons.Outlined.ContentCopy,
-                label = "Copy",
-                onClick = onCopy,
-            )
+            MessageCopyAction(copyText, onCopy, onCopied) { label, modifier, copy ->
+                ActionPillItem(
+                    icon = Icons.Outlined.ContentCopy, label = label,
+                    modifier = modifier, onClick = copy,
+                )
+            }
             if (onEdit != null) {
                 ActionPillItem(
                     icon = Icons.Outlined.Edit,
@@ -1147,9 +1149,10 @@ private fun ActionPillItem(
     contentDescription: String? = label,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
@@ -1173,11 +1176,6 @@ private fun ActionPillItem(
             )
         }
     }
-}
-
-private fun copyAssistantText(context: Context, text: String) {
-    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    runCatching { manager.setPrimaryClip(ClipData.newPlainText("Alpha message", text)) }
 }
 
 @Composable

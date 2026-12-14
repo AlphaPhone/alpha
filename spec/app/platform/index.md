@@ -92,6 +92,12 @@ repeating any request. If Alpha responds without a usable session,
 **Open Alpha Settings** opens the signed Settings app for the owner to
 review setup. It never signs in or changes a setting.
 
+For these apps and Drive, signed Core can say **Sign in to Alpha** when
+the unlocked phone uses Cloud and its local store confirms a settled
+sign-out. The Settings button then opens Account. This hint grants no
+session or access and carries no account details. A new status or a
+lost connection replaces it. A timeout alone never implies sign-out.
+
 ### The agent hears the device headers a request names, on the phone as in a browser
 
 A request or a streamed turn names the phone to the agent with eliza's
