@@ -185,7 +185,7 @@ export const cloud: AreaFlows = {
     },
     {
       id: "google-connection",
-      title: "Connecting Google, held back for the account session, then through it",
+      title: "Google consent needs the mail lease and changing mail needs the account session",
       stories: [reach],
       world: (world) => {
         world.inbox.google = undefined;
@@ -202,24 +202,31 @@ export const cloud: AreaFlows = {
         const connect = page.getByRole("button", { name: "Connect Gmail" }).first();
         await connect.waitFor();
         await shot("Google not connected: Connect Gmail");
+        await onPhone((phone) => { phone.mailLease.held = false; });
         await connect.click();
         await page.waitForTimeout(800);
-        await shot("connecting Google held back, at once: the phone has no account session");
+        await shot("without a mail lease the phone holds back Google consent");
         await page.waitForTimeout(8000);
-        await shot("connecting Google held back, eight seconds on");
-        await onPhone((phone) => { phone.mailLease.session = true; });
+        await onPhone((phone) => {
+          if (phone.mailLease.heldBack === 0 || phone.inbox.consent?.opened.length !== 0) throw new Error("Consent was not blocked by the missing mail lease");
+          phone.mailLease.held = true;
+        });
+        const requests = () => world.inbox.consent?.requests.length;
+        if (requests() !== 0) throw new Error("Google consent reached Cloud without a mail lease");
+        await shot("no consent request after waiting");
         await connect.click();
         await page.waitForTimeout(2500);
-        const opened = await page.evaluate(() => (globalThis as unknown as { alphaCapture: { world: { inbox: { consent?: { opened: string[] } } } } }).alphaCapture.world.inbox.consent?.opened.length ?? 0);
-        if (opened !== 1) throw new Error(`Google's consent was opened ${String(opened)} times`);
-        await shot("signed in again: Google's consent opened in the browser");
+        await onPhone((phone) => {
+          if (phone.inbox.consent?.opened.length !== 1) throw new Error("Expected one Google consent page after restoring the mail lease");
+        });
+        if (requests() !== 1) throw new Error("Expected one Google consent request after restoring the mail lease");
+        await shot("with the mail lease restored, Google consent opens once");
         world.inbox.google = { email: "owner@gmail.test", connection: "grant-2", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write", "google.gmail.triage", "google.gmail.send", "google.gmail.manage"] };
         await press("home");
         await home();
         await open("Inbox");
         await list.waitFor();
         await shot("Google connected: its mail is read");
-        await onPhone((phone) => { phone.mailLease.session = false; });
         const row = await list.boundingBox();
         if (row === null) throw new Error("Inbox draws no message");
         const y = row.y + row.height / 2;
@@ -229,17 +236,18 @@ export const cloud: AreaFlows = {
         await page.mouse.up();
         await page.locator("[role=dialog], [role=alertdialog]").last().getByRole("button", { name: "Yes", exact: true }).last().click();
         await page.waitForTimeout(13_000);
+        if (world.inbox.changes.length !== 0) throw new Error("A mail change reached Cloud without an account session");
         await shot("a mail change held back for want of the account session");
         await press("home");
         await home();
         await open("Settings");
-        await page.getByRole("region", { name: "Settings" }).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("region", { name: "Settings" }).getByRole("button", { name: /^Inbox/ }).click();
-        await page.getByRole("button", { name: "Google & email" }).waitFor();
-        await shot("Settings → Apps → Inbox: Google & email");
-        await page.getByRole("button", { name: "Google & email" }).click();
-        await page.waitForTimeout(2000);
-        await shot("Google & email opens the Inbox, the Google connection's own screen");
+        await page.locator("button[data-settings-row='account']").click();
+        const account = page.getByRole("dialog", { name: "Account" });
+        await account.getByRole("tab", { name: "Google" }).click();
+        const google = account.getByRole("tabpanel", { name: "Google" });
+        await google.getByRole("button", { name: "Connect Google", exact: true }).waitFor();
+        await google.getByRole("button", { name: "Connect Drive for reading", exact: true }).waitFor();
+        await shot("Settings shows the Google connection and separate Drive permissions");
       },
     },
     {
