@@ -62,7 +62,7 @@ internal object MailJsonParser {
                 if (pos >= s.length || s[pos] != ':') return null
                 pos += 1
                 val value = readValue() ?: return null
-                map[key] = value
+                if (map.put(key, value) != null) return null
                 skipWs()
                 if (pos >= s.length) return null
                 when (s[pos]) {
@@ -183,22 +183,38 @@ object InboxJsonCodec {
         }
     }
 
-    fun parseAccounts(json: String?): List<GoogleMailAccount> {
-        val parsed = MailJsonParser.parse(json) ?: return emptyList()
-        val accounts = when (parsed) {
-            is MailJson.Arr -> parsed.items.mapNotNull { parseAccountObj(it as? MailJson.Obj) }
-            is MailJson.Obj -> {
-                val arr = parsed.arr("accounts")
-                if (arr.isNotEmpty()) {
-                    arr.mapNotNull { parseAccountObj(it as? MailJson.Obj) }
-                } else {
-                    listOfNotNull(parseAccountObj(parsed))
-                }
+    // spec/app/account/google.md, "A readback replaces the accounts, says when one allows less than before, and forgets the mail of every account no longer listed or no longer readable"
+    fun parseAccounts(json: String?, single: Boolean = false): List<GoogleMailAccount>? {
+        fun MailJson.Obj.failed() = bool("ok") == false || bool("success") == false ||
+            ("error" in map && map["error"] != MailJson.Null)
+        val parsed = MailJsonParser.parse(json) ?: return null
+        if (parsed is MailJson.Obj && parsed.failed()) return null
+        val data = (parsed as? MailJson.Obj)?.map?.get("data") ?: parsed
+        if (data is MailJson.Obj && data.failed()) return null
+        val rows = when {
+            single && data is MailJson.Obj -> {
+                if (data.bool("connected") == false) return emptyList()
+                listOf(data)
             }
-            else -> emptyList()
+            data is MailJson.Arr -> data.items
+            data is MailJson.Obj -> ((data.map["accounts"] ?: data.map["connections"]) as? MailJson.Arr)?.items
+            else -> null
+        } ?: return null
+        val ids = HashSet<String>()
+        return rows.mapNotNull { item ->
+            val row = item as? MailJson.Obj ?: return null
+            val id = row.str("connectionId") ?: return null
+            if (!id.matches(Regex("[A-Za-z0-9_-]{1,256}")) || !ids.add(id) || row.failed()) return null
+            val connected = row.bool("connected") ?: return null
+            if (!connected) return@mapNotNull null
+            if ("configured" in row.map && row.bool("configured") == null ||
+                "provider" in row.map && row.str("provider") == null ||
+                "side" in row.map && row.str("side") == null
+            ) return null
+            val caps = row.map["grantedCapabilities"] as? MailJson.Arr ?: return null
+            if (caps.items.any { it !is MailJson.Str || it.value.isBlank() }) return null
+            parseAccountObj(row)?.takeIf { it.connected }
         }
-        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }
-            ?.filter { it.connected }.orEmpty()
     }
 
     fun parseConnectAuthUrl(json: String?): String? {

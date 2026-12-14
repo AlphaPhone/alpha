@@ -363,7 +363,6 @@ class AlphaKeystorePasswordVault(
             if (trimmed.isEmpty()) return ""
             val withoutScheme = trimmed
                 .removePrefix("https://")
-                .removePrefix("http://")
                 .trimEnd('/')
             return withoutScheme
         }
