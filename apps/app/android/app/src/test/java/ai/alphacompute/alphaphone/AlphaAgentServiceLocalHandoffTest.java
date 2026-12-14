@@ -24,6 +24,7 @@ import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.HealthPolicy;
 import ai.eliza.os.agent.inference.InferenceHost;
@@ -53,6 +54,8 @@ import android.os.UserManager;
 import androidx.work.Configuration;
 import androidx.work.testing.SynchronousExecutor;
 import androidx.work.testing.WorkManagerTestInitHelper;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PluginCall;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -604,6 +607,62 @@ public final class AlphaAgentServiceLocalHandoffTest {
             }
             assertEquals(0, context.starts);
         } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
+    @Test
+    public void settingsDrainsALoneClassicRequestWhenItsChannelRetires() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var channel = AgentService.channel();
+        var policy = channel.policy();
+        var renderer = ChannelPolicy.CallerKind.RENDERER;
+        var routes = policy.gate(renderer).served();
+        AgentSocketClient client = ReflectionHelpers.getField(channel, "client");
+        var connecting = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        long epoch = policy.firstOpenable(1L);
+        String path = "/api/chat";
+        try {
+            signIn(store, "alice", "first");
+            assertTrue(policy.loadRouteTable(renderer, new org.json.JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", path).put("stream", false)).toString()));
+            ReflectionHelpers.setField(channel, "client", new AgentSocketClient(socket -> {
+                connecting.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new java.io.IOException("Closed before connecting");
+            }, System::nanoTime));
+            assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("classic.sock")));
+            var failure = new AtomicReference<String>();
+            var data = new JSObject().put("id", "turn").put("method", "POST").put("path", path).put("body", new JSObject());
+            new AlphaAgentPlugin().request(new PluginCall(null, "ElizaAgent", "test", "request", data) {
+                @Override public void reject(String message, String code, Exception cause, JSObject details) {
+                    failure.set(code);
+                }
+            });
+            assertTrue(connecting.await(5, TimeUnit.SECONDS));
+            var hold = AlphaAgentService.beginSettingsSignOut(app, store.current().credentialId());
+            assertTrue(hold != null);
+            try {
+                assertFalse(hold.drained().isDone());
+                assertTrue(channel.retire(epoch));
+                assertEquals("Restarted", failure.get());
+                assertTrue(policy.pending().isEmpty());
+                assertTrue(AlphaAgentService.awaitSettingsSignOut(app, hold));
+                assertTrue(hold.drained().isDone());
+            } finally {
+                AlphaAgentService.finishSettingsSignOut(app, hold);
+            }
+        } finally {
+            release.countDown();
+            channel.retire(epoch);
+            ReflectionHelpers.setField(channel, "client", client);
+            policy.loadRoutes(renderer, routes);
             store.signOut();
         }
     }
