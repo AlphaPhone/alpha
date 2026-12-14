@@ -764,6 +764,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-albums", "Albums"],
     ["photos-all", "Photo library"],
     ["photos-access", "Photos access needed"],
+    ["photos-library-grid", "Photos"],
     ["photos-camera-photo", "Camera photo"],
     ["photos-camera-video", "Camera video"],
     ["photos-info", "Photo info"],

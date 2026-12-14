@@ -567,7 +567,10 @@ notices carry only the heading. No control or action handle goes with it.
 On a phone without image admission, standalone Phone, Messages and
 Contacts can name their unavailable notice. Standalone Camera, Photos and
 Files can name **Camera off**, **Photos access needed** and **Allow all
-files access** while the matching notice is fully visible. Core accepts
+files access** while the matching notice is fully visible. If Photos can
+already display its own pictures without wider access, a library grid
+with no offered controls gives just **Photos**, with no image or filename.
+Core accepts
 only the fixed heading for the app in front, without controls or action
 handles. The owner signs in and grants permissions directly.
 

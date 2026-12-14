@@ -5719,7 +5719,8 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
-  it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it")', async () => {
+  // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+  it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     world.telephony.contacts = true;
@@ -7216,13 +7217,14 @@ describe("Browser hit-test", () => {
   // spec/app/settings/preferences.md, "Story: Choose how Alpha looks"; spec/app/settings/preferences.md, "Story: Make the text larger or smaller"
   it("Describes standalone access notices without granting access (spec/app/platform/index.md, \"Story: Reach the phone's native capabilities\")", async () => {
     await page.viewport(390, 844);
-    for (const view of ["Phone", "Messages", "Contacts", "Camera", "Files"] as const) {
+    for (const view of ["Phone", "Messages", "Contacts", "Camera", "Files", "Photos"] as const) {
       const world = { ...scene(), phone: true };
       world.camera.permission = "denied";
       world.files.access = "denied";
+      world.photos.rows.length = 0;
       const opened = await openOver(fakeWorld(world), only(`view:${view}`, "notice"), { world, surface: { mode: "app", view } });
       const id = view.toLowerCase();
-      const layer = view === "Camera" || view === "Files" ? `${id}-access` : `${id}-image-unavailable`;
+      const layer = view === "Camera" || view === "Files" || view === "Photos" ? `${id}-access` : `${id}-image-unavailable`;
       await expect.poll(thinOffer).toMatchObject({ view: id, layer, controls: [] });
       expect([world.telephony.contactPermissionRequests, world.camera.preview, world.files.access]).toEqual([0, undefined, "denied"]);
       await opened.close();
@@ -7234,7 +7236,7 @@ describe("Browser hit-test", () => {
     const photos = { ...scene(), phone: true };
     const photosView = await openOver(fakeWorld(photos), only("view:Photos", "notice"), { world: photos, surface: { mode: "app", view: "Photos" } });
     await expect.element(page.getByRole("button", { name: "Allow access", exact: true })).toBeVisible();
-    await expect.poll(thinOffer).toMatchObject({ view: "photos", layer: "photos-access", controls: [] });
+    await expect.poll(thinOffer).toMatchObject({ view: "photos", layer: "photos-library-grid", controls: [] });
     expect(thinOffer()?.controls.find(({ label }) => label === "Allow access")).toBeUndefined();
     await page.getByRole("button", { name: "Allow access", exact: true }).click();
     await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toBeVisible();

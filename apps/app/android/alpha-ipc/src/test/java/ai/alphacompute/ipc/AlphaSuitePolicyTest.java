@@ -1028,6 +1028,11 @@ public final class AlphaSuitePolicyTest {
 
     @Test public void standaloneAccessNoticesHaveNoControlOrOwnerData() {
         var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        String library = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-library-grid","revision":2,"controls":[]}
+            """;
+        assertEquals(new ThinNotesObservation.Offer(2, "photos-library-grid", List.of(), "Photos"), ThinNotesObservation.offer(photos, library));
         for (String view : List.of("Phone", "Messages", "Contacts", "Camera", "Photos", "Files")) {
             var app = policy.ruleForView(view);
             var profile = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
