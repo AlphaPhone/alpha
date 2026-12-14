@@ -673,6 +673,8 @@ it('Open routine after cancelling and confirming a rename (spec/app/workflows/in
     const retired = handle("Workflow name");
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await expect.element(review).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Workflow actions", exact: true })).not.toBeInTheDocument();
+    await expect.element(workflowName).not.toBeInTheDocument();
     expect(bridge?.perform(retired, "Retired name")).toBe("refused");
     expect(fields()).toBeUndefined();
     expect(names).toEqual([]);
@@ -806,6 +808,9 @@ it.each([
     expect(world.workflows.changes).toHaveLength(0);
     expect(world.workflows.phoneWrites).toHaveLength(0);
     expect(world.workflows.run).toBe(false);
+  } else {
+    await expect.element(action("Workflow actions")).toBeEnabled();
+    expect(fields()?.controls.some(({ label }) => label === "Workflow actions")).toBe(false);
   }
   await edit.click();
   const input = page.getByRole("textbox", { name: "Name", exact: true });
