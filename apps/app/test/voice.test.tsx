@@ -3065,11 +3065,13 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     world.ask.nextActions = () => [];
     await drawn(() => speakUtterance(world, "What is the weather?"));
     await drawn(() => vi.waitFor(() => expect(world.voice.spoken.slice(from).map((one) => one.text)).toEqual(["It is sunny today."])));
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
 
     world.ask.nextReplyChunks = ["Maya lands at six."];
     world.ask.nextActions = () => [kept("not-a-text")];
     await drawn(() => speakUtterance(world, "When does Maya land?"));
     await drawn(() => vi.waitFor(() => expect(world.voice.spoken.slice(from).map((one) => one.text)).toEqual(["It is sunny today.", "Maya lands at six."])));
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
 
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a listed review of this phone that is not a text, shown as no card, is said in full.
     alsoPending(review, "listed-note", { type: "create_note", title: "Maya's flight", body: "Lands at six." });
