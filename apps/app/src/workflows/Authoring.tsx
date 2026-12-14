@@ -763,7 +763,8 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       <div className="flex flex-wrap gap-2">
         {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
           ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
-        {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(discardDraft())}>
+        {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost"
+          data-screen-observe-only={state.discarding ? "" : undefined} onClick={() => void runtime.runPromiseExit(discardDraft())}>
           {state.discarding ? "Confirm discard" : "Discard draft"}
         </Button>}
         {state.unwritable && builder.can({ type: "keepDraft" }) && (draft.unreadable === undefined

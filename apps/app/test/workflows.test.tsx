@@ -25,6 +25,7 @@ import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords, resolveDraft } from "../src/workflows/authoring.vibe";
 import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -830,6 +831,14 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     };
     await press("Discard draft");
     await until(alpha, area, Builder, (state) => state.discarding);
+    // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
+    const request = "Press Confirm discard";
+    const editor = screenShown("workflows", 1, false, true, false, request);
+    const visit = screenVisit(editor, request);
+    const confirm = { type: "screen_press", label: "Confirm discard" } as const;
+    expect(screenRunNow(confirm, false, visit)).toBe("ControlNotRun");
+    expect(screenRunNow(confirm, true, visit)).toBe("ControlNotRun");
+    expect(editor?.description.controls.find(({ label }) => label === confirm.label)).toMatchObject({ role: "button", disabled: true });
     const prior = await readSlot(page);
     if (prior === undefined) throw new Error("First discard tap lost the edited draft");
     const original = JSON.parse(prior) as { held: number };
