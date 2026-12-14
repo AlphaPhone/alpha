@@ -7493,7 +7493,8 @@ describe("Browser hit-test", () => {
     }
     await photosView.close();
 
-    const settings = { ...scene(), phone: true };
+    const settings = { ...scene(), phone: true, image: true };
+    settings.launcher.standalone = true;
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
     const networkName = "Fixture private Wi-Fi";
     settings.settings.networks = settings.settings.networks.map((network) => ({ ...network, ssid: networkName }));
@@ -7533,7 +7534,7 @@ describe("Browser hit-test", () => {
         return { ok };
       },
     });
-    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
+    const settingsView = await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
       if (request.method !== "GET") settingsCloudWrites += 1;
       if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") {
         settingsConnectionReads += 1;
@@ -7541,10 +7542,21 @@ describe("Browser hit-test", () => {
       }
       return cloud(request);
     } }), only("view:Settings", "notice"), {
-      world: settings, surface: { mode: "app", view: "Settings" },
+      world: settings, requireNativeSignIn: true, surface: { mode: "app", view: "Settings" },
     });
+    // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
     const general = page.getByRole("heading", { name: "General", exact: true });
-    await expect.element(page.getByRole("button", { name: "General", exact: true })).toBeVisible();
+    const generalRow = page.getByRole("button", { name: "General", exact: true });
+    await expect.element(generalRow).toBeVisible();
+    await generalRow.click();
+    const phoneRow = page.getByRole("button", { name: "Phone", exact: true });
+    await phoneRow.click();
+    await expect.element(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Back to General", exact: true })).toBeEnabled();
+    await hardware("back");
+    await expect.element(phoneRow).toHaveFocus();
+    await hardware("back");
+    await expect.element(generalRow).toHaveFocus();
     await actThin("General");
     await expect.element(general).toBeVisible();
     await actThin("Sound");
@@ -7871,6 +7883,18 @@ describe("Browser hit-test", () => {
     await expect.element(networkRow).toHaveFocus();
     expect([settings.settings.wifiScans, settings.settings.joins.length, settings.settings.opened.length])
       .toEqual([previousScans + 1, previousJoins, previousAndroid]);
+    await hardware("back");
+    await expect.element(generalRow).toHaveFocus();
+    expect(settings.launcher.finishedTasks).toBe(0);
+    // spec/app/shell/index.md, "A standalone task keeps only its own app in its trail"
+    expect(settings.launcher.siblings).toEqual([]);
+    await settingsView.alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Photos" })));
+    await expect.poll(() => settings.launcher.siblings).toEqual(["Photos"]);
+    await expect.poll(async () => (await settingsView.alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual(["Settings"]);
+    await hardware("back");
+    await expect.poll(() => settings.launcher.finishedTasks).toBe(1);
+    expect(settings.launcher.siblings).toEqual(["Photos"]);
+    await expect.element(generalRow).toBeVisible();
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

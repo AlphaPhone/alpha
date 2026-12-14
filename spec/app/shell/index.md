@@ -250,10 +250,12 @@ closes the app as the rule above says.
 In a standalone Android app, the header Back lets the current detail,
 sheet or assistant visit take its step first. The same is true of the
 system gesture, even before Home's first-run walkthrough is finished.
-At the app root it asks Android to leave that task while the app is
-still the active view. If Android cannot leave the task, the same view
-stays active and the owner can try again. When the owner opens the app
-again, its rendered view and session agree.
+While its page is ready, the standalone app gets Back even if it has
+no visible header Back button. Only when the current view declines the
+step does it ask Android to put its task in the background. A borrowed
+Camera closes its capture instead. If the handoff arrives late or Android
+cannot leave the task, the same view stays active and the owner can try
+again. When the owner opens the app again, its rendered view and session agree.
 
 Phone, Messages and Contacts draw their first page the same way, as v119's
 telephony headers did: the Phone tabs (on Recents, Keypad, Voicemail and
@@ -600,6 +602,24 @@ pure def homeInFront(s: Shell): Shell =
 
 pure def stepAWindowInFrontKeepsAskAlpha(before: Shell, via: str, after: Shell): bool =
   (via == "appInFront" or via == "homeInFront") implies (after.assistant == before.assistant and after.textAsk == before.textAsk)
+```
+
+### A standalone task keeps only its own app in its trail
+
+When a standalone app opens or hands a link to a sibling app, it keeps
+its own page as the root. Android owns the return between tasks. Back
+inside the app can still close a detail, a dialog or Ask Alpha.
+
+```quint
+pure def canStandaloneInFront(s: Shell, view: View): bool = available(s, view)
+
+pure def standaloneInFront(s: Shell, view: View): Shell =
+  recordRoute({ before: s, after: { ...s, trail: List(view), drawer: false, front: AppFront({ view: view }) } })
+
+pure def lawAStandaloneTaskHasOneRoot(s: Shell, view: View): bool =
+  val shown = standaloneInFront(s, view)
+  shown.trail == List(view) and shown.front == AppFront({ view: view }) and not(shown.drawer)
+    and shown.assistant == s.assistant and shown.textAsk == s.textAsk
 ```
 
 ### The app drawn is the one whose window is in front
