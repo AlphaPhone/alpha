@@ -16,10 +16,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -373,9 +376,12 @@ class ProviderKeysController(
     val state: StateFlow<ProviderKeysUiState> = _state.asStateFlow()
 
     private var activeJob: Job? = null
+    private var savedLlmDigest: ByteArray? = null
     private var savedVoiceDigest: ByteArray? = null
 
     fun start(initialMode: LocalAiMode? = null) {
+        activeJob?.cancel()
+        savedLlmDigest = null
         savedVoiceDigest = null
         val loaded = runCatching { keyStore.load() }.getOrElse {
             _state.value = ProviderKeysUiState(activeMode = initialMode, errorMessage = "Saved keys are unavailable. Unlock your device and try again.")
@@ -383,30 +389,27 @@ class ProviderKeysController(
         }
         val llmSummary = loaded.llm?.toSummary()
         val voiceSummary = loaded.voice?.toSummary()
-        savedVoiceDigest = loaded.voice?.keyDigest()
+        savedLlmDigest = loaded.llm?.apiKey?.keyDigest()
+        savedVoiceDigest = loaded.voice?.apiKey?.keyDigest()
         val defaultLlmPreset = loaded.llm?.let { ByokPresets.findLlm(it.providerId) }
             ?: ByokPresets.LLM_PROVIDERS.first()
         val defaultVoicePreset = loaded.voice?.let { ByokPresets.findVoice(it.providerId) }
             ?: ByokPresets.VOICE_PROVIDERS.first()
 
-        _state.update { current ->
-            current.copy(
-                loaded = true,
-                coreBridgeSynced = false,
-                errorMessage = null,
-                activeMode = initialMode,
-                llmProviderId = loaded.llm?.providerId ?: defaultLlmPreset.id,
-                llmBaseUrl = loaded.llm?.baseUrl ?: defaultLlmPreset.defaultBaseUrl,
-                llmModel = loaded.llm?.model ?: defaultLlmPreset.defaultModel,
-                savedLlm = llmSummary,
-                voiceProviderId = loaded.voice?.providerId ?: defaultVoicePreset.id,
-                voiceModelId = loaded.voice?.modelId?.ifBlank { defaultVoicePreset.defaultModelId }
-                    ?: defaultVoicePreset.defaultModelId,
-                voiceVoiceId = loaded.voice?.voiceId?.ifBlank { defaultVoicePreset.defaultVoiceId }
-                    ?: defaultVoicePreset.defaultVoiceId,
-                savedVoice = voiceSummary,
-            )
-        }
+        _state.value = ProviderKeysUiState(
+            loaded = true,
+            activeMode = initialMode,
+            llmProviderId = loaded.llm?.providerId ?: defaultLlmPreset.id,
+            llmBaseUrl = loaded.llm?.baseUrl ?: defaultLlmPreset.defaultBaseUrl,
+            llmModel = loaded.llm?.model ?: defaultLlmPreset.defaultModel,
+            savedLlm = llmSummary,
+            voiceProviderId = loaded.voice?.providerId ?: defaultVoicePreset.id,
+            voiceModelId = loaded.voice?.modelId?.ifBlank { defaultVoicePreset.defaultModelId }
+                ?: defaultVoicePreset.defaultModelId,
+            voiceVoiceId = loaded.voice?.voiceId?.ifBlank { defaultVoicePreset.defaultVoiceId }
+                ?: defaultVoicePreset.defaultVoiceId,
+            savedVoice = voiceSummary,
+        )
         onByokConfiguredChanged(loaded.hasLlmKey)
     }
 
@@ -418,6 +421,7 @@ class ProviderKeysController(
 
     fun close() {
         activeJob?.cancel()
+        savedLlmDigest = null
         savedVoiceDigest = null
         scope.cancel()
     }
@@ -425,6 +429,7 @@ class ProviderKeysController(
     fun selectAiEngine(mode: LocalAiMode) {
         if (activeJob?.isActive == true) return
         val saved = _state.value.savedLlm
+        val digest = savedLlmDigest
         if (mode == LocalAiMode.OWN_KEY && saved == null) {
             _state.update {
                 it.copy(errorMessage = "Verify and save a provider key before choosing your own API key.")
@@ -434,8 +439,8 @@ class ProviderKeysController(
         activeJob = scope.launch {
             _state.update { it.copy(busyAction = "mode", errorMessage = null, statusMessage = null) }
             if (mode == LocalAiMode.OWN_KEY) {
-                val credentials = runCatching { keyStore.load().llm }.getOrNull()
-                if (credentials == null || credentials.toSummary() != saved) {
+                val credentials = currentLlm(saved, digest).getOrNull()
+                if (credentials == null) {
                     unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
                     return@launch
                 }
@@ -448,7 +453,10 @@ class ProviderKeysController(
 
     private fun unconfirmed(message: String) {
         _state.update {
-            it.copy(busyAction = null, coreBridgeSynced = false, statusMessage = null, errorMessage = message)
+            it.copy(
+                busyAction = null, coreBridgeSynced = false, statusMessage = null,
+                llmVerifiedMessage = null, errorMessage = message,
+            )
         }
     }
 
@@ -473,6 +481,7 @@ class ProviderKeysController(
             method = "setMode",
             argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id), "directConfig" to revision?.json()),
         )
+        currentCoroutineContext().ensureActive()
         val result = reply.result
         if (!reply.ok || result?.bool("ok") != true || result.str("mode") != mode.id ||
             (expected != null && (result.obj("directConfig")?.keyRevision() != revision || !stillStored(expected)))
@@ -601,7 +610,11 @@ class ProviderKeysController(
             _state.update { it.copy(errorMessage = "Enter a model ID (for example gpt-4o-mini or qwen-3.8-27b).") }
             return
         }
-        val keyToSave = resolveEffectiveLlmKey(current)
+        val previous = currentLlm(current.savedLlm, savedLlmDigest).getOrElse {
+            unconfirmed("The saved key changed or is unavailable. Reopen Settings before saving.")
+            return
+        }
+        val keyToSave = resolveEffectiveLlmKey(current, previous)
         if (keyToSave.isBlank()) {
             _state.update { it.copy(errorMessage = "Enter your provider API key.") }
             return
@@ -623,6 +636,7 @@ class ProviderKeysController(
                     model = cleanModel,
                     apiKey = keyToSave,
                 )
+                if (!isActive) return@launch
                 if (!verification.ok) {
                     _state.update {
                         it.copy(
@@ -645,18 +659,12 @@ class ProviderKeysController(
                 verifiedAtMs = verifiedAt,
                 updatedAtMs = now,
             )
-            val persisted = runCatching { keyStore.saveLlm(creds) }
-            if (persisted.isFailure) {
-                _state.update {
-                    it.copy(
-                        busyAction = null,
-                        errorMessage = persisted.exceptionOrNull()?.message
-                            ?: "Could not encrypt and save API key in Android Keystore.",
-                    )
-                }
+            if (runCatching { keyStore.saveLlm(creds, previous) }.isFailure) {
+                unconfirmed("Could not save the key. Check for changes in Settings and try again.")
                 return@launch
             }
 
+            savedLlmDigest = creds.apiKey.keyDigest()
             _state.update {
                 it.copy(
                     llmBaseUrl = validatedBase,
@@ -681,14 +689,23 @@ class ProviderKeysController(
 
     // spec/app/account/provider.md, "Story: See where my requests go"
     private suspend fun saveToCore(creds: ByokLlmCredentials): CoreKeyRevision? {
+        if (!stillStored(creds)) {
+            unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
+            return null
+        }
         val reply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", directPayload(creds))
+        currentCoroutineContext().ensureActive()
+        if (!stillStored(creds)) {
+            unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
+            return null
+        }
         val result = reply.result
         val config = result?.obj("config")
         val confirmed = reply.ok && result?.bool("ok") == true && config?.bool("configured") == true &&
             config.str("maskedKey") == creds.maskedKey &&
             config.bool("enabled") == true && config.bool("hasApiKey") == true &&
             config.str("provider") == creds.providerId && config.str("baseUrl") == creds.baseUrl &&
-            config.str("model") == creds.model && stillStored(creds)
+            config.str("model") == creds.model
         if (reply.errorCode == "BUSY") {
             unconfirmed("Key saved on this device. Alpha Core is busy and still uses its previous settings. When the request finishes, select Own API key.")
             return null
@@ -708,10 +725,11 @@ class ProviderKeysController(
     fun removeLlmKey() {
         val saved = _state.value.savedLlm ?: return
         if (activeJob?.isActive == true) return
+        val digest = savedLlmDigest
         activeJob = scope.launch {
             _state.update { it.copy(busyAction = "remove-llm", errorMessage = null, statusMessage = null) }
-            val original = runCatching { keyStore.load().llm }.getOrNull()
-            if (original == null || original.toSummary() != saved) {
+            val original = currentLlm(saved, digest).getOrNull()
+            if (original == null) {
                 unconfirmed("The stored key changed or is unavailable. Reopen Settings before removing it.")
                 return@launch
             }
@@ -728,6 +746,7 @@ class ProviderKeysController(
                 unconfirmed("Alpha Core cleared the key. Reopen Settings to finish removing the saved copy.")
                 return@launch
             }
+            savedLlmDigest = null
             onByokConfiguredChanged(false)
             _state.update {
                 it.copy(
@@ -816,7 +835,11 @@ class ProviderKeysController(
     fun saveVoiceKey(verifyBeforeSave: Boolean = true) {
         if (activeJob?.isActive == true) return
         val current = _state.value
-        val keyToSave = resolveEffectiveVoiceKey(current)
+        val previous = currentVoice(current.savedVoice, savedVoiceDigest).getOrElse {
+            voiceUnconfirmed("The saved voice key changed or is unavailable. Reopen Settings before saving.")
+            return
+        }
+        val keyToSave = resolveEffectiveVoiceKey(current, previous)
         if (keyToSave.isBlank()) {
             _state.update { it.copy(errorMessage = "Enter your voice API key.") }
             return
@@ -830,6 +853,7 @@ class ProviderKeysController(
             var verifiedAt: Long? = null
             if (verifyBeforeSave) {
                 val verification = verifier.verifyVoiceKey(current.voiceProviderId, keyToSave)
+                if (!isActive) return@launch
                 if (!verification.ok) {
                     _state.update {
                         it.copy(
@@ -850,24 +874,22 @@ class ProviderKeysController(
                 verifiedAtMs = verifiedAt,
                 updatedAtMs = clockMs(),
             )
-            val persisted = runCatching { keyStore.saveVoice(creds) }
-            if (persisted.isFailure) {
-                _state.update {
-                    it.copy(
-                        busyAction = null,
-                        errorMessage = "Could not encrypt and save voice API key.",
-                    )
-                }
+            if (runCatching { keyStore.saveVoice(creds, previous) }.isFailure) {
+                voiceUnconfirmed("Could not save the voice key. Check for changes in Settings and try again.")
                 return@launch
             }
             val reply = bridge.corePluginCall("ElizaDirectVoice", "saveVoiceConfig", voicePayload(creds))
+            if (!isActive) return@launch
+            if (!runCatching { keyStore.load().voice == creds }.getOrDefault(false)) {
+                voiceUnconfirmed("The saved voice key changed or is unavailable. Reopen Settings before using voice.")
+                return@launch
+            }
             val summary = creds.toSummary()
-            savedVoiceDigest = creds.keyDigest()
+            savedVoiceDigest = creds.apiKey.keyDigest()
             val config = reply.result?.obj("config")
             val confirmed = reply.ok && reply.result?.bool("ok") == true && config?.bool("configured") == true &&
                 config.bool("enabled") == true && config.bool("hasApiKey") == true && config.str("maskedKey") == creds.maskedKey &&
-                config.str("provider") == creds.providerId && config.str("modelId") == cleanModel && config.str("voiceId") == cleanVoice &&
-                runCatching { keyStore.load().voice == creds }.getOrDefault(false)
+                config.str("provider") == creds.providerId && config.str("modelId") == cleanModel && config.str("voiceId") == cleanVoice
             val voiceStatus = when {
                 confirmed -> "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) and synced with Alpha."
                 reply.errorCode == "UNSUPPORTED_PLUGIN" ->
@@ -896,16 +918,22 @@ class ProviderKeysController(
         "apiKey" to SettingsJson.quote(creds.apiKey),
     )
 
-    private fun ByokVoiceCredentials.keyDigest(): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(apiKey.toByteArray())
+    private fun String.keyDigest(): ByteArray = MessageDigest.getInstance("SHA-256").digest(toByteArray())
 
-    private fun currentVoice(saved: SavedVoiceKeySummary, digest: ByteArray): ByokVoiceCredentials? =
-        runCatching {
-            keyStore.load().voice?.takeIf { it.toSummary() == saved && MessageDigest.isEqual(it.keyDigest(), digest) }
-        }.getOrNull()
+    private fun String.matchesDigest(digest: ByteArray?) = digest != null && MessageDigest.isEqual(keyDigest(), digest)
 
-    private fun voiceRemovalFailed(message: String) {
-        _state.update { it.copy(busyAction = null, errorMessage = message, statusMessage = null) }
+    private fun currentLlm(saved: SavedLlmKeySummary?, digest: ByteArray?) = runCatching {
+        keyStore.load().llm.also { check(it?.toSummary() == saved && (it == null || it.apiKey.matchesDigest(digest))) }
+    }
+
+    private fun currentVoice(saved: SavedVoiceKeySummary?, digest: ByteArray?) = runCatching {
+        keyStore.load().voice.also { check(it?.toSummary() == saved && (it == null || it.apiKey.matchesDigest(digest))) }
+    }
+
+    private fun voiceUnconfirmed(message: String) {
+        _state.update {
+            it.copy(busyAction = null, errorMessage = message, statusMessage = null, voiceVerifiedMessage = null)
+        }
     }
 
     fun removeVoiceKey() {
@@ -914,18 +942,18 @@ class ProviderKeysController(
         val digest = savedVoiceDigest ?: return
         activeJob = scope.launch {
             _state.update { it.copy(busyAction = "remove-voice", errorMessage = null, statusMessage = null) }
-            val original = currentVoice(saved, digest)
+            val original = currentVoice(saved, digest).getOrNull()
             if (original == null) {
-                voiceRemovalFailed("The saved voice key changed or is unavailable. Reopen Settings before removing it.")
+                voiceUnconfirmed("The saved voice key changed or is unavailable. Reopen Settings before removing it.")
                 return@launch
             }
             val reply = bridge.corePluginCall("ElizaDirectVoice", "clearVoiceConfigIfCurrent", voicePayload(original))
             if (!reply.confirmsRemoval()) {
-                voiceRemovalFailed("Alpha Core did not confirm removal. Check the saved voice key and try again.")
+                voiceUnconfirmed("Alpha Core did not confirm removal. Check the saved voice key and try again.")
                 return@launch
             }
             if (!runCatching { keyStore.clearVoice(original).voice == null }.getOrDefault(false)) {
-                voiceRemovalFailed("Alpha Core cleared the voice key. Reopen Settings to check the saved copy.")
+                voiceUnconfirmed("Alpha Core cleared the voice key. Reopen Settings to check the saved copy.")
                 return@launch
             }
             savedVoiceDigest = null
@@ -941,20 +969,18 @@ class ProviderKeysController(
         }
     }
 
-    private fun resolveEffectiveLlmKey(state: ProviderKeysUiState): String {
-        val typed = state.llmApiKeyInput.trim()
-        if (typed.isNotEmpty()) return typed
-        if (state.matchingLlm == null) return ""
-        return runCatching {
-            keyStore.load().llm?.takeIf { it.toSummary() == state.matchingLlm }?.apiKey.orEmpty()
-        }.getOrDefault("")
+    private fun resolveEffectiveLlmKey(
+        state: ProviderKeysUiState,
+        previous: ByokLlmCredentials? = currentLlm(state.savedLlm, savedLlmDigest).getOrNull(),
+    ): String = state.llmApiKeyInput.trim().ifEmpty {
+        if (state.matchingLlm == null) "" else previous?.apiKey.orEmpty()
     }
 
-    private fun resolveEffectiveVoiceKey(state: ProviderKeysUiState): String {
-        val typed = state.voiceApiKeyInput.trim()
-        if (typed.isNotEmpty()) return typed
-        val saved = state.matchingVoice ?: return ""
-        return currentVoice(saved, savedVoiceDigest ?: return "")?.apiKey.orEmpty()
+    private fun resolveEffectiveVoiceKey(
+        state: ProviderKeysUiState,
+        previous: ByokVoiceCredentials? = currentVoice(state.savedVoice, savedVoiceDigest).getOrNull(),
+    ): String = state.voiceApiKeyInput.trim().ifEmpty {
+        if (state.matchingVoice == null) "" else previous?.apiKey.orEmpty()
     }
 
     private fun ByokLlmCredentials.toSummary(): SavedLlmKeySummary {
