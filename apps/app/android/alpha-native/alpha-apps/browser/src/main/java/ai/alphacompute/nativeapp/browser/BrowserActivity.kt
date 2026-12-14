@@ -127,6 +127,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             context = this,
             isCurrentTab = { store.uiState.value.activeTab === it },
             releaseBackgroundPage = store::releaseBackgroundPage,
+            onAddressChanged = { pageSource?.addressChanged(it) },
             onPageStarted = store::onWebPageStarted,
             onProgressChanged = store::onWebProgressChanged,
             onTitleChanged = store::onWebTitleChanged,
@@ -259,6 +260,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
         private var tabs: BrowserTabVisit? = null
 
+        fun addressChanged(tabId: String) {
+            tabs?.addressChanged(tabId)
+        }
+
         private fun trustedHost(): BrowserActivity? = browser.get()?.takeIf {
             AlphaCrossAppIntents.hasTrustedCore(it) &&
                 AlphaCameraCaptureHandoff.signedOnlyPackage(it, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
@@ -323,8 +328,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 host.store, host.currentScreen(), host.transport.ownerSession.value,
                 id, operation, target, privateTab, commit,
             ) { tab ->
-                host.pageSharing.permitsSelection(tab) &&
-                    (operation != "browser_tab_switch" || host.webViewPool.retainedPage(tab) != null)
+                host.pageSharing.permitsSelection(tab) && host.webViewPool.retainedPage(tab) != null
             } == true
         }
 

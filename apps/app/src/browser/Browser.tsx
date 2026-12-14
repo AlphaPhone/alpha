@@ -277,6 +277,7 @@ function captureRetainedTab(source: RetainedTabSource, button: HTMLButtonElement
   };
 }
 
+const retainedTabVisits = new WeakMap<HTMLButtonElement, { key: string; current: PageRuntime; target: PageRuntime }>();
 const retainedTabPresses = new WeakMap<HTMLButtonElement, () => Promise<boolean>>();
 
 function retainedTabControl(
@@ -286,18 +287,26 @@ function retainedTabControl(
   const target = retainedBrowserTab(source, source.tabs, number);
   if (target === undefined) return undefined;
   const identity = (tab: RetainedBrowserTab) => [retainedTabMark(tab), tab.session, tab.layer === "browser-page" ? tab.binding.revision : null];
+  const { current, tabs } = source;
+  const key = JSON.stringify([identity(current), identity(target), position, tabs.restore.ticket, tabs.issued, tabs.open, tabs.privates]);
   return {
     label: `Open tab in position ${position + 1}`,
     destination: target.layer,
     bind(button) {
       if (button === null) return undefined;
-      if (!source.standalone) return bindScreenControlVisit(button, target.layer === "browser-page" ? target.binding : target.page);
+      if (!source.standalone) {
+        const previous = retainedTabVisits.get(button);
+        const visit = previous?.key === key && previous.current === current.page && previous.target === target.page
+          ? previous : { key, current: current.page, target: target.page };
+        retainedTabVisits.set(button, visit);
+        return bindScreenControlVisit(button, visit);
+      }
       return thinScreenDestination(button, () => {
         const capture = captureRetainedTab(source, button, target, position);
         if (capture === undefined) return undefined;
         retainedTabPresses.set(button, () => capture.open());
         return (anchor) => capture.arrived(anchor);
-      }, JSON.stringify([identity(source.current), identity(target), position]), "read");
+      }, key, "read");
     },
     press({ currentTarget: button, isTrusted }) {
       const openThin = retainedTabPresses.get(button);
