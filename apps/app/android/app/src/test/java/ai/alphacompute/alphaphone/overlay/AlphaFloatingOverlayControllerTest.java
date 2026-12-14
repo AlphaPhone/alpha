@@ -2103,6 +2103,11 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What buttons are available on this screen?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which panel is open and which fields are on it?", true));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible? Press Send", false));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("What controls are on the Ask Alpha sheet?", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Describe this screen", false));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Describe this screen", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What else is on this screen?", false));

@@ -1521,7 +1521,12 @@ that the screen is unavailable or asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk,
 including “What do you see on screen?”, “What am I looking at?” and
-“What controls are visible?” The answer identifies the current view
+“What controls are visible?” In the launcher, Core and the split overlay,
+“Which fields are visible?”, “What buttons are available?” and “Which panel
+is open and which fields are on it?” also ask for the current screen.
+They read the same public labels without pressing anything. In native
+Browser a question about its controls uses the mounted controls even
+when the owner has shared the page. The answer identifies the current view
 even when its heading is absent. When asked for the view and two controls
 on an empty Notes list it includes the list's empty state.
 When the turn carries visible text or labeled controls from the current launcher
