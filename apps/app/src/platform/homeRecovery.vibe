@@ -1,0 +1,59 @@
+// spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
+module phone {
+  import { Capacitor } from "@capacitor/core"
+  import type { SystemHostPlugin, SystemPlugin } from "@elizaos/os-bridges"
+  import type { Route } from "../../gen/app__startup__recovery.ts"
+  import { plugin } from "./capacitor.ts"
+  import { currentSurface } from "../surface.ts"
+
+  type System = SystemPlugin & SystemHostPlugin
+  type Host = { openHomeRecovery(request: { route: Route }): Promise<{ status: string }> }
+  type Native = { __alphaIOS?: boolean; Plugins?: { ElizaSystem?: System }; PluginHeaders?: readonly { name: string; methods?: readonly { name: string }[] }[] }
+
+  const native = () => Capacitor as unknown as Native
+  const system = () => native().Plugins?.ElizaSystem ?? plugin<System>("ElizaSystem")
+
+  /** The platform even when Alpha's phone layer failed to load. @throws {never} */
+  export function launchPlatform(): "android" | "ios" | "web" {
+    if (!Capacitor.isNativePlatform()) return "web"
+    return native().__alphaIOS || Capacitor.getPlatform() === "ios" ? "ios" : "android"
+  }
+
+  function canRecover(): boolean {
+    const { mode } = currentSurface()
+    return (mode === "monolith" || mode === "launcher") && launchPlatform() === "android"
+      && native().PluginHeaders?.some((header) => header.name === "AlphaDevice"
+        && header.methods?.some((method) => method.name === "openHomeRecovery")) === true
+  }
+
+  /** Check Android's current role and launch, without the shell or another chunk. @throws {never} */
+  export async function launchIsHome(): Promise<boolean> {
+    try {
+      if (!canRecover()) return false
+      const bridge = system()
+      const [launch, status] = await Promise.all([bridge.getLaunchInfo(), bridge.getStatus()])
+      return launch.assistant === false && status.roles.some((role) => role.role === "home" && role.available === true && role.held === true)
+    } catch {
+      return false
+    }
+  }
+
+  /** No error text, stack or account information is sent to the native journal. @throws {never} */
+  export async function recordLaunchFailure(): Promise<void> {
+    try {
+      if (launchPlatform() === "android") await system().recordRendererFailure({ kind: "startup", errorClass: "FailedToStart" })
+    } catch {
+      return
+    }
+  }
+
+  /** One allowlisted handoff. Android rechecks foreground, unlock and the Home role. @throws {never} */
+  export async function openHomeRecovery(route: Route): Promise<boolean> {
+    try {
+      return canRecover() && (await plugin<Host>("AlphaDevice").openHomeRecovery({ route })).status === "opened"
+    } catch {
+      return false
+    }
+  }
+}
+export { launchPlatform, launchIsHome, recordLaunchFailure, openHomeRecovery } from phone

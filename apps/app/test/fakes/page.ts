@@ -1,5 +1,6 @@
 import "./page-first.ts";
 import { closedChoice } from "@repo/ui";
+import { currentSurface, parseView } from "../../src/surface.ts";
 import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
 import type { ControlAudit } from "../capture/flow.ts";
@@ -33,9 +34,6 @@ function touchTarget(element: HTMLElement): DOMRect | undefined {
 
 /** Named requests on the front page, or one standalone read. No proposed action is dispatched. */
 async function auditControls(): Promise<ControlAudit> {
-  const [{ currentSurface, parseView }, dom, { screenReadCommand, screenSensitive, screenShown, screenVisit, screenRunNow }] = await Promise.all([
-    import("../../src/surface.ts"), import("../../src/assistant/screen-dom.ts"), import("../../src/assistant/screen-control.vibe"),
-  ]);
   const surface = currentSurface().mode;
   const standalone = surface === "app";
   const page = document.querySelector("[data-alpha-shell-page]");
@@ -45,7 +43,32 @@ async function auditControls(): Promise<ControlAudit> {
   const gaps: ControlAudit["gaps"][number][] = [];
   const takesBack = document.documentElement.dataset.alphaCanGoBack === "true" || !!document.querySelector("[data-alpha-app-back]");
   const result = { surface, view, counts, gaps, takesBack, namedOnly: 0 };
-  if (!view || !page || (standalone && world.launcher.finishedTasks > 0)) return { ...result, status: "unavailable" };
+  const launcher = surface === "monolith" || surface === "launcher";
+  const visible = (selector: string) => document.querySelector(selector)?.checkVisibility({ checkVisibilityCSS: true }) === true;
+  const waiting = launcher && !view && visible('[role=status][aria-label="Loading Alpha"]');
+  const firstRun = launcher && !view && page?.querySelector("[data-alpha-first-run][data-screen-withheld-view]");
+  const assistantOnly = launcher && view === "Home" && visible("[data-alpha-assistant-surface]");
+  const withheld = (): ControlAudit => {
+    for (const item of document.querySelectorAll<HTMLElement>(targets)) {
+      if (touchTarget(item)) counts[item.closest("[data-screen-observe-only]") ? "ownerOnly" : "protected"]++;
+    }
+    return { ...result, status: "protected" };
+  };
+  if (launcher && !page && (waiting || visible("[data-alpha-other-instance]") || visible("[data-alpha-recovery] [role=alertdialog][data-screen-observe-only]"))) {
+    return withheld();
+  }
+  if ((!view && !waiting && !firstRun) || !page || (standalone && world.launcher.finishedTasks > 0)) return { ...result, status: "unavailable" };
+  const [dom, { screenReadCommand, screenSensitive, screenShown, screenVisit, screenRunNow }] = await Promise.all([
+    import("../../src/assistant/screen-dom.ts"), import("../../src/assistant/screen-control.vibe"),
+  ]);
+  if (firstRun || waiting || assistantOnly) {
+    const offer = screenShown("home", 1, false, true, false);
+    if (firstRun ? offer !== undefined : screenReadCommand("What am I looking at?", offer)?.kind !== "unavailable") {
+      throw new Error("A private startup screen exposed a screen offer");
+    }
+    return withheld();
+  }
+  if (!view) return { ...result, status: "unavailable" };
   const name = view.toLowerCase();
   if (screenSensitive(name, !!page.querySelector("[data-screen-withheld-view],[data-alpha-sensitive=true]"))) return { ...result, status: "protected" };
   const seen = dom.seeScreen(document);
