@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaCoreWaitingScreen
 import android.content.Intent
@@ -49,7 +50,8 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private val store get() = checkNotNull(residentStore)
     private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = TelegramScreenFrameCache()
-    private val savedRows = ai.alphacompute.nativeapp.common.screen.ScreenPlacements<String>("") { currentScreen() }
+    private val savedRows = ScreenPlacements("") { currentScreen() }
+    private val messageFields = ScreenPlacements(0L) { currentScreen() }
     private var renderedState: TelegramUiState? = null
     private val mountedState = MutableStateFlow<TelegramScreenFrame?>(null)
     private var screenForeground by mutableStateOf(false)
@@ -225,6 +227,8 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             val displayedProposal = uiState.pendingProposal
             TelegramScreen(
                 uiState = uiState,
+                chatVisit = visit,
+                messageFields = messageFields,
                 savedRows = savedRows,
                 mediaLoader = mediaLoader,
                 onRetryStatus = { accountScope.launch { store.refreshStatusAndData() } },
@@ -380,7 +384,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         }
         val saved = state?.status?.user?.id?.let { "user:$it" }
             ?.takeIf { TELEGRAM_SAVED_LABEL in savedRows.visible(it) }
-        val frame = frameCache.frame(state, saved).also { mountedState.value = it }
+        val messageVisit = residentStore?.chatVisit?.takeIf { visit ->
+            state?.activeChatId != null &&
+                TELEGRAM_MESSAGE_FIELD_LABEL in messageFields.visible(visit) { _, bounds -> bounds.bottom <= rowViewportBottom() }
+        }
+        val frame = frameCache.frame(state, saved, messageVisit).also { mountedState.value = it }
             ?.takeIf { it.state === residentStore?.uiState?.value }
         screenRendered(frame)
         return frame

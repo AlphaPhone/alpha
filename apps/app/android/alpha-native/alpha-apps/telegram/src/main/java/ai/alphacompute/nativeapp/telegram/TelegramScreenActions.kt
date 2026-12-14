@@ -24,6 +24,7 @@ class TelegramScreenFrame internal constructor(
     internal val visit: Any = Any(),
     internal val savedPeer: String? = null,
     internal val search: DrawnSearchPill<TelegramUiState>? = null,
+    internal val messageVisit: Long? = null,
 )
 
 internal class TelegramScreenFrameCache {
@@ -31,7 +32,7 @@ internal class TelegramScreenFrameCache {
     val chat = SearchPillFrames<TelegramUiState> { it.inChatSearchQuery }
     private var presented: TelegramScreenFrame? = null
 
-    fun frame(state: TelegramUiState?, mountedSavedPeer: String? = null): TelegramScreenFrame? {
+    fun frame(state: TelegramUiState?, mountedSavedPeer: String? = null, messageVisit: Long? = null): TelegramScreenFrame? {
         val safe = state?.takeIf { it.canOfferScreen() }
         val open = safe?.takeUnless { it.newChatDialogOpen || it.chatsMenuOpen }
         list.foregroundChanged(open != null && open.activeChatId == null)
@@ -39,9 +40,10 @@ internal class TelegramScreenFrameCache {
         val search = if (open?.activeChatId == null) list.capture(open) else chat.capture(open)
         val saved = open?.takeIf { mountedSavedPeer != null && it.activeChatId == null && !it.loadingChats }
             ?.let { list -> list.displayedChats.singleOrNull { it.chat == mountedSavedPeer && list.isSavedMessages(it) }?.chat }
+        val message = messageVisit?.takeIf { open?.activeChat?.canPost == true && !open.sendingMessage && !open.draftingReply }
         val previous = presented
-        if (previous?.state !== safe || previous?.search !== search || previous?.savedPeer != saved) {
-            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search) }
+        if (previous?.state !== safe || previous?.search !== search || previous?.savedPeer != saved || previous?.messageVisit != message) {
+            presented = safe?.let { TelegramScreenFrame(it, previous?.visit ?: Any(), saved, search, message) }
         }
         return presented
     }
@@ -127,15 +129,15 @@ internal fun TelegramStore.telegramScreenSurface(
                     }?.takeIf { it }
                 })
                 if (state.inChatSearchOpen) searchControls(TELEGRAM_CHAT_QUERY_LABEL)
-                if (active.canPost && !state.sendingMessage && !state.draftingReply) {
+                if (frame.messageVisit == chatVisit) {
                     add(
                         ScreenControl.Field(TELEGRAM_MESSAGE_FIELD_LABEL, multiline = true) { value ->
-                            if (uiState.value !== state || !state.acceptsDraft(value)) return@Field false
+                            if (uiState.value !== state || frame.messageVisit != chatVisit || !state.acceptsDraft(value)) return@Field false
                             updateComposer(value)
-                            confirm {
-                                it.canOfferScreen() && !it.newChatDialogOpen && it.openedFromChat === state.openedFromChat &&
-                                    it.activeChat?.canPost == true && !it.sendingMessage && !it.draftingReply &&
-                                    it.activeChatId == active.chat && it.composerText == value
+                            confirmFrame { drawn ->
+                                drawn.messageVisit == frame.messageVisit && chatVisit == frame.messageVisit &&
+                                    drawn.state.openedFromChat === state.openedFromChat &&
+                                    drawn.state.activeChatId == active.chat && drawn.state.composerText == value
                             }
                         },
                     )

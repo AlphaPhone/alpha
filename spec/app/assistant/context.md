@@ -1174,6 +1174,13 @@ The Settings row offers **Account** without its status or address.
 The account profile and linked Google accounts stay private. Only the
 owner can connect, disconnect or change the agent's permissions.
 
+In native Messages, Signal, Slack and Telegram, the composer keeps the
+space the owner's keyboard occupied when Ask Alpha took focus, including
+zero when it was closed. This space belongs only to the current visit to
+the conversation or thread. The native Telegram Message field must be
+fully visible in that same visit when offered, when filled and when
+confirming the unsent draft.
+
 In a connected Slack workspace, the agent can search, use filters,
 refresh and find a person. A loaded channel or thread can offer a
 reviewed unsent draft. A native channel with an empty composer can open

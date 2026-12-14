@@ -27,12 +27,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -119,6 +122,17 @@ fun rememberOwnerIme(visit: Any): WindowInsets {
     val bottom = ime.getBottom(LocalDensity.current)
     SideEffect { lastBottom.intValue = bottom }
     return ime
+}
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+@Composable
+fun Modifier.ownerComposerPadding(visit: Any, clearance: Dp): Modifier {
+    val ime = rememberOwnerIme(visit)
+    val density = LocalDensity.current
+    val keyboardVisible = ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    return navigationBarsPadding()
+        .windowInsetsPadding(ime)
+        .padding(bottom = if (keyboardVisible) 0.dp else clearance)
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
