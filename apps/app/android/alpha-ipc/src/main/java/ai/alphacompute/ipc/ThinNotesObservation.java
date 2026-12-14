@@ -706,6 +706,7 @@ public final class ThinNotesObservation {
             boolean fileScanCorrection = SCAN_CORRECTION.equals(layer);
             boolean fileScannedLinks = SCANNED_LINKS.equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean browserFailed = "browser-failed".equals(layer);
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
             boolean browserMenu = "browser-menu".equals(layer);
@@ -817,6 +818,7 @@ public final class ThinNotesObservation {
                 || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
                     : !scanDocument && controls.length() > 1))) return null;
             if (fileScannedLinks && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (browserFailed && (!browser || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > MAX_BROWSER_OTHER_TABS + 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -916,6 +918,7 @@ public final class ThinNotesObservation {
                 case SEARCHABLE_PDF, PHOTO_SEARCHABLE_PDF -> "Review text";
                 case PHOTO_SCAN_TEXT -> "Scan text";
                 case PHOTO_SCAN_RETURN -> "Photos";
+                case "browser-failed" -> "Page unavailable";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
@@ -1024,6 +1027,7 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (browserFailed && (!"button".equals(role) || !"Edit address".equals(label) || id == null || control.length() != 3)) return null;
                 if (browserPositionLabel && (!opensBrowserTabPosition(profile, layer, role, label)
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
                 if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())

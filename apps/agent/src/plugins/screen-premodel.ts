@@ -659,6 +659,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["browser", new Map([
     ["browser-bookmarks", "Bookmarks"],
     ["browser-history", "History"],
+    ["browser-failed", "Page unavailable"],
     ["browser-home", "Browser home"],
     ["browser-page", "Browser page"],
     ["browser-tabs", "Browser tabs"],
@@ -897,7 +898,8 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const controls = controlList.format(labels);
   const listed = labels.length > 0 ? `I can see ${controls}${controls.endsWith("\u2026") ? "" : "."}` : undefined;
-  const visible = panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
+  const visible = panel === "Page unavailable" ? `The page didn’t load in Browser.${listed === undefined ? "" : ` ${listed}`}`
+    : panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open${panel === view ? "" : " in " + view}.${listed === undefined ? "" : ` ${listed}`}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
 }

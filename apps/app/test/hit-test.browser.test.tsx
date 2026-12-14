@@ -9954,6 +9954,17 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "New private tab", exact: true }).click();
     await expect.element(address).toBeVisible();
     expect(thinOffer()).toBeUndefined();
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    const failedUrl = "https://down.example/today";
+    const failedAddress = page.getByRole("button", { name: /^Edit address .*down\.example/u });
+    world.browser.failing.set("down.example", "unreachable");
+    await address.fill(failedUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(failedAddress).toBeVisible();
+    await expect.poll(() => [...world.browser.tabs.values()].some((tab) => tab.private && tab.error !== "")).toBe(true);
+    expect(thinOffer()).toBeUndefined();
+    await failedAddress.click();
+    expect(thinOffer()).toBeUndefined();
     await address.fill(privateUrl);
     await userEvent.keyboard("{Enter}");
     await expect.element(page.getByText("private.example.com", { exact: true })).toBeVisible();
@@ -9996,6 +10007,60 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("/new-visit", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
+    loadedControls("browser-page", "Tabs");
+
+    // spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/share.md, "The next load of the page ends the offer for a failed page"
+    world.browser.navigateFromPage?.(loadedTab ?? "", failedUrl);
+    const recovery = () => {
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ view: "browser", layer: "browser-failed", controls: [
+        { role: "button", label: "Edit address", id: expect.any(String) as unknown },
+      ] });
+      expect(JSON.stringify(offer)).not.toContain("down.example");
+      return offer?.controls[0]?.id;
+    };
+    await expect.element(page.getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
+    const failedBefore = visits();
+    recovery();
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue(failedUrl);
+    expect(JSON.stringify(editor())).not.toContain("down.example");
+    await actThin("Address", addressDraft);
+    await expect.element(address).toHaveValue(addressDraft);
+    editor();
+    await actThin("Clear address");
+    await expect.element(address).toHaveValue("");
+    await actThin("Cancel editing");
+    await expect.element(failedAddress).toBeVisible();
+    expect([visits(), world.browser.elsewhere]).toEqual([failedBefore, []]);
+    const repeatFailure = async () => {
+      const previous = visits();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => visits()).not.toEqual(previous);
+      await expect.element(page.getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
+    };
+    const oldFailure = recovery() ?? "";
+    await failedAddress.click();
+    await expect.element(address).toHaveValue(failedUrl);
+    await repeatFailure();
+    expect(thinBridge()?.perform(oldFailure)).toBe("refused");
+    await actThin("Edit address");
+    const staleFailureField = editor()?.controls[0]?.id ?? "";
+    await repeatFailure();
+    await failedAddress.click();
+    await expect.element(address).toHaveValue(failedUrl);
+    expect(thinBridge()?.perform(staleFailureField, "Retired address")).toBe("refused");
+    await expect.element(address).toHaveValue(failedUrl);
+    await address.fill("https://down.example/login");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("/login", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await failedAddress.click();
+    expect(thinOffer()).toBeUndefined();
+    await address.fill(loadedUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     loadedControls("browser-page", "Tabs");
 
     await openMenu();
