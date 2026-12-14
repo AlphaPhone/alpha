@@ -337,7 +337,7 @@ function BrowserAccount({ open, reading, inbox, retry, close }: { open: boolean;
   );
 }
 
-// spec/app/account/codes.md, "Story: Redeem a code"
+// spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
 function AccountCodes({ runtime, visit, showRedemption }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime"> & { visit: number; showRedemption: boolean }) {
   const { state } = useCodes(runtime);
   const billing = useBilling(runtime).state;
@@ -377,7 +377,9 @@ function AccountCodes({ runtime, visit, showRedemption }: Pick<Shown<Resident | 
             <Input aria-label="Redemption code" data-secret="" name="subscriptionCode" maxLength={64} autoComplete="off" spellCheck={false} required disabled={busy}
               onInput={(event) => event.currentTarget.setCustomValidity("")} />
           </label>
-          <Button type="submit" disabled={busy}>{sending ? "Redeeming…" : "Redeem"}</Button>
+          <Button type="submit" disabled={busy} data-story='spec/app/account/codes.md, "Story: Redeem a code"' data-quint="redeem">
+            {sending ? "Redeeming…" : "Redeem"}
+          </Button>
         </form>
       </details>}
       {message !== "" && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
@@ -385,7 +387,8 @@ function AccountCodes({ runtime, visit, showRedemption }: Pick<Shown<Resident | 
       <details className="rounded-lg border px-3 py-2">
         <summary className="min-h-9 cursor-pointer rounded-sm text-sm font-medium">Referral</summary>
         {ownCode !== undefined ? <p data-screen-withheld="" className="select-all text-sm">Your referral code <strong>{ownCode}</strong></p> : (
-          <Button type="button" variant="ghost" onClick={() => runtime.runFork(readReferral(visit))} disabled={state.referral.status === "Loading"}>
+          <Button type="button" variant="ghost" onClick={() => runtime.runFork(readReferral(visit))} disabled={state.referral.status === "Loading"}
+            data-story='spec/app/account/codes.md, "Story: Share or apply a referral"' data-quint="readReferral">
             {state.referral.status === "Loading" ? "Reading referral…" : "Show my referral code"}
           </Button>
         )}
@@ -398,7 +401,8 @@ function AccountCodes({ runtime, visit, showRedemption }: Pick<Shown<Resident | 
           void runtime.runPromise(submitCode(visit, entered, "applyReferral")).then((sent) => { if (sent && input.value === entered) input.value = ""; });
         }}>
           <label className="flex flex-col gap-1 text-sm">Friend’s code<Input name="referral" data-secret="" maxLength={100} autoComplete="off" required disabled={busy} /></label>
-          <Button type="submit" variant="secondary" disabled={busy}>Apply referral</Button>
+          <Button type="submit" variant="secondary" disabled={busy}
+            data-story='spec/app/account/codes.md, "Story: Share or apply a referral"' data-quint="applyReferral">Apply referral</Button>
         </form>
       </details>
     </>
