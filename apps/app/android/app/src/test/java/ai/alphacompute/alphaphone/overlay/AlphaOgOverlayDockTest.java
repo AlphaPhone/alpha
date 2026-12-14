@@ -29,7 +29,9 @@ import android.database.MatrixCursor;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.provider.Settings;
@@ -2374,10 +2376,25 @@ public final class AlphaOgOverlayDockTest {
 
             ShadowBinder.setCallingUid(assistantUid);
             AlphaContextRegistryService.clearResident();
+            var main = new Handler(Looper.getMainLooper());
+            var visible = new ArrayList<Boolean>();
+            var departing = new Binder();
+            long previous = android.os.SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundAppBar(departing, previous, true);
+            main.post(() -> visible.add(controller.isRootVisible()));
+            registry.setForegroundAppBar(departing, previous, false);
+            drainFrame();
+            assertEquals(List.of(true), visible);
+
             var visit = new Binder();
             long first = android.os.SystemClock.elapsedRealtimeNanos();
             registry.setForegroundAppBar(visit, first, true);
+            assertTrue(controller.isRootVisible());
+            controller.onForegroundAppBarChanged();
+            assertFalse(controller.isRootVisible());
+            main.post(() -> visible.add(controller.isRootVisible()));
             drainFrame();
+            assertEquals(List.of(true, false), visible);
             assertFalse(controller.isRootVisible());
             assertNull(controller.debugDockView());
             assertFalse(controller.isSheetWindowAttached());

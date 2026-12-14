@@ -12,6 +12,7 @@ import ai.alphacompute.ipc.IAlphaFilesActionSource;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteCallbackList;
@@ -117,6 +118,7 @@ public final class AlphaContextRegistryService extends Service {
     private ClientRegistration contextVisit;
     private long newestVisitNanos;
     private final Object appBarLock = new Object();
+    private final Handler appBarEvents = new Handler(Looper.getMainLooper());
     private ForegroundAppBarOwner foregroundAppBarOwner;
     private long newestAppBarTopSinceNanos;
 
@@ -654,7 +656,8 @@ public final class AlphaContextRegistryService extends Service {
 
     private void notifyForegroundAppBarChanged() {
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            getMainExecutor().execute(() -> AlphaFloatingOverlayController.shared(this).onForegroundAppBarChanged());
+            var app = getApplicationContext();
+            appBarEvents.post(() -> AlphaFloatingOverlayController.shared(app).onForegroundAppBarChanged());
         }
     }
 
