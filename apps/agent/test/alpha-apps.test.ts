@@ -4212,9 +4212,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
     process.on("unhandledRejection", onUnhandled);
-    let mode: "drop" | "malformed" = "drop";
+    let mode: "drop" | "malformed" | ((response: http.ServerResponse) => void) = "drop";
     let dropStream: (() => void) | undefined;
     const server = http.createServer((_req, res) => {
+      if (typeof mode === "function") return mode(res);
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (mode === "drop") {
         dropStream = () => { res.socket?.destroy(); };
@@ -4251,6 +4252,54 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         stream: true,
         onStreamChunk: () => undefined,
       })).rejects.toThrow();
+
+      const operation = { type: "screen_fill", label: "Search cities", value: "Tokyo" };
+      const args = { cue: "", operation };
+      const name = proposalTool.name;
+      const fill = {
+        type: "object", required: Object.keys(operation), additionalProperties: false,
+        properties: Object.fromEntries(Object.entries(operation).map(([key, value]) => [key, { type: "string", enum: [value] }])),
+      };
+      const tool = { name, parameters: { ...proposalParameters, properties: {
+        cue: { type: "string", enum: [""] }, operation: { anyOf: [fill] },
+      } } };
+      const chunks: string[] = [];
+      const delivered: unknown[] = [];
+      const ask = (respond: (response: http.ServerResponse) => void) => {
+        mode = respond;
+        return controller.generate({
+          prompt: "Fill Search cities with Tokyo", tools: [tool], toolChoice: "required",
+          onStreamChunk: (text: string) => { chunks.push(text); },
+          providerOptions: { eliza: { onToolCalls: (text: string, calls: readonly LocalToolCall[]) => { delivered.push({ text, calls }); } } },
+        });
+      };
+      const stream = (...deltas: unknown[]) => ask((res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        for (const delta of deltas) res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        res.end("data: [DONE]\n\n");
+      });
+      const json = (message: unknown) => ask((res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message }] }));
+      });
+      const call = { name, arguments: args };
+      const wire = { function: { name, arguments: JSON.stringify(args) } };
+      const claimed = { content: "I filled Search cities." };
+      const expected = { text: "", toolCalls: [call], finishReason: "tool_calls" };
+      expect(await stream(claimed, { tool_calls: [{ index: 0, function: { name, arguments: "{" } }] },
+        { tool_calls: [{ index: 0, function: { arguments: wire.function.arguments.slice(1) } }] })).toMatchObject(expected);
+      expect(await json({ content: `<|tool_call>call:${name}${JSON.stringify(args)}<tool_call|>` })).toMatchObject(expected);
+      expect(await stream({ content: "<tool_call>" }, { content: JSON.stringify(call) + "</tool_call>" })).toMatchObject(expected);
+      expect(await json({ content: `<tool_call><function=${name}><parameter=cue></parameter><parameter=operation>${JSON.stringify(operation)}</parameter></function></tool_call>` })).toMatchObject(expected);
+      await expect(stream(claimed)).rejects.toThrow();
+      await expect(json(claimed)).rejects.toThrow();
+      await expect(json({ tool_calls: [wire, { function: { name: "VIEWS", arguments: "{}" } }] })).rejects.toThrow();
+      await expect(stream({ tool_calls: [{ function: { name, arguments: "{" } }] })).rejects.toThrow();
+      for (const change of [{ label: "Search countries" }, { value: "Kyoto" }, { value: " Tokyo " }]) {
+        await expect(json({ tool_calls: [{ function: { name, arguments: { ...args, operation: { ...operation, ...change } } } }] })).rejects.toThrow();
+      }
+      expect(chunks).toEqual([]);
+      expect(delivered).toMatchObject(Array(4).fill({ text: "", calls: [call] }));
 
       await Effect.runPromise(Effect.sleep("20 millis"));
       expect(unhandled).toEqual([]);

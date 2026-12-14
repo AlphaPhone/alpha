@@ -4,9 +4,10 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { readTurnContext } from "@elizaos/agent";
 import type { DeviceTurn } from "@elizaos/agent-host";
-import type { IAgentRuntime } from "@elizaos/core";
+import { type IAgentRuntime, validateSchema } from "@elizaos/core";
 import { brainPin, localLlmControlLimit, localTextProvider, localTimeLeft } from "../../gen/agent.ts";
 import {
   compactLocalPromptText,
@@ -442,14 +443,14 @@ function wireToolsOf(params: LocalModelParams): readonly LocalWireTool[] {
   }));
 }
 
-function parseWireToolCalls(rawCalls: unknown, allowedToolNames: ReadonlySet<string>): LocalToolCall[] {
+function parseWireToolCalls(rawCalls: unknown, allowedToolNames: ReadonlySet<string> | undefined): LocalToolCall[] {
   if (!Array.isArray(rawCalls)) return [];
   const out: LocalToolCall[] = [];
   for (const item of rawCalls) {
     const rec = asRecord(item);
     const fn = asRecord(rec.function);
     const name = typeof fn.name === "string" ? fn.name : typeof rec.name === "string" ? rec.name : "";
-    if (!allowedToolNames.has(name)) continue;
+    if (allowedToolNames && !allowedToolNames.has(name)) continue;
     const rawArgs = fn.arguments !== undefined ? fn.arguments : rec.arguments;
     const parsedArgs = typeof rawArgs === "string"
       ? (parseJsonRecord(rawArgs) ?? rawArgs)
@@ -463,6 +464,25 @@ function parseWireToolCalls(rawCalls: unknown, allowedToolNames: ReadonlySet<str
     });
   }
   return out;
+}
+
+function requiredToolResult(tool: LocalWireTool["function"], result: LocalGenerateResult): LocalGenerateResult {
+  const [call] = result.toolCalls;
+  if (result.toolCalls.length !== 1 || call?.name !== tool.name || typeof call.arguments === "string") {
+    throw new Error("The local model did not return the required tool call");
+  }
+  const schema = asRecord(tool.parameters);
+  const properties = asRecord(schema.properties);
+  const errors: string[] = [];
+  const checked = validateSchema(schema, call.arguments, tool.name, errors);
+  const shortArray = Object.entries(call.arguments).some(([key, value]) => {
+    const min = asRecord(properties[key]).minItems;
+    return Array.isArray(value) && typeof min === "number" && value.length < min;
+  });
+  if (errors.length || shortArray || !isDeepStrictEqual(checked, call.arguments)) {
+    throw new Error("The local model returned invalid arguments for the required tool");
+  }
+  return { ...result, text: "", finishReason: "tool_calls" };
 }
 
 function parseUsageRecord(raw: unknown): LocalTokenUsage | undefined {
@@ -893,7 +913,7 @@ export class AlphaLocalLlmController {
   private async generateOverLoopbackHttp(
     messages: readonly Record<string, unknown>[],
     tools: readonly LocalWireTool[],
-    allowedToolNames: ReadonlySet<string>,
+    offeredNames: ReadonlySet<string>,
     params: LocalModelParams,
   ): Promise<LocalGenerateResult> {
     const baseUrl = this.loopbackUrl;
@@ -902,6 +922,8 @@ export class AlphaLocalLlmController {
     }
     if (params.signal?.aborted) throw new Error("The local model call was aborted");
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
+    const required = params.toolChoice === "required" && tools.length === 1 ? tools[0]?.function : undefined;
+    const allowedToolNames = required ? undefined : offeredNames;
     const payload = JSON.stringify({
       model: this.currentModelId,
       messages,
@@ -913,7 +935,7 @@ export class AlphaLocalLlmController {
     });
 
     const signal = withDeadline(params.signal, 120_000);
-    return new Promise<LocalGenerateResult>((resolve, reject) => {
+    const result = await new Promise<LocalGenerateResult>((resolve, reject) => {
       let settled = false;
       let activeRes: http.IncomingMessage | undefined;
 
@@ -984,7 +1006,7 @@ export class AlphaLocalLlmController {
                 const delta = asRecord(first.delta);
                 if (typeof delta.content === "string" && delta.content !== "") {
                   text += delta.content;
-                  if (params.onStreamChunk !== undefined) {
+                  if (!required && params.onStreamChunk !== undefined) {
                     await params.onStreamChunk(delta.content, undefined, text);
                     if (settled) return;
                   }
@@ -1027,7 +1049,7 @@ export class AlphaLocalLlmController {
               void queue.then(() => {
                 if (settled) return;
                 const definedCalls = callAcc.flatMap((entry) =>
-                  entry !== undefined && allowedToolNames.has(entry.name) ? [entry] : [],
+                  entry !== undefined && (!allowedToolNames || allowedToolNames.has(entry.name)) ? [entry] : [],
                 );
                 if (definedCalls.length > 0) {
                   const calls: LocalToolCall[] = definedCalls.map((c) => ({
@@ -1087,6 +1109,7 @@ export class AlphaLocalLlmController {
       signal.addEventListener("abort", onAbort, { once: true });
       req.once("error", fail).end(payload);
     });
+    return required ? requiredToolResult(required, result) : result;
   }
 
   /** Describes one base64 image via the on-device mmproj UDS op for {@code ModelType.IMAGE_DESCRIPTION}. */
