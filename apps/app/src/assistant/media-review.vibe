@@ -1560,6 +1560,19 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
   }
 }
 
+const readyToDecline = (proposal: Proposal, at: number) => proposal.state === "pending" && Date.parse(proposal.expiresAt) > at
+const toSettle = (proposal: Proposal) => proposal.state === "executing" || proposal.state === "reconciliation_required"
+
+effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
+  if (proposal.execution === undefined) return false
+  const decoded = (tryPromise(() => journal().get(proposal.id)) |> flatMap(%, Schema.decodeUnknownEffect(journalBinding))) catch () => undefined
+  if (decoded === undefined) return false
+  const { identity } = opened
+  return decoded.proposalId === proposal.id && decoded.digest === proposal.digest && decoded.ownerId === identity.ownerId
+    && decoded.agentId === identity.agentId && decoded.origin === identity.origin && decoded.installationId === identity.installationId
+    && decoded.enrollmentId === identity.enrollmentId && decoded.agentAttemptId === proposal.execution.attemptId
+}
+
 const mediaReviewContext = effect {
   const agent = try Agent
   const { runtime, life } = agent
@@ -1698,15 +1711,6 @@ const mediaReviewContext = effect {
     const { assistant } = try shell.get()
     return showing.revision === revision && !showing.sensitive && (assistant === "Sheet" || assistant === "Full") && (try device.showing())
   }
-  effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
-    if (proposal.execution === undefined) return false
-    const decoded = (tryPromise(() => journal().get(proposal.id)) |> flatMap(%, Schema.decodeUnknownEffect(journalBinding))) catch () => undefined
-    if (decoded === undefined) return false
-    const { identity } = opened
-    return decoded.proposalId === proposal.id && decoded.digest === proposal.digest && decoded.ownerId === identity.ownerId
-      && decoded.agentId === identity.agentId && decoded.origin === identity.origin && decoded.installationId === identity.installationId
-      && decoded.enrollmentId === identity.enrollmentId && decoded.agentAttemptId === proposal.execution.attemptId
-  }
   // spec/app/calendar/actions.md, "The next event the owner shared answers the message that asked for it"
   effect function readAttempt(opened: Session, card: Pick<MediaCard, "id" | "digest" | "operation" | "voicemail">): ({ readonly attempt: string; readonly said: string } | undefined)!! {
     if (!reviewedRead(card.operation)) return undefined
@@ -1749,8 +1753,6 @@ const mediaReviewContext = effect {
     if (response === undefined || !sameReadOrigin(response.reply, origin) || response.reply.messageId === origin.inReplyTo) return undefined
     return { messageId: response.reply.messageId, text: response.reply.text }
   }
-  const readyToDecline = (proposal: Proposal, at: number) => proposal.state === "pending" && Date.parse(proposal.expiresAt) > at
-  const toSettle = (proposal: Proposal) => proposal.state === "executing" || proposal.state === "reconciliation_required"
   effect function recoverText(opened: Session, proposal: Proposal, current: Effect.Effect<boolean>) {
     const attempt = proposal.execution?.attemptId
     if (attempt === undefined || !(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened)) return undefined
