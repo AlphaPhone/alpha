@@ -144,5 +144,5 @@ lemma giveUp_ensures(s: Provider, now: int)
   ensures (inv(s) ==> canGiveUp(s, now) ==> stepErasingLeavesNoKey(s, "giveUp", giveUp(s, now).state))
 {
   var after := giveUp(s, now);
-  if s.holding { assert after.out[0] == Effect.ReleaseAgent; assert after.out[0] in after.out; }
+  if s.holding || s.work.Waiting? { assert after.out[0] == Effect.ReleaseAgent; assert after.out[0] in after.out; }
 }
