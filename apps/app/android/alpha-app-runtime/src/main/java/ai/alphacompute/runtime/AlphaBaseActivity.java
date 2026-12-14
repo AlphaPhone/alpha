@@ -515,7 +515,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))
             || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
-            || ThinNotesObservation.closesBrowserFind(profile, layer, role, label)
+            || ThinNotesObservation.changesBrowserFindBar(profile, layer, role, label)
             || ThinNotesObservation.changesPageAddressEditor(profile, layer, role, label)
             || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
@@ -623,7 +623,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
             SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
             (javascript, reply) -> offered.page().evaluateJavascript(javascript, reply::accept),
-            result -> complete.accept(screenResult(result)));
+            result -> {
+                if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                    Log.d(TAG, "event=screen_action status=" + result + " expired=" + (SystemClock.uptimeMillis() >= expires));
+                }
+                complete.accept(screenResult(result));
+            });
     }
 
     private static Bundle screenResult(String status) {

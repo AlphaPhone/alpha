@@ -432,7 +432,7 @@ function useBrowserThinBindings({
         anchor === root && currentLoadedVisit(root, surface.page, "Uncovered", true) !== undefined
           && anchor.querySelector('input[type="search"][data-alpha-thin-control]') !== null : undefined;
       return (anchor) => (to === "Menu" ? root.contains(anchor) : anchor === root) && currentSurface(root, to) !== undefined;
-    }, surfaceSource);
+    }, surfaceSource, to === "Find" ? "layout" : undefined);
   };
   const bindBlankEdit = (button: HTMLButtonElement | null) => {
     if (button === null || !blankEdit) return undefined;

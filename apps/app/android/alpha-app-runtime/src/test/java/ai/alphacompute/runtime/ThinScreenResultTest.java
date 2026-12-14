@@ -169,7 +169,7 @@ public final class ThinScreenResultTest {
         var other = new ThinNotesObservation.Profile(browser.app(), ThinNotesObservation.ACTION);
         record Press(String layer, String label) {}
         for (var press : List.of(
-            new Press("browser-find", "Close find in page"),
+            new Press("browser-menu", "Find in page"), new Press("browser-find", "Close find in page"),
             new Press("browser-page", "Edit address"), new Press("browser-failed", "Edit address"),
             new Press("browser-loaded-address", "Clear address"), new Press("browser-loaded-address", "Cancel editing")
         )) {
@@ -183,8 +183,8 @@ public final class ThinScreenResultTest {
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, control, false, false));
             assertFalse(ThinNotesObservation.changesPageAddressEditor(browser, "browser-address", "button", press.label()));
             assertFalse(ThinNotesObservation.changesPageAddressEditor(browser, press.layer(), "field", press.label()));
-            assertFalse(ThinNotesObservation.closesBrowserFind(browser, "browser-page", "button", press.label()));
-            assertFalse(ThinNotesObservation.closesBrowserFind(browser, press.layer(), "field", press.label()));
+            assertFalse(ThinNotesObservation.changesBrowserFindBar(browser, "browser-page", "button", press.label()));
+            assertFalse(ThinNotesObservation.changesBrowserFindBar(browser, press.layer(), "field", press.label()));
             for (boolean samePage : List.of(true, false)) {
                 var pending = new WebViewBoundary();
                 pending.start(expiry);

@@ -607,8 +607,9 @@ public final class ThinNotesObservation {
             && APP_ACTION.equals(profile.carrier()) && "button".equals(role);
     }
 
-    public static boolean closesBrowserFind(Profile profile, String layer, String role, String label) {
-        return browserButton(profile, role) && "browser-find".equals(layer) && "Close find in page".equals(label);
+    public static boolean changesBrowserFindBar(Profile profile, String layer, String role, String label) {
+        return browserButton(profile, role) && ("browser-menu".equals(layer) && "Find in page".equals(label)
+            || "browser-find".equals(layer) && "Close find in page".equals(label));
     }
 
     public static boolean changesPageAddressEditor(Profile profile, String layer, String role, String label) {

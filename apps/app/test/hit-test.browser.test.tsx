@@ -10614,9 +10614,19 @@ describe("Browser hit-test", () => {
     await expect.element(findBar).not.toBeInTheDocument();
 
     // spec/app/browser/address.md, "Closing the find bar clears the search"
+    const pressFindControl = async (label: "Find in page" | "Close find in page") => {
+      const id = thinOffer()?.controls.find((control) => control.role === "button" && control.label === label)?.id ?? "";
+      expect(id).not.toBe("");
+      const started = performance.now();
+      expect(["pending", "applied"]).toContain(thinBridge()?.perform(id));
+      if (label === "Find in page") await expect.element(findField).toHaveValue("");
+      else await expect.element(findBar).not.toBeInTheDocument();
+      await expect.poll(() => performance.now() - started, { timeout: 3_000 }).toBeGreaterThan(1_300);
+      await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+      expect(thinBridge()?.perform(id)).toBe("refused");
+    };
     await openMenu();
-    await actThin("Find in page");
-    await expect.element(findField).toHaveValue("");
+    await pressFindControl("Find in page");
     await expect.element(previousMatch).toBeDisabled();
     await expect.element(nextMatch).toBeDisabled();
     const retiredFind = thinOffer()?.controls.find(({ role }) => role === "field")?.id ?? "";
@@ -10631,14 +10641,7 @@ describe("Browser hit-test", () => {
     await expect.element(findStatus).toHaveTextContent("1 of 1");
     const filledFind = thinOffer();
     expect(JSON.stringify(filledFind)).not.toContain("article");
-    const findCloseId = filledFind?.controls.find(({ label }) => label === "Close find in page")?.id ?? "";
-    expect(findCloseId).not.toBe("");
-    expect(["pending", "applied"]).toContain(thinBridge()?.perform(findCloseId));
-    const closedAt = performance.now();
-    await expect.element(findBar).not.toBeInTheDocument();
-    await expect.poll(() => performance.now() - closedAt, { timeout: 3_000 }).toBeGreaterThan(1_300);
-    await expect.poll(() => thinBridge()?.status(findCloseId)).toBe("applied");
-    expect(thinBridge()?.perform(findCloseId)).toBe("refused");
+    await pressFindControl("Close find in page");
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(before);
     loadedControls("browser-page", "Tabs");

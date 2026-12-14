@@ -393,7 +393,8 @@ pure def lawEveryTabHasTheSameHint(p: Page): bool = addressHint(p) == addressHin
 On Android, choosing Find in page with no shown page keeps the menu open
 and asks the owner to load a page. On an ordinary secure loaded tab, Ask
 Alpha can press that menu row, fill the Find in page field and press Close
-find in page. Close presses once and waits for the original page on the
+find in page. Opening the bar presses once and waits for the field on
+the original page. Close presses once and waits for the original page on the
 same tab to return with the search cleared. If the page changes or the
 return cannot be confirmed, Alpha leaves the result unconfirmed.
 When its native host confirms individual Find steps, Ask
