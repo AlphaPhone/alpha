@@ -8,9 +8,15 @@ val storageSources = rootProject.file("../../../../.eliza/packages/os/android/fi
 val browser = "ai/eliza/plugins/filesystem/browser/StorageBrowser.java"
 val stagedStorage = layout.buildDirectory.dir("staged-src/files")
 val stageStorage by tasks.registering(Sync::class) {
-    from(storageSources) { include(browser) }
+    val source = storageSources
+    val required = listOf(browser)
+    from(providers.provider {
+        for (name in required) check(source.resolve(name).isFile) {
+            "Missing Eliza source $name. Run `pnpm eliza` at the repository root before building Files."
+        }
+        source
+    }) { include(required) }
     into(stagedStorage)
-    inputs.file(storageSources.resolve(browser)).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 android {
