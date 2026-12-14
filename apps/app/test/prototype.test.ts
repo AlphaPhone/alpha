@@ -52,6 +52,71 @@ async function billingPreview(build: (typeof accountBuilds)[number]) {
   return account;
 }
 
+it.each(accountBuilds)('Keeps the %s referral and drafts on the reviewed page (spec/app/account/codes.md, "Leaving or refreshing the account page retires its referral without changing a submission")', async (build) => {
+  const { phone, action, scenario } = await billingPreview(build);
+  await scenario("no-plan");
+  const own = phone.getByText("ALPHA-ALEX-42", { exact: true });
+  const friend = phone.getByPlaceholder("Friend's referral code");
+  const gift = phone.getByPlaceholder("Gift code");
+  expect(await own.count()).toBe(0);
+  for (const leave of ["refresh", "navigate"]) {
+    await action("readReferral").click();
+    expect(await own.isVisible()).toBe(true);
+    await friend.fill("FRIEND-2026");
+    await gift.fill("GIFT-50");
+    if (leave === "refresh") await action("retireReferral").click();
+    else {
+      await phone.getByRole("tab", { name: "Overview" }).click();
+      await phone.getByRole("tab", { name: "Billing" }).click();
+    }
+    expect(await own.count()).toBe(0);
+    expect(await friend.inputValue()).toBe("");
+    expect(await gift.inputValue()).toBe("");
+  }
+  await action("readReferral").click();
+  await phone.getByRole("tab", { name: "Overview" }).click();
+  await action("askSignOut").click();
+  await phone.locator('[data-proto-id="confirm-ok-btn"]').click();
+  await phone.getByRole("button", { name: "Sign in", exact: true }).click();
+  await phone.getByPlaceholder("name@example.com").fill("another@example.com");
+  await phone.getByRole("button", { name: "Send code", exact: true }).click();
+  await phone.getByPlaceholder("000000").fill("123456");
+  await phone.getByRole("button", { name: "Verify", exact: true }).click();
+  await phone.getByPlaceholder("Authenticator 6-digit code").fill("654321");
+  await phone.getByRole("button", { name: "Confirm second factor" }).click();
+  await phone.getByRole("tab", { name: "Billing" }).click();
+  expect(await phone.locator('[data-proto-id="billing-standing-card"]').isVisible()).toBe(true);
+  expect(await own.count()).toBe(0);
+  expect(await action("readReferral").count()).toBe(0);
+});
+
+it.each(accountBuilds)('Keeps an interrupted %s sample reserved after checking the plan (spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code")', async (build) => {
+  const { phone, action, scenario } = await billingPreview(build);
+  await scenario("no-plan");
+  const friend = phone.getByPlaceholder("Friend's referral code");
+  const gift = phone.getByPlaceholder("Gift code");
+  await friend.fill("FRIEND-2026");
+  await action("applyReferral").click();
+  expect(await friend.inputValue()).toBe("");
+  expect(await action("redeem").isDisabled()).toBe(true);
+  expect(await action("reviewPlan").count()).toBe(0);
+  await phone.getByRole("tab", { name: "Overview" }).click();
+  await phone.getByRole("tab", { name: "Billing" }).click();
+  await action("planAnswered").click();
+  await friend.fill(" friend-2026 ");
+  await action("applyReferral").click();
+  expect(await action("planAnswered").count()).toBe(0);
+  await gift.fill("GIFT-50");
+  await action("redeem").click();
+  expect(await gift.inputValue()).toBe("");
+  expect(await action("applyReferral").isDisabled()).toBe(true);
+  await scenario("signed-out");
+  await scenario("no-plan");
+  await friend.fill("FRIEND-2026");
+  await action("applyReferral").click();
+  expect(await action("planAnswered").isVisible()).toBe(true);
+});
+
 it.each(accountBuilds)('Keeps the current plan on returning from the %s billing portal (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async (build) => {
   const { phone, page, action } = await billingPreview(build);
   await phone.getByRole("tab", { name: "Billing" }).click();

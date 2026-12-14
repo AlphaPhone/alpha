@@ -215,21 +215,60 @@ function billingReady(S) {
     && !["signed-out", "loading", "offline"].includes(S.scenario);
 }
 
-function billingBusy(B) {
-  return !!(B.visit || B.purchaseReview || B.stepUpOpen);
+// spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+function codeVisit(S, el) {
+  const A = S.account;
+  const B = A.billing;
+  if (!billingReady(S) || A.trouble || !A.email || A.sheetOpen || S.drawerOpen
+    || A.signIn.trouble || A.signIn.method !== "Email" || A.signIn.address.trim().toLowerCase() !== A.email) {
+    B.codeVisit = null;
+    return null;
+  }
+  if (A.signIn.codes?.owner !== A.email) {
+    A.signIn.codes = { owner: A.email, held: new Set(), unsettled: false };
+  }
+  if (B.codeVisit?.receipts !== A.signIn.codes) {
+    B.codeVisit = { id: String(++nextVisit), receipts: A.signIn.codes, gift: "", friend: "", shown: false };
+  }
+  return !el || el.dataset.visit === B.codeVisit.id ? B.codeVisit : null;
+}
+
+function billingBusy(S) {
+  const B = S.account.billing;
+  return !!(B.visit || B.purchaseReview || B.stepUpOpen || S.account.signIn.codes?.unsettled);
+}
+
+function editCode(S, el, field) {
+  const visit = codeVisit(S, el);
+  if (visit && !billingBusy(S)) visit[field] = el.value;
+  return false;
+}
+
+// spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code"
+function previewCode(S, el, ctx, field) {
+  const visit = codeVisit(S, el);
+  if (!visit || billingBusy(S)) return;
+  const sample = ["GIFT-50", "FRIEND-2026"].indexOf(visit[field].trim().toUpperCase());
+  visit[field] = "";
+  if (visit.receipts.held.has(sample)) return ctx.showToast("Outcome still unknown. This code cannot be sent again.");
+  if (sample !== (field === "gift" ? 0 : 1)) return ctx.showToast("Use the sample code for this field.");
+  visit.receipts.held.add(sample);
+  visit.receipts.unsettled = true;
 }
 
 function canManageBilling(S) {
   const B = S.account.billing;
-  return billingReady(S) && !B.visit && !B.purchaseReview && (B.standing === "Active" || B.invoices.length > 0);
+  return billingReady(S) && !S.account.signIn.codes?.unsettled && !B.visit && !B.purchaseReview && (B.standing === "Active" || B.invoices.length > 0);
 }
 
 function canSubscribe(S) {
   const B = S.account.billing;
-  return billingReady(S) && !B.visit && !B.stepUpOpen && ["NoPlan", "BillingNeeded"].includes(B.standing);
+  return billingReady(S) && !S.account.signIn.codes?.unsettled && !B.visit && !B.stepUpOpen && ["NoPlan", "BillingNeeded"].includes(B.standing);
 }
 
 function closeBillingReview(billing) {
+  // spec/app/account/codes.md, "Leaving or refreshing the account page retires its referral without changing a submission"
+  billing.codeVisit = null;
   billing.stepUpOpen = false;
   billing.stepUpCode = "";
   billing.purchaseReview = null;
@@ -272,10 +311,7 @@ function createAccountState() {
       verifiedUntil: 0,
       stepUpOpen: false,
       stepUpCode: "",
-      giftCode: "",
-      friendCode: "",
-      ownReferral: "ALPHA-ALEX-42",
-      referralUsed: 3,
+      codeVisit: null,
       invoices: [
         { id: "inv1", num: "INV-2026-11", date: "Nov 1, 2026", status: "Paid", amount: "$" + monthlyUsd.Pro.toFixed(2) },
         { id: "inv2", num: "INV-2026-10", date: "Oct 1, 2026", status: "Paid", amount: "$" + monthlyUsd.Pro.toFixed(2) },
@@ -450,6 +486,10 @@ function renderAccountOverview(S) {
 }
 
 function renderAccountBilling(S) {
+  const codes = codeVisit(S);
+  const referralStory = 'spec/app/account/codes.md, "Story: Share or apply a referral"';
+  const redeemStory = 'spec/app/account/codes.md, "Story: Redeem a code"';
+  const codeAction = (story, action) => ({ "data-story": story, "data-quint": action, "data-visit": codes.id });
   const B = S.account.billing;
   const signedIn = S.account.signedIn && S.scenario !== "signed-out";
   if (!signedIn) return ui.alert({ id: "billing-signed-out", variant: "info", text: "Sign in to see your plan and invoices." });
@@ -459,7 +499,7 @@ function renderAccountBilling(S) {
 
   const metered = ["Credits", "NoPlan", "BillingNeeded"].includes(standing);
   const manage = canManageBilling(S);
-  const busy = billingBusy(B);
+  const busy = billingBusy(S);
   const review = B.purchaseReview;
   const visit = B.visit;
   const checking = visit?.goal === "CheckPayment";
@@ -547,22 +587,30 @@ function renderAccountBilling(S) {
       footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-stepup-cancel", id: "billing-stepup-cancel" })}${ui.button({ label: "Verify", size: "sm", variant: "primary", act: "acct-stepup-confirm", id: "billing-stepup-confirm" })}`,
     }) : ""}
 
-    ${ui.card({
+    ${codes ? ui.card({
       id: "billing-codes-card",
       title: metered ? "Gift & referral codes" : "Referral codes",
-      body: `${metered ? `<div style="display:flex;gap:0.5rem">
-        <input class="field mono" placeholder="Gift code" value="${esc(B.giftCode)}" data-input="acct-gift-code" data-proto-id="billing-gift-input" />
-        ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", disabled: !billingReady(S) || billingBusy(B), act: "acct-redeem-gift", id: "billing-redeem-btn" })}
-      </div>` : ""}
-      <div style="display:flex;gap:0.5rem">
-        <input class="field mono" placeholder="Friend's referral code" value="${esc(B.friendCode)}" data-input="acct-friend-code" data-proto-id="billing-friend-input" />
-        ${ui.button({ label: "Apply", size: "sm", variant: "secondary", disabled: !billingReady(S) || billingBusy(B), act: "acct-apply-referral", id: "billing-apply-ref-btn" })}
-      </div>
-      <div class="sys-code-box" data-proto-id="billing-own-referral">
-        <span>Your code: <strong>${esc(B.ownReferral)}</strong> · ${B.referralUsed} used</span>
-        ${ui.button({ label: "Copy", size: "sm", variant: "ghost", act: "toast-msg", attrs: { "data-text": `Copied ${B.ownReferral}` }, id: "billing-copy-ref-btn" })}
+      body: `<div class="sys-stack" data-screen-withheld>
+        <small>Preview an interrupted request with ${metered ? "GIFT-50 or " : ""}FRIEND-2026. Use sample codes only.</small>
+        ${metered ? `<div style="display:flex;gap:0.5rem">
+          <input class="field mono" placeholder="Gift code" value="${esc(codes.gift)}" data-secret autocomplete="off" maxlength="64" data-visit="${codes.id}" data-input="acct-gift-code" data-proto-id="billing-gift-input" ${busy ? "disabled" : ""} />
+          ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", disabled: busy, act: "acct-redeem-gift", attrs: codeAction(redeemStory, "redeem"), id: "billing-redeem-btn" })}
+        </div>` : ""}
+        <div style="display:flex;gap:0.5rem">
+          <input class="field mono" placeholder="Friend's referral code" value="${esc(codes.friend)}" data-secret autocomplete="off" maxlength="64" data-visit="${codes.id}" data-input="acct-friend-code" data-proto-id="billing-friend-input" ${busy ? "disabled" : ""} />
+          ${ui.button({ label: "Apply", size: "sm", variant: "secondary", disabled: busy, act: "acct-apply-referral", attrs: codeAction(referralStory, "applyReferral"), id: "billing-apply-ref-btn" })}
+        </div>
+        ${codes.receipts.unsettled ? `<div class="sys-inline-actions">
+          <span role="status">Status unconfirmed</span>
+          ${ui.button({ label: "Check plan", size: "sm", variant: "ghost", act: "acct-code-check", attrs: codeAction(redeemStory, "planAnswered"), id: "billing-code-check" })}
+        </div>` : ""}
+        <div class="sys-code-box" data-proto-id="billing-own-referral">
+          ${codes.shown ? `<span>Sample referral <strong style="user-select:all">ALPHA-ALEX-42</strong></span>
+            ${ui.button({ label: "Refresh account", size: "sm", variant: "ghost", act: "acct-code-refresh", attrs: codeAction(referralStory, "retireReferral"), id: "billing-code-refresh" })}`
+            : ui.button({ label: "Show my referral code", size: "sm", variant: "ghost", act: "acct-read-referral", attrs: codeAction(referralStory, "readReferral"), id: "billing-read-ref-btn" })}
+        </div>
       </div>`,
-    })}
+    }) : ""}
 
     ${B.invoices.length ? ui.listGroup({
       id: "billing-invoices",
@@ -1828,8 +1876,8 @@ P.registerDomain("settings-account", {
     "acct-signin-code": (S, el) => { S.account.signIn.code = el.value; return false; },
     "acct-signin-second": (S, el) => { S.account.signIn.secondCode = el.value; return false; },
     "acct-stepup-code": (S, el) => { S.account.billing.stepUpCode = el.value; return false; },
-    "acct-gift-code": (S, el) => { S.account.billing.giftCode = el.value; return false; },
-    "acct-friend-code": (S, el) => { S.account.billing.friendCode = el.value; return false; },
+    "acct-gift-code": (S, el) => editCode(S, el, "gift"),
+    "acct-friend-code": (S, el) => editCode(S, el, "friend"),
     "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value; return false; },
     "sys-wifi-pass": (S, el) => { S.sys.network.joinPass = el.value; return false; },
     "sys-pw-query": (S, el) => { S.sys.passwords.query = el.value; },
@@ -2109,7 +2157,7 @@ P.registerDomain("settings-account", {
     /* Account Billing */
     "acct-ask-switch-plan": (S, _el, ctx) => {
       const B = S.account.billing;
-      if (!billingReady(S) || billingBusy(B) || B.standing !== "Active") return;
+      if (!billingReady(S) || billingBusy(S) || B.standing !== "Active") return;
       const current = B.plan;
       const next = current === "Pro" ? "Plus" : "Pro";
       const price = monthlyPrice(next);
@@ -2120,7 +2168,7 @@ P.registerDomain("settings-account", {
         confirmLabel: `Switch to ${next}`,
         cancelLabel: "Keep current",
         onConfirm: () => {
-          if (S.account.billing !== B || !billingReady(S) || billingBusy(B) || B.standing !== "Active" || B.plan !== current) return;
+          if (S.account.billing !== B || !billingReady(S) || billingBusy(S) || B.standing !== "Active" || B.plan !== current) return;
           B.plan = next;
           ctx.showToast(`Switched to Alpha ${next}`);
         },
@@ -2128,7 +2176,7 @@ P.registerDomain("settings-account", {
     },
     "acct-ask-cancel-plan": (S, _el, ctx) => {
       const B = S.account.billing;
-      if (!billingReady(S) || billingBusy(B) || B.standing !== "Active") return;
+      if (!billingReady(S) || billingBusy(S) || B.standing !== "Active") return;
       const { ending, plan } = B;
       ctx.openConfirm({
         id: "billing-cancel-dialog",
@@ -2138,7 +2186,7 @@ P.registerDomain("settings-account", {
         cancelLabel: "Go back",
         danger: !ending,
         onConfirm: () => {
-          if (S.account.billing !== B || !billingReady(S) || billingBusy(B) || B.standing !== "Active" || B.plan !== plan || B.ending !== ending) return;
+          if (S.account.billing !== B || !billingReady(S) || billingBusy(S) || B.standing !== "Active" || B.plan !== plan || B.ending !== ending) return;
           B.ending = !ending;
           ctx.showToast(B.ending ? "Plan ends after this period" : "Plan kept");
         },
@@ -2194,17 +2242,23 @@ P.registerDomain("settings-account", {
       B.verifiedUntil = Date.now() + freshSession;
       ctx.showToast("Verified. Tap Manage billing to open Stripe.");
     },
-    "acct-redeem-gift": (S, _el, ctx) => {
-      if (!billingReady(S) || billingBusy(S.account.billing)) return;
-      if (!S.account.billing.giftCode.trim()) { ctx.showToast("Enter a gift code"); return; }
-      S.account.billing.giftCode = "";
-      ctx.showToast("Gift code redeemed");
+    "acct-redeem-gift": (S, el, ctx) => previewCode(S, el, ctx, "gift"),
+    "acct-apply-referral": (S, el, ctx) => previewCode(S, el, ctx, "friend"),
+    "acct-read-referral": (S, el, ctx) => {
+      const visit = codeVisit(S, el);
+      if (!visit) return;
+      if (visit.receipts.owner !== "alex@alphacompute.ai") return ctx.showToast("Referral unavailable");
+      visit.shown = true;
     },
-    "acct-apply-referral": (S, _el, ctx) => {
-      if (!billingReady(S) || billingBusy(S.account.billing)) return;
-      if (!S.account.billing.friendCode.trim()) { ctx.showToast("Enter a referral code"); return; }
-      S.account.billing.friendCode = "";
-      ctx.showToast("Referral code applied");
+    "acct-code-refresh": (S, el) => {
+      if (codeVisit(S, el)) S.account.billing.codeVisit = null;
+    },
+    "acct-code-check": (S, el, ctx) => {
+      const visit = codeVisit(S, el);
+      if (!visit?.receipts.unsettled) return;
+      visit.receipts.unsettled = false;
+      S.account.billing.codeVisit = null;
+      ctx.showToast("Sample plan checked. Code outcome still unknown.");
     },
 
     /* Account AI & Models & Keys */
@@ -2331,6 +2385,7 @@ P.registerDomain("settings-account", {
 
     /* Sign-In Flow */
     "acct-signin-begin": (S) => {
+      closeBillingReview(S.account.billing);
       S.account.signIn = { step: "Choose", method: "Email", address: S.account.email, code: "", resendCooldown: 0, expired: false, secondKind: "Authenticator", secondCode: "", trouble: null };
     },
     "acct-signin-back": (S) => {
