@@ -1443,6 +1443,9 @@ final class AlphaNativeScreen {
                 if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer) && INBOX_CLOSE.equals(control)) {
                     return "Inbox\n\nClosing the composer can discard this unsent email.";
                 }
+                if ("workflows".equals(app) && ThinNotesObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
+                    return "Cancel".equals(control.label()) ? "Workflows\n\nCancel discards the unsaved automation." : null;
+                }
                 if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
                     if (WORKFLOW_PRESETS.contains(control.label())) {
                         return "Workflows\n\nThis changes the schedule to “" + control.label()
@@ -1510,7 +1513,7 @@ final class AlphaNativeScreen {
             if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer)) {
                 return text + "\n\nInbox\n\nThis replaces the field in the open draft. It won’t send the email.";
             }
-            if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
+            if ("workflows".equals(app) && (WORKFLOWS_EDITOR.equals(layer) || ThinNotesObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer))) {
                 return text + "\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it.";
             }
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";

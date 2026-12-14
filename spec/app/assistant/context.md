@@ -1181,6 +1181,12 @@ Restore to Inbox requires review of a change to the same open message.
 Undo requires review while the same notice is visible on the list.
 If the notice disappears or changes, that approval expires. Moving a
 message to Trash and sending it stay with the owner.
+In the standalone React Workflows app, Add to Workflows can open
+**Automation**. On **New automation** the owner can review a fill of
+Name, Instructions or Time, or a press of Cancel. The offer identifies
+the visible controls without draft values. Save and Run now decisions
+remain with the owner, including inline reviews in the launcher.
+
 Native Workflows can search routines and apply the visible
 [filter choices](../workflows/list.md) together. From Routines it can open
 a fully visible row by its position in the filtered list. The offer omits

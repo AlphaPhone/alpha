@@ -250,6 +250,8 @@ pure def act(a: Automations, wanted: Change, minutes: int): Automations =
 The prompt's power review names the exact prompt and whether it will be
 enabled or paused. The agent changes it only at the revision shown in that
 review. Closing the review or reading the prompt again sends nothing.
+Ask Alpha can open the review from the launcher. Its question and the
+buttons that answer it belong to the owner and stay out of the offer.
 
 ```quint
 pure def canReviewChange(a: Automations, wanted: Change): bool = free(a) and needsRowReview(wanted) and offers(a, wanted)
@@ -501,6 +503,15 @@ pure def closeEditor(a: Automations): Automations = { ...a, editing: false, revi
 
 The editor may hold empty text or an unchosen workflow while drafting.
 Those limits apply to the draft offered for review. Every edit voids the review.
+
+In the standalone React app, Ask Alpha can open Automation from either
+Add to Workflows menu. Only a signed-in owner's new automation offers
+Name, Instructions, Time and Cancel as they come into view. The owner
+reviews each fill or cancellation. Time uses HH:mm. Editing any field,
+including changing it back, retires earlier offers. Cancel returns to
+the same Add menu without saving. Draft values stay out of the offer.
+In the launcher the time zone remains visible beside the Time field
+and stays out of its label and the screen description.
 
 In the native Android editor, Ask Alpha can read the selected schedule
 of a new automation and press another visible schedule choice after review.

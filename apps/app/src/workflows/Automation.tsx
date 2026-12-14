@@ -1,11 +1,14 @@
 // spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
 import { Alert, Button, ConfirmDialog, Input, Spinner, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
+import { Effect } from "effect";
 import { Play, Repeat } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
-import { type Event, type Change, maxText, reviewPreparationReady } from "../../gen/app__workflows__automations.ts";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { type Automations, type Event, type Change, canOpenEditor, canSetTime, maxText, reviewPreparationReady } from "../../gen/app__workflows__automations.ts";
 import { useMachine } from "../../gen/app__workflows__automations.react.ts";
-import type { Machine } from "../../gen/app__workflows__automations.effect.vibe";
+import { Machine } from "../../gen/app__workflows__automations.effect.vibe";
 import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { automationDraftLayer, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { AutomationWords, type TaskFailureReason, editAutomation, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
 import type { Prompt } from "./api.vibe";
@@ -15,6 +18,7 @@ import { workflowTimeEdit } from "./when.ts";
 interface AutomationProps extends Pick<Shown<Resident | Machine | AutomationWords>, "runtime"> {
   readonly row?: WorkflowRow;
   readonly owner: number;
+  readonly addLayer?: "workflows-add" | "workflows-add-more";
 }
 
 const actions = [
@@ -51,18 +55,26 @@ const failureText: Readonly<Record<TaskFailureReason, string>> = {
   DispatchFailed: "Run failed",
 };
 
-function EditFields({ initial, canReview, onReview }: { initial: { title: string; text: string }; canReview: boolean; onReview: (title: string, instructions: string) => void }) {
+function EditFields({ initial, thin, canReview, onReview }: {
+  initial: { title: string; text: string };
+  thin: boolean;
+  canReview: boolean;
+  onReview: (title: string, instructions: string) => void;
+}) {
   const [title, setTitle] = useState(initial.title);
   const [instructions, setInstructions] = useState(initial.text);
+  const marker = thin ? "" : undefined;
   return <form className="flex flex-col gap-3" onSubmit={(event) => {
     event.preventDefault();
     if (canReview) onReview(title, instructions);
   }}>
     <label className="grid gap-1 text-sm">Name
-      <Input aria-label="Name" value={title} maxLength={80} required onChange={(event) => setTitle(event.currentTarget.value)} />
+      <Input aria-label="Name" data-alpha-thin-control={marker} data-screen-value-withheld={marker}
+        value={title} maxLength={80} required onChange={(event) => setTitle(event.currentTarget.value)} />
     </label>
     <label className="grid gap-1 text-sm">Instructions
-      <Textarea aria-label="Instructions" value={instructions} maxLength={maxText} required onChange={(event) => setInstructions(event.currentTarget.value)} />
+      <Textarea aria-label="Instructions" data-alpha-thin-control={marker} data-screen-value-withheld={marker}
+        value={instructions} maxLength={maxText} required onChange={(event) => setInstructions(event.currentTarget.value)} />
     </label>
     <Button type="submit" disabled={!canReview || title.trim() === "" || instructions.trim() === ""}>Review</Button>
   </form>;
@@ -116,8 +128,10 @@ export function AutomationPower({ runtime, row, owner }: AutomationProps & { rea
 }
 
 /** Prompt and scheduled-task controls over the current owner and row. */
-export function Automation({ runtime, row, owner }: AutomationProps) {
+export function Automation({ runtime, row, owner, addLayer }: AutomationProps) {
   const model = useMachine(runtime);
+  const panelRef = useRef<HTMLElement>(null);
+  const [inputRevision, setInputRevision] = useState(0);
   const wordsService = runtime.runSync(AutomationWords);
   const snapshot = useSyncExternalStore(wordsService.subscribe, wordsService.snapshot, wordsService.snapshot);
   const state = model.state;
@@ -138,6 +152,45 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
   const reviewedTitle = reviewEdit ? draft.title : row?.title ?? draft.title;
   const canConfirm = model.can({ type: "confirmChange" });
   const canSetCurrentTime = model.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
+  const standalone = addLayer !== undefined && owner > 0 && row === undefined;
+  const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const samePanel = (current: Automations) => current.owner === owner && current.row === 0 && current.list.ticket === state.list.ticket;
+  const newDraft = (current: Automations, words: typeof draft) => samePanel(current) && current.proposed === "Create"
+    && current.kind === "PromptTask" && reviewPreparationReady(current) && words.source.kind === "New" && words.owner === owner && words.row === 0;
+  const thinEditor = standalone && newDraft(state, draft);
+  const bindEditor = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const panel = panelRef.current;
+      if (!panel?.contains(button) || read() !== state || wordsService.snapshot().editor !== draft) return undefined;
+      return (anchor) => {
+        const after = read();
+        const words = wordsService.snapshot().editor;
+        if (panelRef.current !== panel || !anchor.contains(panel) || button.isConnected) return false;
+        return editing
+          ? samePanel(after) && canOpenEditor(after, "PromptTask", 0) && words === draft && after.review.revision === state.review.revision
+          : anchor === panel && newDraft(after, words) && words !== draft && after.review.revision === state.review.revision + 1;
+      };
+    }, state, "local-draft");
+  };
+  const bindTime = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    return bindScreenFill(input, (value) => {
+      const edit = workflowTimeEdit(value);
+      const panel = panelRef.current;
+      if (!edit || !panel?.contains(input) || read() !== state || wordsService.snapshot().editor !== draft
+        || !canSetTime(state, edit.hour, edit.minute)) return undefined;
+      return {
+        apply: () => send(edit),
+        confirmed: () => {
+          const after = read();
+          return panelRef.current === panel && panel.contains(input) && input.value === value && wordsService.snapshot().editor === draft
+            && newDraft(after, draft) && after.review.revision === state.review.revision + 1
+            && after.when.hour === edit.hour && after.when.minute === edit.minute;
+        },
+      };
+    });
+  };
   const reviewedPower = state.review.showing && (state.proposed === "Enable" || state.proposed === "Disable")
     ? snapshot.power : undefined;
   const taskFailure = snapshot.taskFailure?.owner === owner && snapshot.taskFailure.row === number && snapshot.taskFailure.ticket === state.list.ticket
@@ -147,9 +200,13 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
     ? failureText[taskFailure ?? "DispatchFailed"]
     : undefined;
   return (
-    <section aria-label={row === undefined ? "Automation" : "Automation controls"} className="flex flex-col gap-3">
+    <section ref={panelRef} aria-label={row === undefined ? "Automation" : "Automation controls"} className="flex flex-col gap-3"
+      data-alpha-thin-layer={thinEditor ? automationDraftLayer : undefined}
+      data-alpha-draft-revision={thinEditor ? `${owner}/${state.list.ticket}/${state.review.revision}/${inputRevision}` : undefined}
+      onInputCapture={thinEditor ? () => setInputRevision((previous) => previous + 1) : undefined}>
       {row === undefined && !editing && model.can({ type: "openEditor", kind: "PromptTask", zone: 0 }) && (
-        <WorkflowChoice label="Automation" icon={<Repeat />} onClick={editor} />
+        <WorkflowChoice label="Automation" icon={<Repeat />} onClick={editor}
+          data-alpha-thin-control={standalone ? automationDraftLayer : undefined} ref={standalone ? bindEditor : undefined} />
       )}
       {row !== undefined && !editing && !state.review.showing && (() => {
         const reopen = eventFor("Reopen");
@@ -196,15 +253,17 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
           <label className="grid gap-1 text-sm">
             <span data-screen-withheld="">Time in {draft.zone}</span>
             <Input type="time" aria-label="Time" aria-description={draft.zone} data-screen-value-withheld=""
+              data-alpha-thin-control={thinEditor && canSetCurrentTime ? "" : undefined} ref={thinEditor && canSetCurrentTime ? bindTime : undefined}
               value={time} disabled={!canSetCurrentTime} onChange={(event) => {
               const edit = workflowTimeEdit(event.currentTarget.value);
               if (edit) send(edit);
             }} />
           </label>
         </fieldset> : <p className="text-sm text-muted-foreground">{schedule}</p>}
-        <EditFields key={number} initial={draft} canReview={reviewPreparationReady(state) && model.can({ type: "setText", chars: 1 })}
+        <EditFields key={number} initial={draft} thin={thinEditor} canReview={reviewPreparationReady(state) && model.can({ type: "setText", chars: 1 })}
           onReview={(title, instructions) => void runtime.runPromiseExit(reviewAutomation(title, instructions))} />
-        <Button variant="ghost" disabled={!model.can({ type: "closeEditor" })} onClick={() => send({ type: "closeEditor" })}>Cancel</Button>
+        <Button variant="ghost" disabled={!model.can({ type: "closeEditor" })} onClick={() => send({ type: "closeEditor" })}
+          data-alpha-thin-control={thinEditor ? addLayer : undefined} ref={thinEditor ? bindEditor : undefined}>Cancel</Button>
       </>}
       {state.fired === "Dispatched" && <p role="status">The agent ran it.</p>}
       {state.fired === "Deferred" && <p role="status">Retry scheduled</p>}
