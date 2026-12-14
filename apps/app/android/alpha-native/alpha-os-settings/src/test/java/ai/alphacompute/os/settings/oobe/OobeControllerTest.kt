@@ -167,6 +167,13 @@ class OobeControllerTest {
         var biometricEnrollOpenedCount = 0
         var homeLaunchedCount = 0
         var homeAvailable = true
+        var connectivityObserverCount = 0
+        var connectivityDisposedCount = 0
+        private var connectivityListener: ((OobeWifiSnapshot) -> Unit)? = null
+
+        fun emitConnectivity(snapshot: OobeWifiSnapshot) {
+            connectivityListener?.invoke(snapshot)
+        }
 
         override fun isUserUnlocked(): Boolean = userUnlocked
         override fun isDeviceProvisioned(): Boolean = deviceProvisioned
@@ -193,6 +200,17 @@ class OobeControllerTest {
         }
 
         override fun readDeviceBasics(): OobeDeviceBasics = deviceBasics
+
+        override fun observeConnectivity(onSnapshot: (OobeWifiSnapshot) -> Unit): () -> Unit {
+            connectivityObserverCount += 1
+            connectivityListener = onSnapshot
+            return {
+                if (connectivityListener === onSnapshot) {
+                    connectivityListener = null
+                }
+                connectivityDisposedCount += 1
+            }
+        }
 
         override fun readSecurityStatus(): OobeSecurityStatus = securityStatus
 
@@ -1061,5 +1079,81 @@ class OobeControllerTest {
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("screen lock"))
         assertFalse(controller.openBiometricEnroll())
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("fingerprint"))
+    }
+
+    @Test
+    fun observeConnectivityUpdatesWifiStateLiveAndStopsAfterDispose() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter()
+        val controller = OobeController(preferences = prefs, systemAdapter = system)
+        controller.start(AlphaThemeMode.InkDark)
+
+        assertEquals("Not connected", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertFalse(controller.state.value.deviceBasics.wifiConnected)
+        assertFalse(controller.state.value.deviceBasics.networkConnected)
+
+        val dispose = controller.observeConnectivity()
+        assertEquals(1, system.connectivityObserverCount)
+
+        system.emitConnectivity(
+            OobeDeviceBasicsFormatter.formatWifiStatus(
+                wifiConnected = true,
+                hasInternet = false,
+                wifiSsid = null,
+                cellularConnected = false,
+                ethernetConnected = false,
+            ),
+        )
+        assertEquals("Wi-Fi connected (limited)", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertTrue(controller.state.value.deviceBasics.wifiConnected)
+        assertFalse(controller.state.value.deviceBasics.networkConnected)
+        assertTrue(controller.state.value.deviceBasics.wifiLimited)
+        assertEquals("English (United States)", controller.state.value.deviceBasics.languageLabel)
+        assertEquals("America/Los_Angeles", controller.state.value.deviceBasics.timeZoneLabel)
+        assertEquals("eSIM ready to add", controller.state.value.deviceBasics.simStatusLabel)
+
+        system.emitConnectivity(
+            OobeDeviceBasicsFormatter.formatWifiStatus(
+                wifiConnected = true,
+                hasInternet = true,
+                wifiSsid = "<unknown ssid>",
+                cellularConnected = false,
+                ethernetConnected = false,
+            ),
+        )
+        assertEquals("Connected via Wi-Fi", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertTrue(controller.state.value.deviceBasics.wifiConnected)
+        assertTrue(controller.state.value.deviceBasics.networkConnected)
+        assertFalse(controller.state.value.deviceBasics.wifiLimited)
+
+        system.emitConnectivity(
+            OobeDeviceBasicsFormatter.formatWifiStatus(
+                wifiConnected = false,
+                hasInternet = false,
+                wifiSsid = null,
+                cellularConnected = false,
+                ethernetConnected = false,
+            ),
+        )
+        assertEquals("Not connected", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertFalse(controller.state.value.deviceBasics.wifiConnected)
+        assertFalse(controller.state.value.deviceBasics.networkConnected)
+        assertFalse(controller.state.value.deviceBasics.wifiLimited)
+
+        dispose()
+        assertEquals(1, system.connectivityDisposedCount)
+
+        system.emitConnectivity(
+            OobeDeviceBasicsFormatter.formatWifiStatus(
+                wifiConnected = true,
+                hasInternet = true,
+                wifiSsid = "\"AlphaLab\"",
+                cellularConnected = false,
+                ethernetConnected = false,
+            ),
+        )
+        assertEquals("Not connected", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertFalse(controller.state.value.deviceBasics.wifiConnected)
+        assertFalse(controller.state.value.deviceBasics.networkConnected)
     }
 }
