@@ -69,7 +69,7 @@ interface ByokKeyStore {
     fun saveLlm(credentials: ByokLlmCredentials): ByokStoredConfig
     fun clearLlm(expected: ByokLlmCredentials): ByokStoredConfig
     fun saveVoice(credentials: ByokVoiceCredentials): ByokStoredConfig
-    fun clearVoice(): ByokStoredConfig
+    fun clearVoice(expected: ByokVoiceCredentials): ByokStoredConfig
     fun clearAll()
 }
 
@@ -131,8 +131,9 @@ class AlphaByokKeyStore(
     }
 
     @Throws(GeneralSecurityException::class, IOException::class)
-    override fun clearVoice(): ByokStoredConfig = synchronized(lock) {
+    override fun clearVoice(expected: ByokVoiceCredentials): ByokStoredConfig = synchronized(lock) {
         val current = load()
+        check(current.voice == expected) { "The saved voice key changed." }
         val updated = current.copy(voice = null)
         if (!updated.hasAnyKey) {
             clearAll()
