@@ -3301,14 +3301,20 @@ describe("Account", () => {
   });
 
   // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
-  it.each(["running", "stopped"] as const)("rechecks a lost boot reply before joining or starting a %s agent", async (agentState) => {
-    const { runtime, scene } = await bootAccount({ signedIn: true, agentState, pendingAgentStop: "ForChange", loseStopRead: true });
-    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped");
-    expect(scene.loseStopRead).toBeUndefined();
+  it.each([
+    ["running", 1], ["stopped", 1], ["running", 2],
+  ] as const)("rechecks a %s agent after losing %i stop replies at boot", async (agentState, lostStopReads) => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, agentState, pendingAgentStop: "ForChange", lostStopReads });
+    if (lostStopReads === 2) {
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "CannotStart");
+      scene.emitAgentStatus?.({ state: "running", available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    }
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" || r.phase === "Up");
+    expect(scene.lostStopReads).toBeUndefined();
     expect(scene.agentStartCalls).toBe(0);
     expect(scene.agentStopCalls).toBe(0);
     const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-    expect(state.why).toBe("ForChange");
+    expect(state).toMatchObject({ phase: "Unstopped", why: "ForChange" });
     expect(Resident.canStopRetired(state, state.halt + 1)).toBe(false);
     expect(Resident.canStopFound(state, state.launch, "Cancelled")).toBe(false);
 

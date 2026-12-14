@@ -1,57 +1,34 @@
 import type { Page } from "playwright";
-import type { AreaFlows, Capture } from "../flow.ts";
+import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { standalone } from "../steps.ts";
+import { control, openChat, write } from "./assistant.ts";
 import { addAndOpenOnPhone } from "./clock.ts";
-import { homeOf, touch } from "./shell.ts";
+import { homeOf } from "./shell.ts";
 
 const story = {
   auth: 'spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"',
   workspaces: 'spec/app/slack/index.md, "Story: See what changed in Slack while it is open"',
   conversation: 'spec/app/slack/index.md, "Story: Know who a message mentions"',
   search: 'spec/app/slack/index.md, "Story: Search my Slack workspace"',
-  notices: 'spec/app/slack/index.md, "Story: Open Slack from its notice"',
-  agent: 'spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"',
 } as const;
 
-const tiles = JSON.stringify({ version: 1, tiles: ["Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) });
+const connect = (page: Page) => page.getByRole("button", { name: "Connect workspace", exact: true });
+const failed = (page: Page) => page.getByText("Slack sign-in did not finish. Try connecting again.");
 
-/** Home as the owner left it after adding Telegram and Slack from Add to Home. */
-async function homeWithSlack({ page, home }: Capture) {
-  await page.evaluate((saved) => { localStorage.setItem("alpha.home.tiles", saved); }, tiles);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await home();
+/** The native browser leaves the owner's consent unanswered until a later callback or cancellation. */
+function pendingConsent(world: PhoneWorld) {
+  world.slack.consent = "leaves";
 }
 
-/** Slack opened from its tile on Home, at its first screen. */
-async function openSlack(capture: Capture) {
-  await homeWithSlack(capture);
-  await capture.open("Slack");
-  await capture.page.getByText("Connect Slack").waitFor();
+async function startConsent(page: Page) {
+  await connect(page).click();
+  await page.waitForFunction(() => typeof (globalThis as { alphaCapture?: { world: PhoneWorld } }).alphaCapture?.world.slack.resumeConsent === "function");
+  await page.getByRole("button", { name: "Cancel", exact: true }).waitFor();
 }
 
-/** Slack's scope review, reached from Connect workspace. */
-async function reviewScopes(page: Page) {
-  await page.getByRole("button", { name: "Connect workspace" }).click();
-  await page.getByText("Review Slack user scopes").waitFor();
-}
-
-/** Back in a browser, which has no Back button: a swipe in from the left edge. */
-async function back(page: Page) {
-  await touch(page, [[4, 400], [30, 400], [70, 400], [120, 400]]);
-  await page.waitForTimeout(600);
-}
-
-/** Home in a browser, where only the launcher swipes Home: Back from the edge until Home is in front. */
-async function toHome(page: Page) {
-  const home = homeOf(page);
-  for (let step = 0; step < 4 && (await home.count()) === 0; step += 1) await back(page);
-  await home.first().waitFor();
-}
-
-/** Ask Alpha raised over the app in front: its mark where it rests on the bar, or Type where it rests as the pill. */
-async function askAlpha(page: Page) {
-  const mark = page.getByRole("button", { name: "Open conversation", exact: true }).filter({ visible: true });
-  await ((await mark.count()) > 0 ? mark.last() : page.getByRole("button", { name: "Type", exact: true }).filter({ visible: true }).last()).click();
-  await page.waitForTimeout(800);
+async function openSlack({ page, open }: Capture) {
+  await open("Slack");
+  await connect(page).waitFor();
 }
 
 export const slack: AreaFlows = {
@@ -59,127 +36,141 @@ export const slack: AreaFlows = {
   flows: [
     {
       id: "connect",
-      title: "Slack: connect a workspace, review scopes, decline, wait for Slack",
-      device: "browser",
+      title: "Slack: decline consent, close the browser or cancel a pending connection",
       stories: [story.auth],
+      phone(world) {
+        world.slack.consent = "denies";
+      },
       async run(capture) {
-        const { page, shot } = capture;
+        const { page, shot, onPhone } = capture;
         await openSlack(capture);
-        await shot("connect Slack: user account only");
-        await reviewScopes(page);
-        await shot("review the user scopes");
-        await page.getByRole("button", { name: "Cancel" }).click();
-        await page.getByText("Scope consent was declined.").waitFor();
+        await shot("connect a Slack workspace");
+        await connect(page).click();
+        await page.getByText("Slack sign-in was canceled.").waitFor();
         await shot("consent declined");
-        await reviewScopes(page);
-        await page.getByRole("button", { name: "Approve & connect" }).click();
-        await page.getByText("Continue in Slack").waitFor();
-        await shot("continue in Slack: waiting for the callback");
-        await page.waitForTimeout(8000);
-        await shot("still waiting after eight seconds");
-        await page.getByRole("button", { name: "Cancel" }).click();
-        await page.getByText("Connect Slack").waitFor();
+        await onPhone((phone) => { phone.slack.consent = "closes"; });
+        await connect(page).click();
+        await page.getByText("Browser closed before Slack returned.").waitFor();
+        await shot("the consent browser closed");
+        await onPhone(pendingConsent);
+        await startConsent(page);
+        await shot("waiting for the browser to return");
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await connect(page).waitFor();
         await shot("sign-in cancelled");
-        await reviewScopes(page);
-        await back(page);
-        await shot("Back from the scope review");
-        await reviewScopes(page);
-        await page.getByRole("button", { name: "Approve & connect" }).click();
-        await page.getByText("Continue in Slack").waitFor();
-        await back(page);
-        await page.getByText("Connect Slack").waitFor();
-        await shot("Back while waiting for Slack");
       },
     },
     {
       id: "past-connect",
-      title: "Slack: leaving the wait for Slack cancels it, and no workspace ever connects",
-      device: "browser",
+      title: "Slack: leaving the wait for consent cancels it",
       stories: [story.auth],
+      phone: pendingConsent,
       async run(capture) {
-        const { page, shot } = capture;
-        await homeWithSlack(capture);
-        await shot("Home with Slack: no badge, no card");
-        await capture.open("Slack");
-        await page.getByText("Connect Slack").waitFor();
-        await shot("Slack opens on Connect, with no workspace");
-        await reviewScopes(page);
-        await page.getByRole("button", { name: "Approve & connect" }).click();
-        await page.getByText("Continue in Slack").waitFor();
-        await toHome(page);
-        await shot("Home: leaving Slack cancelled the wait");
-        await capture.open("Slack");
-        await page.getByText("Connect Slack").waitFor();
-        await page.waitForTimeout(1000);
+        const { page, shot, press } = capture;
+        await openSlack(capture);
+        await startConsent(page);
+        await shot("Slack is waiting for consent");
+        if (standalone(page, "Slack")) {
+          await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        } else {
+          await press("back");
+          await homeOf(page).first().waitFor();
+          await shot("Back to Home cancelled the wait");
+          await openSlack(capture);
+        }
+        await connect(page).waitFor();
         await shot("Slack again: back at Connect");
       },
     },
     {
       id: "offline-restart",
-      title: "Slack: approved with no network, then Alpha restarted during the wait",
-      device: "browser",
+      title: "Slack: the agent goes offline during consent and Alpha restarts",
       stories: [story.auth],
+      phone: pendingConsent,
       async run(capture) {
-        const { page, shot } = capture;
+        const { page, world, shot, onPhone } = capture;
         await openSlack(capture);
-        await reviewScopes(page);
-        await page.context().setOffline(true);
-        await page.waitForTimeout(1000);
-        await shot("the scope review with no network: Approve still offered");
-        await page.getByRole("button", { name: "Approve & connect" }).click();
-        await page.getByText("Continue in Slack").waitFor();
-        await page.waitForTimeout(2000);
-        await shot("approved with no network: Alpha waits for Slack all the same");
-        await page.context().setOffline(false);
+        await startConsent(page);
+        await shot("waiting for consent");
+        world.slack.unreachable = true;
+        await onPhone((phone) => { phone.slack.resumeConsent?.(); });
+        await failed(page).waitFor();
+        await shot("the agent could not receive the browser result");
+        world.slack.unreachable = false;
+        await startConsent(page);
+        await shot("trying again before a restart");
         await page.reload({ waitUntil: "domcontentloaded" });
-        const connect = page.getByText("Connect Slack");
-        await connect.or(page.locator("[data-alpha-home-layer]:not([inert])")).first().waitFor({ timeout: 90_000 });
-        if (!(await connect.isVisible())) await capture.open("Slack");
-        await connect.waitFor();
-        await page.waitForTimeout(800);
-        await shot("after a restart during the wait: back at Connect, no trouble told");
+        await connect(page).or(homeOf(page)).first().waitFor();
+        if (!await connect(page).isVisible()) await openSlack(capture);
+        await shot("Slack offers a fresh sign-in after restart");
       },
     },
     {
       id: "alpha-helps",
-      title: "Slack: Ask Alpha sees nothing of Slack's sign-in",
+      title: "Slack in a browser: unavailable native consent, Ask Alpha and screen sharing",
       device: "browser",
       stories: [story.auth],
       async run(capture) {
         const { page, shot } = capture;
-        await openSlack(capture);
-        await askAlpha(page);
-        await shot("Ask Alpha over Slack's sign-in");
-        await page.getByPlaceholder("Message Alpha").fill("What's new in my Slack workspaces?");
-        await page.keyboard.press("Enter");
-        await page.waitForTimeout(2000);
-        await shot("a question about Slack typed: Send stays off");
-        await back(page);
-        await toHome(page);
+        await capture.open("Slack");
+        const unavailable = page.getByText("Slack unreachable", { exact: true });
+        await connect(page).or(unavailable).waitFor();
+        if (await connect(page).isVisible()) {
+          await connect(page).click();
+          await failed(page).waitFor();
+          await shot("a web page cannot open native Slack consent");
+        } else {
+          await shot("the browser could not reach Slack");
+        }
+        await openChat(page);
+        await shot("Ask Alpha over Slack");
+        await write(page, "What's new in my Slack workspaces?");
+        await shot("a question about Slack, unsent");
+        await control(page, "Close Ask Alpha").click();
+        await page.getByRole("button", { name: "Back", exact: true }).click();
         await capture.open("Settings");
         await page.getByRole("button", { name: /Privacy/i }).click();
-        await page.getByText("Slack screen").waitFor();
+        const sharing = page.getByRole("switch", { name: /Slack screen/i });
+        await sharing.waitFor();
         await shot("privacy: what Alpha may see of Slack");
-        await page.getByText("Slack screen").click();
+        await sharing.click();
+        await page.getByRole("switch", { name: /Slack screen/i, checked: false }).waitFor();
         await shot("Slack screen sharing off");
       },
     },
     {
       id: "on-the-phone",
-      title: "Slack on an Alpha phone: added to Home and opened",
-      stories: [story.auth],
-      async run({ page, shot }) {
+      title: "Slack on an Alpha phone: connect a workspace, read a channel and draft a message",
+      stories: [story.auth, story.workspaces, story.conversation, story.search],
+      phone: pendingConsent,
+      world({ slack }) {
+        const ts = "1700000001.000100";
+        slack.conversations.set("T1", [{ id: "C1", kind: "channel", name: "general", title: "general", latestTs: ts, lastRead: "", counted: true, unread: 1, unreadAtLeast: false, mentions: 1, threadReplies: 0, muted: false }]);
+        slack.users.set("T1", [{ id: "U2", name: "ana", realName: "Ana Lima" }]);
+        slack.messages.set("T1/C1", [{ ts, user: "U2", userName: "Ana Lima", text: "Thanks <@U1> for reviewing the layout.", replyCount: 0, reactions: [], edited: false, own: false }]);
+      },
+      async run({ page, shot, onPhone }) {
         await addAndOpenOnPhone(page, shot, "Slack", "Connect Slack", 60_000);
-        await reviewScopes(page);
-        await page.getByRole("button", { name: "Approve & connect" }).click();
-        await page.getByText("Continue in Slack").waitFor();
-        await page.waitForTimeout(3000);
-        await shot("approved on the phone: no browser opens");
+        await startConsent(page);
+        await shot("waiting for Slack consent");
+        await onPhone((phone) => { phone.slack.resumeConsent?.(); });
+        const channel = page.getByRole("button", { name: /^#general/ });
+        await channel.waitFor();
+        await shot("the connected workspace and its channels");
+        await page.getByRole("searchbox", { name: "Search Slack" }).fill("layout");
+        await page.getByText(/reviewing the layout/).waitFor();
+        await shot("a workspace search found a message");
+        await page.getByRole("button", { name: "Clear search" }).click();
+        await channel.click();
+        const composer = page.getByRole("textbox", { name: "Message #general", exact: true });
+        await composer.waitFor();
+        await shot("a channel conversation");
+        await composer.fill("/sh");
+        await page.getByRole("listbox", { name: "Slack slash commands" }).waitFor();
+        await shot("channel slash commands");
+        await composer.fill("I can check the next draft.");
+        await shot("an unsent channel message");
       },
     },
   ],
-  unreachable: [story.workspaces, story.conversation, story.search, story.notices, story.agent].map((one) => ({
-    story: one,
-    why: "No Slack workspace can ever connect, so this screen is never drawn: src/slack/auth.vibe:23-38 (openOAuthBrowser) builds the authorize URL and stores it in the ledger, but nothing opens it, src/slack/Slack.tsx:129 and :178 only read pendingOAuth to say \"Waiting for OAuth callback...\", and completeSlackOAuthCallback (src/slack/auth.vibe:149) and submitSlackTokenAttempt (:162) have no caller in src/ (only test/slack.test.tsx and test/messaging.browser.test.tsx), with no handler for alphaphone://slack/oauth/callback anywhere.",
-  })),
 };

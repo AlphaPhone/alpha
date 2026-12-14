@@ -673,13 +673,14 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void missingClockControlsExplainOnlyConfirmedAndroidConsentStates() {
         String unavailable = AlphaOverlayChatClient.missingOwnedScreenReply("Press New timer", true, true);
         assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.", unavailable);
-        assertEquals(unavailable, AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.HIDDEN));
-        assertEquals(unavailable, AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.GRANTED));
-        var request = AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.REQUESTABLE);
+        var unseen = AlphaOverlayChatClient.ScreenIssue.UNSEEN;
+        assertEquals(unavailable, unseen.reply(AlphaScreenContextActivity.Access.HIDDEN));
+        assertEquals(unavailable, unseen.reply(AlphaScreenContextActivity.Access.GRANTED));
+        var request = unseen.reply(AlphaScreenContextActivity.Access.REQUESTABLE);
         assertTrue(request.contains("hold Screen"));
         assertTrue(request.contains("Let Alpha read the screen"));
         assertFalse(request.contains("Take screenshot"));
-        var blocked = AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.BLOCKED);
+        var blocked = unseen.reply(AlphaScreenContextActivity.Access.BLOCKED);
         assertTrue(blocked.contains("digital assistant settings"));
         assertFalse(blocked.contains("Let Alpha read the screen"));
         assertEquals("Turn on See screen to use the app’s controls.",
@@ -728,6 +729,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which fields are visible?", visible, false,
+            "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
         assertScreenReadReply(followUp, visible, false, "I haven’t scrolled. Turn on See screen to describe the active app screen.");
         assertScreenReadReply(followUp, hidden, true, "I haven’t scrolled. I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
@@ -736,7 +739,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
 
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
-        for (String question : List.of("Describe the screen", "What else is on this screen?", followUp)) {
+        for (String question : List.of("Describe the screen", "What else is on this screen?", followUp,
+            "Which fields are visible?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
             for (boolean currentOffer : new boolean[]{true, false}) {
                 RecordingListener listener = new RecordingListener();
                 try (var client = new AlphaOverlayChatClient(app, listener)) {

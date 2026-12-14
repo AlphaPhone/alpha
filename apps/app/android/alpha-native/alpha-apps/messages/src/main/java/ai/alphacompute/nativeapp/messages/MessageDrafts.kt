@@ -94,6 +94,10 @@ internal class MessageDrafts private constructor(context: Context) : SQLiteOpenH
 
     private fun args(id: DraftIdentity) = arrayOf(id.scope, id.target)
 
+    fun vacant(id: DraftIdentity): Boolean = readableDatabase.query(
+        "draft", arrayOf("revision"), selection, args(id), null, null, null,
+    ).use { !it.moveToFirst() }
+
     fun addresses(owner: String): List<String> {
         val scope = SmsSendJournal.sha256(owner)
         return readableDatabase.query(

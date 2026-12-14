@@ -92,6 +92,20 @@ Agents start with [AGENTS.md](AGENTS.md); the spec format is in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 
+### Shared website twins
+
+Start [vibestack-emulators](https://github.com/SlopDotCash/vibestack-emulators) in a trusted checkout with `pnpm install --frozen-lockfile` and `pnpm start`. On the same machine in Alpha after `pnpm eliza`, run
+
+```sh
+export VIBESTACK_EMULATORS_DIR=/absolute/path/to/vibestack-emulators
+pnpm cli emulate twins gmail gcal --run alpha-demo --json
+pnpm cli emulate twins --browse --json
+```
+
+Omit site names to list the entire catalog. The command imports QA code from the specified checkout and returns browser and API links in `data.sites`. Set `VIBESTACK_TWINS_URL` or pass `--url` to use another local origin. The default is `http://127.0.0.1:4319`. With `--browse`, Alpha's pinned Eliza walkthrough engine drives Chromium using a deterministic planner. Each search runs in a separate synthetic session after demo sign-in and verification. The driver checks the visible result and API state, resets the temporary session and reports the verified sites. It needs no model key.
+
+In a disposable Android emulator with ADB enabled, forward the local port with `adb -s emulator-5554 reverse tcp:4319 tcp:4319` using its actual serial. Open a returned URL in the test browser, use demo sign-in, and keep approval prompts with the person. Remove that forwarding with `adb -s emulator-5554 reverse --remove tcp:4319` when done.
+
 ## Operating Alpha
 
 APK builds, emulator HOME-role tests, an AOSP image boot, real integrations

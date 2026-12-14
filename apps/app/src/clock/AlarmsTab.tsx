@@ -1,11 +1,11 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
 import { Banner, Button, Card, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { AlarmClock, Ellipsis, Pencil, Plus, Trash2 } from "lucide-react";
 import { type RefObject, use } from "react";
 import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
-import { Machine as AlarmsMachine, type Alarm } from "../../gen/app__clock__alarms.effect.vibe";
+import { Machine as AlarmsMachine, savedAlarmReady, type Alarm } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { layerVisit } from "../assistant/screen-dom.ts";
@@ -43,8 +43,9 @@ function savedAlarmEdit(
   const holdsAlarm = () => {
     const [state, records] = runtime.runSync(Effect.all([Effect.flatMap(AlarmsMachine, (machine) => machine.get()), activeClockRecords()]));
     const current = alarmsInOrder(state.items)[row];
+    const stored = records.snapshot().alarms.get(alarm.id);
     return current?.id === alarm.id && current.phase === "Idle" && shownSavedAlarm(current) === witness &&
-      singleton === (soleIdleAlarm(state.items) === current) && records.snapshot().alarms.get(alarm.id)?.remoteId === remoteId;
+      singleton === (soleIdleAlarm(state.items) === current) && stored?.remoteId === remoteId && !stored.incomplete;
   };
   let claim: AlarmEditClaim | undefined;
   return {
@@ -195,7 +196,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
                     aria-label={`Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
                     disabled={!canEdit}
                     {...savedAlarmEdit({ runtime, opening }, item, record.remoteId, row, soleIdle === item,
-                      standalone && canEdit && item.phase === "Idle" && meta.alarms.has(item.id), openEdit)}
+                      standalone && canEdit && savedAlarmReady(item.phase, !record.incomplete), openEdit)}
                     className={cn(
                       focusRing,
                       "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
@@ -253,6 +253,8 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
   });
 
   it("verifies all checked-in core and pure-native Android adaptive icons conform to Alpha Obsidian and monochrome specs", () => {
+    const sharedBackground = "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_background.xml";
+    const sharedForeground = "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_foreground.xml";
     const nativeTargets = [
       {
         name: "core",
@@ -263,31 +265,20 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
       {
         name: "native_ui",
         adaptive: "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_icon.xml",
-        layers: [
-          "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_background.xml",
-          "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_foreground.xml",
-        ],
-        monochrome: "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_foreground.xml",
+        layers: [sharedBackground, sharedForeground],
+        monochrome: sharedForeground,
       },
       {
         name: "os_overlay",
         adaptive: "alpha-native/alpha-overlay/src/main/res/mipmap-anydpi/ic_launcher.xml",
-        layers: [
-          "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_background.xml",
-          "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_foreground.xml",
-          "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_monochrome.xml",
-        ],
-        monochrome: "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_monochrome.xml",
+        layers: [sharedBackground, "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_foreground.xml", sharedForeground],
+        monochrome: sharedForeground,
       },
       {
         name: "native_assistant",
         adaptive: "alpha-native/alpha-apps/assistant/src/main/res/mipmap-anydpi/ic_launcher.xml",
-        layers: [
-          "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_background.xml",
-          "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_foreground.xml",
-          "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_monochrome.xml",
-        ],
-        monochrome: "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_monochrome.xml",
+        layers: ["alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_background.xml", sharedForeground],
+        monochrome: sharedForeground,
       },
       ...LUCIDE_APP_BINDINGS.map((binding) => ({
         name: binding.id === "settings" ? "os_settings" : `native_${binding.id}`,
@@ -325,6 +316,11 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
         }
       }
       if (target.monochrome) {
+        const [background, foreground] = target.layers;
+        for (const [role, layer] of Object.entries({ background, foreground, monochrome: target.monochrome })) {
+          const resource = basename(layer ?? "", ".xml");
+          expect(adaptiveXml, `${target.name} ${role}`).toContain(`<${role} android:drawable="@drawable/${resource}"`);
+        }
         const monoXml = readFileSync(join(ANDROID_DIR, target.monochrome), "utf8");
         const monoColors = [...monoXml.matchAll(/(?:fillColor|strokeColor)="(#[0-9A-Fa-f]{6,8})"/g)].map((m) => m[1]);
         expect(monoColors.length, `${target.name} monochrome colors`).toBeGreaterThan(0);
@@ -363,11 +359,9 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
     const starburstPath = extractCanonicalStarburstPath();
     const starburstDrawables = [
       "alpha-app-runtime/src/main/res/drawable/alpha_launch_mark.xml",
-      "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_foreground.xml",
-      "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_monochrome.xml",
+      "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_alpha_starburst_mark.xml",
       "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_foreground.xml",
-      "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_monochrome.xml",
-      "alpha-native/alpha-overlay/src/main/res/drawable/ic_qs_ask_alpha.xml",
+      "alpha-native/native-ui/src/main/res/drawable/ic_alpha_splash_starburst.xml",
       "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_foreground.xml",
       "alpha-native/native-ui/src/main/res/drawable/ic_alpha_settings.xml",
     ];
@@ -378,6 +372,8 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
       expect(xml, `${relPath} must use evenOdd fillType`).toContain('android:fillType="evenOdd"');
     }
 
+    const overlay = readFileSync(join(ANDROID_DIR, "alpha-native/alpha-overlay/src/main/AndroidManifest.xml"), "utf8");
+    expect(overlay).toMatch(/<service[^>]*android:name="\.AlphaQuickSettingsTileService"[^>]*android:icon="@drawable\/ic_alpha_settings"/);
     const launchMark = readFileSync(
       join(ANDROID_DIR, "alpha-app-runtime/src/main/res/drawable/alpha_launch_mark.xml"),
       "utf8",

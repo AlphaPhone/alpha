@@ -39,7 +39,7 @@ interface Held {
 export interface BrowserScene {
   saved: BrowserSavedState;
   holdRestore?: Promise<unknown>;
-  holdPresentation?: (id: string) => Promise<void> | undefined;
+  holdPresentation?: (id: string | null) => Promise<void> | undefined;
   beforeSave?: (saved: BrowserSavedState) => Promise<void>;
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
@@ -422,7 +422,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       },
       present: async (options) => {
         world.calls.push("present");
-        const heldPresentation = options.id === null ? undefined : world.holdPresentation?.(options.id);
+        const heldPresentation = world.holdPresentation?.(options.id);
         if (heldPresentation !== undefined) await heldPresentation;
         world.shown = options.id === null ? undefined : { id: options.id, x: options.x, y: options.y, width: options.width, height: options.height };
         world.layer = options.id !== null && "layer" in options && options.layer === "below-host" ? "below-host" : "above-host";

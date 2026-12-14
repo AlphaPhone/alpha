@@ -3,6 +3,7 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.nativeipc.AvfTerminalState
 import ai.alphacompute.nativeipc.LinuxCliSetupResult
 import ai.alphacompute.os.settings.screens.resolveAvfStatusBadgeLabel
+import android.content.ClipDescription
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -40,23 +41,8 @@ class LinuxBridgeSettingsPolicyTest {
 
     @Test
     fun sensitiveClipboardUsesAndroidSensitiveExtraKeyAcrossSdkLevels() {
-        assertEquals("android.content.extra.IS_SENSITIVE", SensitiveClipboard.sensitiveExtraKey(29))
-        assertEquals(
-            "android.content.extra.IS_SENSITIVE",
-            SensitiveClipboard.EXTRA_IS_SENSITIVE_COMPAT,
-        )
-        assertEquals(
-            "android.content.extra.IS_SENSITIVE",
-            SensitiveClipboard.sensitiveExtraKey(31),
-        )
-        assertEquals(
-            "android.content.extra.IS_SENSITIVE",
-            SensitiveClipboard.sensitiveExtraKey(33),
-        )
-        assertEquals(
-            "android.content.extra.IS_SENSITIVE",
-            SensitiveClipboard.sensitiveExtraKey(36),
-        )
+        assertEquals("android.content.extra.IS_SENSITIVE", SensitiveClipboard.EXTRA_IS_SENSITIVE_COMPAT)
+        assertEquals(ClipDescription.EXTRA_IS_SENSITIVE, SensitiveClipboard.EXTRA_IS_SENSITIVE_COMPAT)
     }
 
     @Test

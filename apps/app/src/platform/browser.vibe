@@ -76,8 +76,8 @@ module held {
   export function browserPresentationTicket(): number {
     return latestPresentation
   }
-  /** Whether the latest request placed this tab after `ticket` and the native host acknowledged it. @throws {never} */
-  export function browserPresentedAfter(session: string, id: string, ticket: number): boolean {
+  /** Whether the host acknowledged this tab or hiding the native page for a blank tab after `ticket`. @throws {never} */
+  export function browserPresentedAfter(session: string, id: string | null, ticket: number): boolean {
     return front !== undefined && front.ticket === latestPresentation && front.ticket > ticket && front.session === session && front.id === id
   }
   /** eliza's record of the tabs one launch of the Browser holds, which takes each event of the tab host only once and in order. @throws {never} */
@@ -90,7 +90,7 @@ export { browserPresentationTicket, browserPresentedAfter }
 
 /** Wait for a native presentation while its owner tab stays selected. */
 export effect function waitForBrowserPresentation(
-  session: string, id: string, ticket: number, current: () => boolean
+  session: string, id: string | null, ticket: number, current: () => boolean
 ): boolean!! {
   for (let check = 0; check < 80; check += 1) {
     if (!current()) return false

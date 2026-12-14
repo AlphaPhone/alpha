@@ -12,12 +12,15 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import android.provider.MediaStore.MediaColumns
 import androidx.annotation.ChecksSdkIntAtLeast
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 private const val MAX_TRASH_SELECTION = 200
@@ -187,9 +190,11 @@ internal class FilesTrashReview(
         if (action == FilesTrashAction.ERASE) return applied.get() && rows.isEmpty()
         if (action == FilesTrashAction.RESTORE && !applied.get()) return false
         if (rows.size != targets.size) return false
+        val remaining = HashMap<Long, FilesTrashRow>(rows.size)
+        for (row in rows) if (remaining.put(row.id, row) != null) return false
         return targets.all { target ->
             val before = target.row
-            val after = rows.singleOrNull { it.id == before.id } ?: return@all false
+            val after = remaining.remove(before.id) ?: return@all false
             before.added > 0 && after.added == before.added && after.generation > before.generation &&
                 after.bytes == before.bytes && after.mediaType == before.mediaType &&
                 if (action == FilesTrashAction.TRASH) after.original(shown.rootPath) == before.path
@@ -227,6 +232,7 @@ internal object FilesTrashActions {
         val version = MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val seen = mutableSetOf<Long>()
         val targets = selection.filterNot { it.isDirectory }.map { item ->
+            currentCoroutineContext().ensureActive()
             val path = item.path ?: return@safely null
             val file = AndroidFilesRepository.reviewEntry(path) ?: return@safely null
             val row = if (action == FilesTrashAction.TRASH) {
@@ -342,16 +348,19 @@ internal object FilesTrashActions {
         ids.takeIf { it.size in 1..MAX_TRASH_SELECTION && it.all { id -> id > 0 } && it.distinct().size == it.size }
             ?.map { it.toString() }?.toTypedArray()
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun readRows(context: Context, ids: List<Long>, mode: Int): List<FilesTrashRow>? {
         val args = requestedIds(ids) ?: return null
         return queryRows(context, "${MediaColumns._ID} IN (${args.joinToString(",") { "?" }})", args, mode)
     }
 
     @Suppress("DEPRECATION")
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun lookup(context: Context, path: String): FilesTrashRow? =
         queryRows(context, "${MediaColumns.DATA} = ?", arrayOf(path), MediaStore.MATCH_EXCLUDE)?.singleOrNull()
 
     @Suppress("DEPRECATION")
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun queryRows(context: Context, where: String, args: Array<String>, mode: Int): List<FilesTrashRow>? {
         val columns = arrayOf(
             MediaColumns._ID, MediaColumns.GENERATION_MODIFIED, MediaColumns.DATA, MediaColumns.SIZE,

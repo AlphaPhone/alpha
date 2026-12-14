@@ -42,6 +42,7 @@ import {
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
 import { isIOS, native } from "./platform/device.vibe";
+import type { Booted } from "./boot.tsx";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
 import { versions } from "./settings/build.ts";
@@ -54,7 +55,7 @@ import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home, taking } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
-import { StandaloneView, type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
+import { StandaloneView, type AlphaSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
@@ -62,9 +63,7 @@ import { launcherBeforeMount, openHomeSettings, reloadPage } from "./startup/rec
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
-  alpha: Alpha;
-  /** Optional explicit surface override; defaults to `currentSurface()`. */
-  surface?: AlphaSurface;
+  alpha: Booted;
 }
 
 type StartedSwipe = {
@@ -283,7 +282,7 @@ function useSurfaceHost(alpha: Alpha) {
 
 /**
  * A ref that tells Alpha's Android host, on the page's root while the element is drawn, whether the page takes Back:
- * the host hands Back to the page only while `data-alpha-can-go-back` is "true". Each surface is its one writer.
+ * standalone Android apps can also take Back through their mounted view before leaving the task.
  */
 function backMark(canGoBack: boolean) {
   return (node: HTMLElement | null) => {
@@ -566,6 +565,7 @@ async function handleAppViewIntent(
 }
 
 // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/app/shell/index.md, "A standalone task keeps only its own app in its trail"
 /** Standalone single-view surface packaged inside a thin Alpha app APK. */
 function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: View }) {
   const { state, cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
@@ -576,7 +576,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
-    const entered = unavailable ? undefined : send({ type: "openView", view });
+    const entered = unavailable ? undefined : send({ type: "standaloneInFront", view });
     const stopThinScreen = exposeThinWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
@@ -589,16 +589,20 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const shell = yield* ShellMachine;
       const pages = yield* Pages.Machine;
       const bridge = yield* MessagingBridge;
-      if (phone) yield* taking(`standalone:${view}`, () => {
+      if (phone) yield* taking(`standalone:${view}`, async () => {
         const doc = node.ownerDocument;
-        return node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false"
-          ? finishAppTask() : Promise.resolve(false);
+        if (node.isConnected && node.hasAttribute("data-alpha-app-back") && doc.visibilityState === "visible"
+          && doc.documentElement.dataset.alphaCanGoBack === "false") {
+          await finishAppTask();
+        }
+        return true;
       });
+      if (entered) yield* Effect.promise(() => entered);
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);
-        if (active === undefined || active === view || !available(state, view)) return;
+        if (active === undefined || active === view || !available(state, view) || (yield* shell.get()).route !== state.route) return;
         yield* launchSiblingApp(active);
-        yield* Effect.exit(shell.send({ type: "openView", view }));
+        yield* Effect.exit(shell.send({ type: "standaloneInFront", view }, (current) => current.route === state.route));
       }));
       const publishContext = Effect.gen(function* () {
         const pageState = yield* pages.get();
@@ -647,6 +651,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       <main
         ref={appRef}
         data-alpha-surface="app"
+        data-alpha-app-back={phone && !unavailable && cause === undefined && state?.trail.at(-1) === view ? "" : undefined}
         data-alpha-view={view}
         data-alpha-native={phone ? "" : undefined}
         style={canvas?.covered ? { height: canvas.visible } : undefined}
@@ -691,8 +696,8 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
  * stage did (45f6bed30 prototype/model.js:5759-5785).
  * @model spec/app/shell/index.md
  */
-export function App({ alpha, surface }: AppProps) {
-  const resolved = surface ?? currentSurface();
+export function App({ alpha }: AppProps) {
+  const resolved = alpha.surface;
   let content: ReactNode;
   switch (resolved.mode) {
     case "overlay":

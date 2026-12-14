@@ -57,7 +57,7 @@ internal fun closeTabLabel(position: Int, title: String, current: Boolean, priva
     else -> "Close tab $position, $title"
 }
 
-internal data class TabCard(val position: Int, val tab: BrowserTab, val page: RetainedPage)
+internal data class TabCard(val position: Int, val tab: BrowserTab, val page: RetainedPage, val source: RetainedPage)
 
 class BrowserScreenFrame internal constructor(
     internal val state: BrowserUiState,
@@ -148,11 +148,13 @@ internal class BrowserScreenFrames(
     fun current(frame: BrowserScreenFrame): Boolean = mounted.value === frame && frame.cards == cards(frame.state)
 
     private fun cards(state: BrowserUiState): List<TabCard> {
-        if (state.activeSheet != BrowserSheet.TABS || state.activeTab?.canAskAlpha != true) return emptyList()
+        if (state.activeSheet != BrowserSheet.TABS) return emptyList()
+        val active = state.activeTab?.takeIf { it.canAskAlpha } ?: return emptyList()
+        val source = retainedPage(active) ?: return emptyList()
         val placed = visibleTabs()
-        return state.tabs.mapIndexedNotNull { index, tab ->
-            if (tab.id == state.activeTabId || tab.id !in placed || !tab.canAskAlpha) null
-            else retainedPage(tab)?.let { TabCard(index + 1, tab, it) }
+        return state.tabs.take(8).mapIndexedNotNull { index, tab ->
+            if (tab.id == active.id || tab.id !in placed || !tab.canAskAlpha) null
+            else retainedPage(tab)?.let { TabCard(index + 1, tab, it, source) }
         }
     }
 

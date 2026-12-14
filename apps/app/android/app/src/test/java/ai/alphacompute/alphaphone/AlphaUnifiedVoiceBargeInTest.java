@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.SystemClock;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -208,6 +209,70 @@ public final class AlphaUnifiedVoiceBargeInTest {
   } finally {
    plugin.onOverlayDestroy();
   }
+ }
+
+ // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+ @Test public void deniedFocusRefusesCaptureAndOnlyTheCurrentSessionCanBeInterruptedByACall() throws Exception {
+  var manager = RuntimeEnvironment.getApplication().getSystemService(AudioManager.class);
+  var audio = Shadows.shadowOf(manager);
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost("http://127.0.0.1:1", "expired", 0L, events, null, null, null));
+  var first = new AlphaUnifiedVoiceBridge.StartConfig("first", "staging", "cred-1", "voice-a", false, false, false);
+  audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED);
+  assertThrows(IllegalStateException.class, () -> bridge.start(first));
+  audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+  bridge.start(first);
+  var old = audio.getLastAudioFocusRequest().listener;
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("second", "staging", "cred-1", "voice-a", false, false, false));
+  var current = audio.getLastAudioFocusRequest().listener;
+  current.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+  manager.setMode(AudioManager.MODE_IN_CALL);
+  try {
+   old.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
+   assertFalse(events.stream().anyMatch(event -> "call-active".equals(event.optString("code"))));
+   current.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+   current.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
+   assertEquals(List.of("second"), events.stream().filter(event -> "call-active".equals(event.optString("code")))
+    .map(event -> event.optString("sessionId")).toList());
+  } finally {
+   manager.setMode(AudioManager.MODE_NORMAL);
+  }
+ }
+
+ // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+ @Test public void anInterruptedSessionCannotReportLateCredentialFailuresAfterItsReplacement() throws Exception {
+  var waiting = new CountDownLatch(2);
+  var release = new CountDownLatch(1);
+  var next = new CountDownLatch(2);
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost("http://127.0.0.1:1", "expired", 0L, events, null, null, null) {
+   @Override public AlphaUnifiedVoiceBridge.CredentialInfo readCredentialInfo(String env, String id, long epoch) {
+    if ("old".equals(id)) {
+     waiting.countDown();
+     try {
+      release.await(5, TimeUnit.SECONDS);
+     } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+     }
+    } else {
+     next.countDown();
+    }
+    return null;
+   }
+  });
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("prior", "staging", "old", "voice-a", false, false, false));
+  bridge.commit("prior", "a", new JSONArray(), "Waiting", "voice-a", false, 64);
+  try {
+   assertTrue(waiting.await(5, TimeUnit.SECONDS));
+   bridge.retireAllAsync("call-active");
+   bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("next", "staging", "new", "voice-a", false, false, false));
+   bridge.commit("next", "b", new JSONArray(), "New turn", "voice-a", false, 64);
+  } finally {
+   release.countDown();
+  }
+  assertTrue(next.await(5, TimeUnit.SECONDS));
+  assertEquals(List.of("call-active"), events.stream().filter(event -> "prior".equals(event.optString("sessionId"))
+   && "error".equals(event.optString("type"))).map(event -> event.optString("code")).toList());
  }
 
  @Test public void checksAdmissionBeforeAndAfterWaitingForTheOldMicrophoneToRetire() throws Exception {

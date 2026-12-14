@@ -240,8 +240,8 @@ export service Device {
 
 /**
  * The events Alpha's Android host dispatches on the page's window, since eliza's Android package hands a page neither
- * button: `alpha-back` for Back while the page says it can go back, in `data-alpha-can-go-back` on its root element,
- * and `launcher-home` for Home, and for Back where it cannot.
+ * button: `alpha-back` for a step the page advertises or a standalone app ready to handle Back,
+ * and `launcher-home` for Home and for Back at the launcher root.
  */
 const buttons: Stream.Stream<Button> = Stream.suspend(() => Stream.merge(
   Stream.as(Stream.fromEventListener(page(), "alpha-back"), "back" as const),

@@ -49,6 +49,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -438,17 +439,25 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         }
     }
 
-    private fun handleIntent(intent: Intent?) {
+    private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
             val owner = transport.ownerSession.value
-            val verified = AlphaNativeAgentOpenActivity.consumeHandoff(intent, owner) ?: return
-            if (!AlphaCrossAppIntents.isUnlocked(this) || owner == null || owner !== transport.ownerSession.value ||
-                !access.accepts(access.verified, store.uiState.value.draftOwner, owner)
-            ) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-            } else {
-                MessagesAgentOpenHandler.apply(store, verified)
+            val visit = access.verified
+            val verified = AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent) ?: return
+            val context = applicationContext
+            var handled = false
+            try {
+                MessagesAgentOpenHandler.apply(store, verified, current = {
+                    isActivityResumed && task.launches.pending == null && AlphaCrossAppIntents.isUnlocked(this) &&
+                        owner === transport.ownerSession.value && access.accepts(visit, store.uiState.value.draftOwner, owner) &&
+                        verified.matchesSession(owner) && verified.admissionCurrent()
+                }) { id ->
+                    MessageDrafts.writes.async { MessageDrafts.open(context).vacant(id) }.await()
+                }
+                handled = true
+            } finally {
+                if (!handled) verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             }
             return
         }

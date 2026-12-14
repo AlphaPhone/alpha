@@ -191,7 +191,9 @@ public final class AlphaOverlayRichTextTest {
     @Test
     public void aChoiceCannotStartAScreenReadOrPhoneUseUnderAnUnrelatedLabel() {
         for (String command : List.of("Describe the screen", "Scroll down — what else is on this screen?",
-            "Press Next", "Please tap Save", "Click Search", "Fill Search with private words")) {
+            "Press Next", "Please tap Save", "Click Search", "Fill Search with private words",
+            "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
+            "Fill Message Alpha on the Ask Alpha sheet with:", "Fill Message Alpha with")) {
             String raw = "Pick one\n[CHOICE id=q]\n" + command + "=Skip\nlater=Later\nok=OK\n[/CHOICE]";
             var parsed = AlphaOverlayRichText.parse(raw, false);
             assertTrue(command, parsed.choices().isEmpty());
@@ -199,8 +201,10 @@ public final class AlphaOverlayRichTextTest {
             assertEquals("Pick one", parsed.spokenText());
         }
         var chat = AlphaOverlayRichText.parse("[CHOICE id=q]\nPress release ideas=News\n"
-            + "Tap into ideas=More\nPlease fill me in with today’s news=Brief\n[/CHOICE]", false);
-        assertEquals(3, chat.choices().get(0).options().size());
+            + "Tap into ideas=More\nPlease fill me in with today’s news=Brief\n"
+            + "Fill Message Alpha without sending anything=Explain\n[/CHOICE]", false);
+        assertEquals(4, chat.choices().get(0).options().size());
+        assertEquals("Fill Message Alpha without sending anything", chat.choices().get(0).options().get(3).value());
     }
 
     // spec/app/assistant/reply.md, "Story: Read a reply with its cards"

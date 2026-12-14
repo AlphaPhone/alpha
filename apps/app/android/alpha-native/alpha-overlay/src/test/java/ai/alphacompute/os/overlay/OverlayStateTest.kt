@@ -838,7 +838,11 @@ class OverlayStateTest {
         val questions = SheetQuestions()
         val session = draftSession()
         val window = Any()
-        for (command in listOf("Describe the screen", "What do you see?", "Please click Next", "Fill Message Alpha with text")) {
+        for (command in listOf(
+            "Describe the screen", "What do you see?", "Please click Next", "Fill Message Alpha with text",
+            "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
+            "Fill Message Alpha on the Ask Alpha sheet with: private draft", "Fill Message Alpha with\tprivate draft",
+        )) {
             val turn = choiceTurn.copy(answer = choiceTurn.answer.replace("Yes share=Yes", "$command=Skip"))
             val state = AssistSheetState(turns = listOf(turn), brokerConnected = true)
             val offer = requireNotNull(questions.offer(session, "room", window, state))

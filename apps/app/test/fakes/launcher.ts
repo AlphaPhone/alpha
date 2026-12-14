@@ -36,6 +36,7 @@ export interface LauncherScene {
   standalone: boolean;
   /** Each app of its own the page opened. */
   readonly siblings: string[];
+  refuseNextFinish?: boolean;
   finishedTasks: number;
   shades: number;
   /** Tell the page the apps changed, as Android's package listener does. */

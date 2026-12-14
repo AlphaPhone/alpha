@@ -39,7 +39,7 @@ import {
 } from "../../gen/app__calendar__writing.ts";
 import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/app__calendar__deletions.ts";
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
-import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
@@ -1366,7 +1366,7 @@ function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Cale
   const visit = useMemo(() => {
     if (ready === undefined || origin === undefined) return undefined;
     const fields = Option.getOrUndefined(runtime.runSync(readKept(owner)));
-    return fields?.draftId === draftId && fields.calendar !== "Reminders" ? { fields, ready, origin } : undefined;
+    return fields !== undefined && (fields.draftId ?? 0) === draftId && fields.calendar !== "Reminders" ? { fields, ready, origin } : undefined;
   }, [runtime, owner, draftId, ready, origin]);
   const capture = (button: HTMLButtonElement) => {
     const root = button.closest(calendarRoot);
@@ -1377,7 +1377,7 @@ function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Cale
     const day = drawnCalendar(view);
     const current = (e: Editor.Editor) => resumableEvent(e) === visit.ready && resumeOrigin(readView()) === visit.origin
       && root.getAttribute("data-alpha-thin-ready") === day && root.contains(button)
-      && !isScreenTargetProtected(button) && screenFullyVisible(button) && retained();
+      && screenControlVisit(button) === visit && !isScreenTargetProtected(button) && screenFullyVisible(button) && retained();
     const before = readEditor();
     if (!current(before)) return undefined;
     const expected = editorReady(Editor.restore(before, revision));
@@ -1387,30 +1387,33 @@ function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Cale
         accepted = await runtime.runPromise(resumeDraft(owner, draftId, revision, current));
         return accepted;
       },
-      arrived(form: Element) {
+      arrived: (form: Element) => {
         const calendar = readView();
         const after = readEditor();
+        const title = form.querySelector<HTMLInputElement>("input[aria-label='Title']");
         return accepted && root.contains(form) && !button.isConnected && calendar.front && !calendar.covered && !calendar.review
           && drawnCalendar(calendar) === day && root.getAttribute("data-alpha-thin-ready") === day
           && calendar.form === "NewFormShown" && calendar.overlay === "NoOverlay"
           && runtime.runSync(OwnerReady).confirmed.get() === owner && after.shown && after.banner === "NoBanner" && after.kept
           && editorReady(after) === expected && form.getAttribute("data-alpha-thin-ready") === expected
-          && form.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value === visit.fields.title && retained();
+          && title !== null && screenFullyVisible(title) && title.value === visit.fields.title && retained();
       },
     };
   };
-  const pending = useRef<ReturnType<typeof capture>>(undefined);
+  const pendingRef = useRef<ReturnType<typeof capture>>(undefined);
   const bind = (button: HTMLButtonElement | null) => {
     if (!button || draft.form !== "NewEvent") return;
-    if (!standalone) return bindScreenControlVisit(button, visit ?? false);
-    if (visit) return thinScreenDestination(button, () => {
-      pending.current = capture(button);
-      return pending.current?.arrived;
+    const release = bindScreenControlVisit(button, visit ?? false);
+    if (!standalone || !visit) return release;
+    const unbind = thinScreenDestination(button, () => {
+      pendingRef.current = capture(button);
+      return pendingRef.current?.arrived;
     }, visit, "read");
+    return () => { unbind(); release(); };
   };
   const press = ({ currentTarget: button }: ReactMouseEvent<HTMLButtonElement>) => {
-    const requested = pending.current;
-    pending.current = undefined;
+    const requested = pendingRef.current;
+    pendingRef.current = undefined;
     if (requested) { void requested.press(); return; }
     if (claimScreenPress(button, async () => {
       const active = capture(button);

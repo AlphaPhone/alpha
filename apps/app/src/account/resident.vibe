@@ -34,6 +34,13 @@ effect function stopPurpose(life: Life, inspect = false): string!! {
   return timeout(life.checkStop(false, inspect), patience) catch () => "unavailable"
 }
 
+// spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+effect function checkBeforeStart(life: Life): (Resident.Why | "clear" | "unavailable")!! {
+  const why = try stopPurpose(life)
+  if (why === "") return "clear"
+  return why === "Cancelled" || why === "ForChange" || why === "Erased" ? why : "unavailable"
+}
+
 /**
  * Starts the agent and answers once the phone reports how the start ended. The phone only starts its service and
  * answers with the status it had before, then reports the launch on its status feed under a newer epoch, so the start
@@ -42,9 +49,9 @@ effect function stopPurpose(life: Life, inspect = false): string!! {
  */
 effect function launchAgent(ticket: number, joining: boolean, explicit: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
-  const why = try stopPurpose(life)
-  if (why === "Cancelled" || why === "ForChange" || why === "Erased") return { type: "stopFound", ticket, why }
-  if (why !== "") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+  const why = try checkBeforeStart(life)
+  if (why === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+  if (why !== "clear") return { type: "stopFound", ticket, why }
   const before = try snapshot(life)
   if (before !== undefined) {
     if (before.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
@@ -180,9 +187,12 @@ const watchAgentStatus = started(effect {
     const state = try resident.get()
     if (state.phase === "Unstopped") return try retireStop(agent.life)
     if (status.state === "running") {
-      if (Resident.canJoinRunning(state)) {
-        try contained(resident.send({ type: "joinRunning" }, residentBy), "resident join running")
-      }
+      const ticket = state.launch
+      if (!Resident.canJoinRunning(state, ticket)) return
+      const why = try checkBeforeStart(agent.life)
+      if (why === "unavailable") return
+      const event: Resident.Event = why === "clear" ? { type: "joinRunning", ticket } : { type: "stopFound", ticket, why }
+      try contained(resident.send(event, residentBy), "resident join running")
       return
     }
     if (Resident.canDoubt(state)) try contained(resident.send({ type: "doubt", now: untimed }, residentBy), "resident doubt")
@@ -218,8 +228,8 @@ export const residentMachine = together(
   // spec/app/account/index.md, "Story: Reopen Alpha"
   Layer.unwrap(effect {
     const life = (try Agent).life
-    const purpose = try stopPurpose(life)
-    const saved = purpose === "Cancelled" || purpose === "ForChange" || purpose === "Erased"
+    const purpose = try checkBeforeStart(life)
+    const saved = purpose !== "clear" && purpose !== "unavailable"
       ? Resident.stopping(purpose, { ...Resident.initial, erasing: purpose === "Erased" }).state
       : Resident.initial
     return reacting({ ...Resident, machine: () => Resident.machine(saved) }, {
