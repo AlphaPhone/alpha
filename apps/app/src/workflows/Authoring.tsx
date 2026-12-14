@@ -152,15 +152,21 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const offersStep = screen !== undefined && stepOperations.has(selected)
     && options.some((item) => item !== selected && stepOperations.has(item))
     && text === "" && suffix === "" && choices.length === 0;
-  const chooseStep = (value: string) => {
-    const chosen = options.find((item) => item === value);
-    if (chosen === undefined || chosen === selected) return;
+  const resetStep = (chosen: DraftOperation) => {
     setOperation(chosen);
+    setSource(0);
     setRejected(false);
     setText("");
     setSuffix("");
     setChoices([]);
+    setRelative(false);
+    setDays("1");
     revised();
+  };
+  if (selected !== operation || (source !== 0 && from?.id !== source)) resetStep(selected);
+  const chooseStep = (value: string) => {
+    const chosen = options.find((item) => item === value);
+    if (chosen !== undefined && chosen !== selected) resetStep(chosen);
   };
   const bindStep = (button: HTMLButtonElement | null) => {
     if (!button || !screen || !offersStep) return;
@@ -498,7 +504,7 @@ export function Authoring({ runtime, owner, offered = true, standalone }: Author
   const open = { type: "openBuilder", workflow: 0, version: 0, unfinished: activeRun } as const;
   const tell = (event: Event) => { if (builder.can(event)) void builder.send(event); };
   if (!state.open) return offered && builder.can(open) ? <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} /> : null;
-  return <AuthoringOpen runtime={runtime} standalone={standalone} builder={builder} generate={generate} state={state} model={model}
+  return <AuthoringOpen key={`${draft.owner}/${draft.editor}`} runtime={runtime} standalone={standalone} builder={builder} generate={generate} state={state} model={model}
     draftWords={draftWords} draft={draft} activeRun={activeRun} unfinished={unfinished} tell={tell} />;
 }
 
@@ -624,7 +630,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
           Draft changed elsewhere
           <div className="mt-2 flex flex-wrap gap-2">
             {builder.can({ type: "keepMine" }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(keepMyDraft())}>Keep mine</Button>}
-            {builder.can({ type: "takeSaved", steps: [] }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(takeSavedDraft())}>Take saved</Button>}
+            {builder.can({ type: "takeSaved", steps: [], name: state.name, when: state.when }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(takeSavedDraft())}>Take saved</Button>}
           </div>
         </Alert>
       )}
@@ -634,7 +640,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
         {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}
       </ol>
-      {editable && <StepInput standalone={standalone} options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
+      {editable && <StepInput key={draft.stepEditor} standalone={standalone} options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
         notes={choices?.tag === "SelectedNotes" ? choices.rows : undefined}
         calendars={choices?.tag === "CalendarRange" ? choices.rows : undefined}
         calendarAccess={state.access.grant === "Granted" || state.access.grant === "Limited"}

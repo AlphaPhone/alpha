@@ -1875,6 +1875,8 @@ describe("Account", () => {
   });
 
   it("renders the redesigned iOS On-Device control center, lands directly on AI, hides dead AOSP cards, and updates AccountStatus across Apple Intelligence and Metal GGUF states (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
+    const warnings = vi.spyOn(console, "warn");
+    onTestFinished(() => { warnings.mockRestore(); });
     const attachIosLocalLlm = (options: {
       readonly activeModelId: string | null;
       readonly activeEmbeddingModelId: string | null;
@@ -2045,6 +2047,7 @@ describe("Account", () => {
         });
       });
     }
+    expect(warnings).not.toHaveBeenCalledWith(expect.stringContaining('Capacitor plugin "ElizaAgent" already registered'));
   });
 
   // spec/app/assistant/context.md, "Story: Know when my words leave the phone"

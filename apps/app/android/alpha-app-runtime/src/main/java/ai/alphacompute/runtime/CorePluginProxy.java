@@ -37,6 +37,10 @@ public abstract class CorePluginProxy extends Plugin {
         super.handleOnDestroy();
     }
 
+    final void followBrokerAvailability(Runnable enqueueChange) {
+        connector.followAvailability(enqueueChange);
+    }
+
     /** Returns an active verified platform broker proxy, or {@code null} when unavailable. */
     protected final IAlphaPlatformBroker connectBroker() {
         CoreServiceConnector<IAlphaPlatformBroker> current = connector;

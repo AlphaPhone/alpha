@@ -923,14 +923,15 @@ public final class AlphaOgOverlayDockTest {
     @Test
     public void voiceReadyHonorsDirectBootUpdatePauseAndOwnerStopWithOneAdmission() {
         AlphaAgentService.clearOwnerStopped(app);
-        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local");
         var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
         var admissions = new AtomicInteger();
-        RuntimeUpdatePause.configureStartAdmission(() -> {
-            admissions.incrementAndGet();
-            return false;
-        });
+        RuntimeUpdatePause.configureStartAdmission(() -> false);
         try {
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+            RuntimeUpdatePause.configureStartAdmission(() -> {
+                admissions.incrementAndGet();
+                return false;
+            });
             users.setUserUnlocked(false);
             AlphaVoiceInteractionService.startReadyServices(app);
             assertEquals(0, admissions.get());

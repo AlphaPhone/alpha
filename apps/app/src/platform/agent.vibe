@@ -13,7 +13,8 @@ export function isCloudFundsRefusal(result: TurnResult | undefined): boolean {
 }
 
 module held {
-  import { agentClient, agentPlugin, type AgentStatus } from "@elizaos/os-bridges"
+  import { agentClient, type AgentStatus, type ElizaAgentPlugin } from "@elizaos/os-bridges"
+  import { plugin as capacitorPlugin } from "./capacitor.ts"
 
   interface Commands {
     start(options: { resident: true; explicit: boolean }): Promise<AgentStatus>
@@ -22,7 +23,7 @@ module held {
 
   /** Register the phone plugin once. All lifecycle replies still pass through eliza's status decoder. @throws {never} */
   function clients() {
-    const raw = agentPlugin()
+    const raw = capacitorPlugin<ElizaAgentPlugin>("ElizaAgent")
     const commands: Commands = raw
     const plugin = agentClient(raw)
     const automatic = agentClient({
@@ -41,6 +42,11 @@ module held {
   }
 }
 import { client } from held
+
+/** Reuse the phone's registered bridge when iOS forwards a remote request. */
+export function nativeRemotePlugin(): ElizaAgentPlugin {
+  return client().plugin
+}
 
 module web {
   import type { AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"

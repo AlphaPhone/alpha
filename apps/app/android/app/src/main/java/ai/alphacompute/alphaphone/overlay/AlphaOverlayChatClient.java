@@ -3611,7 +3611,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 var wireHeaders = new java.util.LinkedHashMap<>(safeHeaders);
                 wireHeaders.put("x-eliza-device-cut-off-effect", "applied");
                 call = AlphaAgentService.dispatchChecked(channel.policy(), epoch, "POST", path, null,
-                    () -> channel.requestStream(CallerKind.RENDERER, "POST", path, body, wireHeaders, stream));
+                    stream, watched -> channel.requestStream(CallerKind.RENDERER, "POST", path, body, wireHeaders, watched));
                 if (call == null) throw new IllegalStateException("Alpha is confirming your AI provider. Try again shortly.");
             }
         } catch (RuntimeException | Error failed) {

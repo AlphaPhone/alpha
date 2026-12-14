@@ -97,7 +97,7 @@ public final class AlphaAgentService extends AgentService {
   private static volatile long unavailableProviderEpoch;
   private static volatile boolean editingDirectLlm;
   // Guarded by the resident channel policy. Sequence numbers never repeat on a channel.
-  private static final java.util.Set<Long> directRequests = new java.util.HashSet<>();
+  private static final java.util.Set<Long> turnRequests = new java.util.HashSet<>();
   private static final Object AI_MODE_LOCK = new Object();
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -476,7 +476,8 @@ public final class AlphaAgentService extends AgentService {
   }
 
   // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
-  record SettingsSignOut(AlphaAgentCredentials.Owner owner, String credential, boolean resume) {}
+  record SettingsSignOut(AlphaAgentCredentials.Owner owner, String credential, boolean resume,
+                         CompletableFuture<Void> drained) {}
   private static volatile SettingsSignOut signingOut;
 
   private static boolean settingsSignOutHeld(Context context) {
@@ -506,17 +507,40 @@ public final class AlphaAgentService extends AgentService {
       String cloudState = AgentService.status(context).optString("state");
       boolean active = "running".equals(localState) || "starting".equals(localState)
           || "running".equals(cloudState) || "starting".equals(cloudState);
-      var hold = new SettingsSignOut(owner, credential, active && !isOwnerStopped(context));
+      var hold = new SettingsSignOut(owner, credential, active && !isOwnerStopped(context), new CompletableFuture<>());
       signingOut = hold;
-      try {
-        cancelPendingStartModeSyncLocked();
-        if (active || !local.idleForSignOut()) stopRuntime(context);
-        else if (!"stopped".equals(cloudState)) AgentService.stop(context);
-        return hold;
-      } catch (RuntimeException failure) {
-        signingOut = null;
-        throw failure;
+      sealSettingsWhenIdle();
+      return hold;
+    }
+  }
+
+  /** Seal admission at the first quiet point. In-flight reads may submit their completion before then. */
+  private static void sealSettingsWhenIdle() {
+    var hold = signingOut;
+    if (hold == null || hold.drained().isDone()) return;
+    var policy = AgentService.channel().policy();
+    synchronized (policy) {
+      if (signingOut == hold && policy.pending().stream().noneMatch(call -> turnRequests.contains(call.seq()))) {
+        hold.drained().complete(null);
       }
+    }
+  }
+
+  private static boolean reviewedSettingsOwner(Context context, SettingsSignOut hold) {
+    return signingOut == hold && AlphaIpcContract.isInteractiveAndUnlocked(context)
+        && hold.owner().equals(AlphaAgentCredentials.owner(context, hold.credential()));
+  }
+
+  private static boolean stopAfterTurns(Context context, SettingsSignOut hold, long deadline) {
+    synchronized (AI_MODE_LOCK) {
+      if (!reviewedSettingsOwner(context, hold)) return false;
+      var local = AlphaLocalAgentRunner.shared(context);
+      String cloudState = AgentService.status(context).optString("state");
+      if (deadline - System.nanoTime() <= 0L) return false;
+      cancelPendingStartModeSyncLocked();
+      if (!local.idleForSignOut() || "running".equals(cloudState) || "starting".equals(cloudState)) stopRuntime(context);
+      else if (!"stopped".equals(cloudState)) AgentService.stop(context);
+      return true;
     }
   }
 
@@ -533,14 +557,14 @@ public final class AlphaAgentService extends AgentService {
     };
     long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     try (var observer = observe(check)) {
+      hold.drained().get(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS);
+      if (!stopAfterTurns(context, hold, deadline)) return false;
       if (!AlphaLocalAgentRunner.shared(context).settledForSignOut().get(
           deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) return false;
       check.run();
       stopped.get(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS);
       synchronized (AI_MODE_LOCK) {
-        return signingOut == hold && AlphaIpcContract.isInteractiveAndUnlocked(context)
-            && hold.owner().equals(AlphaAgentCredentials.owner(context, hold.credential()))
-            && settingsSupervisorsStopped(context);
+        return reviewedSettingsOwner(context, hold) && settingsSupervisorsStopped(context);
       }
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
@@ -554,7 +578,8 @@ public final class AlphaAgentService extends AgentService {
     synchronized (AI_MODE_LOCK) {
       if (signingOut != hold) return;
       signingOut = null;
-      if (hold.resume() && hold.owner().equals(AlphaAgentCredentials.owner(context, hold.credential()))) {
+      if (hold.drained().isDone() && hold.resume()
+          && hold.owner().equals(AlphaAgentCredentials.owner(context, hold.credential()))) {
         ensureSettingsAgent(context, hold.credential());
       }
     }
@@ -1349,7 +1374,7 @@ public final class AlphaAgentService extends AgentService {
       if (editingDirectLlm) return null;
       long epoch = policy.servingEpoch();
       if (AlphaLocalAgentRunner.directLaunch(epoch) != null && policy.pending().stream()
-          .anyMatch(call -> call.epoch() == epoch && directRequests.contains(call.seq()))) return null;
+          .anyMatch(call -> call.epoch() == epoch && turnRequests.contains(call.seq()))) return null;
       editingDirectLlm = true;
     }
     try {
@@ -1378,27 +1403,54 @@ public final class AlphaAgentService extends AgentService {
   public static boolean admitsInference(long epoch, String method, String path) {
     if (!isInferenceTurn(method, path)) return true;
     var runner = AlphaLocalAgentRunner.directLaunch(epoch);
-    return !editingDirectLlm && (runner == null || runner.currentDirect(epoch)) && INFERENCE.admit(epoch);
+    var hold = signingOut;
+    // A pending read may finish its original turn. A new question must not extend the hold.
+    if (hold != null && (hold.drained().isDone() || !READ_COMPLETION.matcher(inferenceRoute(path)).matches())) return false;
+    return !editingDirectLlm
+        && (runner == null || runner.currentDirect(epoch)) && INFERENCE.admit(epoch);
   }
 
-  /** Tag only successful own-key admissions. A status probe, mode sync or watch must never pin a key. */
+  /** Settlement includes aborts, retirement and a broken socket. Preserve the whole streamed reply. */
+  public static <T> T dispatchChecked(ChannelPolicy policy, long epoch, String method, String path, T denied,
+                                      AgentChannel.Listener listener, java.util.function.Function<AgentChannel.Listener, T> send) {
+    return dispatchChecked(policy, epoch, method, path, denied, () -> {
+      if (!isInferenceTurn(method, path)) return send.apply(listener);
+      return send.apply(new AgentChannel.Listener() {
+        @Override public void head(String id, long index, int status, Map<String, String> headers) {
+          listener.head(id, index, status, headers);
+        }
+        @Override public void chunk(String id, long index, byte[] data) { listener.chunk(id, index, data); }
+        @Override public void event(String id, long index, JSONObject event) { listener.event(id, index, event); }
+        @Override public void eventData(String id, String data) { listener.eventData(id, data); }
+        @Override public void settled(String id, Outcome outcome, byte[] data) {
+          try {
+            listener.settled(id, outcome, data);
+          } finally {
+            sealSettingsWhenIdle();
+          }
+        }
+      });
+    });
+  }
+
+  /** Only successful turn admissions can hold sign-out or pin an own key. Exclude probes and watches. */
   public static <T> T dispatchChecked(ChannelPolicy policy, long epoch, String method, String path,
                                       T denied, Supplier<T> send) {
     synchronized (policy) {
       if (epoch != policy.servingEpoch() || !admitsInference(epoch, method, path)) return denied;
-      if (!requiresInferenceCheck(epoch, method, path)) return send.get();
-      if (policy != AgentService.channel().policy()) return denied;
+      if (!isInferenceTurn(method, path)) return send.get();
+      if (policy != AgentService.channel().policy()) return requiresInferenceCheck(epoch, method, path) ? denied : send.get();
       // The policy records a sequence number but discards the route. The lock spans exactly one ask.
-      if (!directRequests.isEmpty()) {
+      if (!turnRequests.isEmpty()) {
         var pending = new java.util.HashSet<Long>();
         for (var entry : policy.pending()) pending.add(entry.seq());
-        directRequests.retainAll(pending);
+        turnRequests.retainAll(pending);
       }
       long sequence = policy.nextSeq();
       try {
         return send.get();
       } finally {
-        if (policy.nextSeq() != sequence) directRequests.add(sequence);
+        if (policy.nextSeq() != sequence) turnRequests.add(sequence);
       }
     }
   }
@@ -1418,7 +1470,7 @@ public final class AlphaAgentService extends AgentService {
       }
     };
     FailCode refused = dispatchChecked(channel.policy(), epoch, method, path, FailCode.NOT_READY,
-        () -> channel.ask(kind, AgentChannel.NATIVE_OWNER, id, method, path, false, body, headers, listener));
+        listener, watched -> channel.ask(kind, AgentChannel.NATIVE_OWNER, id, method, path, false, body, headers, watched));
     if (refused != null) answer.completeExceptionally(new AgentChannel.Unanswered(Outcome.failed(refused)));
     answer.whenComplete((response, error) -> {
       if (answer.isCancelled()) channel.abort(AgentChannel.NATIVE_OWNER, id);
@@ -1431,12 +1483,16 @@ public final class AlphaAgentService extends AgentService {
   private static final java.util.regex.Pattern READ_COMPLETION =
       java.util.regex.Pattern.compile("/api/client-devices/proposals/[^/]+/read-completion");
 
+  private static String inferenceRoute(String path) {
+    path = path.trim();
+    int query = path.indexOf('?');
+    return query < 0 ? path : path.substring(0, query);
+  }
+
   public static boolean isInferenceTurn(String method, String path) {
     if (method == null || !"POST".equalsIgnoreCase(method.trim()) || path == null) return false;
     if (AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) return true;
-    path = path.trim();
-    int query = path.indexOf('?');
-    String route = query < 0 ? path : path.substring(0, query);
+    String route = inferenceRoute(path);
     return switch (route) {
       case "/api/chat", "/api/turns/warm", "/api/messages/reply-draft", "/api/workflow/phone/generate" -> true;
       default -> READ_COMPLETION.matcher(route).matches() || RUN_TRIGGER.matcher(route).matches();

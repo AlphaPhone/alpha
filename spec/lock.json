@@ -521,7 +521,7 @@
         "01f88b636aa3"
       ],
       "Story: Run Alpha's agent on the phone / In cloud mode the agent asks the owner's cloud account for the model the old agent used": [
-        "22ad47468396",
+        "8a0d0bb2c6f1",
         "07023e61097d",
         "d9d2b7bfb4e2"
       ],
@@ -22115,7 +22115,7 @@
         "7e6773ee7ac1"
       ],
       "## Story: Keep a sheet or a dialog above the phone": [
-        "2dbaea977c2a"
+        "bfedf91dced2"
       ],
       "Story: Keep a sheet or a dialog above the phone / The layers are the sheets, menus and dialogs open now, from the bottom, the holds on the phone, and the screens with a step of their own": [
         "b6e1dd367e09",
@@ -25048,7 +25048,7 @@
         "dd01bef7c7ed"
       ],
       "Story: Create or edit an automation on a schedule / The text has 1 to 2000 characters, a workflow automation names the workflow it runs, and the schedule is set as any schedule is": [
-        "1b5c9bdfd60b",
+        "2da1cedff025",
         "cfca8bfdc7c7",
         "fbc15a7148eb"
       ],

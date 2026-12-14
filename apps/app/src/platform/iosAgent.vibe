@@ -2,13 +2,12 @@
 import { createRuntimeJsonClient, RuntimeRequestError, type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame } from "@elizaos/agent"
 import type { AgentMethod, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
 import { fresh } from "../runtime/index.vibe"
-import { Agent, type Life, type Reached, agentGatePath } from "./agent.vibe"
+import { Agent, type Life, type Reached, agentGatePath, nativeRemotePlugin } from "./agent.vibe"
 import { getSharedIosElizaAgentHost, type IosElizaAgentHost } from "./iosAgentRuntime.ts"
 import { loadIosAgentHostConfig } from "./iosAgentStores.ts"
 import { type Failure, type Listening, type Opened, type Remote, Unreachable, Unsent, parsed, patience, refusal, sse } from "./remote.vibe"
 
 module web {
-  import { agentClient, type ElizaAgentPlugin } from "@elizaos/os-bridges"
   import type { IosElizaAgentHost } from "./iosAgentRuntime.ts"
 
   /** Decode base64 bytes emitted by the native remote `ElizaAgent` stream proxy. @throws {never} */
@@ -35,14 +34,8 @@ module web {
   export function subscribeLive(host: IosElizaAgentHost, listener: (event: unknown) => void): () => void {
     return host.subscribeLiveEvents(listener)
   }
-
-  let cached: ElizaAgentPlugin | undefined
-  /** Read the cached native `ElizaAgent` plugin proxy once for remote host forwarding. @throws {never} */
-  export function nativeRemotePlugin(): ElizaAgentPlugin {
-    return (cached ??= agentClient())
-  }
 }
-import { createAbortController, decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal, subscribeLive } from web
+import { createAbortController, decodeBase64, encodeUtf8, nextSignal, subscribeLive } from web
 
 const waits = { startupTimeoutMs: 15_000, pollMs: 150, requestTimeoutMs: 30_000 }
 const methods: ReadonlyArray<string> = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies ReadonlyArray<AgentMethod>

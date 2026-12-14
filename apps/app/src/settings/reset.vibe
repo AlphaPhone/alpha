@@ -7,9 +7,11 @@ module held {
   import { resetPlugin, reviewDataReset } from "@elizaos/os-bridges"
   import type { ReviewNotice } from "@elizaos/os-bridges"
 
+  let plugin: ReturnType<typeof resetPlugin> | undefined
+
   /** Android's own review of erasing all data, through eliza's client of the `ElizaReset` plugin: what it says when nothing was reset. A confirmed reset never answers: the phone erases and stops Alpha. */
   export async function reviewed(): Promise<ReviewNotice> {
-    return (await reviewDataReset(resetPlugin())).notice
+    return (await reviewDataReset(plugin ??= resetPlugin())).notice
   }
 }
 import { reviewed } from held

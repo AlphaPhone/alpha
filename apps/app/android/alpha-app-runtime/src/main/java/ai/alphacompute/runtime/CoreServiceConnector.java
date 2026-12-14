@@ -73,6 +73,7 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
     private long generation;
     private long inBindCallGen = -1L;
     private CountDownLatch pending;
+    private Runnable enqueueAvailabilityChange;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -99,6 +100,7 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
                     }
                     binding = false;
                     completePendingLocked();
+                    if (service != null && enqueueAvailabilityChange != null) enqueueAvailabilityChange.run();
                 }
             }
             if (needUnbind) {
@@ -134,6 +136,13 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
     CoreServiceConnector(Transport transport, Function<IBinder, T> converter) {
         this.transport = Objects.requireNonNull(transport, "transport");
         this.converter = Objects.requireNonNull(converter, "converter");
+    }
+
+    /** Keep a pending bind alive after a caller times out. Only enqueue a fresh read, never repeat a call. */
+    void followAvailability(Runnable enqueueChange) {
+        synchronized (lock) {
+            if (!closed) enqueueAvailabilityChange = Objects.requireNonNull(enqueueChange);
+        }
     }
 
     /** Returns the currently connected verified proxy without initiating a bind or blocking. */
@@ -195,7 +204,7 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
             if (!closed && service != null && rawBinder != null && rawBinder.isBinderAlive()) {
                 return service;
             }
-            if (!closed && generation == attemptGen && service == null && pending == latch) {
+            if (!closed && enqueueAvailabilityChange == null && generation == attemptGen && service == null && pending == latch) {
                 generation++;
                 binding = false;
                 completePendingLocked();
@@ -243,6 +252,7 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
         boolean needUnbind;
         synchronized (lock) {
             closed = true;
+            enqueueAvailabilityChange = null;
             clearProxyLocked();
             generation++;
             binding = false;
@@ -326,6 +336,7 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
     }
 
     private void clearProxyLocked() {
+        boolean connected = service != null;
         if (rawBinder != null && activeDeathRecipient != null) {
             try {
                 rawBinder.unlinkToDeath(activeDeathRecipient, 0);
@@ -335,6 +346,7 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
         rawBinder = null;
         activeDeathRecipient = null;
         service = null;
+        if (connected && enqueueAvailabilityChange != null) enqueueAvailabilityChange.run();
     }
 
     private void completePendingLocked() {

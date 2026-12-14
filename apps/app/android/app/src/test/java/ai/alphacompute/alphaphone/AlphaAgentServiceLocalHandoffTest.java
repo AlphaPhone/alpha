@@ -24,6 +24,7 @@ import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.HealthPolicy;
 import ai.eliza.os.agent.inference.InferenceHost;
 import ai.eliza.os.agent.inference.InferencePolicy;
@@ -466,6 +467,102 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
     @Test
+    public void settingsDrainsRepliesWithoutWaitingForSubscriptionsOrStoppingAReplacement() throws Exception {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var policy = AgentService.channel().policy();
+        var renderer = ChannelPolicy.CallerKind.RENDERER;
+        var original = policy.gate(renderer).served();
+        long publishedEpoch = 0L;
+        String path = "/api/conversations/thread/messages/stream";
+        try {
+            assertTrue(policy.loadRouteTable(renderer, new org.json.JSONArray()
+                .put(new JSONObject().put("method", "POST")
+                    .put("path", "/api/conversations/{id}/messages/stream").put("stream", true)).toString()));
+            for (boolean renew : new boolean[] { false, true }) {
+                assertTrue(runner.stopAndAwait(5_000L));
+                signIn(store, "alice", "first");
+                var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+                ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(context));
+                long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                ReflectionHelpers.setField(runner, "childEpoch", epoch);
+                boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                    ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                    ReflectionHelpers.ClassParameter.from(Path.class, app.getCacheDir().toPath().resolve("local.sock")),
+                    ReflectionHelpers.ClassParameter.from(String.class, "local"));
+                assertTrue(ready);
+                publishedEpoch = epoch;
+                assertTrue(policy.subscribe("overlay", "watch", ChannelPolicy.Topic.VOICE).allowed());
+                var replies = new LinkedHashMap<String, AgentChannel.Listener>();
+                var delivered = new AtomicReference<String>();
+                var listener = new AgentChannel.Listener() {
+                    @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+                    @Override public void chunk(String id, long index, byte[] data) {}
+                    @Override public void event(String id, long index, JSONObject event) {}
+                    @Override public void eventData(String id, String data) { delivered.set(data); }
+                    @Override public void settled(String id, ChannelPolicy.Outcome outcome, byte[] data) { delivered.set(id); }
+                };
+                for (String id : java.util.List.of("reply", "other")) {
+                    assertTrue(AlphaAgentService.dispatchChecked(policy, epoch, "POST", path, false, listener, watched -> {
+                        replies.put(id, watched);
+                        return policy.ask(renderer, "overlay", id, "POST", path, true,
+                            "{}".getBytes(StandardCharsets.UTF_8), java.util.List.of()).allowed();
+                    }));
+                }
+                var interrupted = AlphaAgentService.beginSettingsSignOut(context, credential);
+                try {
+                    assertFalse(interrupted.drained().isDone());
+                    Thread.currentThread().interrupt();
+                    assertFalse(AlphaAgentService.awaitSettingsSignOut(context, interrupted));
+                    assertTrue(Thread.currentThread().isInterrupted());
+                } finally {
+                    Thread.interrupted();
+                    AlphaAgentService.finishSettingsSignOut(context, interrupted);
+                }
+                assertTrue(runner.isRunning());
+                assertEquals(epoch, policy.servingEpoch());
+                var hold = AlphaAgentService.beginSettingsSignOut(context, credential);
+                try {
+                    replies.get("reply").eventData("reply", "text");
+                    assertEquals("text", delivered.get());
+                    for (var entry : replies.entrySet()) {
+                        assertFalse(hold.drained().isDone());
+                        assertTrue(policy.abort("overlay", entry.getKey()).allowed());
+                        entry.getValue().settled(entry.getKey(), ChannelPolicy.Outcome.ABORTED, null);
+                        assertEquals(entry.getKey(), delivered.get());
+                    }
+                    assertTrue(hold.drained().isDone());
+                    assertEquals(1, policy.pending().size());
+                    assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                    assertTrue(AlphaAgentService.admitsInference(epoch, "GET", "/api/status"));
+                    if (renew) {
+                        store.signOut();
+                        signIn(store, "alice", "first");
+                        assertNotEquals(credential, ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId());
+                    }
+                    assertEquals(!renew, AlphaAgentService.awaitSettingsSignOut(context, hold));
+                    assertEquals(renew, runner.isRunning());
+                    assertEquals(renew ? epoch : 0L, policy.servingEpoch());
+                } finally {
+                    AlphaAgentService.finishSettingsSignOut(context, hold);
+                }
+                store.signOut();
+            }
+        } finally {
+            policy.loadRoutes(renderer, original);
+            try {
+                assertTrue(runner.stopAndAwait(5_000L));
+            } finally {
+                if (publishedEpoch != 0L) AgentService.channel().retire(publishedEpoch);
+                store.signOut();
+            }
+        }
+    }
+
+    // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
+    @Test
     public void settingsChecksBothSupervisorsEvenWhenProviderStatusHidesTheResident() throws Exception {
         var context = new CloudStarts(app);
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
@@ -507,6 +604,68 @@ public final class AlphaAgentServiceLocalHandoffTest {
             }
             assertEquals(0, context.starts);
         } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
+    @Test
+    public void aClassicTurnAllowsItsReadCompletionAndNativeCancellationSealsFurtherTurns() throws Exception {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var policy = AgentService.channel().policy();
+        var renderer = ChannelPolicy.CallerKind.RENDERER;
+        var original = policy.gate(renderer).served();
+        var connecting = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var channel = new AgentChannel(policy, new ai.eliza.os.agent.AgentSocketClient(socket -> {
+            connecting.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            throw new java.io.IOException("Closed before connecting");
+        }, System::nanoTime));
+        long epoch = policy.firstOpenable(1L);
+        String path = "/api/chat";
+        String completion = "/api/client-devices/proposals/read/read-completion";
+        try {
+            signIn(store, "alice", "first");
+            var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+            assertTrue(policy.loadRouteTable(renderer, new org.json.JSONArray()
+                .put(new JSONObject().put("method", "POST").put("path", path).put("stream", false))
+                .put(new JSONObject().put("method", "POST").put("path", completion).put("stream", false)).toString()));
+            assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("blocked.sock")));
+            assertTrue(AlphaAgentService.dispatchChecked(policy, epoch, "POST", path, false,
+                () -> policy.ask(renderer, "classic", "turn", "POST", path, false,
+                    "{}".getBytes(StandardCharsets.UTF_8), java.util.List.of()).allowed()));
+            var hold = AlphaAgentService.beginSettingsSignOut(context, credential);
+            assertTrue(hold != null);
+            try {
+                assertFalse(hold.drained().isDone());
+                assertFalse(AlphaAgentService.admitsInference(epoch, "POST", path));
+                assertTrue(AlphaAgentService.admitsInference(epoch, "POST", completion + "?source=phone"));
+                var read = AlphaAgentService.requestChecked(channel, epoch, renderer, "POST", completion,
+                    "{}".getBytes(StandardCharsets.UTF_8), Map.of());
+                assertTrue(connecting.await(5, TimeUnit.SECONDS));
+                assertTrue(policy.abort("classic", "turn").allowed());
+                assertFalse(hold.drained().isDone());
+                assertTrue(read.cancel(true));
+                assertTrue(policy.pending().isEmpty());
+                assertTrue(hold.drained().isDone());
+                assertFalse(AlphaAgentService.admitsInference(epoch, "POST", completion));
+                assertFalse(AlphaAgentService.dispatchChecked(policy, epoch, "POST", path, false,
+                    () -> { throw new AssertionError("Classic turn bypassed sign-out"); }));
+                assertTrue(AlphaAgentService.dispatchChecked(policy, epoch, "GET", "/api/status", false, () -> true));
+            } finally {
+                AlphaAgentService.finishSettingsSignOut(context, hold);
+            }
+            assertTrue(AlphaAgentService.admitsInference(epoch, "POST", path));
+        } finally {
+            release.countDown();
+            channel.retire(epoch);
+            policy.loadRoutes(renderer, original);
             store.signOut();
         }
     }

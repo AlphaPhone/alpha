@@ -947,8 +947,8 @@ public final class AlphaAgentBrokerService extends Service {
         return handle.dispatch(() -> {
             if (privacy != null && privacy.superseded()) return FailCode.NOT_READY;
             return AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
-                method, path, FailCode.NOT_READY, () -> handle.channel.ask(handle.owner, handle.id, method, path,
-                    stream != null, outgoingBody, outgoingHeaders, listener));
+                method, path, FailCode.NOT_READY, listener, watched -> handle.channel.ask(handle.owner, handle.id,
+                    method, path, stream != null, outgoingBody, outgoingHeaders, watched));
         });
     }
 
