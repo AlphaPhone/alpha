@@ -539,7 +539,7 @@ function useBrowserThinBindings({
       if (root === null || currentLoadedVisit(root, findPage, "Uncovered", true) === undefined) return undefined;
       return (anchor) => anchor === root && currentLoadedVisit(root, findPage, "Uncovered") !== undefined
         && runtime.runSync(pages.sought(tab)) === "";
-    });
+    }, undefined, "layout");
   };
   const bindFindStep = (button: HTMLButtonElement | null, forward: boolean) => {
     if (button === null || !findSteps || findPage?.navigation === undefined) return;

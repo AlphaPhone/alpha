@@ -153,6 +153,15 @@ The phone says whether it is ready when Phone shows and with each read of
 the voicemail. When it stops being ready, a Voicemail tab that is showing
 turns to Recents.
 
+In standalone Phone, Ask Alpha can press **Voicemail** from Recents or
+Keypad while the carrier offers it and Phone knows there is no call or
+dial in progress. It keeps the keypad digits. A press confirms when the
+same tab shows the list it just read, including an empty list. A different
+visit, keypad edit or change in availability retires the offer. The
+offer keeps the number, callers, unread count and transcripts private.
+Opening the tab never opens a recording, plays it, marks it heard or
+places a call.
+
 ```quint
 pure def voicemailReported(s: Phone, ready: bool): Moved =
   val told = { ...s, voicemail: ready }

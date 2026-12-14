@@ -92,6 +92,28 @@ export function thinScreenDestination(
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
+/** Offers a menu opener and confirms its own visible panel on the same visit. The items stay owner-only. */
+export function thinScreenMenu({ layer, source, current }: {
+  readonly layer: "photos-viewer-actions" | "slack-options" | "slack-conversation-options";
+  readonly source: NonNullable<Destination["source"]>;
+  readonly current: (trigger: HTMLButtonElement) => boolean;
+}) {
+  const ref = (trigger: HTMLButtonElement | null) => {
+    if (!trigger) return;
+    return thinScreenDestination(trigger, () => {
+      if (trigger.getAttribute("aria-expanded") !== "false" || !screenFullyVisible(trigger) || !current(trigger)) return undefined;
+      return (menu) => trigger.isConnected && trigger.getAttribute("aria-expanded") === "true"
+        && menu.id !== "" && trigger.getAttribute("aria-controls") === menu.id
+        && menu.matches("[data-state='open']:is([role='menu'],[role='dialog'][data-alpha-menu-dialog])")
+        && screenFullyVisible(menu) && current(trigger);
+    }, source);
+  };
+  return {
+    trigger: { ref, [controlMarker]: layer },
+    menu: { [layerMarker]: layer, [descriptionMarker]: "" },
+  };
+}
+
 /** The drawn row still occupies its captured position in this thin layer. */
 export function thinScreenRowAt(layer: Element, row: Element, index: number): boolean {
   return layer.querySelectorAll(rowSelector).item(index) === row && screenFullyVisible(row);
@@ -265,7 +287,8 @@ function composerControl(view: string, seen: SeenControl): boolean {
   const destination = seen.element.getAttribute(controlMarker);
   return seen.control.role === "button" && destinations.has(seen.element)
     && ((back !== undefined && seen.control.label === back.label && destination === back.layer)
-      || (view === "telegram" && seen.control.label === "Chat options" && destination === "telegram-chat-options"));
+      || (view === "telegram" && seen.control.label === "Chat options" && destination === "telegram-chat-options")
+      || (view === "slack" && seen.control.label === "Conversation options" && destination === "slack-conversation-options"));
 }
 
 function draftValues(displayed: Displayed): string {
@@ -449,7 +472,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void)
       const displayed = current();
       if (!displayed) return null;
       const messageComposer = isMessageComposer(wireView, displayed.layer);
-      if (messageComposer && (displayed.controls.length > (wireView === "telegram" ? 3 : 2)
+      if (messageComposer && (displayed.controls.length > 3
+        || new Set(displayed.controls.map(({ control }) => control.label)).size !== displayed.controls.length
         || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
       const { capture, response } = buildThinRead(host, wireView, displayed, ++revision);
       offered = capture;

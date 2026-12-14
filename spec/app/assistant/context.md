@@ -640,6 +640,11 @@ signed foreground offer for its Recents, Contacts, Keypad and Voicemail
 navigation buttons. The active tab is named, with its labeled search field
 where drawn. Voicemail exposes navigation and search only. Recordings,
 transcripts, playback and deletion stay with the owner.
+In standalone WebView Phone, when the carrier is ready and Phone knows no
+call or dial is active, Ask Alpha can press the Voicemail tab from Recents
+or Keypad. It waits for the selected tab and the corresponding list read,
+with the same digits and no message open or playing. No digits or message
+details leave the phone.
 Contacts can open New contact. While that draft is in front, it offers
 Name, Phone, Label (optional) and Cancel. Filling any of these single-line
 fields keeps the draft open. Cancel drops the draft without saving. The
@@ -734,6 +739,10 @@ in place. The title value stays out of screen descriptions.
 An approved fill of an existing checklist Item changes that row's text while
 keeping its tick and the neighboring rows. The Item labels distinguish the
 rows by order without carrying the previous text in the description.
+While a saved checklist is saving, only those fields and an empty New item
+can be offered for the exact draft being written. Approval still applies to
+one Title or Item replacement. A change or the end of that save retires the
+offer. Filling confirms the local field and makes no claim about the write.
 Check item and Uncheck item need approval for one row and confirm its visible
 checkmark. Their labels use the row’s position and keep its text on the phone.
 Note titles, contents, privately entered values, recording, linked
@@ -772,6 +781,11 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+Ask Alpha can open Slack options from the unfiltered workspace or Conversation
+options in a loaded conversation with an empty draft. The button must still
+belong to that workspace and visit, and the open menu must belong to that
+button. The offer reports only the menu title. Workspace and conversation
+names, menu items and controls behind the menu stay private.
 An ordinary loaded Slack thread with an empty reply draft offers Back to
 channel. The same workspace's conversation confirms the return when it is
 drawn again. A thread visit and its reply draft stay on the phone.
@@ -1012,7 +1026,11 @@ Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes
 the event or opens it in Android Calendar.
-Photos can switch between its Library and Albums. On an open clip, the
+Photos can switch between its Library and Albums. In the ordinary library
+viewer with controls showing, Ask Alpha can open Photo actions. It checks
+the same media visit and the open menu tied to that button. Only the title
+is reported. File information and the actions in that menu stay private.
+On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
 clip and confirm when its new editor is ready. On a paused library clip,
 the signed Photos viewer can offer **Video position** as a field. The

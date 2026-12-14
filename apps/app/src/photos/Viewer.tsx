@@ -20,7 +20,7 @@ import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
 import { bindScreenControlVisit, bindScreenFill, cameraCaptureDrawn, claimScreenPress, screenControlVisit, screenFullyVisible, screenMediaVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
-import { thinCameraReturn, thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinCameraReturn, thinScreenConfirmation, thinScreenDestination, thinScreenMenu } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 type ClipEditEvent = Extract<Event, { type: "crop" | "rotate" | "trim" }>;
@@ -329,7 +329,7 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
   );
 }
 
-function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorrowedBack, backLabel, thinEditReady, clipCancel, bindClipCancel, stillCancel, stillOriginal, close, day, expiry, date, privateScreenDetails, photosMenu, preview, canEditClip, allows, action, editAction, control }: ViewerControlHandlers & {
+function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorrowedBack, backLabel, thinEditReady, clipCancel, bindClipCancel, stillCancel, stillOriginal, close, day, expiry, date, privateScreenDetails, photosMenu, actions, preview, canEditClip, allows, action, editAction, control }: ViewerControlHandlers & {
   readonly state: ViewerState;
   readonly clipEditor: boolean;
   readonly showing: boolean;
@@ -348,6 +348,7 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
   readonly date: Date | undefined;
   readonly privateScreenDetails?: boolean;
   readonly photosMenu: readonly { readonly label: string; readonly icon: React.ReactNode; readonly select: () => void }[];
+  readonly actions: ReturnType<typeof thinScreenMenu> | undefined;
   readonly preview: EditView | undefined;
   readonly canEditClip: boolean;
 }) {
@@ -364,8 +365,8 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
             : date && <time className="block truncate text-caption text-muted-foreground" dateTime={date.toISOString()}>{formatTime.format(date)}</time>}
         </div>}
         {!state.editing && showing && photosMenu.length > 0 && <Menu>
-          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Photo actions"><Ellipsis /></Button></MenuTrigger>
-          <MenuContent>{photosMenu.map(({ label, icon, select }) => <MenuItem key={label} onSelect={select}>{icon}{label}</MenuItem>)}</MenuContent>
+          <MenuTrigger asChild><Button {...actions?.trigger} variant="ghost" size="icon" aria-label="Photo actions"><Ellipsis /></Button></MenuTrigger>
+          <MenuContent {...actions?.menu}>{photosMenu.map(({ label, icon, select }) => <MenuItem key={label} onSelect={select}>{icon}{label}</MenuItem>)}</MenuContent>
         </Menu>}
         {state.editing && preview?.canReplace && <Button variant="secondary" size="sm" className={editTool} aria-pressed={state.replace} disabled={!allows({ type: "chooseReplace", replace: !state.replace })} onClick={() => action({ type: "chooseReplace", replace: !state.replace })}>Replace</Button>}
         {state.editing && <Button key={clipEditor ? state.preview.revision : undefined} data-consequence="outward"
@@ -457,6 +458,23 @@ function PlayClipButton({ state, chrome, replay, canPlayOrPause, originalPlaybac
       {state.playing ? <Pause className="size-7" /> : <Play className="size-7 fill-current" />}
     </Button>
   );
+}
+
+const photoVisit = (state: ViewerState) => `${state.open}:${state.read.ticket}:${state.revision}`;
+
+// spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function viewerActions(runtime: Props["runtime"], viewerRef: RefObject<HTMLDivElement | null>, item: string) {
+  return thinScreenMenu({
+    layer: "photos-viewer-actions",
+    source: item,
+    current: (trigger) => {
+      const viewer = viewerRef.current;
+      if (!viewer?.contains(trigger) || viewer.dataset.alphaPhotoItem !== item) return false;
+      const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+      return live.visible && live.chrome && !live.gone && !live.secure && !live.info && !live.editing && !live.cropping
+        && live.openedBy === "Owner" && live.origin === "LibraryItem" && live.read.status === "Loaded" && photoVisit(live) === item;
+    },
+  });
 }
 
 function bindViewerInfo(
@@ -973,15 +991,14 @@ function MediaViewerOpen({
     : undefined;
   const thinStillAllowed = showing && state.kind === "Still" && libraryViewer;
   const thinStill = thinStillAllowed && !state.cropping ? state.editing ? "photos-still-editor" : "photos-still-viewer" : undefined;
-  const itemVisit = `${state.open}:${state.read.ticket}:${state.revision}`;
+  const itemVisit = photoVisit(state);
   const stillOriginal = `${itemVisit}:viewer`;
   const stillPreview = (revision: number, look: Look, turns: number) => `${itemVisit}:${revision}:${look}:${turns}`;
   const stillSource = state.editing ? edited?.image : current.uri;
   const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
   const gridItem = privateScreenDetails && showing && libraryViewer && current.item !== undefined && !state.editing && !state.cropping
     && (thinClip === "photos-clip-viewer" || thinStill === "photos-still-viewer");
-  const gridDecoded = gridItem && (state.kind === "Clip" ? decoding?.loaded : decodedSource)
-    ? `${state.open}:${state.read.ticket}:${state.revision}` : undefined;
+  const gridDecoded = gridItem && (state.kind === "Clip" ? decoding?.loaded : decodedSource) ? itemVisit : undefined;
   const borrowedStill = borrowed && state.kind === "Still" && decodedSource ? "photos-camera-photo" : undefined;
   const bindBorrowedBack: RefCallback<HTMLButtonElement> | undefined =
     backToCamera && chrome && (borrowedStill !== undefined || thinClip === "photos-camera-video") ? (button) => {
@@ -1029,6 +1046,7 @@ function MediaViewerOpen({
   const bindInfo = (button: HTMLButtonElement | null, destination: "sheet" | "viewer") =>
     bindViewerInfo(button, infoScope, viewerRef, infoRef, destination);
   const openInfoLayer = chrome && !state.info ? infoScope?.layer : undefined;
+  const actions = libraryViewer && returnGrid && infoScope ? viewerActions(runtime, viewerRef, infoScope.item) : undefined;
   const keepInfoButton = (button: HTMLButtonElement | null) => {
     infoButtonRef.current = button;
     if (button === null) return;
@@ -1062,7 +1080,7 @@ function MediaViewerOpen({
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <ViewerHeader state={state} clipEditor={clipEditor} showing={showing} chrome={chrome} returnGrid={returnGrid} bindBorrowedBack={bindBorrowedBack} backLabel={backLabel}
         thinEditReady={thinEditReady} clipCancel={clipCancel} bindClipCancel={bindClipCancel} stillCancel={stillCancel} stillOriginal={stillOriginal} close={closeOwner} day={day} expiry={expiry} date={date} privateScreenDetails={privateScreenDetails}
-        photosMenu={photosMenu} preview={preview} canEditClip={canEditClip} allows={allows} action={action} editAction={editAction} control={control} />
+        photosMenu={photosMenu} actions={actions} preview={preview} canEditClip={canEditClip} allows={allows} action={action} editAction={editAction} control={control} />
       <MediaViewport state={state} current={current} name={name} showing={showing} editedImage={edited?.image}
         before={before} after={after} action={action} allows={allows} attachVideo={attachVideo} played={played} scrubbed={scrub.landed}
         playOverlay={playOverlay} runtime={runtime} privateScreenDetails={privateScreenDetails}
