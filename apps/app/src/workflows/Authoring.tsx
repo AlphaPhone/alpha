@@ -515,7 +515,8 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
     const open = { type: "openBuilder", workflow, version: edit?.version ?? 0, unfinished: activeRun } as const;
     if (!builder.can(open)) return null;
     return edit
-      ? <Button variant="secondary" className="mt-3" onClick={() => tell(open)}>Edit steps</Button>
+      ? <Button variant="secondary" className="mt-3" onClick={() => tell(open)}
+          data-story='spec/app/workflows/builder.md, "Story: Write a workflow step by step"' data-quint="openBuilder">Edit steps</Button>
       : <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} />;
   }
   if (state.workflow !== workflow || state.offer.status === "Loading") return <Spinner aria-label="Reading available steps" />;
@@ -568,7 +569,11 @@ function SaveStatus({ state, draft, builder, tell, unfinished, bindings }: {
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
       {mayConfirm
-        ? <ConfirmDialog {...dialog} confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)}>{description}</ConfirmDialog>
+        ? <ConfirmDialog {...dialog} onConfirm={() => tell(confirm)}
+            confirmLabel={state.save.offered ? "Send again" :
+              <span data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="confirmSave">Save workflow</span>}>
+            {description}
+          </ConfirmDialog>
         : <ConfirmDialog {...dialog}>{description}</ConfirmDialog>}
     </>
   );
@@ -762,6 +767,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       </fieldset>
       <div className="flex flex-wrap gap-2">
         {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
+          data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="reviewSave"
           ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
         {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost"
           data-screen-observe-only={state.discarding ? "" : undefined} onClick={() => void runtime.runPromiseExit(discardDraft())}>
