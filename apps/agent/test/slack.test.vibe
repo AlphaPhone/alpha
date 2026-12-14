@@ -77,6 +77,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     try {
       const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
       const seenQueries: string[] = []
+      const seenWindows: unknown[] = []
       const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner: stringToUuid("slack-owner"), turnReadsFirst: new WeakMap() }
       const module = withSlackActions({
         name: "@elizaos/plugin-slack",
@@ -94,6 +95,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
                 if (params && typeof params === "object" && "query" in params && typeof params.query === "string") {
                   seenQueries.push(params.query)
                 }
+                if (params && typeof params === "object" && "startAt" in params) seenWindows.push(params)
                 return { success: true, text: "ok" }
               },
             },
@@ -130,6 +132,13 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
         expect(guard.reads({ query: "to:me on:yesterday", limit })).toBe(false)
       }
       expect(await search.handler(runtime, turn, undefined, { parameters: { query: "to:me on:yesterday", limit: 50 } })).toMatchObject({ success: false })
+      const window = { startAt: "2026-12-01T00:00:00Z", endAt: "2026-12-02T00:00:00Z" }
+      expect(await search.handler(runtime, turn, undefined, { parameters: { ...window, limit: 25 } })).toMatchObject({ success: false })
+      await search.handler(runtime, turn, undefined, { parameters: window })
+      await search.handler(runtime, turn, undefined, {
+        executionPurpose: "scheduled-communications-recap", parameters: { ...window, limit: 25 },
+      })
+      expect(seenWindows).toEqual([{ ...window, limit: 20 }, { ...window, limit: 25 }])
       for (const query of ["from:me on:yesterday", "to:me on:today", "to:me", "to:me on:yesterday is:unread"]) {
         expect(guard.reads({ query })).toBe(false)
       }
