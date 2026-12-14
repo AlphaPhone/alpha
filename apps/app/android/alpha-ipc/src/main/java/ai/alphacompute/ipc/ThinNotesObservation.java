@@ -872,7 +872,7 @@ public final class ThinNotesObservation {
             if (browserSwitcher && (!browser || controls.length() > MAX_BROWSER_OTHER_TABS + 2)) return null;
             if ((browserMenu || browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
-            if (mapsSearch && (!maps(profile) || controls.length() > 4)) return null;
+            if (mapsSearch && (!maps(profile) || controls.length() > 5)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
             if (remindersSearch && !signedRemindersApp(profile)) return null;
             if ((remindersOverview || remindersSortFilter)
@@ -1324,7 +1324,8 @@ public final class ThinNotesObservation {
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
-                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
+                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsCredits)
+                        || (mapsSearch && control.length() != 3)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (hasFilesLibraryPositionPrefix(label)
@@ -1606,7 +1607,8 @@ public final class ThinNotesObservation {
                 && ("Search".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
             case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
-                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label) || MAPS_SEARCH_RESIZES.contains(label))));
+                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label)
+                    || "Map credits".equals(label) || MAPS_SEARCH_RESIZES.contains(label))));
             case "maps-place" -> maps(profile) && "button".equals(role)
                 && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label) || "Resize place sheet".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))

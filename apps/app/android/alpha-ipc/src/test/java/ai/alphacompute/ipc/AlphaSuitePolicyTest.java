@@ -3855,6 +3855,17 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, raised.replace("\"button\",\"label\":\"Raise", "\"field\",\"label\":\"Raise")));
         assertNull(ThinNotesObservation.offer(maps, raised.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
         assertNull(ThinNotesObservation.offer(maps, raised.replace("\"Raise the search\"", "\"Raise the search\",\"value\":\"private query\"")));
+        String withCredits = raised.replace("]}", ",{\"role\":\"button\",\"label\":\"Map credits\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"}]}");
+        var search = ThinNotesObservation.offer(maps, withCredits);
+        assertNotNull(search);
+        assertEquals(List.of("Search Maps", "Back", "Clear search", "Raise the search", "Map credits"),
+            search.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, withCredits));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace("Map credits", "Provider attribution")));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace("\"button\",\"label\":\"Map credits\"", "\"field\",\"label\":\"Map credits\"")));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private query\"")));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace("maps-search", "maps-credits")));
     }
 
     @Test public void admitsOnlyTheSignedBrowseMapRetry() {
