@@ -382,7 +382,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
 
-    fun upgradeGoogleMailLease() = accountController.upgradeGoogleMailLease()
+    fun upgradeGoogleMailLease(reviewed: SignInAccountInfo, current: () -> Boolean) =
+        accountController.upgradeGoogleMailLease(reviewed, unlocked(current))
 
     fun openAccountSignIn() = accountController.openSignIn()
 
@@ -412,29 +413,36 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun keepSubscription(reviewed: AccountBillingUiState) = accountController.keepSubscription(reviewed)
 
-    fun redeemSubscriptionCode(code: String) = accountController.redeemCode(code)
+    private fun unlocked(current: () -> Boolean) = { current() && AlphaCrossAppIntents.isUnlocked(appContext) }
 
-    fun applyReferralCode(code: String) = accountController.applyReferralCode(code)
+    fun redeemSubscriptionCode(code: String, reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.redeemCode(code, reviewed, unlocked(current))
 
-    fun copyReferralCode(code: String) {
-        runCatching {
-            val clipboard = appContext.getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText("Alpha referral code", code))
+    fun applyReferralCode(code: String, reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.applyReferralCode(code, reviewed, unlocked(current))
+
+    fun copyReferralCode(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.useReferral(reviewed, unlocked(current)) { code ->
+            val clipboard = appContext.getSystemService(ClipboardManager::class.java) ?: return@useReferral false
+            val label = UUID.randomUUID().toString()
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, code))
+            clipboard.primaryClipDescription?.label?.toString() == label
         }
-    }
 
-    fun shareReferralCode(code: String) {
-        val send = Intent(Intent.ACTION_SEND)
-            .setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Alpha Phone referral code")
-            .putExtra(Intent.EXTRA_TEXT, "Use my Alpha Phone referral code: $code")
-        val chooser = Intent.createChooser(send, "Share referral code")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { appContext.startActivity(chooser) }
-    }
+    fun shareReferralCode(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.useReferral(reviewed, unlocked(current)) { code ->
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "Alpha Phone referral code")
+                .putExtra(Intent.EXTRA_TEXT, "Use my Alpha Phone referral code: $code")
+            val chooser = Intent.createChooser(send, "Share referral code")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(chooser)
+            true
+        }
 
-    fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo) =
-        accountController.connectGoogleAccount(drive, reviewed)
+    fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo, current: () -> Boolean) =
+        accountController.connectGoogleAccount(drive, reviewed, unlocked(current))
 
     fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
 

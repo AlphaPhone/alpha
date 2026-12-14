@@ -12,9 +12,15 @@ val guardSources = listOf(
 )
 val stagedGuards = layout.buildDirectory.dir("staged-src/calendar")
 val stageCalendarGuards by tasks.registering(Sync::class) {
-    from(calendarSource) { include(guardSources) }
+    val source = calendarSource
+    val required = guardSources
+    from(providers.provider {
+        for (name in required) check(source.resolve(name).isFile) {
+            "Missing Eliza source $name. Run `pnpm eliza` at the repository root before building Calendar."
+        }
+        source
+    }) { include(required) }
     into(stagedGuards)
-    guardSources.forEach { inputs.file(calendarSource.resolve(it)).withPathSensitivity(PathSensitivity.RELATIVE) }
 }
 
 android {
