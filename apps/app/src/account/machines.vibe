@@ -60,7 +60,13 @@ interface PendingPlan {
   readonly codes: Codes.Codes
 }
 
-effect function checkCloudPlan(ticket: number, verified: (pending: PendingPlan) => void): Plan.Event!!PlanPorts {
+interface RefusedSignIn {
+  readonly ticket: number
+  readonly signIn: number
+  readonly authority: string
+}
+
+effect function checkCloudPlan(ticket: number, verified: (pending: PendingPlan) => void, refusedOwner: (owner: RefusedSignIn) => void): Plan.Event!!PlanPorts {
   const cloud = try Cloud
   const shelf = try AccountShelf
   const session = try Session.Machine
@@ -98,6 +104,7 @@ effect function checkCloudPlan(ticket: number, verified: (pending: PendingPlan) 
   if ((try billingOwner(signIn, "CheckPlan"))?.credentialId !== owner.credentialId || !Plan.canChecked(try plan.get(), ticket, signIn)) return lost
   if ("refused" in snap) {
     if (!snap.refused) return lost
+    refusedOwner({ ticket, signIn, authority: authorityOf(owner) })
     const refused: Plan.Verified = { kind: "SignInRefused", tier: "Plus", until: 0, paidTo: 0, ending: false, revision: 0, usage: -1 }
     return { type: "checked", ticket, answer: refused, signIn, now: untimed }
   }
@@ -131,10 +138,13 @@ effect function checkCloudPlan(ticket: number, verified: (pending: PendingPlan) 
   return { type: "checked", ticket, answer: noPlan, signIn, now: untimed } satisfies Plan.Event
 }
 
-effect function endSignInFromPlan(): void!!Session.Machine {
+// spec/app/account/plan.md, "Cloud refusing the sign-in ends it"
+effect function endSignInFromPlan(owner: RefusedSignIn | undefined): void!!Session.Machine {
+  if (owner === undefined) return
   const session = try Session.Machine
   if (Session.canCloudRefused(try session.get(), "CloudSignIn")) {
-    try contained(session.send({ type: "cloudRefused", source: "CloudSignIn", busy: false, now: untimed }), "plan end sign-in")
+    try contained(session.send({ type: "cloudRefused", source: "CloudSignIn", busy: false, now: untimed }, (live) =>
+      Session.currentSignIn(live) === owner.signIn && live.authority === owner.authority), "plan end sign-in")
   }
 }
 
@@ -154,10 +164,12 @@ effect function notifyPlanAnswered(before: PendingPlan | undefined): void!!(Bill
 
 function planEffects() {
   let pending: PendingPlan | undefined
+  let refused: RefusedSignIn | undefined
+  const refusedOwner = (owner: RefusedSignIn) => { refused = owner }
   const verified = (read: PendingPlan) => { pending = read }
   return (fx: Plan.Effect, moved: Plan.Moved): Job<Plan.Event, PlanPorts, []> => match (fx) {
-    when { tag: "Check", let ticket }: answer("check plan", checkCloudPlan(ticket, verified), { type: "unanswered", ticket, online: true, signIn: 1, now: untimed });
-    when { tag: "EndSignIn" }: run("plan end sign-in", endSignInFromPlan());
+    when { tag: "Check", let ticket }: answer("check plan", checkCloudPlan(ticket, verified, refusedOwner), { type: "unanswered", ticket, online: true, signIn: 1, now: untimed });
+    when { tag: "EndSignIn" }: run("plan end sign-in", endSignInFromPlan(refused?.ticket === moved.state.check.ticket ? refused : undefined));
     when { tag: "Answered" }: run("plan answered", notifyPlanAnswered(pending?.ticket === moved.state.check.ticket ? pending : undefined));
   }
 }

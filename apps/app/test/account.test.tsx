@@ -32,7 +32,7 @@ import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, Agent, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -577,6 +577,7 @@ describe("Account", () => {
     scene.snapshotStatus = 401;
     await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "Ended");
+    expect(scene.signOutCredential).toBe(scene.credentialId);
   });
 
   const bootFreeAccount = async (overrides: Partial<AccountScene> = {}) => {
@@ -3113,6 +3114,32 @@ describe("Account", () => {
     await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
   });
 
+  // spec/app/account/session.md, "Story: Sign out"
+  it.each(["hold", "worker"] as const)("keeps a replacement credential when sign-out is pending at the %s", async (phase) => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0 && s.work === "Resting");
+    const before = await runtime.runPromise(Session.Machine.use((m) => m.get()));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    const gate = Promise.withResolvers<void>();
+    const reviewed = scene.credentialId;
+    if (phase === "hold") scene.holdAgentStop = gate.promise;
+    else scene.holdSignOut = gate.promise;
+    try {
+      await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut" })));
+      await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "confirmSignOut", busy: false, now: untimed })));
+      await vi.waitFor(() => expect(phase === "hold" ? scene.holdAgentStop : scene.holdSignOut).toBeUndefined());
+      scene.credentialId = "same-user-replacement";
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > before.signIn && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => !r.forSignIn);
+    expect(scene.signedIn).toBe(true);
+    expect(scene.signOutCalls).toBe(phase === "hold" ? 0 : 1);
+    expect(scene.signOutCredential).toBe(phase === "hold" ? undefined : reviewed);
+    expect((await runtime.runPromise(AccountShelf)).snapshot().identity?.credentialId).toBe(scene.credentialId);
+  });
+
   // spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
   it("rechecks a visible phone on credential retirement, then ignores duplicate notifications", async () => {
     const { scene, runtime } = await bootAccount({ signedIn: true });
@@ -3169,6 +3196,65 @@ describe("Account", () => {
 
     await openAccountSheet(alpha);
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview"));
+  });
+
+  it('respects a persisted owner Stop immediately on reopening until Start agent in Account (spec/app/account/index.md, "Story: Reopen Alpha")', async () => {
+    const prior = await bootAccount({ signedIn: true });
+    await waitFor(prior.runtime, Resident.Machine, (r) => r.phase === "Up");
+    await drawn(() => prior.alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop(false))));
+    expect(prior.scene.agentOwnerStopped).toBe(true);
+    expect(prior.scene.agentState).toBe("stopped");
+    for (const dispose of disposers.splice(0)) await dispose();
+
+    const { alpha, runtime, scene, advance } = await bootAccount({
+      signedIn: true, agentState: prior.scene.agentState, agentOwnerStopped: prior.scene.agentOwnerStopped,
+    });
+    await vi.waitFor(async () => {
+      const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+      expect(state).toMatchObject({ phase: "Down", why: "CannotStart", tries: 0 });
+      expect(Resident.ownerIsAsked(state)).toBe(true);
+    });
+    const status = await alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.status()));
+    expect(status).toMatchObject({ available: true, state: "stopped" });
+    await advance(120_000);
+    expect(scene.agentStartCalls).toBe(1);
+    expect(scene.agentResidentStarts).toEqual([false]);
+    expect(scene.agentOwnerStopped).toBe(true);
+
+    await openAccountSheet(alpha);
+    await vi.waitFor(() => expect(button("Start agent")).toBeTruthy());
+    await press("Start agent");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
+    expect(scene.agentResidentStarts).toEqual([false, true]);
+    expect(scene.agentOwnerStopped).toBe(false);
+    expect(scene.agentState).toBe("running");
+  });
+
+  it.each([false, true])('resumes after a temporary sign-in hold only if allowed by the native owner Stop (%s) (spec/app/account/index.md, "Story: Change what the agent runs on")', async (ownerStopped) => {
+    const { runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0 && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    if (ownerStopped) {
+      scene.agentOwnerStopped = true;
+      scene.agentState = "stopped";
+    }
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.forSignIn && r.why === "ForChange");
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.agentState).toBe("stopped");
+    expect(scene.agentOwnerStopped).toBe(ownerStopped);
+
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
+    if (ownerStopped) {
+      await waitFor(runtime, Resident.Machine, (r) => !r.forSignIn && r.why === "CannotStart" && Resident.ownerIsAsked(r));
+      await advance(120_000);
+    } else {
+      await waitFor(runtime, Resident.Machine, (r) => !r.forSignIn && r.phase === "Up");
+    }
+    expect(scene.agentStartCalls).toBe(1);
+    expect(scene.agentResidentStarts).toEqual([false]);
+    expect(scene.agentOwnerStopped).toBe(ownerStopped);
+    expect(scene.agentState).toBe(ownerStopped ? "stopped" : "running");
   });
 
   it.each(["config", "credential"] as const)('stops retrying a %s refusal and joins a later launch (spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once")', async (failure) => {

@@ -371,14 +371,14 @@ it('Keeps unverified scratch separate when the resident owner returns (spec/app/
   const world = { ...scene(), phone: true, signedIn: false };
   const { alpha, runtime } = await openAssistant(world);
   await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
-  await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
+  await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop(false)));
   await until(alpha, runtime, Conversation, (state) => !state.ready);
   await until(alpha, runtime, Composer, (state) => state.binding.owner === 0 && state.slot === "Open");
   const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
   expect(field?.disabled).toBe(false);
   write("Unverified scratch");
   expect(composerText()).toBe("Unverified scratch");
-  await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+  await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start("owner")));
   await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
   expect([composerText(), [...world.ask.drafts.values()].some((draft) => draft.includes("Unverified scratch"))]).toEqual(["", false]);
 });

@@ -10,7 +10,7 @@ import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
-import { Cloud, Device, accountInvalidations } from "../platform/index.vibe"
+import { Cloud, Device, accountInvalidations, isAndroidNative, native, removeAndroidCredential } from "../platform/index.vibe"
 import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, storeKey, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, authorityOf, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { resetBillingFor } from "./billing.vibe"
@@ -106,6 +106,7 @@ effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | Acc
   return { type: "signInStored", ticket, ok: true, revoked, endsAt, authority: authorityOf(pending) }
 }
 
+// spec/app/account/session.md, "Story: Sign out"
 effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
   const session = try Session.Machine
   if (!Session.canSignedOut(try session.get(), ticket)) return { type: "signedOut", ticket, removed: false }
@@ -114,9 +115,19 @@ effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | Acco
   let removed = true
   if (bridge !== undefined) {
     removed = effect {
+      const { account } = try timeout(tryPromise(() => bridge.status({ environment: productionEnvironment })), "8 seconds")
+      const state = try session.get()
+      const identity = shelf.snapshot().identity
+      if (!Session.canSignedOut(state, ticket) || identity === undefined || identity.id !== state.account
+        || authorityOf(identity) !== state.authority) return false
+      if (account.kind === "signedOut") return true
+      if (!account.credentialId.trim() || authorityOf(account) !== state.authority) return false
+      if (isAndroidNative()) return try removeAndroidCredential(account.credentialId)
       const after = try timeout(tryPromise(() => bridge.signOut({ environment: productionEnvironment })), "8 seconds")
       return after.kind === "signedOut"
     } catch () => false
+  } else if (native()) {
+    removed = false
   } else {
     const cloud = try Cloud
     try ignore(timeout(tryPromise(() => cloud.client.revokeSelf()), "5 seconds"))
@@ -210,7 +221,9 @@ const adoptOfflineSignIn = started(effect {
   const onResume = Stream.filter(device.visible, (shown) => shown)
   const onSettled = shelf.signInEvent()
   const invalidated = accountInvalidations(storeKey(Session.Machine.key, sessionVersion))
-  try Stream.runForEach(Stream.merge(Stream.merge(onResume, onSettled), invalidated), () => check)
+  const refused = Stream.filter(Stream.changes(Stream.map(session.changes, (state) =>
+    state.work === "Resting" && state.trouble === "NotSignedOut")), (failed) => failed)
+  try Stream.runForEach(Stream.merge(Stream.merge(onResume, onSettled), Stream.merge(invalidated, refused)), () => check)
 }, "offline sign-in adoption")
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"

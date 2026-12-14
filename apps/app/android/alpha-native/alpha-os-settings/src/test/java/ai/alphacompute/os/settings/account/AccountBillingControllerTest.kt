@@ -41,8 +41,8 @@ class AccountBillingControllerTest {
         }
         var googleConsentResult: Boolean = true
         var lifecycleHandler: (String) -> SettingsBrokerReply = { command ->
-            val state = if (command == "stop") "stopped" else "running"
-            SettingsBrokerReply(status = 200, body = """{"state":"$state"}""")
+            check(command.startsWith("reviewSignOut:") || command.startsWith("ensureAccount:"))
+            SettingsBrokerReply(status = 200, body = """{"reviewed":true}""")
         }
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
@@ -1669,7 +1669,7 @@ class AccountBillingControllerTest {
         assertFalse(controller.state.value.agentCalendarEditsAllowed)
         assertEquals(AgentRecoveryStatus.SIGNED_OUT, controller.state.value.agentRecoveryStatus)
         assertEquals(1, signOutCallbackCount)
-        assertTrue(bridge.recordedLifecycleCalls.contains("stop"))
+        assertEquals(listOf("reviewSignOut:cred-a"), bridge.recordedLifecycleCalls)
         assertEquals(false to false, bridge.recordedConsentCalls.last())
         assertTrue(bridge.reconnectAgentCount >= 1)
 
@@ -1685,7 +1685,7 @@ class AccountBillingControllerTest {
         assertEquals("owner-b", controller.state.value.residentOwner?.id)
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals(listOf("new@gmail.com"), controller.state.value.googleAccounts.map { it.email })
-        assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
+        assertEquals("ensureAccount:cred-b", bridge.recordedLifecycleCalls.last())
         assertEquals(
             "cred-b",
             bridge.recordedCloudCredPairs.last { !it.first.startsWith("/api/v1/eliza/google/") }.second,
@@ -1714,8 +1714,8 @@ class AccountBillingControllerTest {
                     }
                 }
                 lifecycleHandler = { command ->
-                    if (command == "stop" && replaceDuringStop) user = "second"
-                    SettingsBrokerReply(status = 200, body = """{"state":"stopped"}""")
+                    if (command == "reviewSignOut:cred-first" && replaceDuringStop) user = "second"
+                    SettingsBrokerReply(status = 200, body = """{"reviewed":true}""")
                 }
                 agentHandler = { _, _, _ ->
                     SettingsBrokerReply(status = 200, body = """{"identity":{"id":"$user"},"access":{"role":"OWNER","mode":"cloud"}}""")
@@ -1735,9 +1735,59 @@ class AccountBillingControllerTest {
             assertNull(controller.state.value.profile)
             assertNull(controller.state.value.residentOwner)
             assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
-            assertEquals(listOf("stop"), bridge.recordedLifecycleCalls)
+            assertEquals(listOf("reviewSignOut:cred-first"), bridge.recordedLifecycleCalls)
             assertEquals(if (replaceDuringStop) 0 else 1, bridge.recordedSignInCalls.count { it.first == "signOut" })
             assertTrue(bridge.recordedConsentCalls.isEmpty())
+            controller.close()
+        }
+    }
+
+    @Test
+    fun successfulSignOutCannotClearAReplacementOwnerOrResetDeviceSetup() = runTest {
+        for (replaceDuringConsent in listOf(false, true)) {
+            var user = "first"
+            var completed = 0
+            val answer = CompletableDeferred<Unit>()
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "status" -> if (user.isEmpty()) """{"signedIn":false}""" else
+                            """{"signedIn":true,"credentialId":"cred-$user","account":{"signedIn":true,"userId":"$user","organizationId":"org","credentialId":"cred-$user"}}"""
+                        "signOut" -> {
+                            answer.await()
+                            if (replaceDuringConsent) user = ""
+                            """{"ok":true,"kind":"signedOut","signedIn":false}"""
+                        }
+                        else -> """{"ok":true}"""
+                    }
+                }
+                onConsentSaved = { if (replaceDuringConsent) user = "second" }
+                agentHandler = { _, _, _ ->
+                    SettingsBrokerReply(status = 200, body = """{"identity":{"id":"$user"},"access":{"role":"OWNER","mode":"cloud"}}""")
+                }
+                cloudHandler = { _, _, _, _, _ -> SettingsBrokerReply(status = 200, body = """{"data":{"id":"$user"}}""") }
+            }
+            val controller = AccountBillingController(
+                bridge = bridge, dispatcher = StandardTestDispatcher(testScheduler), retryDelayMs = 0L,
+                onSignOutCompleted = { completed++ },
+            )
+            controller.start()
+            advanceUntilIdle()
+            controller.signOut()
+            runCurrent()
+            assertEquals(1, bridge.recordedSignInCalls.count { it.first == "signOut" })
+            if (!replaceDuringConsent) {
+                user = "second"
+                bridge.emitPlatformEvent("signInSettled", """{"verdict":"signed-in-as","credentialId":"cred-second"}""")
+                advanceUntilIdle()
+                assertEquals("cred-second", controller.state.value.signIn.credentialId)
+            }
+            answer.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("cred-second", controller.state.value.signIn.credentialId)
+            assertEquals("second", controller.state.value.residentOwner?.id)
+            assertEquals(if (replaceDuringConsent) listOf("cred-first") else emptyList(), bridge.scopedConsents.map { it.first })
+            assertEquals(0, completed)
             controller.close()
         }
     }
@@ -1794,9 +1844,9 @@ class AccountBillingControllerTest {
         controller.signOut()
         advanceUntilIdle()
         assertTrue(controller.state.value.isSignedIn)
-        assertEquals(listOf("stop", "start"), bridge.recordedLifecycleCalls)
+        assertEquals(listOf("reviewSignOut:cred-1"), bridge.recordedLifecycleCalls)
         assertTrue(bridge.recordedConsentCalls.isEmpty())
-        assertTrue(controller.state.value.errorMessage.orEmpty().contains("Network unavailable"))
+        assertEquals("Sign-out could not be completed.", controller.state.value.errorMessage)
 
         assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("{}")))
         assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true}""")))
@@ -1825,7 +1875,7 @@ class AccountBillingControllerTest {
         assertEquals(1, bridge.recordedSignInCalls.count { it.first == "signOut" })
         assertEquals("owner-2", controller.state.value.residentOwner?.id)
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
-        assertEquals("restart", bridge.recordedLifecycleCalls.last())
+        assertEquals("ensureAccount:cred-2", bridge.recordedLifecycleCalls.last())
 
         agentOffline = true
         bridge.residentSession.value = null
@@ -1916,7 +1966,7 @@ class AccountBillingControllerTest {
         assertEquals("next@alpha.test", current.profile?.email)
         assertNull(current.plan)
         assertTrue(current.googleAccounts.isEmpty())
-        assertEquals(listOf("restart"), bridge.recordedLifecycleCalls)
+        assertEquals(listOf("ensureAccount:next"), bridge.recordedLifecycleCalls)
         controller.close()
     }
 
@@ -2117,7 +2167,7 @@ class AccountBillingControllerTest {
         assertTrue(controller.state.value.isSignedIn)
         assertFalse(controller.state.value.agentConnected)
         assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
-        assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
+        assertEquals("ensureAccount:cred-resumed", bridge.recordedLifecycleCalls.last())
 
         val existingHandler = bridge.agentHandler
         bridge.agentHandler = { _, _, _ -> SettingsBrokerReply(status = 403, errorCode = ai.alphacompute.ipc.AlphaIpcContract.FAIL_ROUTE_REFUSED) }

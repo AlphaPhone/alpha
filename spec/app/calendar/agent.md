@@ -233,9 +233,10 @@ the approval is spent unsent and the card shows the change again at its
 new revision, marked updated, for the owner to approve or decline once
 more. A decision whose answer was lost is never sent again. Approving is
 for the owner Calendar last read when the tap began, signed out counting as
-one: if Calendar has read another by the time the agent would be asked,
-nothing is sent and the card ends quietly, as one the agent withdrew, with
-no words for the owner Calendar holds now; the request stays the agent's.
+one. If Calendar has read another by the time the agent would be asked,
+nothing is sent, even if the original owner has returned. The card ends
+quietly, as one the agent withdrew, with no words for the owner Calendar
+holds now. The request stays the agent's.
 
 ```quint
 pure def canStaleAtTap(s: AgentCalendar, attempt: int, revision: int, complete: bool, by: Actor): bool =
@@ -498,7 +499,11 @@ pure def sometimesInDoubt(s: AgentCalendar): bool = s.result == InDoubt and s.wr
 
 ### The status follows the request's state and whether its owner was verified
 
-The approvals area keeps the request; its card says Waiting for you,
+Calendar waits for the first confirmed account reading before listing
+approvals. A timeout leaves approvals hidden until a reading succeeds.
+A confirmed sign-out counts as a reading.
+
+The approvals area keeps the request. Its card says Waiting for you,
 Expired, Approval unavailable, Retryable, Declined, Closed or Not
 confirmed, and a request it cannot find is unavailable.
 

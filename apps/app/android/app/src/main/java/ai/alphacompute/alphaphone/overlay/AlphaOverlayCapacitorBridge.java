@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService.ClassicLifecycle;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
@@ -74,6 +75,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private final Context appContext;
     private final String overlayOrigin;
+    private final ClassicLifecycle lifecycle = new ClassicLifecycle();
     private final String assetDomain;
     private final String owner = "overlay-" + UUID.randomUUID();
     private final Consumer<String> scriptSink;
@@ -485,6 +487,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     @Override public void close() {
         stopCoreScreen();
         closed = true;
+        lifecycle.close();
         checkingProvider.clear();
         checkedScreen = null;
         screenAttachment = null;
@@ -713,9 +716,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgent(String callId, String method, JSONObject options) {
         switch (method) {
             case "getStatus" -> resolveAgentStatus(callId);
-            case "start" -> runAgentLifecycle(callId, () -> AlphaAgentService.startAgent(appContext));
-            case "stop" -> runAgentLifecycle(callId, () -> AlphaAgentService.stopAgent(appContext));
-            case "restart" -> runAgentLifecycle(callId, () -> AlphaAgentService.restartAgent(appContext));
+            case "start" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, ClassicLifecycle.request(
+                Boolean.TRUE.equals(options.opt("resident")), Boolean.TRUE.equals(options.opt("explicit")))));
+            case "stop" -> runAgentLifecycle(callId, () -> lifecycle.stop(appContext, Boolean.TRUE.equals(options.opt("temporary"))));
+            case "restart" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, ClassicLifecycle.Start.RESTART));
             case "request", "requestStream" -> submitAgentRequest(callId, method, options);
             case "abort", "unsubscribeEvents" -> {
                 String id = options.optString("id", "");
@@ -767,10 +771,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         });
     }
 
-    private void runAgentLifecycle(String callId, Runnable action) {
+    private void runAgentLifecycle(String callId, java.util.function.BooleanSupplier action) {
         try {
-            action.run();
-            resolveAgentStatus(callId);
+            if (action.getAsBoolean()) resolveAgentStatus(callId);
+            else resolveCall(callId, ClassicLifecycle.refused());
         } catch (IllegalStateException refused) {
             rejectCall(callId, "Broken", refused.getMessage());
         }

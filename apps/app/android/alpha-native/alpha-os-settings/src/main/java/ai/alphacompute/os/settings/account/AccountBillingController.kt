@@ -35,7 +35,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class ResidentOwnerInfo(
     val id: String,
@@ -762,7 +761,7 @@ class AccountBillingController(
 
             val handshake = when {
                 !signInInfo.signedIn -> AgentHandshakeOutcome()
-                needsRehandshake -> performAgentRehandshake()
+                needsRehandshake -> performAgentRehandshake(signInInfo)
                 else -> probeAgentIdentity()
             }
 
@@ -1261,18 +1260,6 @@ class AccountBillingController(
         return false
     }
 
-    private suspend fun stopped(reply: SettingsBrokerReply): Boolean {
-        fun settled(raw: String?) = SettingsJson.parseObject(raw)?.str("state") == "stopped"
-        if (!reply.isSuccess) return false
-        if (settled(reply.body)) return true
-        return withTimeoutOrNull(5_000L) {
-            do {
-                delay(250)
-            } while (!settled(bridge.agentStatusJson()))
-            true
-        } == true
-    }
-
     fun signOut(reviewed: SignInAccountInfo = _state.value.signIn) {
         if (!reviewed.signedIn || reviewed.credentialId.isNullOrBlank() ||
             reviewed != _state.value.signIn || _state.value.loading) return
@@ -1281,12 +1268,12 @@ class AccountBillingController(
                 refresh(force = true)
                 return@launchAction
             }
-            val stop = bridge.agentLifecycle("stop")
-            val didStop = stopped(stop)
-            val sameOwner = matchesReviewedAccount(reviewed)
-            if (!didStop || !sameOwner) {
-                if (stop.isSuccess && sameOwner) bridge.agentLifecycle("start")
-                _state.update { it.copy(errorMessage = "Could not verify the account and stop Alpha. Review the account and try again.") }
+            val review = bridge.agentLifecycle("reviewSignOut:${reviewed.credentialId}")
+            if (!matchesReviewedAccount(reviewed) || !review.isSuccess ||
+                SettingsJson.parseObject(review.body)?.bool("reviewed") != true) {
+                _state.update {
+                    if (it.signIn != reviewed) it else it.copy(errorMessage = "Could not verify the account and stop Alpha. Review the account and try again.")
+                }
                 return@launchAction
             }
             val args = SettingsJson.obj(
@@ -1296,8 +1283,19 @@ class AccountBillingController(
             val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
                 reservations.forgetCodes(reviewed)
-                pendingCheckout = null
+                fun replaced() = _state.value.signIn.let { it.signedIn && !it.sameAccount(reviewed) }
+                if (replaced()) return@launchAction
                 bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, false, false, false)
+                val current = confirmedAccount()
+                if (replaced()) return@launchAction
+                if (current?.signedIn != false) {
+                    val replacement = current?.takeUnless { it.sameAccount(reviewed) }
+                    retireAccount(replacement ?: SignInAccountInfo())
+                    refresh(force = true, triggerAgentRehandshake = false, retryAccountChange = true,
+                        observedAccount = replacement, requireSignInCheck = true)
+                    return@launchAction
+                }
+                pendingCheckout = null
                 lastSyncedAccount = null
                 wasSignedOutBeforeLogin = true
                 bridge.reconnectAgent()
@@ -1339,9 +1337,9 @@ class AccountBillingController(
                 }
                 onSignOutCompleted()
             } else {
-                if (matchesReviewedAccount(reviewed)) bridge.agentLifecycle("start")
+                matchesReviewedAccount(reviewed)
                 _state.update {
-                    it.copy(errorMessage = reply?.str("message") ?: "Sign-out could not be completed.")
+                    if (it.signIn != reviewed) it else it.copy(errorMessage = "Sign-out could not be completed.")
                 }
             }
         }
@@ -1354,7 +1352,7 @@ class AccountBillingController(
                 refresh(force = true)
                 return@launchAction
             }
-            val handshake = performAgentRehandshake()
+            val handshake = performAgentRehandshake(reviewed)
             if (!matchesReviewedAccount(reviewed)) {
                 refresh(force = true)
                 return@launchAction
@@ -2019,13 +2017,11 @@ class AccountBillingController(
     private fun AgentHandshakeOutcome.current() =
         if (session === bridge.residentSession.value) this else AgentHandshakeOutcome()
 
-    private suspend fun performAgentRehandshake(): AgentHandshakeOutcome {
+    private suspend fun performAgentRehandshake(reviewed: SignInAccountInfo): AgentHandshakeOutcome {
         _state.update { it.copy(agentConnected = false, residentOwner = null, agentRecoveryStatus = AgentRecoveryStatus.RECONNECTING) }
         bridge.reconnectAgent()
-        val restartReply = bridge.agentLifecycle("restart")
-        if (!restartReply.isSuccess && !restartReply.isPolicyDenied && restartReply.errorCode != "unsupported") {
-            bridge.agentLifecycle("start")
-        }
+        val credential = reviewed.credentialId?.takeIf { it.isNotBlank() } ?: return AgentHandshakeOutcome()
+        bridge.agentLifecycle("ensureAccount:$credential")
         var lastOutcome = AgentHandshakeOutcome()
         for (attempt in 0 until AGENT_REHANDSHAKE_ATTEMPTS) {
             lastOutcome = probeAgentIdentity()

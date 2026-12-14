@@ -541,12 +541,17 @@ class SystemUpdatesControllerTest {
             CorePluginReply(ok = false, errorCode = "UNAUTHORIZED"),
         )) {
             installReply = rejection
+            val attempts = bridge.calls.count { it.second == "installUpdate" }
             controller.installAvailableUpdate()
             runCurrent()
             assertFalse(controller.state.value.busy)
             assertNotNull(controller.state.value.errorMessage)
             assertFalse(controller.state.value.brokerConnected)
+            assertEquals(UpdateCheckStatus.FAILED, controller.state.value.checkStatus)
             assertNull(controller.state.value.availableOffer)
+            controller.installAvailableUpdate()
+            runCurrent()
+            assertEquals(attempts + 1, bridge.calls.count { it.second == "installUpdate" })
             val checks = bridge.calls.count { it.second == "checkForUpdate" }
             controller.checkForUpdates()
             runCurrent()
