@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.account
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
@@ -141,12 +142,26 @@ class AccountBillingControllerTest {
     }
 
     private val availablePlans = """{"plans":[{"key":"pro_monthly","name":"Alpha Pro","amountCents":6000,"currency":"usd","interval":"month","allowance":{"amountUsd":"80"},"includedPlanUsage":true},{"key":"plus_monthly","name":"Alpha Plus","amountCents":2000,"currency":"usd","interval":"month","allowance":{"amountUsd":"20"}}]}"""
+    private val validGrant = """{"replayed":false,"grant":{"id":"g-1","family":"test","planKey":"pro_monthly","effectiveFrom":0,"effectiveUntil":null,"revoked":false},"entitlement":{"plan":{"key":"pro_monthly","source":"grant","effectiveUntil":null}}}"""
     private val freePlan = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"plan":{"key":"free","source":"free"},"subscription":null}}"""
 
     private fun freeAccountBridge() = populatedAccountBridge().apply {
         val base = cloudHandler
         cloudHandler = { method, path, query, headers, body ->
             if (path == AccountBillingController.PATH_BILLING_LIMITS) SettingsBrokerReply(status = 200, body = freePlan)
+            else base(method, path, query, headers, body)
+        }
+    }
+
+    private val checkedPlan = """{"data":{"schemaVersion":3,"observedAt":1000,"account":{"status":"active"},
+        "balance":{"usdMicros":0,"revision":1},"plan":{"key":"free","source":"free","effectiveUntil":null},
+        "subscription":null,"grant":null,"allowance":null,
+        "funding":{"inference":"creditsOnly","speech":"creditsOnly","maps":"creditsOnly"}}}"""
+
+    private fun codeAccountBridge() = freeAccountBridge().apply {
+        val base = cloudHandler
+        cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_BILLING_LIMITS) SettingsBrokerReply(status = 200, body = checkedPlan)
             else base(method, path, query, headers, body)
         }
     }
@@ -234,6 +249,453 @@ class AccountBillingControllerTest {
         assertEquals("owner@gmail.com", state.googleAccounts.first().email)
         assertTrue(state.googleAccounts.first().canSendMail)
         assertTrue(state.googleAccounts.first().canUseCalendar)
+        controller.close()
+    }
+
+    // spec/app/account/codes.md, "Story: Share or apply a referral"
+    @Test
+    fun onlyTheLatestActiveReferralCanLeaveTheCurrentAccountPage() = runTest {
+        val bridge = populatedAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val delivered = mutableListOf<String>()
+        controller.refresh()
+        advanceUntilIdle()
+        val original = controller.state.value
+        assertTrue(original.canUseCodes)
+        controller.refresh()
+        assertNull(controller.state.value.referral)
+        assertFalse(controller.state.value.canUseCodes)
+        controller.useReferral(original, { true }, delivered::add)
+        advanceUntilIdle()
+        controller.useReferral(original, { true }, delivered::add)
+        advanceUntilIdle()
+        val current = controller.state.value
+        controller.useReferral(current, { false }, delivered::add)
+        controller.useReferral(current, { true }, delivered::add)
+        advanceUntilIdle()
+        assertEquals(listOf("ALPHA-REF-7"), delivered)
+        controller.useReferral(controller.state.value, { true }) { error("private test payload") }
+        advanceUntilIdle()
+        assertFalse(requireNotNull(controller.state.value.errorMessage).contains("private test payload"))
+        val lookup = bridge.cloudHandler
+        for (inactive in listOf(
+            """{"code":"old"}""",
+            """{"code":"old","is_active":false}""",
+            """{"code":"old","is_active":false,"total_referrals":1}""",
+            """{"code":"old","is_active":true,"total_referrals":1.5}""",
+            """{"code":"old","is_active":true,"total_referrals":1,"error":"unavailable"}""",
+        )) {
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                if (path == "/api/v1/referrals") SettingsBrokerReply(status = 200, body = inactive)
+                else lookup(method, path, query, headers, body)
+            }
+            controller.refresh()
+            advanceUntilIdle()
+            assertNull(controller.state.value.referral)
+        }
+        controller.close()
+    }
+
+    // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+    @Test
+    fun leavingDuringVerificationOrChangingCredentialRetiresEveryCodeAction() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        for (action in listOf("copy", "redeem", "apply")) {
+            val bridge = populatedAccountBridge()
+            val controller = AccountBillingController(bridge, dispatcher)
+            controller.refresh()
+            advanceUntilIdle()
+            val reviewed = controller.state.value
+            assertTrue(reviewed.canSubmitCode)
+            var foreground = true
+            val delivered = mutableListOf<String>()
+            fun submit() {
+                when (action) {
+                    "copy" -> controller.useReferral(reviewed, { foreground }, delivered::add)
+                    "redeem" -> controller.redeemCode("GIFT", reviewed) { foreground }
+                    else -> controller.applyReferralCode("FRIEND", reviewed) { foreground }
+                }
+            }
+            val status = bridge.signInHandler
+            val pending = CompletableDeferred<Unit>()
+            bridge.signInHandler = { method, args -> pending.await(); status(method, args) }
+            submit()
+            runCurrent()
+            assertNotNull(controller.state.value.busyAction)
+            foreground = false
+            pending.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(delivered.isEmpty())
+            assertTrue(bridge.recordedCloudCalls.none { it.first == "POST" })
+            foreground = true
+            bridge.signInHandler = { method, args -> status(method, args)?.replace("cred-1", "cred-2") }
+            when (action) {
+                "copy" -> controller.useReferral(controller.state.value, { true }, delivered::add)
+                "redeem" -> controller.redeemCode("GIFT", controller.state.value) { true }
+                else -> controller.applyReferralCode("FRIEND", controller.state.value) { true }
+            }
+            advanceUntilIdle()
+            assertEquals("cred-2", controller.state.value.signIn.credentialId)
+            assertNull(controller.state.value.referral)
+            submit()
+            advanceUntilIdle()
+            assertTrue(delivered.isEmpty())
+            assertTrue(bridge.recordedCloudCalls.none { it.first == "POST" })
+            controller.close()
+        }
+    }
+
+    // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+    @Test
+    fun aLostReplyPausesBillingUntilALaterPlanReadWithoutReplayingThatCode() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        for (redeem in listOf(false, true)) {
+            var disk = emptyMap<String, String>()
+            fun store() = CheckoutReservations(read = { disk }, write = { disk = it; true })
+            val bridge = codeAccountBridge()
+            val cloud = bridge.cloudHandler
+            var planAvailable = true
+            val pending = CompletableDeferred<Unit>()
+            var sends = 0
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                when {
+                    method == "POST" -> {
+                        sends++
+                        assertEquals(sends, disk.size)
+                        assertTrue(disk.keys.all { it.matches(Regex("code:[a-f0-9]{64}:[a-f0-9]{64}")) })
+                        assertEquals(1, disk.values.count { it.matches(Regex("[a-f0-9-]{36}")) })
+                        assertEquals(sends - 1, disk.values.count { it == "checked" })
+                        pending.await()
+                        SettingsBrokerReply(errorCode = "timeout")
+                    }
+                    path == AccountBillingController.PATH_BILLING_LIMITS && !planAvailable -> SettingsBrokerReply(status = 503)
+                    else -> cloud(method, path, query, headers, body)
+                }
+            }
+            fun screen(storage: CheckoutReservations) = AccountBillingController(
+                bridge, dispatcher, reservations = storage,
+            ).also { it.start() }
+            val shared = store()
+            val settings = screen(shared)
+            val welcome = screen(shared)
+            advanceUntilIdle()
+            val old = welcome.state.value
+            assertTrue(old.canChoosePlan(old.offers.first()))
+            if (redeem) settings.redeemCode("o123-4567-89ab-cdef", settings.state.value) { true }
+            else settings.applyReferralCode("\uFEFFmy-friend\uFEFF", settings.state.value) { true }
+            runCurrent()
+            assertEquals(1, sends)
+            welcome.refresh()
+            advanceUntilIdle()
+            assertTrue(welcome.state.value.codePending)
+            assertFalse(welcome.state.value.canChoosePlan(old.offers.first()))
+            welcome.chooseBillingPlan(old.offers.first().key, old)
+            welcome.redeemCode("DIFFERENT", welcome.state.value) { true }
+            planAvailable = false
+            pending.complete(Unit)
+            advanceUntilIdle()
+            assertNotNull(settings.state.value.codeNotice)
+            assertEquals(1, sends)
+            settings.close()
+            welcome.close()
+            val restarted = screen(store())
+            advanceUntilIdle()
+            assertNotNull(restarted.state.value.codeNotice)
+            planAvailable = true
+            restarted.onActivityResumed()
+            advanceUntilIdle()
+            assertFalse(restarted.state.value.codePending)
+            assertTrue(restarted.state.value.canSubmitCode)
+            assertTrue(restarted.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+            restarted.close()
+            val checked = screen(store())
+            advanceUntilIdle()
+            val same = if (redeem) "0l23 4567 89AB CDEF" else " MY-FRIEND "
+            assertNotNull(checked.state.value.codeIssue(same, redeem))
+            if (!redeem) assertNotNull(checked.state.value.codeIssue("\uFEFFMY-FRIEND", redeem = false))
+            assertNull(checked.state.value.codeIssue("DIFFERENT", redeem))
+            if (redeem) checked.redeemCode("0l23 4567 89AB CDEF", checked.state.value) { true }
+            else checked.applyReferralCode(" MY-FRIEND ", checked.state.value) { true }
+            advanceUntilIdle()
+            assertEquals(1, sends)
+            assertNotNull(checked.state.value.errorMessage)
+            checked.applyReferralCode("DIFFERENT", checked.state.value) { true }
+            advanceUntilIdle()
+            assertEquals(2, sends)
+            val previous = bridge.signInHandler
+            bridge.signInHandler = { method, args -> previous(method, args)?.replace("cred-1", "cred-2") }
+            checked.refresh()
+            advanceUntilIdle()
+            assertTrue(disk.isEmpty())
+            assertNull(checked.state.value.codeNotice)
+            assertNull(checked.state.value.codeIssue(same, redeem))
+            assertNull(checked.state.value.statusMessage)
+            checked.close()
+        }
+    }
+
+    // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+    @Test
+    fun resumingDuringTheOldVisitsPostChecksOnceAfterItEndsWithoutReplaying() = runTest {
+        val bridge = codeAccountBridge()
+        val cloud = bridge.cloudHandler
+        val late = CompletableDeferred<Unit>()
+        var plans = 0
+        var posts = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_BILLING_LIMITS) plans++
+            if (method == "POST") {
+                posts++
+                late.await()
+                SettingsBrokerReply(status = 200, body = """{"success":true}""")
+            } else cloud(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        var visit = true
+        controller.applyReferralCode("FRIEND", controller.state.value) { visit }
+        runCurrent()
+        visit = false
+        controller.onActivityResumed()
+        runCurrent()
+        assertEquals(1, plans)
+        assertTrue(controller.state.value.codePending)
+        late.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, plans)
+        assertEquals(1, posts)
+        assertFalse(controller.state.value.codePending)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+        assertNotNull(controller.state.value.codeIssue("friend", redeem = false))
+        assertNull(controller.state.value.codeIssue("another", redeem = false))
+        controller.close()
+    }
+
+    // spec/app/account/codes.md, "Story: Redeem a code"
+    @Test
+    fun anIncompleteOrContradictoryPlanCannotUnlockAnUnknownCode() = runTest {
+        val bridge = codeAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val cloud = bridge.cloudHandler
+        var plan = """{"account":{"status":"active"},"plan":{"key":"free","source":"grant"}}"""
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when {
+                method == "POST" -> SettingsBrokerReply(status = 200, body = validGrant.replace("""source":"grant""", """source":"free"""))
+                path == AccountBillingController.PATH_BILLING_LIMITS -> SettingsBrokerReply(status = 200, body = plan)
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        controller.redeemCode("0123456789ABCDEF", controller.state.value) { true }
+        advanceUntilIdle()
+        assertTrue(controller.state.value.codePending)
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+        for (invalid in listOf(
+            checkedPlan.replace("schemaVersion", "oldSchema"),
+            checkedPlan.replace("""schemaVersion":3""", """schemaVersion":2"""),
+            checkedPlan.replace("""grant":null""", """grant":{"id":"g","family":"test","planKey":"plus_monthly","effectiveFrom":0,"effectiveUntil":null,"revoked":false}"""),
+            checkedPlan.replace("""grant":null""", """grant":null,"includedPlanUsage":false"""),
+            checkedPlan.replace("""grant":null""", """grant":null,"complimentaryCompute":{"priceMicros":1,"effectiveUntil":null}"""),
+            checkedPlan.replace("observedAt", "invalid"),
+            checkedPlan.replace("effectiveUntil", "missing"),
+            checkedPlan.replace("free", "grant"),
+            checkedPlan.replaceFirst("free", "pro_monthly").replace("free", "grant"),
+            checkedPlan.replace("grant", "missingGrant"),
+            checkedPlan.replace("creditsOnly", "invalid"),
+            checkedPlan.replace("""allowance":null""", """allowance":{}"""),
+        )) {
+            plan = invalid
+            controller.refresh()
+            advanceUntilIdle()
+            assertTrue(controller.state.value.codePending)
+            assertFalse(controller.state.value.canSubmitCode)
+            assertNull(controller.state.value.plan)
+        }
+        val paid = checkedPlan.replaceFirst("free", "pro_monthly")
+        plan = paid.replace("free", "grant").replace("""grant":null""",
+            """grant":{"id":"g-1","family":"test","planKey":"pro_monthly","effectiveFrom":1000,"effectiveUntil":null,"revoked":false}""")
+        controller.refresh()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.canSubmitCode)
+        assertNotNull(controller.state.value.codeIssue("0123-4567-89AB-CDEF", redeem = true))
+        assertEquals(1, bridge.recordedCloudCalls.count { it.first == "POST" })
+
+        plan = paid.replace("free", "subscription").replace("""subscription":null""",
+            """subscription":{"id":"sub-1","planKey":"pro_monthly","status":"active","periodStart":0,"periodEnd":2000,
+                "cancelAtPeriodEnd":false,"pendingPlanKey":null,"dunningEndsAt":null,"revision":1,
+                "control":{"action":"none","eligible":false,"expectedSubscriptionRevision":1}}""")
+        val subscription = plan
+        for (status in listOf("past_due", "unpaid")) {
+            val overdue = subscription.replace("""status":"active","periodStart""", """status":"$status","periodStart""")
+            val reported = requireNotNull(AccountBillingController.parseBillingSnapshot(overdue, checkingCode = true))
+            assertEquals(status, reported.subscriptionStatus)
+            assertNull(reported.effectiveUntilMs)
+            assertEquals(2000L, reported.subscriptionPeriodEndMs)
+        }
+        plan = subscription.replace("""status":"active","periodStart""", """status":"canceled","periodStart""")
+        controller.redeemCode("1123456789ABCDEF", controller.state.value) { true }
+        advanceUntilIdle()
+        assertTrue(controller.state.value.codePending)
+        assertNull(controller.state.value.plan)
+        plan = subscription
+        controller.refresh()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.canSubmitCode)
+        assertNotNull(controller.state.value.codeIssue("1123456789ABCDEF", redeem = true))
+        assertEquals(2, bridge.recordedCloudCalls.count { it.first == "POST" })
+        controller.close()
+    }
+
+    // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+    @Test
+    fun aLateSuccessCannotSpeakForOrClearANewerSignIn() = runTest {
+        var disk = emptyMap<String, String>()
+        val bridge = codeAccountBridge()
+        val shared = CheckoutReservations(write = { disk = it; true })
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val settings = AccountBillingController(bridge, dispatcher, reservations = shared)
+        val welcome = AccountBillingController(bridge, dispatcher, reservations = shared)
+        settings.start()
+        welcome.start()
+        advanceUntilIdle()
+        val cloud = bridge.cloudHandler
+        val late = CompletableDeferred<Unit>()
+        var posts = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (method != "POST") cloud(method, path, query, headers, body)
+            else if (++posts == 1) {
+                late.await()
+                SettingsBrokerReply(status = 200, body = """{"success":true}""")
+            } else SettingsBrokerReply(errorCode = "timeout")
+        }
+        settings.applyReferralCode("TEST", settings.state.value) { true }
+        runCurrent()
+        assertEquals(1, posts)
+        val original = bridge.signInHandler
+        bridge.signInHandler = { method, args -> original(method, args)?.replace("cred-1", "cred-2") }
+        welcome.refresh()
+        advanceUntilIdle()
+        assertTrue(welcome.state.value.canSubmitCode)
+        welcome.applyReferralCode("TEST", welcome.state.value) { true }
+        advanceUntilIdle()
+        assertEquals(2, posts)
+        val newerReceipt = disk
+        assertEquals(1, newerReceipt.size)
+        late.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("cred-2", settings.state.value.signIn.credentialId)
+        assertNull(settings.state.value.statusMessage)
+        assertEquals(newerReceipt, disk)
+        assertTrue(welcome.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+        settings.close()
+        welcome.close()
+    }
+
+    // spec/app/account/codes.md, "Story: Redeem a code"
+    @Test
+    fun cancellationRetainsOnlyADispatchedCodeAndFailedPersistenceNeverSends() = runTest {
+        for (stage in listOf("failed", "saving", "sent")) {
+            val bridge = codeAccountBridge()
+            val cloud = bridge.cloudHandler
+            val pending = CompletableDeferred<Unit>()
+            var disk = emptyMap<String, String>()
+            val journal = CheckoutReservations(write = {
+                if (stage == "saving") pending.await()
+                if (stage != "failed") disk = it
+                stage != "failed"
+            })
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                if (method == "POST") pending.await()
+                cloud(method, path, query, headers, body)
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), reservations = journal)
+            controller.start()
+            advanceUntilIdle()
+            val reviewed = controller.state.value
+            controller.redeemCode("0123456789ABCDEF", reviewed) { true }
+            runCurrent()
+            if (stage == "failed") assertNotNull(controller.state.value.errorMessage)
+            controller.close()
+            pending.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(stage == "sent", disk.isNotEmpty())
+            assertEquals(stage == "sent", journal.checkable(reviewed.signIn) != null)
+            assertEquals(stage == "sent", bridge.recordedCloudCalls.any { it.first == "POST" })
+        }
+    }
+
+    // spec/app/account/codes.md, "Story: Share or apply a referral"
+    @Test
+    fun onlyAVerifiedLiveGrantOrTrueReferralReceiptReportsSuccess() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = codeAccountBridge()
+        val cloud = bridge.cloudHandler
+        var answer = SettingsBrokerReply(status = 200, body = """{"success":false}""")
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (method == "POST") answer else cloud(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, dispatcher, clockMs = { 1000L })
+        controller.start()
+        advanceUntilIdle()
+        controller.applyReferralCode("UNKNOWN", controller.state.value) { true }
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+        answer = SettingsBrokerReply(status = 409, body = """{"error":"referral_already_applied"}""")
+        controller.applyReferralCode("ALREADY", controller.state.value) { true }
+        advanceUntilIdle()
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("already applied"))
+        answer = SettingsBrokerReply(status = 200, body = """{"replayed":false}""")
+        controller.redeemCode("MALFORMED", controller.state.value) { true }
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Could not confirm"))
+        for ((index, value) in listOf(
+            validGrant.replace("false}", "true}"),
+            validGrant.replace("null,", "1000,"),
+        ).withIndex()) {
+            answer = SettingsBrokerReply(status = 200, body = value)
+            controller.redeemCode("ENDED$index", controller.state.value) { true }
+            advanceUntilIdle()
+            assertEquals("Code could not be redeemed.", controller.state.value.errorMessage)
+            assertNull(controller.state.value.statusMessage)
+        }
+        assertTrue(bridge.recordedCloudCredPairs.filter { it.first.endsWith("apply") || it.first.endsWith("redeem") }
+            .map { it.second } == List(5) { "cred-1" })
+        controller.close()
+    }
+
+    // spec/app/account/plan.md, "Cloud AI runs only for a member, an account funded by credits or personal sponsorship, or a plan kept from its record"
+    @Test
+    fun creditsAndPersonalComputeKeepSeparateBalancesAndTheWinningGrantKeepsItsTerm() = runTest {
+        val controller = AccountBillingController(codeAccountBridge(), StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val state = controller.state.value
+        val offer = state.offers.first()
+        assertTrue(state.canChoosePlan(offer))
+        fun verified(body: String) = requireNotNull(AccountBillingController.parseBillingSnapshot(body, checkingCode = true))
+        val credits = verified(checkedPlan.replace("""usdMicros":0""", """usdMicros":3000000"""))
+        assertEquals(3000000L, credits.balanceUsdMicros)
+        assertNull(credits.personalComputeLabel)
+        assertFalse(state.copy(plan = credits).canChoosePlan(offer))
+
+        val sponsored = verified(checkedPlan.replace("""grant":null""",
+            """grant":null,"sponsoredInference":true,"complimentaryCompute":{"priceMicros":0,"effectiveUntil":null}"""))
+        assertEquals("free", sponsored.planKey)
+        assertEquals(0L, sponsored.balanceUsdMicros)
+        assertFalse(sponsored.includedPlanUsage)
+        assertNotNull(sponsored.personalComputeLabel)
+        assertFalse(state.copy(plan = sponsored).canChoosePlan(offer))
+
+        val lifetime = verified(checkedPlan.replaceFirst("free", "pro_monthly").replace("free", "grant")
+            .replace("creditsOnly", "allowanceThenCredits").replace("""grant":null""",
+                """includedPlanUsage":true,"grant":{"id":"newer","family":"test","planKey":"plus_monthly",
+                    "effectiveFrom":100,"effectiveUntil":2000,"revoked":false}"""))
+        assertNull(lifetime.effectiveUntilMs)
+        assertTrue(lifetime.lifetimePro)
+        assertNull(AccountBillingController.parseBillingSnapshot(freePlan, checkingCode = true))
+        assertNotNull(AccountBillingController.parseBillingSnapshot(freePlan))
         controller.close()
     }
 
@@ -408,7 +870,7 @@ class AccountBillingControllerTest {
                     "POST" to "/api/v1/subscription/redeem" -> {
                         val req = SettingsJson.parseObject(body)
                         assertEquals("ABCD2345EFGH", req?.str("code"))
-                        SettingsBrokerReply(status = 200, body = """{"replayed":false}""")
+                        SettingsBrokerReply(status = 200, body = validGrant)
                     }
                     "POST" to "/api/v1/referrals/apply" -> {
                         val req = SettingsJson.parseObject(body)
@@ -481,10 +943,12 @@ class AccountBillingControllerTest {
         assertTrue(bridge.recordedCloudCredPairs.filter { it.first.startsWith(AccountBillingController.PATH_SUBSCRIPTION_CANCEL) }
             .all { it.second == "cred-1" })
 
-        controller.redeemCode("abcd-2345 efgh")
+        controller.redeemCode("abcd-2345 efgh", controller.state.value) { true }
         advanceUntilIdle()
-        controller.applyReferralCode("FRIEND-CODE")
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Code redeemed"))
+        controller.applyReferralCode("FRIEND-CODE", controller.state.value) { true }
         advanceUntilIdle()
+        assertEquals("Referral code applied.", controller.state.value.statusMessage)
 
         controller.connectGoogleAccount()
         advanceUntilIdle()
@@ -742,6 +1206,139 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/google.md, "Story: Connect a Google account"
+    @Test
+    fun retiredGoogleVisitCannotOpenEitherBrowserPath() = runTest {
+        val bridge = codeAccountBridge()
+        val cloud = bridge.cloudHandler
+        var active = true
+        var leaveDuringInitiate = true
+        var coreOpens = 0
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_GOOGLE_CONNECT_INITIATE) {
+                if (leaveDuringInitiate) controller.leaveBilling()
+                SettingsBrokerReply(200, """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=fixture"}""")
+            } else cloud(method, path, query, headers, body)
+        }
+        bridge.corePluginHandler = { _, method, _ ->
+            if (method == "openExternal") {
+                coreOpens++
+                active = false
+            }
+            CorePluginReply(ok = false)
+        }
+        controller.start()
+        advanceUntilIdle()
+        controller.connectGoogleAccount { active }
+        advanceUntilIdle()
+        assertEquals(0, coreOpens)
+        assertFalse(controller.state.value.awaitingGoogleReturn)
+        leaveDuringInitiate = false
+        controller.connectGoogleAccount { active }
+        advanceUntilIdle()
+        assertEquals(1, coreOpens)
+        assertTrue(bridge.openedUrls.isEmpty())
+        assertFalse(controller.state.value.awaitingGoogleReturn)
+        assertNull(controller.state.value.googleError)
+        controller.close()
+    }
+
+    // spec/app/account/google.md, "Story: Keep Google to its sign-in"
+    @Test
+    fun aCancelledMailVerificationCannotConfirmAccessOrDisturbAnotherCodeInFlight() = runTest {
+        val bridge = codeAccountBridge()
+        val signIn = bridge.signInHandler
+        val cloud = bridge.cloudHandler
+        val posted = CompletableDeferred<Unit>()
+        val stopped = """{"verdict":"ended","problem":"cancelled"}"""
+        bridge.signInHandler = { method, args ->
+            if (method == "upgradeMailLease") {
+                bridge.emitPlatformEvent("signInSettled", stopped)
+                stopped
+            } else signIn(method, args)
+        }
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when {
+                path == AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(errorCode = "mail-lease-upgrade-required")
+                method == "POST" -> {
+                    posted.await()
+                    SettingsBrokerReply(200, """{"success":true}""")
+                }
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        val shared = CheckoutReservations()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val settings = AccountBillingController(bridge, dispatcher, reservations = shared)
+        val welcome = AccountBillingController(bridge, dispatcher, reservations = shared)
+        settings.start()
+        welcome.start()
+        advanceUntilIdle()
+        welcome.applyReferralCode("FRIEND", welcome.state.value) { true }
+        runCurrent()
+        assertTrue(settings.state.value.codePending)
+        settings.upgradeGoogleMailLease()
+        runCurrent()
+        assertTrue(settings.state.value.googleLeaseUpgradeNeeded)
+        assertEquals(GoogleStep.VERIFY, settings.state.value.googleError?.step)
+        assertNull(settings.state.value.statusMessage)
+        assertTrue(bridge.recordedLifecycleCalls.isEmpty())
+        settings.close()
+        bridge.emitPlatformEvent("signInSettled", """{"verdict":"signed-in-as","credentialId":"stale"}""")
+        runCurrent()
+        assertTrue(bridge.recordedLifecycleCalls.isEmpty())
+        posted.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Referral code applied.", welcome.state.value.statusMessage)
+        assertFalse(welcome.state.value.codePending)
+        assertEquals(1, bridge.recordedCloudCalls.count { it.first == "POST" })
+        welcome.close()
+    }
+
+    // spec/app/account/google.md, "Story: Keep Google to its sign-in"; spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+    @Test
+    fun credentialRetirementHidesAccountBeforeProofAndChecksTheJournalOnlyForAConfirmedOwner() = runTest {
+        val bridge = codeAccountBridge()
+        val signIn = bridge.signInHandler
+        val cloud = bridge.cloudHandler
+        var disk = emptyMap<String, String>()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler),
+            reservations = CheckoutReservations(write = { disk = it; true }))
+        controller.start()
+        advanceUntilIdle()
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (method == "POST") SettingsBrokerReply(errorCode = "timeout") else cloud(method, path, query, headers, body)
+        }
+        controller.applyReferralCode("FRIEND", controller.state.value) { true }
+        advanceUntilIdle()
+        assertTrue(controller.state.value.googleAccounts.isNotEmpty())
+        assertNotNull(controller.state.value.referral)
+        val original = disk
+        assertEquals(1, original.size)
+        val answer = CompletableDeferred<String?>()
+        bridge.signInHandler = { _, _ -> answer.await() }
+        bridge.emitPlatformEvent(AlphaIpcContract.CREDENTIAL_RETIRED)
+        runCurrent()
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+        assertNull(controller.state.value.referral)
+        assertFalse(controller.state.value.canSubmitCode)
+        answer.complete(null)
+        advanceUntilIdle()
+        assertEquals(original, disk)
+        assertFalse(controller.state.value.isSignedIn)
+        bridge.signInHandler = signIn
+        controller.refresh()
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.codeIssue("FRIEND", redeem = false))
+        bridge.signInHandler = { _, _ -> """{"signedIn":false}""" }
+        bridge.emitPlatformEvent(AlphaIpcContract.CREDENTIAL_RETIRED)
+        advanceUntilIdle()
+        assertTrue(disk.isEmpty())
+        assertFalse(controller.state.value.isSignedIn)
+        controller.close()
+    }
+
     @Test
     fun multipleGoogleAccountsConnectRedirectResumeLeaseUpgradeAndPerAccountDisconnectWork() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -831,10 +1428,17 @@ class AccountBillingControllerTest {
         assertFalse(capabilities().orEmpty().any { it.startsWith("google.drive.") })
         controller.connectGoogleAccount(GoogleDriveAccess.READ)
         advanceUntilIdle()
+        assertEquals(initial, capturedRedirectUrl)
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        controller.connectGoogleAccount(GoogleDriveAccess.READ)
+        advanceUntilIdle()
         assertEquals(listOf("google.basic_identity", "google.drive.read"), capabilities())
         val readReturn = requireNotNull(capturedRedirectUrl)
         assertTrue(redirect.matches(readReturn))
         assertFalse(readReturn == initial)
+        controller.onActivityResumed()
+        advanceUntilIdle()
         controller.connectGoogleAccount(GoogleDriveAccess.MANAGE)
         advanceUntilIdle()
         assertEquals(listOf("google.basic_identity", "google.drive.read", "google.drive.write"), capabilities())

@@ -308,6 +308,11 @@ private fun AlphaSettingsNavApp(
             }
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
                 val reviewed = accountState
+                val view = androidx.compose.ui.platform.LocalView.current
+                val visit = foregroundVisit()
+                val accountCurrent = {
+                    visit != null && foregroundVisit() === visit && view.hasWindowFocus() && navController.presents(entry)
+                }
                 PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
                 AccountBillingScreen(
                     state = reviewed,
@@ -327,15 +332,15 @@ private fun AlphaSettingsNavApp(
                     onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
                     onKeepSubscription = { viewModel.keepSubscription(reviewed) },
-                    onRedeemCode = viewModel::redeemSubscriptionCode,
-                    onCopyReferralCode = viewModel::copyReferralCode,
-                    onShareReferralCode = viewModel::shareReferralCode,
-                    onApplyReferralCode = viewModel::applyReferralCode,
-                    onConnectGoogle = viewModel::connectGoogleAccount,
+                    onRedeemCode = { viewModel.redeemSubscriptionCode(it, reviewed, accountCurrent) },
+                    onCopyReferralCode = { viewModel.copyReferralCode(reviewed, accountCurrent) },
+                    onShareReferralCode = { viewModel.shareReferralCode(reviewed, accountCurrent) },
+                    onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, accountCurrent) },
+                    onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
                     onDisconnectGoogle = viewModel::disconnectGoogleAccount,
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
-                    onUpgradeGoogleMailLease = viewModel::upgradeGoogleMailLease,
+                    onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )
             }
         }

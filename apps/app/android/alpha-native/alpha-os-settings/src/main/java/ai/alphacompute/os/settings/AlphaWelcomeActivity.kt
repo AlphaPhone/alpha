@@ -111,6 +111,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private val OledBlack = ComposeColor(0xFF000000)
@@ -192,6 +193,17 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 systemDarkTheme = true,
             ) {
                 val reviewed = accountState
+                val codeVisit = remember(oobeState.step, oobeState.selectedAiOption) { mutableStateOf<Any?>(null) }
+                LifecycleResumeEffect(codeVisit) {
+                    codeVisit.value = Any()
+                    onPauseOrDispose { codeVisit.value = null }
+                }
+                val visit = codeVisit.value
+                val codeCurrent = {
+                    visit != null && codeVisit.value === visit && hasWindowFocus() && viewModel.oobeState.value.let {
+                        it.step == OobeStep.POWER_AI && it.selectedAiOption == OobeAiOption.ALPHA_CLOUD
+                    }
+                }
                 if (oobeState.step == OobeStep.POWER_AI && oobeState.selectedAiOption == OobeAiOption.ALPHA_CLOUD) {
                     PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
                 }
@@ -227,8 +239,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     },
                     onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
-                    onRedeemCode = viewModel::redeemSubscriptionCode,
-                    onApplyReferralCode = viewModel::applyReferralCode,
+                    onCheckPlan = viewModel::refreshAccountBilling,
+                    onRedeemCode = { viewModel.redeemSubscriptionCode(it, reviewed, codeCurrent) },
+                    onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, codeCurrent) },
                     onSelectLlmProvider = viewModel::selectByokLlmProvider,
                     onUpdateLlmBaseUrl = viewModel::updateByokLlmBaseUrl,
                     onUpdateLlmModel = viewModel::updateByokLlmModel,
@@ -248,7 +261,12 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
                     onActivateLocalModel = viewModel::activateLocalAiModel,
                     onRefreshLocalAi = viewModel::refreshLocalAiStatus,
-                    onConnectGoogle = { viewModel.connectGoogleAccount(null, reviewed.signIn) },
+                    onConnectGoogle = {
+                        viewModel.connectGoogleAccount(null, reviewed.signIn) {
+                            visit != null && codeVisit.value === visit && hasWindowFocus() &&
+                                viewModel.oobeState.value.step == OobeStep.CONNECT_ESSENTIALS
+                        }
+                    },
                     onRequestMicPermission = {
                         if (!viewModel.openOobeMicPermissionSettings()) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -342,6 +360,7 @@ private fun AlphaWelcomeWizardScreen(
     onSelectAiOption: (OobeAiOption) -> Unit,
     onChoosePlan: (String) -> Unit,
     onOpenBillingPortal: () -> Unit,
+    onCheckPlan: () -> Unit,
     onRedeemCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -429,6 +448,7 @@ private fun AlphaWelcomeWizardScreen(
                         onGoToSignIn = { onGoToStep(OobeStep.SIGN_IN) },
                         onChoosePlan = onChoosePlan,
                         onOpenBillingPortal = onOpenBillingPortal,
+                        onCheckPlan = onCheckPlan,
                         onRedeemCode = onRedeemCode,
                         onApplyReferralCode = onApplyReferralCode,
                         onSelectLlmProvider = onSelectLlmProvider,
@@ -1252,6 +1272,7 @@ private fun PowerYourAiStepContent(
     onGoToSignIn: () -> Unit,
     onChoosePlan: (String) -> Unit,
     onOpenBillingPortal: () -> Unit,
+    onCheckPlan: () -> Unit,
     onRedeemCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -1276,8 +1297,8 @@ private fun PowerYourAiStepContent(
     onBack: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    var promoCodeInput by remember { mutableStateOf("") }
-    var referralInput by remember { mutableStateOf("") }
+    var promoCodeInput by remember(accountState.signIn) { mutableStateOf("") }
+    var referralInput by remember(accountState.signIn) { mutableStateOf("") }
     var showVoiceKeys by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1362,7 +1383,12 @@ private fun PowerYourAiStepContent(
                                 }
                             }
 
+                            accountState.plan?.personalComputeLabel?.let { Text(it, color = ComposeColor.White) }
                             accountState.checkoutNotice?.let { WizardNoticeCard(text = it, isError = false) }
+                            accountState.codeNotice?.let {
+                                WizardNoticeCard(text = it, isError = true)
+                                OutlinedButton(onClick = onCheckPlan) { Text("Refresh plan") }
+                            }
                             val plan = accountState.plan
                             if (plan != null && !plan.lifetimePro && accountState.offers.isNotEmpty()) {
                                 accountState.offers.take(3).forEach { offer ->
@@ -1401,7 +1427,7 @@ private fun PowerYourAiStepContent(
                                 OutlinedButton(
                                     onClick = onOpenBillingPortal,
                                     enabled = accountState.busyAction == null && !accountState.loading &&
-                                        !accountState.awaitingBillingPageReturn && accountState.checkoutPendingUntil == null,
+                                        !accountState.codePending && !accountState.awaitingBillingPageReturn && accountState.checkoutPendingUntil == null,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text("Manage billing")
@@ -1433,6 +1459,7 @@ private fun PowerYourAiStepContent(
                                     )
                                 }
 
+                                val promoCodeInputIssue = accountState.codeIssue(promoCodeInput, redeem = true)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1440,9 +1467,11 @@ private fun PowerYourAiStepContent(
                                 ) {
                                     OutlinedTextField(
                                         value = promoCodeInput,
+                                        isError = promoCodeInputIssue != null,
                                         onValueChange = { promoCodeInput = it },
                                         label = { Text("Gift / promo code") },
                                         singleLine = true,
+                                        enabled = !accountState.loading && accountState.busyAction == null,
                                         modifier = Modifier.weight(1f),
                                     )
                                     OutlinedButton(
@@ -1450,13 +1479,15 @@ private fun PowerYourAiStepContent(
                                             onRedeemCode(promoCodeInput)
                                             promoCodeInput = ""
                                         },
-                                        enabled = promoCodeInput.isNotBlank() && accountState.busyAction == null,
+                                        enabled = promoCodeInput.isNotBlank() && accountState.canSubmitCode && promoCodeInputIssue == null,
                                     ) {
                                         Text("Redeem")
                                     }
                                 }
+                                promoCodeInputIssue?.let { WizardNoticeCard(text = it, isError = true) }
                             }
 
+                            val referralInputIssue = accountState.codeIssue(referralInput, redeem = false)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1464,9 +1495,11 @@ private fun PowerYourAiStepContent(
                             ) {
                                 OutlinedTextField(
                                     value = referralInput,
+                                    isError = referralInputIssue != null,
                                     onValueChange = { referralInput = it },
                                     label = { Text("Referral code") },
                                     singleLine = true,
+                                    enabled = !accountState.loading && accountState.busyAction == null,
                                     modifier = Modifier.weight(1f),
                                 )
                                 OutlinedButton(
@@ -1474,11 +1507,12 @@ private fun PowerYourAiStepContent(
                                         onApplyReferralCode(referralInput)
                                         referralInput = ""
                                     },
-                                    enabled = referralInput.isNotBlank() && accountState.busyAction == null,
+                                    enabled = referralInput.isNotBlank() && accountState.canSubmitCode && referralInputIssue == null,
                                 ) {
                                     Text("Apply")
                                 }
                             }
+                            referralInputIssue?.let { WizardNoticeCard(text = it, isError = true) }
                         }
                     }
                 }
@@ -1663,7 +1697,7 @@ private fun ConnectEssentialsStepContent(
                         }
                         OutlinedButton(
                             onClick = onConnectGoogle,
-                            enabled = accountState.busyAction == null,
+                            enabled = accountState.canConnectGoogle,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -1674,6 +1708,14 @@ private fun ConnectEssentialsStepContent(
                                 },
                             )
                         }
+                        val problem = when {
+                            accountState.loading -> null
+                            !accountState.signIn.signedIn -> "Sign in to Alpha Cloud before connecting Google."
+                            accountState.googleLeaseUpgradeNeeded -> "Verify your Alpha sign-in in Account & billing first."
+                            !accountState.googleAccountsKnown -> "Check your Google accounts in Account & billing."
+                            else -> accountState.googleError?.message
+                        }
+                        if (problem != null) WizardNoticeCard(text = problem, isError = accountState.googleError != null)
                     }
                 }
             }
