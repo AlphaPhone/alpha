@@ -305,6 +305,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
     }, `${state.history.ticket}/${runRevision}`, "read");
   };
   const describesHistory = ordinaryHistory && state.runId === 0;
+  const routineLayer = describesHistory ? "workflows-run-history" : "workflows-detail";
   const detail = loadedRoutine && state.runId === 0 && definition !== undefined;
   const describesDetail = detail && changeable(definition) && !definition.removed && !row.removed
     && history.workflow?.id === row.id && history.workflow.versionId === row.record.versionId
@@ -350,8 +351,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
     ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
   const thin = {
     "data-screen-withheld-view": standalone && (definition?.review.showing || runs?.review.showing) ? "" : undefined,
-    "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details"
-      : describesHistory ? "workflows-run-history" : "workflows-detail",
+    "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details" : routineLayer,
     "data-alpha-thin-ready": visit,
     "data-alpha-thin-describe": visit === undefined ? undefined : "",
     "data-alpha-draft-revision": runRevision,
@@ -462,7 +462,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
       <WorkflowSteps items={history.workflow?.steps ?? row.record.steps} />
       <Lifecycle runtime={runtime} row={row.number} owner={owner} title={row.title} unfinished={unfinished} interrupted={interrupted}
-        renameTarget={standalone && describesDetail && !describesHistory && canOpenSteps ? history.workflow : undefined}
+        renameSource={standalone ? { layer: routineLayer, workflow: describesDetail && canOpenSteps ? history.workflow : undefined } : undefined}
         status={status} editSteps={editor} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}

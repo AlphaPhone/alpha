@@ -739,7 +739,7 @@ it.each([
   await perform(open);
   expect(fields()?.layer).toBe(layer);
   // spec/app/workflows/index.md, "Story: Change a workflow"
-  if (olderExecutions === 0) {
+  const checkRename = async () => {
     const workflowName = page.getByRole("textbox", { name: "Workflow name", exact: true });
     const rename = async () => {
       await perform("Workflow actions");
@@ -762,9 +762,12 @@ it.each([
     await expect.element(workflowName).toHaveValue(proposal);
     const offered = fields();
     expect(offered?.controls.map(({ label }) => label)).toEqual(["Workflow name", "Cancel"]);
-    for (const secret of [proposal, original.name, id, versionId]) expect(JSON.stringify(offered)).not.toContain(secret);
+    for (const secret of [proposal, original.name, id, versionId, "earlier-statement-1", "Your statement is ready."]) {
+      expect(JSON.stringify(offered)).not.toContain(secret);
+    }
     await perform("Cancel");
     await expect.element(workflowName).not.toBeInTheDocument();
+    expect(fields()?.layer).toBe(layer);
     await rename();
     const stale = fields();
     await workflowName.fill("Keep my edit");
@@ -772,13 +775,14 @@ it.each([
       expect(bridge?.perform(control.id ?? "", control.role === "field" ? proposal : undefined)).toBe("refused");
     }
     await expect.element(workflowName).toHaveValue("Keep my edit");
-    expect(fields()?.controls.some(({ label }) => label === "Workflow name" || label === "Cancel")).toBe(false);
+    expect(fields()).toBeUndefined();
     await action("Cancel").click();
     expect(world.workflows.statement).toMatchObject({ id, versionId, name: original.name, active: true });
     expect(world.workflows.changes).toHaveLength(0);
     expect(world.workflows.phoneWrites).toHaveLength(0);
     expect(world.workflows.run).toBe(false);
-  }
+  };
+  await checkRename();
   await edit.click();
   const input = page.getByRole("textbox", { name: "Name", exact: true });
   await expect.element(input).toHaveValue(original.name);

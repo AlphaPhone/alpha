@@ -85,19 +85,23 @@ interface LifecycleRowProps extends LifecycleProps {
   /** The round run button, beside the actions. */
   readonly run?: ReactNode;
   readonly editSteps?: ReactNode;
-  readonly renameTarget?: RemoteWorkflow;
+  readonly renameSource?: {
+    readonly layer: "workflows-detail" | "workflows-run-history";
+    readonly workflow: RemoteWorkflow | undefined;
+  };
 }
 
 const nameLayer = "workflows-rename-draft";
 
 /** The workflow's standing, its run button and its further actions, with the change's progress under them. */
-export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted, status, run, editSteps, renameTarget }: LifecycleRowProps) {
+export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted, status, run, editSteps, renameSource }: LifecycleRowProps) {
   const { model, state, send, snapshot } = useLifecycle({ runtime, row, owner });
   const [draft, setDraft] = useState<{ readonly name: string; readonly visit: typeof snapshot.seen }>();
   if (state === undefined) return null;
   const name = draft?.name;
   const request = (wanted: Change): Event => ({ type: "reviewChange", wanted, unfinished, interrupted });
   const rename = model.can({ type: "editName", chars: state.renaming === 1 ? 0 : 1 }) && name === undefined;
+  const renameTarget = renameSource?.workflow;
   const visit = renameTarget && snapshot.seen?.row === row && snapshot.seen.version === state.version
     && snapshot.seen.workflow.id === renameTarget.id && snapshot.seen.workflow.versionId === renameTarget.versionId
     && snapshot.seen.workflow.name === title ? snapshot.seen : undefined;
@@ -156,7 +160,8 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
       </div>
       {name === undefined && editSteps}
       {name !== undefined && (
-        <form className="mt-5 flex flex-col gap-3" data-alpha-thin-layer={editsName ? nameLayer : undefined} onSubmit={(event) => {
+        <form className="mt-5 flex flex-col gap-3" data-alpha-thin-layer={editsName ? nameLayer : undefined}
+          data-screen-withheld-view={renameSource && !editsName ? "" : undefined} onSubmit={(event) => {
           event.preventDefault();
           void runtime.runPromiseExit(reviewName(row, name, unfinished, interrupted));
           setDraft(undefined);
@@ -169,7 +174,7 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
             <button type="submit" disabled={name.trim() === ""}
               className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 font-semibold text-primary-foreground disabled:opacity-50")}>Review</button>
             <button type="button" onClick={() => setDraft(undefined)} ref={editsName ? bindCancel : undefined}
-              data-alpha-thin-control={editsName ? "workflows-detail" : undefined}
+              data-alpha-thin-control={editsName ? renameSource?.layer : undefined}
               className={cn(focusRing, "min-h-11 rounded-full bg-secondary px-4.5 font-semibold")}>Cancel</button>
           </div>
         </form>
