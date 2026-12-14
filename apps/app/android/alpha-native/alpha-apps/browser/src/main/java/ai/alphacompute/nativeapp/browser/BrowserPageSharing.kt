@@ -105,7 +105,8 @@ internal class BrowserPageSharing(
     private fun approvedNavigation(page: BrowserTab): Boolean {
         val owner = approved ?: return false
         val previous = previousTabs[page.id]
-        return owner === sessions.value && (previous == null || !page.isPrivate && page.requestGeneration > previous)
+        return owner === sessions.value && page.requestGeneration > (previous ?: 0L) &&
+            (previous == null || !page.isPrivate)
     }
 
     suspend fun freshPage(
