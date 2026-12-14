@@ -3746,6 +3746,52 @@ describe("the agent on a phone", () => {
     }
   });
 
+  for (const by of ["time", "title", "expired"] as const) {
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    it("waits for the first Calendar owner on an edit from Home (" + by + ")", async () => {
+      const world = morning(true);
+      world.now = world.at(0, 19) + 29 * 60_000;
+      world.calendar.granted = true;
+      const { alpha } = await open(world, only("home", "view:Calendar"));
+      await coverLifted(alpha);
+      const held = Promise.withResolvers<void>();
+      const reads = world.accountReads;
+      world.accountAnswer = held.promise;
+      let active = true;
+      const current = vi.fn(() => Promise.resolve(active));
+      const event = by === "time" ? { date: "2026-11-24", time: "18:00" } : { title: "Gym" };
+      const attempt = executeMedia(alpha, { type: "calendar_edit_local", event, change: { time: "19:00" } },
+        { proposalId: "cold-edit", operationId: "cold-edit", attemptId: 1 }, { current });
+      try {
+        await vi.waitFor(() => {
+          expect(world.accountReads).toBeGreaterThan(reads);
+          expect(current).toHaveBeenCalled();
+        });
+        expect(localStorage.getItem("alpha.calendar.form.0")).toBeNull();
+        active = by !== "expired";
+      } finally {
+        await drawn(() => held.resolve());
+      }
+      const runtime = calendar.runtime(alpha);
+      if (by === "expired") {
+        expect(await attempt).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+        expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual([]);
+        expect(localStorage.getItem("alpha.calendar.form.1")).toBeNull();
+      } else {
+        await vi.waitFor(async () => {
+          await drawn(() => undefined);
+          expect(await runtime.runPromise(Editor.use((editor) => editor.get()))).toMatchObject({ owner: 1, shown: true, form: "EditEvent", kept: true });
+        });
+        expect(await attempt).toMatchObject({ kind: "applied", result: { status: "opened" } });
+        expect(JSON.parse(localStorage.getItem("alpha.calendar.form.1") ?? "null")).toMatchObject({
+          title: "Gym", begin: world.at(0, 19), end: world.at(0, 20),
+        });
+      }
+      expect(world.calendar.phoneEvents).toMatchObject([{ title: "Gym", begin: world.at(0, 18), end: world.at(0, 19) }]);
+      expect(world.calendar.writes).toEqual([]);
+    });
+  }
+
   it(`Keeps a cold-start calendar_create_local draft open after owner settles and saves its default one-hour span to the phone (spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"; spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone")`, async () => {
     const world = morning(true);
     world.calendar.granted = true;
