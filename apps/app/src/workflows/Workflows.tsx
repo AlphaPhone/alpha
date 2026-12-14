@@ -132,11 +132,11 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
   visit: RoutineList | undefined;
   position: number;
 }) {
-  const prepared = useRef<(() => void) | undefined>(undefined);
+  const preparedRef = useRef<(() => void) | undefined>(undefined);
   const target = { type: "openRow", row: row.number } as const;
   const open = () => {
-    const perform = prepared.current;
-    prepared.current = undefined;
+    const perform = preparedRef.current;
+    preparedRef.current = undefined;
     if (perform) perform();
     else dispatch(target);
   };
@@ -157,7 +157,7 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
         && frame.contains(list) && thinScreenRowAt(list, button, position);
       if (!current(before)) return undefined;
       let accepted = false;
-      prepared.current = () => {
+      preparedRef.current = () => {
         void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(target, current)))
           .then((result) => { accepted = Exit.isSuccess(result); });
       };
@@ -174,7 +174,7 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
           && seen.workflow.id === row.id && seen.workflow.versionId === row.record.versionId;
       };
     }, visit, "read", "workflows-detail");
-    return () => { prepared.current = undefined; release(); };
+    return () => { preparedRef.current = undefined; release(); };
   };
   const onToggle = () => void runtime.runPromiseExit(toggleListRow(owner, row));
   const Icon = icons[row.kind];
