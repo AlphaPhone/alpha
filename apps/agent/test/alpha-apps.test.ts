@@ -3341,6 +3341,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         for (const label of ["Permissions", "Back to Settings"]) {
           expect(await ask(`Press ${label}`, privacy)).toMatchObject(proposal({ type: "screen_press", label }));
         }
+        const children = { ...privacy, displayed: [
+          ...privacy.displayed, { role: "button", label: "Inbox" }, { role: "button", label: "Calendar" },
+        ] } as const;
+        for (const label of ["Inbox", "Calendar"]) {
+          expect(await ask(`Press ${label}`, children)).toMatchObject(proposal({ type: "screen_press", label }));
+        }
+        const back = "Back to workflows";
+        expect(await ask(`Press ${back}`, {
+          view: "workflows", displayed: [{ role: "button", label: back }], reading: { layer: "workflows-detail", text: "Workflow details" },
+        })).toMatchObject(proposal({ type: "screen_press", label: back }));
+        for (const label of ["Raise the search", "Lower the search", "Show half the search"]) {
+          expect(await ask(`Press ${label}`, {
+            view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
+          })).toMatchObject(proposal({ type: "screen_press", label }));
+        }
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);

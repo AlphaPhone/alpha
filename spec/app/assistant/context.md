@@ -1016,7 +1016,9 @@ search. On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
-opened from App permissions goes back to Privacy.
+opened from App permissions goes back to Privacy. From Privacy, Ask Alpha
+can open the visible Inbox and Calendar rows and return to Privacy.
+It cannot read or change the owner's sharing choices there.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. The ordinary Messages list after its read can offer New message.
 On Android that press can wait up to four seconds for protected local
@@ -1241,7 +1243,9 @@ remain with the owner, including inline reviews in the launcher.
 
 In that standalone React app, Ask Alpha can open a visible routine by
 position, press **Edit steps** when the current version can be edited,
-and fill **Name** in the local draft. The offer omits routine names,
+and fill **Name** in the local draft. On idle routine details,
+**Back to workflows** returns to the same owner's list and filters.
+Opening an editor or review retires that offer. The offer omits routine names,
 step text, versions and identifiers. Only the owner can save the edit.
 On an idle editable routine, **Workflow actions** offers **Change**.
 Ask Alpha can fill **Workflow name** in the local rename draft or press

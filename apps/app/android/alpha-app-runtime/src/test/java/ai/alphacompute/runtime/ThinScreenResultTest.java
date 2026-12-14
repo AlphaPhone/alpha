@@ -165,15 +165,19 @@ public final class ThinScreenResultTest {
     @Test public void onlyTheMapsResizeButtonsWaitForTheSameSheetWithoutRepeatingThePress() {
         var maps = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
         var other = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
-        for (String sheet : List.of("place", "directions")) {
-            String layer = "maps-" + sheet;
-            String resize = "Resize " + sheet + " sheet";
-            String ordinary = sheet.equals("place") ? "Close place" : "Steps";
+        record Sheet(String layer, String resize, String ordinary) {}
+        for (var sheet : List.of(
+            new Sheet("maps-place", "Resize place sheet", "Close place"),
+            new Sheet("maps-directions", "Resize directions sheet", "Steps"),
+            new Sheet("maps-search", "Raise the search", "Clear search")
+        )) {
+            String layer = sheet.layer();
+            String resize = sheet.resize();
             var offer = ThinNotesObservation.offer(maps, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"%s","revision":1,
                  "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"%s"},
                              {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"%s"}]}
-                """.formatted(layer, resize, ordinary));
+                """.formatted(layer, resize, sheet.ordinary()));
             long expiry = AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getFirst(), false, false);
             assertEquals(ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getLast(), false, false));

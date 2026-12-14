@@ -6883,6 +6883,19 @@ describe("Browser hit-test", () => {
     const searched = thinOffer();
     expect(searched?.controls.find(({ label }) => label === "Clear search")?.id).toBeTypeOf("string");
     expect(JSON.stringify(searched)).not.toMatch(/harbour|private lookout|43\.73/iu);
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    const height = () => openedSearch.getBoundingClientRect().height;
+    const half = height();
+    const raised = await actThin("Raise the search");
+    expect(height()).toBeGreaterThan(half);
+    await actThin("Lower the search");
+    expect(height()).toBeLessThan(half);
+    await actThin("Show half the search");
+    expect(height()).toBe(half);
+    expect(thinBridge()?.perform(raised)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("harbour");
+    await expect.element(harbour).toBeVisible();
+    expect(searchActivity()).toEqual(beforeClear);
     await actThin("Clear search");
     await expect.element(clearSearch).not.toBeInTheDocument();
     await expect.element(mapsSearch).toHaveValue("");
@@ -6896,6 +6909,12 @@ describe("Browser hit-test", () => {
     await mapsSearch.fill("owner map replacement");
     expect(thinBridge()?.perform(retiredClear)).toBe("refused");
     await expect.element(mapsSearch).toHaveValue("owner map replacement");
+    const retiredResize = thinOffer()?.controls.find(({ label }) => label === "Raise the search")?.id ?? "";
+    expect(retiredResize).not.toBe("");
+    await mapsSearch.fill("owner edited again");
+    expect(thinBridge()?.perform(retiredResize)).toBe("refused");
+    expect(height()).toBe(half);
+    await expect.element(mapsSearch).toHaveValue("owner edited again");
     await actThin("Clear search");
     await later(mapsView.alpha, 400);
     expect(searchActivity()).toEqual(beforeClear);
@@ -7791,11 +7810,14 @@ describe("Browser hit-test", () => {
     await expect.element(ownerPrivacy).toBeEnabled();
     ownerPrivacy.element().focus({ preventScroll: true });
     const permissionsRow = page.getByRole("button", { name: "Permissions", exact: true });
+    // spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
     const controlsInPrivacy = {
       protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy", revision: expect.any(Number) as unknown,
       controls: [
         { role: "button", label: "Back to Settings", id: expect.any(String) as unknown },
         { role: "button", label: "Permissions", id: expect.any(String) as unknown },
+        { role: "button", label: "Inbox", id: expect.any(String) as unknown },
+        { role: "button", label: "Calendar", id: expect.any(String) as unknown },
       ],
     };
     await expect.poll(thinOffer).toEqual(controlsInPrivacy);
@@ -7856,7 +7878,16 @@ describe("Browser hit-test", () => {
     expect([settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions]).toEqual([["privacy"], grantsBefore]);
 
     await actThin("Privacy");
+    const privacyWrites = () => [settingsCloudWrites, settingsPreferenceWrites, settings.settings.opened.length, settings.settings.consents.length];
+    const beforeAppPages = privacyWrites();
     const calendarRow = page.getByRole("button", { name: "Calendar", exact: true });
+    const staleCalendar = thinOffer()?.controls.find(({ label }) => label === "Calendar")?.id;
+    expect(staleCalendar).toBeDefined();
+    await hardware("back");
+    await expect.element(privacyRow).toHaveFocus();
+    await privacyRow.click();
+    await expect.element(calendarRow).toBeVisible();
+    expect(thinBridge()?.perform(staleCalendar ?? "")).toBe("refused");
     const calendarBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
     const calendarHeading = page.getByRole("heading", { name: "Calendar", exact: true });
     const calendarOffer = {
@@ -7868,7 +7899,7 @@ describe("Browser hit-test", () => {
     settingsConnection = readingCalendar.promise;
     let calendarBackId: string;
     try {
-      await calendarRow.click();
+      await actThin("Calendar");
       await expect.element(calendarHeading).toBeVisible();
       await expect.poll(() => settingsConnectionReads).toBe(previousReads + 1);
       await expect.element(page.getByRole("button", { name: /^Google Calendar\b/ })).toBeEnabled();
@@ -7890,6 +7921,7 @@ describe("Browser hit-test", () => {
     await expect.poll(thinOffer).toEqual(calendarOffer);
     await actThin("Back to Privacy");
     await expect.element(calendarRow).toHaveFocus();
+    await expect.poll(thinOffer).toEqual(controlsInPrivacy);
     expect([settingsConnectionReads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
       .toEqual([previousReads + 2, ["privacy"], grantsBefore]);
 
@@ -7900,7 +7932,7 @@ describe("Browser hit-test", () => {
       protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-inbox", revision: expect.any(Number) as unknown,
       controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) as unknown }],
     };
-    await inboxRow.click();
+    await actThin("Inbox");
     await expect.element(inboxHeading).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Google & email", exact: true })).toBeEnabled();
     const images = page.getByRole("switch", { name: "Load images", exact: true });
@@ -7914,12 +7946,11 @@ describe("Browser hit-test", () => {
     await expect.element(inboxHeading).toBeVisible();
     expect(thinBridge()?.perform(oldInboxBack)).toBe("refused");
     await expect.poll(thinOffer).toEqual(inboxOffer);
-    const inboxWrites = () => [settingsCloudWrites, settingsPreferenceWrites, settings.settings.opened.length, settings.settings.consents.length];
-    const beforeInboxBack = inboxWrites();
+    expect(privacyWrites()).toEqual(beforeAppPages);
     await actThin("Back to Privacy");
     await expect.element(privacyScreen).toBeVisible();
     await expect.element(inboxRow).toHaveFocus();
-    expect(inboxWrites()).toEqual(beforeInboxBack);
+    expect(privacyWrites()).toEqual(beforeAppPages);
 
     await actThin("Back to Settings");
     await actThin("General");

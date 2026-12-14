@@ -5,7 +5,7 @@ import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Ph
 import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
-import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
+import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, closePlace, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
 import type { Automations } from "../../gen/app__workflows__automations.ts";
@@ -390,6 +390,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const clockPanelRef = useRef<HTMLDivElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
+  const [detailPane, setDetailPane] = useState<HTMLElement | null>(null);
   const digestRef = useRef<HTMLElement>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
@@ -520,16 +521,36 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       };
     }, `${owner}/${digest.schedules.ticket}`);
   };
-  const layer = listing ? "workflows-list" : place?.tag === "ListingAdd" && !editingAutomation
+  // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  const detailRef = standalone && selected?.kind === "Routine" && state?.list.status === "Loaded" && !state.sheet && !editingWorkflow
+    && seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
+    && !definitionSnapshot.toggling.has(selected.number) ? setDetailPane : undefined;
+  const detail = detailRef !== undefined && detailPane !== null;
+  const bindDetailBack = (button: HTMLButtonElement | null) => {
+    if (!button || !state || !detailPane || !detail) return;
+    return thinScreenDestination(button, () => {
+      const frame = screenRef.current;
+      if (!frame?.contains(button) || !frame.contains(detailPane) || detailPane.querySelector("form")
+        || readListing() !== state || runtime.runSync(Rows).snapshot() !== rowsSnapshot
+        || runtime.runSync(DefinitionWords).snapshot() !== definitionSnapshot) return undefined;
+      const expected = listReadVisit(closePlace(state));
+      return (anchor) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
+        && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
+        && runtime.runSync(Rows).snapshot() === rowsSnapshot;
+    }, seen);
+  };
+  const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digestLayer;
-  const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer ? "workflows-list" : undefined;
+  const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer || detail ? "workflows-list" : undefined;
   const screen = (
     <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
       screenScrollport={selected?.kind === "Routine"}
       data-alpha-workflows-read={listPainted}
+      data-alpha-workflows-run-pane={detail ? "" : undefined}
       data-alpha-thin-ready={digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined}
-      data-alpha-thin-describe={digestReady ? "" : undefined}
-      leading={<AppBack alpha={alpha} firstPage={listing} thinDestination={backLayer} ref={digestLayer === digestListLayer ? bindDigestBack : undefined} />}
+      data-alpha-thin-describe={digestReady || detail ? "" : undefined}
+      leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
+        ref={detail ? bindDetailBack : digestLayer === digestListLayer ? bindDigestBack : undefined} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
       {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
@@ -611,7 +632,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       {place?.tag === "ListingDetail" && (selected === undefined || state === undefined
         ? <EmptyState icon={<Workflow />} title="Not found" />
         : selected.kind === "Routine"
-          ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true}
+          ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true} detailRef={detailRef}
               editSteps={(version, ready) => <Authoring runtime={runtime} owner={state.owner} standalone={standalone}
                 edit={{ row: selected.number, version, workflowId: selected.id, versionId: seen?.workflow.versionId,
                   readOnly: savedDraftOnly(selected.removed, seen?.workflow) }}

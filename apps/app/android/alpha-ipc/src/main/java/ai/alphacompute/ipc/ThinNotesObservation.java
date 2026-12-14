@@ -140,6 +140,7 @@ public final class ThinNotesObservation {
     private static final String REMINDER_POSITION = "Open reminder in position";
     private static final Pattern REMINDER_POSITION_LABEL = Pattern.compile(REMINDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
+    private static final Set<String> MAPS_SEARCH_RESIZES = Set.of("Raise the search", "Lower the search", "Show half the search");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final String CONTACT_POSITION_PREFIX = "Open contact in position";
     private static final Pattern CONTACT_POSITION_LABEL = Pattern.compile(CONTACT_POSITION_PREFIX + " [1-9][0-9]{0,8}");
@@ -836,8 +837,8 @@ public final class ThinNotesObservation {
             String settingsTitle = appPermissions ? "App permissions" : privacy ? "Privacy" : privacyChildTitle != null ? privacyChildTitle
                 : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
             String settingsBack = appPermissions || privacyChildTitle != null ? "Back to Privacy" : privacy ? "Back to Settings" : activity ? "Back to About" : "Back to General";
-            String settingsForward = appPermissions ? "Notifications" : privacy ? "Permissions" : null;
-            int maxSettingsControls = settingsForward == null ? 1 : 2;
+            Set<String> settingsForward = appPermissions ? Set.of("Notifications") : privacy ? Set.of("Permissions", "Inbox", "Calendar") : Set.of();
+            int maxSettingsControls = 1 + settingsForward.size();
             String contactsTitle = CONTACTS_TITLES.get(layer);
             boolean workflows = signedWorkflowsApp(profile);
             boolean automationDraft = WORKFLOWS_AUTOMATION_DRAFT.equals(layer);
@@ -871,7 +872,7 @@ public final class ThinNotesObservation {
             if (browserSwitcher && (!browser || controls.length() > MAX_BROWSER_OTHER_TABS + 2)) return null;
             if ((browserMenu || browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
-            if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
+            if (mapsSearch && (!maps(profile) || controls.length() > 4)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
             if (remindersSearch && !signedRemindersApp(profile)) return null;
             if ((remindersOverview || remindersSortFilter)
@@ -919,7 +920,7 @@ public final class ThinNotesObservation {
                 return controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), contactsTitle) : null;
             }
             if (runHistory && !workflows) return null;
-            if ((routineDetail || workflowActions || workflowRename) && (!workflows || controls.length() > 2)) return null;
+            if ((routineDetail || workflowActions || workflowRename) && (!workflows || controls.length() > (routineDetail ? 3 : 2))) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails && !routineDetail
@@ -1077,9 +1078,9 @@ public final class ThinNotesObservation {
                     && (!workflows || !isWorkflowRoutinePosition(layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean editSteps = "Edit steps".equals(label);
                 if (editSteps && (!(runHistory || routineDetail) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
-                boolean openActions = "Workflow actions".equals(label);
-                if (openActions && (!routineDetail || !"button".equals(role) || control.length() != 3 || id == null)) return null;
-                if (routineDetail && !editSteps && !openActions) return null;
+                boolean detailNavigation = "Workflow actions".equals(label) || "Back to workflows".equals(label);
+                if (detailNavigation && (!routineDetail || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if (routineDetail && !editSteps && !detailNavigation) return null;
                 if (runHistory && !editSteps && !runPosition && !("button".equals(role) && "More history".equals(label))) return null;
                 if (label.regionMatches(true, 0, WORKFLOWS_RUN_POSITION, 0, WORKFLOWS_RUN_POSITION.length())
                     && (!runPosition || control.length() != 3)) return null;
@@ -1420,6 +1421,7 @@ public final class ThinNotesObservation {
                         || "contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label))
                         && (control.length() != 3 || id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
+                    || (MAPS_SEARCH_RESIZES.contains(label) && (!mapsSearch || id == null || control.length() != 3))
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)
                         && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
@@ -1431,8 +1433,8 @@ public final class ThinNotesObservation {
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
                         && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
-                        || ("settings-phone".equals(layer) && control.length() != 3)
-                        || !(settingsBack.equals(label) || label.equals(settingsForward))))
+                        || ((privacy || "settings-phone".equals(layer)) && control.length() != 3)
+                        || !(settingsBack.equals(label) || settingsForward.contains(label))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || (digestList && (id == null || !("button".equals(role) && ("Back".equals(label) || "Schedule digest".equals(label)))))
                     || (digestDraft && (id == null || !("field".equals(role) && "Time".equals(label)
@@ -1475,6 +1477,7 @@ public final class ThinNotesObservation {
                 || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
             if (telegramList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
@@ -1593,6 +1596,7 @@ public final class ThinNotesObservation {
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     public static boolean resizesMapsSheet(Profile profile, String layer, String role, String label) {
         return maps(profile) && "button".equals(role) && (("maps-place".equals(layer) && "Resize place sheet".equals(label))
+            || ("maps-search".equals(layer) && MAPS_SEARCH_RESIZES.contains(label))
             || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
     }
 
@@ -1602,7 +1606,7 @@ public final class ThinNotesObservation {
                 && ("Search".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
             case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
-                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label))));
+                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label) || MAPS_SEARCH_RESIZES.contains(label))));
             case "maps-place" -> maps(profile) && "button".equals(role)
                 && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label) || "Resize place sheet".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))

@@ -2384,6 +2384,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("Back to Settings", "Back to Privacy")));
         assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("\"Permissions\"", "\"Password manager\"")));
         assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("\"button\"", "\"field\"")));
+        String privacyRows = privacyLayer.replace("}]", "}," + opener.replace("Notifications", "Inbox").replace("b63c3", "b63c4")
+            + "," + opener.replace("Notifications", "Calendar").replace("b63c3", "b63c5") + "]");
+        var navigation = ThinNotesObservation.offer(settings, privacyRows);
+        assertNotNull(navigation);
+        assertEquals(List.of("Back to Settings", "Permissions", "Inbox", "Calendar"),
+            navigation.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, privacyRows));
+        assertNull(ThinNotesObservation.offer(settings, privacyRows.replace("Calendar", "Calendar edits")));
+        assertNull(ThinNotesObservation.offer(settings, privacyRows.replace("Inbox", "Google & email")));
+        assertNull(ThinNotesObservation.offer(settings, privacyRows.replace("Calendar", "Inbox")));
+        assertNull(ThinNotesObservation.offer(settings, privacyRows.replace("\"Inbox\"", "\"Inbox\",\"value\":\"private@example.invalid\"")));
+        assertNull(ThinNotesObservation.offer(settings, pair.replace("Notifications", "Calendar")));
         String calendarLayer = back.replace("settings-app-permissions", "settings-privacy-calendar");
         var calendar = ThinNotesObservation.offer(settings, calendarLayer);
         assertNotNull(calendar);
@@ -2922,6 +2934,15 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Edit steps", "Workflow actions"), ThinNotesObservation.offer(workflows, active).controls()
             .stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(workflows, active.replace("workflows-detail", "workflows-run-history")));
+        String back = trigger.replace("Workflow actions", "Back to workflows").replace(firstId, lastId);
+        String complete = active.replace("[", "[" + back + ",");
+        assertEquals(List.of("Back to workflows", "Edit steps", "Workflow actions"), ThinNotesObservation.offer(workflows, complete)
+            .controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, complete));
+        assertNull(ThinNotesObservation.offer(workflows, complete.replace(back, back.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(workflows, complete.replace(back, back.replace("\"id\":", "\"value\":\"private\",\"id\":"))));
+        assertNull(ThinNotesObservation.offer(workflows, history.replace("[]", "[" + back + "]")));
+        assertNull(ThinNotesObservation.offer(workflows, routine.replace(first.replace("Open finished run", "Open routine"), back)));
         String menu = history.replace("workflows-run-history", "workflows-actions").replace("[]", "[" + done.replace("Done", "Change")
             + ",{\"role\":\"button\",\"label\":\"Remove workflow\",\"consequence\":\"destructive\"}]");
         var actions = ThinNotesObservation.offer(workflows, menu);
@@ -3821,6 +3842,19 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("Clear search", "Clear recent searches")));
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("Clear search", "Private place")));
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("\"label\":\"Search Maps\"", "\"label\":\"Search Maps\",\"value\":\"private query\"")));
+        String raised = displayed.replace("]}", ",{\"role\":\"button\",\"label\":\"Raise the search\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"}]}");
+        for (String label : List.of("Raise the search", "Lower the search", "Show half the search")) {
+            var resized = ThinNotesObservation.offer(maps, raised.replace("Raise the search", label));
+            assertNotNull(resized);
+            assertEquals(label, resized.controls().getLast().label());
+            assertTrue(ThinNotesObservation.resizesMapsSheet(maps, resized.layer(), "button", label));
+        }
+        assertNull(ThinNotesObservation.offer(otherCarrier, raised));
+        assertNull(ThinNotesObservation.offer(maps, raised.replace("Clear search", "Lower the search")));
+        assertNull(ThinNotesObservation.offer(maps, raised.replace("Raise the search", "Resize place sheet")));
+        assertNull(ThinNotesObservation.offer(maps, raised.replace("\"button\",\"label\":\"Raise", "\"field\",\"label\":\"Raise")));
+        assertNull(ThinNotesObservation.offer(maps, raised.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, raised.replace("\"Raise the search\"", "\"Raise the search\",\"value\":\"private query\"")));
     }
 
     @Test public void admitsOnlyTheSignedBrowseMapRetry() {

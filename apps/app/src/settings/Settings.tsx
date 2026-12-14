@@ -35,6 +35,7 @@ import {
   SettingsPhonePage,
   type SettingsPreferencesNoticeProps,
   SettingsPrivacyPage,
+  type SettingsPrivacyPageProps,
   type SettingsResetNoticeProps,
   type SettingsRoleRowProps,
   type SettingsShare,
@@ -125,7 +126,7 @@ export interface Common {
   readonly generalOpen?: SettingsGeneralPageProps["generalOpen"];
   readonly privacyBack?: RefCallback<HTMLButtonElement>;
   readonly privacyOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
-  readonly permissionsOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
+  readonly privacyChild?: SettingsPrivacyPageProps["privacyChild"];
   readonly privacyNotifications?: RefCallback<HTMLButtonElement>;
   readonly actions?: ReactNode;
   readonly onOpen: (page: SettingsPageName) => void;
@@ -504,7 +505,7 @@ function Privacy({ runtime, alpha, common }: PageProps) {
       {review.dialog}
       {recovery}
       <SettingsPrivacyPage {...common} {...shown} onPhone={phone} showAccessSetup={!isIOS()} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}
-        backLayer={common.privacyBack ? "settings-top" : undefined} backRef={common.privacyBack} permissionsRef={common.permissionsOpen}>
+        backLayer={common.privacyBack ? "settings-top" : undefined} backRef={common.privacyBack}>
         {alpha.slot("settings/voice")}
         <LocalPiiControls runtime={runtime} />
         <ListenerControls runtime={runtime} common={common} />
@@ -859,7 +860,6 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const page = state.page;
   const goBack = { type: "goBack" } as const;
   const goPrivacy = { type: "open", page: "Privacy" } as const;
-  const goPermissions = { type: "open", page: "Permissions" } as const;
   const closeAccount = { type: "closeLayer", id: accountLayer } as const;
   const accountPanel = alpha.slot("settings/account");
   const start = android.state?.starting && android.state.target !== "SystemUpdate" && android.state.target !== "FieldSystemUpdate"
@@ -888,8 +888,14 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     privacyOpen: panel !== undefined && page === "Top" && can(goPrivacy)
       ? (row) => settingsNavigation(state, openPage(focusPlace(state, row), goPrivacy.page), currentMount, "covered")
       : undefined,
-    permissionsOpen: panel !== undefined && page === "Privacy" && can(goPermissions)
-      ? (row) => settingsNavigation(state, openPage(focusPlace(state, row), goPermissions.page), currentMount, "covered")
+    privacyChild: panel !== undefined && page === "Privacy"
+      ? (name, row) => {
+        const target = pagesNamed[name];
+        const layer = navigationPanels[target]?.layer;
+        if (!layer || !can({ type: "open", page: target })) return undefined;
+        const ref = settingsNavigation(state, openPage(focusPlace(state, row), target), currentMount, "covered");
+        return ref && { layer, ref };
+      }
       : undefined,
     privacyNotifications: describesPermissions && can(openNotifications)
       ? settingsNavigation(state, openPrivacyNotifications(state), currentMount, "unmounted")

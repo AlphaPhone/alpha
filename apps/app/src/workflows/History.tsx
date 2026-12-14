@@ -1,7 +1,7 @@
 // spec/app/workflows/sheet.md, "Story: See a workflow's history"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
 import type { RemoteWorkflow, WorkflowRun } from "@elizaos/plugin-workflow-client";
 import { Effect, Exit } from "effect";
-import { type ReactNode, use, useMemo, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, type RefCallback, use, useMemo, useRef, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
 import { type Event, type Sheet, canRefreshRun, maxPage, newerVersion, openRun, readMore, refreshRun } from "../../gen/app__workflows__sheet.ts";
@@ -115,6 +115,7 @@ interface HistoryProps extends Pick<Shown<Resident | HistoryWordsPort | Machine 
   readonly row: WorkflowRow;
   readonly owner: number;
   readonly editing?: boolean;
+  readonly detailRef?: RefCallback<HTMLElement>;
   readonly editSteps?: (version: number, ready: boolean) => ReactNode;
 }
 
@@ -224,7 +225,7 @@ function WorkflowSteps({ items }: { readonly items: RemoteWorkflow["steps"] }) {
 }
 
 /** The run history and the sheet of an exact run, as the agent last read them. */
-export function History({ runtime, row, owner, editing, editSteps }: HistoryProps) {
+export function History({ runtime, row, owner, editing, detailRef, editSteps }: HistoryProps) {
   const sheet = useMachine(runtime);
   const history = useHistorySnapshot(runtime, owner, row.number);
   const standalone = use(StandaloneView) === "Workflows";
@@ -455,14 +456,15 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
       {editor}
     </section>
   );
+  const idleDetail = standalone && describesDetail && !describesHistory && canOpenSteps;
   return (
-    <section {...thin} className="-mx-4 px-6">
+    <section {...(idleDetail && detailRef ? { ref: detailRef } : thin)} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
       {description !== "" && <p className="mt-3.5 text-lg leading-message text-pretty whitespace-pre-wrap break-words">{description}</p>}
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
       <WorkflowSteps items={history.workflow?.steps ?? row.record.steps} />
       <Lifecycle runtime={runtime} row={row.number} owner={owner} title={row.title} unfinished={unfinished} interrupted={interrupted}
-        renameTarget={standalone && describesDetail && !describesHistory && canOpenSteps ? history.workflow : undefined}
+        renameTarget={idleDetail ? history.workflow : undefined}
         status={status} editSteps={editor} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}
