@@ -4907,7 +4907,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
     const socketPath = path.join(dir, "local-llm.sock");
     let connections = 0;
-    const ops: string[] = [];
+    const frames: { op: string }[] = [];
     const activeSockets = new Set<net.Socket>();
     const server = net.createServer((socket) => {
       connections += 1;
@@ -4924,7 +4924,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           buf = buf.slice(nl + 1);
           if (!line) continue;
           const req = JSON.parse(line) as { id: string; op: string; text?: string; texts?: string[] };
-          ops.push(req.op);
+          frames.push(req);
           if (req.op === "warmPii" || req.op === "unloadPii") {
             socket.write(`${JSON.stringify({ id: req.id, ok: true })}\n`);
           } else if (req.op === "scanPii") {
@@ -4970,6 +4970,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
 
     const batch = await Effect.runPromise(engine.scanPiiBatch({
       detector,
+      router: { model: { name: "router" }, directory: dir, files: ["router.gguf"] },
+      routeThreshold: 0,
+      nerThreshold: 0.65,
+      mode: "argmax",
       texts: ["no secrets here", "call 555-0199 today"],
     }));
     expect(batch.results).toHaveLength(2);
@@ -4979,9 +4983,20 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     if (!batchSpan) throw new Error("expected batch PII span");
     expect("call 555-0199 today".slice(batchSpan.start, batchSpan.end)).toBe("555-0199");
 
+    expect(await Effect.runPromise(engine.scanPiiBatch({ detector, texts: [] }))).toEqual({ results: [] });
     await Effect.runPromise(engine.unloadPii());
     expect(connections).toBe(1);
-    expect(ops).toEqual(["warmPii", "scanPii", "scanPiiBatch", "unloadPii"]);
+    expect(frames.map(({ op }) => op)).toEqual(["warmPii", "scanPii", "scanPiiBatch", "unloadPii"]);
+    const file = path.join(dir, "detector.gguf");
+    const routerFile = path.join(dir, "router.gguf");
+    expect(frames[0]).toMatchObject({ detectorPath: file, file });
+    expect(frames[1]).toMatchObject({ detectorPath: file, file, text: emojiText, mode: "recall_first", recallFirst: true });
+    expect(frames[1]).not.toHaveProperty("routeThreshold");
+    expect(frames[1]).not.toHaveProperty("routerPath");
+    expect(frames[2]).toMatchObject({
+      detectorPath: file, file, routerPath: routerFile, routerFile,
+      routeThreshold: 0, nerThreshold: 0.65, mode: "argmax", recallFirst: false,
+    });
   });
 
   // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
