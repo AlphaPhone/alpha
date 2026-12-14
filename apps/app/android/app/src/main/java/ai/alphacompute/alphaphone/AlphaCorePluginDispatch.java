@@ -458,6 +458,7 @@ public final class AlphaCorePluginDispatch {
             ? AlphaIpcContract.CORE_PACKAGE
             : callingPackage;
         if (("ElizaDirectLlm".equals(pluginName)
+            || "ElizaDirectVoice".equals(pluginName)
             || ("AlphaLocalLlm".equals(pluginName) && "setMode".equals(method) && args.has("directConfig")))
             && !AlphaPlatformBrokerService.isDirectConfigControlAllowed(resolvedCaller)) {
             reject.accept("UNAUTHORIZED", "Direct provider key controls require Alpha Settings.");
@@ -695,8 +696,9 @@ public final class AlphaCorePluginDispatch {
                     AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
-                case "clearVoiceConfig" -> {
-                    JSONObject config = AlphaDirectConfigStore.clearVoice(context);
+                case "clearVoiceConfig", "clearVoiceConfigIfCurrent" -> {
+                    JSONObject config = AlphaDirectConfigStore.clearVoice(
+                        context, "clearVoiceConfig".equals(method) ? null : options);
                     AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
@@ -705,12 +707,14 @@ public final class AlphaCorePluginDispatch {
         } catch (IllegalArgumentException invalid) {
             reject.accept(
                 "INVALID",
-                invalid.getMessage() == null ? "Invalid direct voice configuration" : invalid.getMessage()
+                "clearVoiceConfigIfCurrent".equals(method) || invalid.getMessage() == null
+                    ? "Invalid or changed direct voice configuration" : invalid.getMessage()
             );
         } catch (Exception failed) {
             reject.accept(
                 "DIRECT_VOICE_FAILED",
-                failed.getMessage() == null ? "Could not persist direct voice configuration" : failed.getMessage()
+                "clearVoiceConfigIfCurrent".equals(method) || failed.getMessage() == null
+                    ? "Could not persist direct voice configuration" : failed.getMessage()
             );
         }
     }

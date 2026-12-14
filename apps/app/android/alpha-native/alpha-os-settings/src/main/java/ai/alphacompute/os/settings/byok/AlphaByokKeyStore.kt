@@ -66,10 +66,10 @@ data class ByokStoredConfig(
 interface ByokKeyStore {
     fun hasStoredFile(): Boolean
     fun load(): ByokStoredConfig
-    fun saveLlm(credentials: ByokLlmCredentials): ByokStoredConfig
+    fun saveLlm(credentials: ByokLlmCredentials, expected: ByokLlmCredentials? = null): ByokStoredConfig
     fun clearLlm(expected: ByokLlmCredentials): ByokStoredConfig
-    fun saveVoice(credentials: ByokVoiceCredentials): ByokStoredConfig
-    fun clearVoice(): ByokStoredConfig
+    fun saveVoice(credentials: ByokVoiceCredentials, expected: ByokVoiceCredentials? = null): ByokStoredConfig
+    fun clearVoice(expected: ByokVoiceCredentials): ByokStoredConfig
     fun clearAll()
 }
 
@@ -96,12 +96,13 @@ class AlphaByokKeyStore(
     }
 
     @Throws(GeneralSecurityException::class, IOException::class)
-    override fun saveLlm(credentials: ByokLlmCredentials): ByokStoredConfig = synchronized(lock) {
+    override fun saveLlm(credentials: ByokLlmCredentials, expected: ByokLlmCredentials?): ByokStoredConfig = synchronized(lock) {
         require(credentials.providerId.isNotBlank()) { "Provider is required." }
         require(credentials.baseUrl.isNotBlank()) { "HTTPS base URL is required." }
         require(credentials.model.isNotBlank()) { "Model name is required." }
         require(credentials.apiKey.isNotBlank()) { "API key is required." }
         val current = load()
+        check(current.llm == expected) { "The saved key changed." }
         val updated = current.copy(llm = credentials)
         persistLocked(updated)
         updated
@@ -121,18 +122,20 @@ class AlphaByokKeyStore(
     }
 
     @Throws(GeneralSecurityException::class, IOException::class)
-    override fun saveVoice(credentials: ByokVoiceCredentials): ByokStoredConfig = synchronized(lock) {
+    override fun saveVoice(credentials: ByokVoiceCredentials, expected: ByokVoiceCredentials?): ByokStoredConfig = synchronized(lock) {
         require(credentials.providerId.isNotBlank()) { "Voice provider is required." }
         require(credentials.apiKey.isNotBlank()) { "Voice API key is required." }
         val current = load()
+        check(current.voice == expected) { "The saved key changed." }
         val updated = current.copy(voice = credentials)
         persistLocked(updated)
         updated
     }
 
     @Throws(GeneralSecurityException::class, IOException::class)
-    override fun clearVoice(): ByokStoredConfig = synchronized(lock) {
+    override fun clearVoice(expected: ByokVoiceCredentials): ByokStoredConfig = synchronized(lock) {
         val current = load()
+        check(current.voice == expected) { "The saved voice key changed." }
         val updated = current.copy(voice = null)
         if (!updated.hasAnyKey) {
             clearAll()
