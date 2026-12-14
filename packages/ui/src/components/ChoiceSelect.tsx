@@ -28,7 +28,7 @@ interface ChoiceField {
 }
 
 const choiceFields = new WeakMap<HTMLButtonElement, ChoiceField>();
-const choiceReadbacks = new WeakMap<HTMLButtonElement, () => boolean>();
+const choiceReadbacks = new WeakMap<HTMLButtonElement, (anchor: Element) => boolean>();
 
 const choiceWords = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -47,8 +47,8 @@ function choiceIsDrawn(trigger: HTMLButtonElement | null, owner: object, choice:
   return drawn?.owner === owner && drawn.value === choice.value && choiceNamed(drawn.choices, choice.label)?.value === choice.value;
 }
 
-/** The mounted option's readback in the same owner chooser after it returns. @throws {never} */
-export function choiceOptionReadback(element: HTMLElement): (() => boolean) | undefined {
+/** Checks the chosen or retained value back in the original draft. @throws {never} */
+export function choiceOptionReadback(element: HTMLElement): ((anchor: Element) => boolean) | undefined {
   return element instanceof HTMLButtonElement ? choiceReadbacks.get(element) : undefined;
 }
 
@@ -127,6 +127,16 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
       if (triggerRef.current === trigger) triggerRef.current = null;
     };
   }, [ownerRef, value, choices, choose]);
+  const returnControl = (choice: Choice | undefined) => thin && choice ? {
+    "data-alpha-thin-control": thin.returnLayer,
+    "data-screen-fully-visible": "",
+    ref: (node: HTMLButtonElement | null) => {
+      if (node === null) return;
+      const readback = (anchor: Element) => anchor.contains(triggerRef.current) && choiceIsDrawn(triggerRef.current, ownerRef, choice);
+      choiceReadbacks.set(node, readback);
+      return () => { if (choiceReadbacks.get(node) === readback) choiceReadbacks.delete(node); };
+    },
+  } : undefined;
   const readKeys = (event: KeyboardEvent) => {
     const next = keyText(event, typedRef.current);
     if (next !== undefined) typedRef.current = next;
@@ -172,6 +182,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
       </DialogTrigger>
       <DialogContent withAskAlpha aria-describedby={undefined} closeLabel={`Close ${label}`} data-alpha-choice-dialog=""
         data-alpha-thin-layer={thin?.layer}
+        closeButtonProps={returnControl(selected)}
         className="overflow-hidden"
         onOpenAutoFocus={(event) => {
           const start = enabledButtons()[available.findIndex((choice) => choice === first)];
@@ -185,13 +196,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
           {choices.map((choice) => (
             <DialogClose key={choice.value} asChild>
               <button type="button" role="option" aria-selected={choice.value === value} disabled={choice.disabled}
-                data-alpha-thin-control={thin?.returnLayer} data-screen-fully-visible=""
-                ref={thin === undefined ? undefined : (node) => {
-                  if (node === null) return;
-                  const readback = () => choiceIsDrawn(triggerRef.current, ownerRef, choice);
-                  choiceReadbacks.set(node, readback);
-                  return () => { if (choiceReadbacks.get(node) === readback) choiceReadbacks.delete(node); };
-                }}
+                {...(returnControl(choice) ?? { "data-screen-fully-visible": "" })}
                 tabIndex={choice === first ? 0 : -1}
                 className={cn(floatingRow, "w-full justify-between text-left focus:bg-accent disabled:opacity-50")}
                 onClick={() => choose(choice)}>

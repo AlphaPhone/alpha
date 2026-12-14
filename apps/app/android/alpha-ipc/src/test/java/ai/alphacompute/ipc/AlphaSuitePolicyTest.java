@@ -3027,6 +3027,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, directions.replace("\"maps\"", "\"browser\"")));
     }
 
+    // spec/app/clock/alarms.md, "Story: Manage my alarms"
     @Test public void describesTheClockAlarmDraftAndItsToggleWithoutTheSavedAlarm() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
@@ -3048,6 +3049,40 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, draft.replace("clock-alarm-draft", "clock-alarms")));
         assertNull(ThinNotesObservation.offer(clock, draft.replace("\"role\":\"toggle\",\"label\":\"Vibrate\"", "\"role\":\"button\",\"label\":\"Vibrate\"")));
         assertNull(ThinNotesObservation.offer(clock, draft.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", "")));
+
+        String picker = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"%s","revision":10,"controls":[%s]}
+            """;
+        String optionId = UUID.randomUUID().toString();
+        String closeId = UUID.randomUUID().toString();
+        record Picker(String layer, String title, String option, String otherTitle, String otherOption) {}
+        for (var choice : List.of(
+            new Picker("clock-alarm-sound", "Alarm sound", "Pulse", "Snooze duration", "20m"),
+            new Picker("clock-alarm-snooze", "Snooze duration", "20m", "Alarm sound", "Pulse"))) {
+            String option = "{\"role\":\"option\",\"label\":\"%s\",\"id\":\"%s\"}".formatted(choice.option(), optionId);
+            String close = "{\"role\":\"button\",\"label\":\"Close %s\",\"id\":\"%s\"}".formatted(choice.title(), closeId);
+            String dialog = picker.formatted(choice.layer(), option + "," + close);
+            var visible = new ThinNotesObservation.Control(optionId, "option", choice.option(), null, false);
+            var dismiss = new ThinNotesObservation.Control(closeId, "button", "Close " + choice.title(), null, false);
+            assertEquals(new ThinNotesObservation.Offer(10, choice.layer(), List.of(visible, dismiss), choice.title()),
+                ThinNotesObservation.offer(clock, dialog));
+            assertEquals(List.of(visible), ThinNotesObservation.offer(clock, picker.formatted(choice.layer(), option)).controls());
+            assertEquals(List.of(dismiss), ThinNotesObservation.offer(clock, picker.formatted(choice.layer(), close)).controls());
+            assertNull(ThinNotesObservation.offer(defaultCarrier, dialog));
+            assertNull(ThinNotesObservation.offer(contacts, dialog.replace("\"clock\"", "\"contacts\"")));
+            assertNull(ThinNotesObservation.offer(clock, picker.formatted("clock-alarm-draft", close)));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(choice.title(), choice.otherTitle())));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(choice.option(), choice.otherOption())));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(choice.option(), "Private alarm label")));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace("\"button\"", "\"option\"")));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace("\"option\"", "\"button\"")));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(closeId, optionId)));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(option, close.replace(closeId, optionId))));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(closeId, "invalid")));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace(",\"id\":\"" + closeId + "\"", "")));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace("\"button\"", "\"button\",\"consequence\":\"outward\"")));
+            assertNull(ThinNotesObservation.offer(clock, dialog.replace("\"option\"", "\"option\",\"value\":\"selected\"")));
+        }
     }
 
     @Test public void admitsOnlyBackFromAnInboxMessage() {

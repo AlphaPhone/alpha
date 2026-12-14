@@ -63,6 +63,9 @@ public final class ThinNotesObservation {
     private static final String REMOVE_CLOCK_CITY = "Remove";
     private static final String REMOVE_CLOCK_CITY_TITLE = "Remove World Clock city";
     private static final String CLOCK_ALARM_EDIT = "clock-alarm-edit";
+    private static final Map<String, ClockAlarmPicker> CLOCK_ALARM_PICKERS = Map.of(
+        "clock-alarm-sound", new ClockAlarmPicker("Alarm sound", Set.of("Radar", "Chime", "Pulse", "Gentle", "Classic")),
+        "clock-alarm-snooze", new ClockAlarmPicker("Snooze duration", Set.of("1m", "5m", "9m", "10m", "15m", "20m", "30m", "45m", "60m")));
     private static final Map<String, ClockAlarmReview> CLOCK_ALARM_REVIEWS = Map.of(
         "Cancel", new ClockAlarmReview("destructive", "Discard alarm changes?",
             "Close this editor and discard its unsaved changes. The saved alarm stays unchanged."),
@@ -757,6 +760,7 @@ public final class ThinNotesObservation {
             };
             boolean savedAlarm = CLOCK_ALARM_EDIT.equals(layer);
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
+            var alarmPicker = CLOCK_ALARM_PICKERS.get(layer);
             boolean clock = "clock".equals(profile.app().id());
             boolean signedClock = clock && APP_ACTION.equals(profile.carrier());
             boolean cityPicker = "clock-add-city".equals(layer);
@@ -837,7 +841,7 @@ public final class ThinNotesObservation {
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
+            if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 2) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
             if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
@@ -861,7 +865,7 @@ public final class ThinNotesObservation {
             };
             if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
-            String publicTitle = contactsTitle != null ? contactsTitle : switch (layer) {
+            String publicTitle = contactsTitle != null ? contactsTitle : alarmPicker != null ? alarmPicker.title() : switch (layer) {
                 case "notes-options" -> "Notes options";
                 case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
@@ -1028,6 +1032,10 @@ public final class ThinNotesObservation {
                         || !(MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label)) || control.length() != 3 || id == null) return null;
                     videoSoundSeen = true;
                 }
+                if (alarmPicker != null) {
+                    if (control.length() != 3 || id == null || !alarmPicker.accepts(role, label)) return null;
+                } else if (label.stripLeading().regionMatches(true, 0, "Close ", 0, 6)
+                    && CLOCK_ALARM_PICKERS.values().stream().anyMatch(picker -> picker.closeLabel().equalsIgnoreCase(label.strip()))) return null;
                 boolean cityResult = label.regionMatches(true, 0, CLOCK_CITY_RESULT_PREFIX, 0, CLOCK_CITY_RESULT_PREFIX.length());
                 if (cityResult && (!addsClockCity(layer, role, label) || control.length() != 3 || id == null
                     || disabled || consequence != null)) return null;
@@ -1828,6 +1836,14 @@ public final class ThinNotesObservation {
             && offer != null && CLOCK_CITY_OPTIONS.equals(offer.layer()) && offer.controls().stream().anyMatch(target ->
                 REMOVE_CLOCK_CITY.equals(target.label()) && "button".equals(target.role()) && target.id() == null
                     && "destructive".equals(target.consequence()) && !target.disabled());
+    }
+
+    private record ClockAlarmPicker(String title, Set<String> options) {
+        String closeLabel() { return "Close " + title; }
+
+        boolean accepts(String role, String label) {
+            return "option".equals(role) && options.contains(label) || "button".equals(role) && closeLabel().equals(label);
+        }
     }
 
     private record ClockAlarmReview(String consequence, String title, String detail) {}

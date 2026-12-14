@@ -1415,6 +1415,7 @@ private fun SlackConversationScreen(
                     }
                 } else null
                 ChatComposerBar(
+                    visit = uiState.panelVisit to uiState.activeThreadTs,
                     value = edit?.text ?: uiState.composerText,
                     fieldModifier = Modifier.screenPlacement(mounts.controls, panel, SLACK_MESSAGE_FIELD_LABEL),
                     placeholder = when {
