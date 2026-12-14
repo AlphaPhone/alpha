@@ -3811,29 +3811,28 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals("Filled Message Alpha.", messageText(messages.getChildAt(0)));
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
-            String malformed = "Please fill Message Alpha with: private draft";
-            composer.setText(malformed);
-            assertTrue(send.performClick());
-            assertEquals(malformed, composer.getText().toString());
-            assertEquals(1, messages.getChildCount());
-            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            String onSheet = " on the Ask Alpha sheet";
+            String scoped = "Please fill Message Alpha" + onSheet + " with " + literal;
+            Consumer<String> keepPrivate = request -> {
+                int before = messages.getChildCount();
+                composer.setText(request);
+                assertTrue(send.performClick());
+                assertEquals(request, composer.getText().toString());
+                assertEquals(before, messages.getChildCount());
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            };
+            keepPrivate.accept("Please fill Message Alpha with: private draft");
+            keepPrivate.accept("Please fill Message Alpha" + onSheet + " with: private draft");
 
             overlay.setSeeScreenEnabledForTest(false);
             String protectedCommand = "Fill Message Alpha with local fixture when hidden";
-            composer.setText(protectedCommand);
-            assertTrue(send.performClick());
-            assertEquals(protectedCommand, composer.getText().toString());
-            assertEquals(1, messages.getChildCount());
-            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            keepPrivate.accept(protectedCommand);
+            keepPrivate.accept(scoped);
 
             overlay.setSeeScreenEnabledForTest(true);
             setField(session, "coreAssistVisit", null);
-            String staleCommand = "Fill Message Alpha with stale local fixture";
-            composer.setText(staleCommand);
-            assertTrue(send.performClick());
-            assertEquals(staleCommand, composer.getText().toString());
-            assertEquals(1, messages.getChildCount());
-            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            keepPrivate.accept("Fill Message Alpha with stale local fixture");
+            keepPrivate.accept(scoped);
 
             View hide = getField(overlay, "hideSheetControl");
             assertTrue(hide.performClick());
@@ -3843,7 +3842,21 @@ public final class AlphaFloatingOverlayControllerTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(composer.isAttachedToWindow() && composer.isShown());
             assertEquals(View.GONE, privacyBadge.getVisibility());
+            composer.setText("");
+            overlay.expandFromAssist(scoped, AlphaFloatingOverlayController.PillAction.SEND, null);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(scoped, composer.getText().toString());
+            assertEquals(1, messages.getChildCount());
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
             overlay.setSeeScreenEnabledForTest(true);
+            composer.setText("");
+            overlay.onVoiceTranscript(scoped);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(scoped, composer.getText().toString());
+            assertEquals(1, messages.getChildCount());
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
             String fallbackLiteral = "Local draft while the app screen is hidden";
             composer.setText("Fill Message Alpha with " + fallbackLiteral);
             assertTrue(send.performClick());
@@ -3998,11 +4011,16 @@ public final class AlphaFloatingOverlayControllerTest {
                     assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
                 };
                 String readSheet = "What controls are on the Ask Alpha sheet?";
-                String onSheet = " on the Ask Alpha sheet";
                 overlay.setSeeScreenEnabledForTest(false);
                 submit.accept(readSheet);
                 assertTrue(messageText(messages.getChildAt(messages.getChildCount() - 1)).contains("See screen is off."));
                 overlay.setSeeScreenEnabledForTest(true);
+                int beforeFill = messages.getChildCount();
+                submit.accept(scoped);
+                assertEquals(literal, composer.getText().toString());
+                assertEquals(literal.length(), composer.getSelectionStart());
+                assertEquals(beforeFill + 1, messages.getChildCount());
+                assertEquals("Filled Message Alpha.", messageText(messages.getChildAt(beforeFill)));
                 submit.accept(readSheet);
                 String resting = messageText(messages.getChildAt(messages.getChildCount() - 1));
                 assertFalse(resting.contains("New chat"));
@@ -4012,6 +4030,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(resting.contains("Add attachment, Message Alpha, Talk."));
                 assertFalse(resting.contains("Search chat"));
                 assertFalse(resting.contains("Typed draft"));
+                assertFalse(resting.contains("Core fixture"));
                 assertFalse(resting.contains("Send"));
                 assertTrue(resting.contains("See screen is on."));
                 submit.accept("Press Talk" + onSheet);
@@ -4078,6 +4097,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 int beforeNew = messages.getChildCount();
                 submit.accept("Press Start new chat" + onSheet);
                 submit.accept("Fill Message Alpha with draft alongside attachment");
+                keepPrivate.accept(scoped);
                 submit.accept(dictation);
                 assertEquals(List.of(attachment), staged);
                 assertEquals(beforeNew, messages.getChildCount());

@@ -245,10 +245,11 @@ internal class OwnerComposerVisit {
         val request = state.composerText
         val editedHere = editedText == request
         retire()
-        val literal = AlphaIpcContract.localDraft(request, "Message Alpha") ?: return Submission.Send
+        val literal = AlphaIpcContract.localComposerDraft(request) ?: return Submission.Send
         if (!editedHere || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
             literal.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ||
-            state.isSending || state.isVoiceListening || !foreground()
+            !state.seeScreenEnabled || state.isSending || state.isVoiceSessionActive ||
+            state.pendingApproval != null || state.attachSheetOpen || !foreground()
         ) return Submission.KeepDraft(state)
 
         return Submission.KeepDraft(AssistSheetReducer.updateComposer(state, literal))

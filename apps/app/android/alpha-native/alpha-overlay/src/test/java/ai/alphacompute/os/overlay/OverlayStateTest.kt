@@ -794,12 +794,28 @@ class OverlayStateTest {
 
         val polite = visit.edit(base, "  Please fill Message Alpha with $literal")
         assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(polite) { true })
+        val scoped = "Fill Message Alpha on the Ask Alpha sheet with private draft"
+        val local = visit.edit(base, scoped)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = "private draft")), visit.submit(local) { true })
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(local), visit.submit(local) { true })
+        for (blocked in listOf(
+            base.copy(seeScreenEnabled = false),
+            base.copy(isSending = true),
+            base.copy(voicePhase = OverlayVoiceUiPhase.PAUSED),
+            base.copy(pendingApproval = InlineApprovalRequest("request", "Review", "Waiting for the owner")),
+            base.copy(attachSheetOpen = true),
+        )) {
+            val held = visit.edit(blocked, scoped)
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(held), visit.submit(held) { true })
+        }
         val unrelated = visit.edit(base, "Please fill Message Alpha without sending anything")
         assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(unrelated) { error("No fill delimiter") })
 
         for (invalid in listOf(
             "Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator",
             "Please fill Message Alpha with: private draft", "Fill Message Alpha with—private", "Fill Message Alpha with\u00A0private",
+            "Fill Message Alpha on the Ask Alpha sheet with", "Please fill Message Alpha on the Ask Alpha sheet with: private draft",
+            "Fill Message Alpha on the Ask Alpha sheet with private\nwords",
         )) {
             val invalidEdit = visit.edit(base, invalid)
             assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })
