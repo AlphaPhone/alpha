@@ -114,6 +114,9 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     expect(named?.reads({ person: "Casey Lee", thread: "123.456", limit: 20 })).toBe(false)
     for (const text of [
       "Summarize the latest message from Slackbot in one sentence without quoting it.",
+      "Summarize the latest message from Slackbot, in one sentence without quoting it.",
+      "Summarize the latest message from Slackbot without quoting it, in two short lines.",
+      "Read my latest Slackbot direct message",
       "Could you read my last Slackbot DM?", "Show me the most recent direct message from @Slackbot",
     ]) {
       const request = ask(text)
@@ -126,6 +129,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     }
     for (const text of [
       "Read my latest message about Slackbot", "Read the latest message from Slackbot in #general",
+      "Summarize the latest message from Slackbot in #general, in one sentence without quoting it",
       "Read the last message from Slackbot and check email", "Don't read my latest Slackbot DM",
       "Read the newest message from Slackbot Support", "Write a message to Slackbot",
     ]) {
@@ -196,6 +200,38 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       expect(guard(runtime, other)).toEqual([])
       expect(turnNotes.get(list)?.(runtime, other)).toBeUndefined()
     }
+  })
+
+  it("requires an incoming Slackbot message before accepting a summary of the direct conversation", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const owner = stringToUuid("slack-owner")
+    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
+    const read: Action = {
+      name: "SLACK_READ_MESSAGES", description: "Read Slack messages.", validate: async () => true,
+      handler: async () => ({ success: false }),
+    }
+    withSlackActions({ name: "slack", plugin: { name: "slack", description: "Slack", actions: [read] } }, "UTC", planner)
+    const ask = (text: string) => ({ entityId: owner, roomId: runtime.agentId, content: { source: "device", text } })
+    const check = await planner.turnReplyChecks.get(read)?.(runtime, ask("Summarize the latest message from Slackbot"))
+    if (!check) throw new Error("Missing Slackbot reply check")
+    const sent = { ts: "1700000002.000000", user: "Maya", text: "When is the review?", replies: 0 }
+    const received = { ts: "1700000001.000000", user: "Slackbot", text: "Review on Friday", replies: 0 }
+    const page = (...messages: (typeof sent)[]) => ({
+      action: read.name, params: { person: "Slackbot", limit: 20 },
+      result: { success: true, data: { workspace: "Alpha Team", channel: "D012345", messages } },
+    })
+    const summary = "Slackbot says the review is Friday."
+    expect(check(summary, [page(sent)])?.fixed).toBe("I couldn’t verify a message from Slackbot in that conversation.")
+    expect(check(summary, [page({ ...received, user: "Slackbot Support" })])?.fixed).toBeDefined()
+    expect(check(summary, [page(sent, received)])).toBeUndefined()
+    expect(check(summary, [page({ ...received, user: "USLACKBOT" })])).toBeUndefined()
+    expect(check(summary, [page()])?.fixed).toBe("Slack returned no messages in that direct conversation.")
+    const refusal = "You have no direct messages with Slackbot in Alpha Team."
+    expect(check(summary, [{ ...page(), result: {
+      success: false, verifiedUserFacing: true, userFacingText: refusal, data: { refusal: "no-direct" },
+    } }])?.fixed).toBe(refusal)
+    const other = await planner.turnReplyChecks.get(read)?.(runtime, ask("What did Maya say on Slack?"))
+    expect(other?.("Maya asked when the review is.", [{ ...page(sent), params: { person: "Maya", limit: 20 } }])).toBeUndefined()
   })
 
   it("normalizes relative Slack search dates to the phone's local civil day and keeps explicit dates intact", async () => {
