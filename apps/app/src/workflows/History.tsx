@@ -305,12 +305,13 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
   };
   const describesHistory = ordinaryHistory && state.runId === 0;
   const unfinished = state.history.status !== "Loaded" || history.all.some((run) => run.status === "Running");
-  const canEditSteps = row.kind === "Routine" && state.runId === 0 && history.owner === owner && !unfinished
-    && sameWorkflow(definition, runs) && definition !== undefined && changeable(definition) && !definition.removed
+  const canOpenSteps = row.kind === "Routine" && state.runId === 0 && history.owner === owner && !unfinished
+    && sameWorkflow(definition, runs) && definition !== undefined && changeable(definition)
     && runs?.reading.status === "Loaded" && !runPending(runs);
   const visibleRuns = history.all.slice(0, state.shown);
   const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
-  const visit = standalone && (offersDone || offersRetry || describesHistory || canEditSteps) ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
+  const visit = standalone && (offersDone || offersRetry || describesHistory || (canOpenSteps && !definition.removed))
+    ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
   const openSource = { runtime, history, state, sameWorkflow: sameWorkflowNow, reviewsRun: reviewsRunNow };
   const bindOpen = (button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun, position: number) => {
     if (!standalone) return bindScreenControlVisit(button, openVisit);
@@ -443,7 +444,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
   if (!routine) return runList || null;
   const description = history.workflow?.description ?? row.summary;
   // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
-  const editor = editSteps?.(definition?.version ?? 0, canEditSteps);
+  const editor = editSteps?.(definition?.version ?? 0, canOpenSteps);
   if (editing) return (
     <section className="flex flex-col gap-4">
       <h2 className="font-display text-headline font-light wrap-anywhere">Edit steps for {row.title}</h2>
