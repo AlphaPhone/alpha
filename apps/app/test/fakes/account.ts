@@ -33,6 +33,8 @@ export interface AccountScene {
   signInResendRefusal?: "unavailable" | "expired";
   signInCancelReturnsFalse?: boolean;
   signOutCalls: number;
+  holdSignOut?: Promise<void>;
+  signOutCredential?: unknown;
   sentPhones: string[];
   sentEmails: string[];
   openedExternalUrls: string[];
@@ -83,6 +85,10 @@ export interface AccountScene {
   agentStartFailuresLeft: number;
   requireCredentialForAgent?: boolean;
   agentStartCalls: number;
+  /** The owner's Stop survives a new Classic runtime and temporary holds. */
+  agentOwnerStopped: boolean;
+  /** Explicit flag actually received on each resident start, excluding transport starts. */
+  agentResidentStarts: (boolean | undefined)[];
   agentStopCalls: number;
   agentStopRefused: boolean;
   holdAgentStop?: Promise<void>;
@@ -229,6 +235,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     agentFailure: undefined,
     agentStartFailuresLeft: 0,
     agentStartCalls: 0,
+    agentOwnerStopped: false,
+    agentResidentStarts: [],
     agentStopCalls: 0,
     agentStopRefused: false,
     retainedRecords: 0,
@@ -545,10 +553,16 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         activeAttempts.delete(Number(attempt));
         return Promise.resolve({ cancelled: scene.signInCancelReturnsFalse !== true });
       },
-      signOut: () => {
+      signOut: async (options) => {
         scene.signOutCalls += 1;
+        const expected = "expectedCredentialId" in options ? options.expectedCredentialId : undefined;
+        scene.signOutCredential = expected;
+        const held = scene.holdSignOut;
+        scene.holdSignOut = undefined;
+        await held;
+        if (expected !== undefined && expected !== scene.credentialId) throw rejection("wrong-account");
         scene.signedIn = false;
-        return Promise.resolve({ account: { signedIn: false } });
+        return { account: { signedIn: false } };
       },
       status: async ({ environment }) => {
         const held = scene.holdSignInStatus;
@@ -643,9 +657,14 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     };
     return {
       getStatus: () => Promise.resolve(currentStatus()),
-      start: () => {
+      start: (options?: { readonly resident?: boolean; readonly explicit?: boolean }) => {
         scene.agentStartCalls += 1;
         const answered = currentStatus();
+        if (options?.resident === true) scene.agentResidentStarts.push(options.explicit);
+        if (options?.resident === true && options.explicit === true) scene.agentOwnerStopped = false;
+        if (scene.agentOwnerStopped) {
+          return Promise.resolve({ available: false, state: "unavailable", epoch: 0, requestBodyLimit: answered.requestBodyLimit } as const);
+        }
         if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(answered);
         if (scene.immediateAgentFailure !== undefined) {
           scene.agentState = "failed";
@@ -663,10 +682,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         void launch(fails, missingCredential ? "credential" : undefined);
         return Promise.resolve(answered);
       },
-      stop: () => {
+      stop: (options?: { readonly temporary?: boolean }) => {
         scene.agentStopCalls += 1;
         const answered = currentStatus();
         if (scene.agentStopRefused) return Promise.resolve(answered);
+        if (options?.temporary !== true) scene.agentOwnerStopped = true;
         const held = scene.holdAgentStop;
         scene.holdAgentStop = undefined;
         if (held !== undefined) {
@@ -681,7 +701,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         return Promise.resolve(answered);
       },
       restart: () => {
-        scene.agentState = "running";
+        if (!scene.agentOwnerStopped) scene.agentState = "running";
         return Promise.resolve(currentStatus());
       },
       request: () => Promise.resolve({ status: 200, data: { ready: scene.agentState === "running" } }),

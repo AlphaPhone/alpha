@@ -371,6 +371,17 @@ public final class AlphaLocalAgentRunner {
     submitStop();
   }
 
+  /** A rejected payload can remain failed without a child. Keep its retry policy intact on a cancelled sign-out. */
+  boolean idleForSignOut() {
+    Phase phase = status.phase();
+    return (phase == Phase.STOPPED || phase == Phase.FAILED) && childEpoch == 0L;
+  }
+
+  /** Stop publishes STOPPED before its serial teardown. Wait behind it without issuing a second stop. */
+  Future<Boolean> settledForSignOut() {
+    return serial.submit(() -> idleForSignOut() && childProcess == null);
+  }
+
   /** Stops the local Node 26 agent if instantiated and waits until child teardown completes before an OTA commit. */
   public static boolean stopIfCreatedAndAwait(long timeoutMs) {
     AlphaLocalAgentRunner current = instance;

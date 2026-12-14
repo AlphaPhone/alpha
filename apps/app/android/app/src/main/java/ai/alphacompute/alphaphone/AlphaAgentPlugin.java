@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.AlphaAgentService.ClassicLifecycle;
 import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.eliza.os.agent.AgentPlugin;
 import ai.eliza.os.agent.AgentService;
@@ -16,6 +17,7 @@ import org.json.JSONException;
  */
 @CapacitorPlugin(name = "ElizaAgent")
 public final class AlphaAgentPlugin extends AgentPlugin {
+  private final ClassicLifecycle lifecycle = new ClassicLifecycle();
   private AutoCloseable combinedObservation;
 
   @Override public void load() {
@@ -27,15 +29,16 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   @Override @PluginMethod public void start(PluginCall call) {
-    runLifecycle(call, () -> AlphaAgentService.startAgent(getContext()));
+    runLifecycle(call, () -> lifecycle.start(getContext(), ClassicLifecycle.request(
+        Boolean.TRUE.equals(call.getData().opt("resident")), Boolean.TRUE.equals(call.getData().opt("explicit")))));
   }
 
   @Override @PluginMethod public void stop(PluginCall call) {
-    runLifecycle(call, () -> AlphaAgentService.stopAgent(getContext()));
+    runLifecycle(call, () -> lifecycle.stop(getContext(), Boolean.TRUE.equals(call.getData().opt("temporary"))));
   }
 
   @Override @PluginMethod public void restart(PluginCall call) {
-    runLifecycle(call, () -> AlphaAgentService.restartAgent(getContext()));
+    runLifecycle(call, () -> lifecycle.start(getContext(), ClassicLifecycle.Start.RESTART));
   }
 
   @Override @PluginMethod public void request(PluginCall call) {
@@ -71,6 +74,7 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   @Override protected void handleOnDestroy() {
+    lifecycle.close();
     if (combinedObservation != null) {
       try {
         combinedObservation.close();
@@ -89,9 +93,14 @@ public final class AlphaAgentPlugin extends AgentPlugin {
     }
   }
 
-  private void runLifecycle(PluginCall call, Runnable action) {
+  private void runLifecycle(PluginCall call, java.util.function.BooleanSupplier action) {
     try {
-      action.run();
+      if (!action.getAsBoolean()) {
+        call.resolve(JSObject.fromJSONObject(ClassicLifecycle.refused()));
+        return;
+      }
+    } catch (JSONException impossible) {
+      throw new IllegalStateException(impossible);
     } catch (IllegalStateException refused) {
       call.reject(refused.getMessage());
       return;

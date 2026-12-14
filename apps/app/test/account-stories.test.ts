@@ -529,12 +529,17 @@ describe("Account story specifications", () => {
 
     const pausing = await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.updatePause)));
     expect(pausing.state.phase).toBe("Stopping");
+    expect(pausing.out).toContainEqual({ tag: "Halt", start: pausing.state.launch, ticket: pausing.state.halt, temporary: true });
 
     const reopenedSameBoot = await runtime.runPromise(
       Resident.Machine.use((m) => m.send({ type: "reopened", rebooted: false }, From.signInChange)),
     );
     expect(reopenedSameBoot.state.phase).toBe("Unstopped");
     expect(reopenedSameBoot.state.forUpdate).toBe(true);
+    const retried = Resident.retryStop(reopenedSameBoot.state);
+    expect(retried.out).toEqual([{ tag: "Halt", start: pausing.state.launch, ticket: pausing.state.halt + 1, temporary: true }]);
+    const erased = Resident.erase(reopenedSameBoot.state);
+    expect(Resident.retryStop(erased.state).out).toMatchObject([{ tag: "Halt", temporary: false }]);
     await wait(Binding.Machine, (s) => s.status === "Unbound");
 
     const reopenedAfterReboot = await runtime.runPromise(
@@ -542,6 +547,17 @@ describe("Account story specifications", () => {
     );
     expect(reopenedAfterReboot.state.phase).toBe("Down");
     expect(reopenedAfterReboot.state.forUpdate).toBe(true);
+    const released = Resident.release(reopenedAfterReboot.state, "UpdatePause");
+    expect(Resident.canBoot(released.state)).toBe(true);
+    const boot = Resident.boot(released.state, false);
+    expect(boot.out).toEqual([{ tag: "Launch", ticket: boot.state.launch, join: false, explicit: false }]);
+    const refused = Resident.started(boot.state, boot.state.launch, "RefusedToStart", 0);
+    expect(Resident.canStart(refused.state, "ByAgent")).toBe(false);
+    expect(Resident.canStart(refused.state, "ByOwner")).toBe(true);
+    const resumed = Resident.start(refused.state, false, "ByOwner");
+    expect(resumed.out).toEqual([{ tag: "Launch", ticket: resumed.state.launch, join: false, explicit: true }]);
+    const cancelled = Resident.cancelStart(resumed.state, resumed.state.launch);
+    expect(cancelled.out).toContainEqual({ tag: "Halt", start: resumed.state.launch, ticket: cancelled.state.halt, temporary: false });
     stopGate.release();
 
     const reviewRun = await startAccountRuntime({

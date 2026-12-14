@@ -464,6 +464,166 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
+    @Test
+    public void settingsChecksBothSupervisorsEvenWhenProviderStatusHidesTheResident() throws Exception {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        var runner = AlphaLocalAgentRunner.shared(app);
+        try {
+            refuseLocalPayload(runner);
+            var failed = AlphaAgentService.beginSettingsSignOut(context, credential);
+            assertTrue(failed != null && !failed.resume());
+            try {
+                assertTrue(AlphaAgentService.awaitSettingsSignOut(context, failed));
+            } finally {
+                AlphaAgentService.finishSettingsSignOut(context, failed);
+            }
+            assertTrue(runner.exhausted());
+            assertTrue(runner.stopAndAwait(5_000L));
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+            ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(context));
+            ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+            assertEquals("config", AlphaAgentService.status(context).getString("failure"));
+            var hidden = AlphaAgentService.beginSettingsSignOut(context, credential);
+            assertTrue(hidden != null && hidden.resume());
+            try {
+                assertTrue(AlphaAgentService.awaitSettingsSignOut(context, hidden));
+                assertFalse(runner.isActive());
+                assertEquals("config", AlphaAgentService.status(context).getString("failure"));
+                var channel = AgentService.channel();
+                long epoch = channel.policy().firstOpenable(1L);
+                assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("fake.sock")));
+                try {
+                    assertFalse(AlphaAgentService.settingsSupervisorsStopped(context));
+                } finally {
+                    channel.retire(epoch);
+                }
+            } finally {
+                AlphaAgentService.finishSettingsSignOut(context, hidden);
+            }
+            assertEquals(0, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
+    @Test
+    public void settingsFailureLeavesAnExplicitStopAloneAndNeverResumesAReplacementOwner() throws Exception {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        try {
+            AlphaAgentService.stopForOwner(context);
+            AlphaAgentService.resetAutoStartStateForTest();
+            assertNull(AlphaAgentService.beginSettingsSignOut(context, "wrong"));
+            var stopped = AlphaAgentService.beginSettingsSignOut(context, credential);
+            assertTrue(stopped != null);
+            try {
+                assertTrue(AlphaAgentService.awaitSettingsSignOut(context, stopped));
+                assertNull(AlphaAgentService.beginSettingsSignOut(context, credential));
+                AlphaAgentService.ensureSettingsAgent(context, credential);
+            } finally {
+                AlphaAgentService.finishSettingsSignOut(context, stopped);
+            }
+            AlphaAgentService.ensureSettingsAgent(context, credential);
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(0, context.starts);
+
+            AlphaAgentService.clearOwnerStopped(context);
+            var runner = AlphaLocalAgentRunner.shared(app);
+            for (String ending : java.util.List.of("cancel", "stop", "switch")) {
+                assertTrue(runner.stopAndAwait(5_000L));
+                ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(context));
+                ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                var hold = AlphaAgentService.beginSettingsSignOut(context, credential);
+                assertTrue(hold != null && hold.resume());
+                try {
+                    AlphaAgentService.finishSettingsSignOut(context, stopped);
+                    AlphaAgentService.ensureSettingsAgent(context, credential);
+                    assertTrue(AlphaAgentService.awaitSettingsSignOut(context, hold));
+                    if ("stop".equals(ending)) AlphaAgentService.stopForOwner(context);
+                    if ("switch".equals(ending)) {
+                        store.signOut();
+                        signIn(store, "bob", "second");
+                        assertFalse(AlphaAgentService.awaitSettingsSignOut(context, hold));
+                    }
+                } finally {
+                    AlphaAgentService.finishSettingsSignOut(context, hold);
+                }
+                assertEquals(1, context.starts);
+                if ("stop".equals(ending)) {
+                    assertTrue(AlphaAgentService.isOwnerStopped(context));
+                    AlphaAgentService.clearOwnerStopped(context);
+                }
+            }
+            AlphaAgentService.ensureSettingsAgent(context, credential);
+            assertEquals(1, context.starts);
+            AlphaAgentService.ensureSettingsAgent(context, ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId());
+            assertEquals(2, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"
+    @Test
+    public void classicOnlyOwnerStartClearsStopAndOnlyTheHoldingPageEndsItsChange() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var automatic = AlphaAgentService.ClassicLifecycle.request(true, false);
+        var explicit = AlphaAgentService.ClassicLifecycle.request(true, true);
+        var transport = AlphaAgentService.ClassicLifecycle.request(false, true);
+        try (var page = new AlphaAgentService.ClassicLifecycle();
+             var overlay = new AlphaAgentService.ClassicLifecycle()) {
+            assertTrue(page.stop(context, false));
+            AlphaAgentService.resetAutoStartStateForTest();
+            assertFalse(page.start(context, automatic));
+            assertFalse(overlay.start(context, transport));
+            assertFalse(overlay.start(context, AlphaAgentService.ClassicLifecycle.Start.RESTART));
+            assertEquals("unavailable", AlphaAgentService.ClassicLifecycle.refused().optString("state"));
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(0, context.starts);
+
+            assertTrue(page.start(context, explicit));
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(1, context.starts);
+
+            assertTrue(page.stop(context, true));
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            AlphaAgentService.ensureAgentStarted(context);
+            assertFalse(page.start(context, transport));
+            assertFalse(overlay.start(context, automatic));
+            assertFalse(overlay.start(context, explicit));
+            assertFalse(page.start(context, explicit));
+            assertFalse(page.start(context, transport));
+            assertEquals(1, context.starts);
+            assertTrue(page.start(context, automatic));
+            assertEquals(2, context.starts);
+
+            assertTrue(page.stop(context, true));
+            AlphaAgentService.stopForOwner(context);
+            assertFalse(page.start(context, automatic));
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(2, context.starts);
+            assertTrue(page.stop(context, true));
+            page.close();
+            assertFalse(page.start(context, explicit));
+            assertFalse(overlay.start(context, automatic));
+            assertTrue(overlay.start(context, explicit));
+            assertEquals(3, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
     @Test
     public void corruptJournalAndMissingKeyNeverBecomeASignedOutDeviceBeforeRecovery() {
         Journal journal = new Journal();

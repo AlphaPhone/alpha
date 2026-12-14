@@ -178,7 +178,9 @@ public final class AlphaPlatformBrokerService extends Service {
 
         @Override public String signInCall(String method, String argsJson) {
             String callingPkg = requireAuthorizedPackage();
-            if (!policy.isSignInMethodAllowed(callingPkg, method)) {
+            if (!policy.isSignInMethodAllowed(callingPkg, method)
+                    || ("signOut".equals(method) && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPkg)
+                        && !policy.isLifecycleCommandAllowed(callingPkg))) {
                 return signInError("rejected", "Sign-in method not permitted for " + callingPkg);
             }
             return handleSignInMethod(callingPkg, method, argsJson);
