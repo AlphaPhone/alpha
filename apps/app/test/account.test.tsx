@@ -1545,7 +1545,7 @@ describe("Account", () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha account");
 
-    // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself"
+    // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
     scene.agentStartFailuresLeft = Resident.maxTries;
     scene.agentState = "failed";
     scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });

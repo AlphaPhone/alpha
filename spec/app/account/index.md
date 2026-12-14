@@ -131,11 +131,13 @@ pure def leadsToTheFirstStartIsMade(s: Resident, later: Resident): bool =
 pure val fair_boot = "weak"
 ```
 
-### After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself
+### Only the owner can start the agent from Account when a retry needs their decision
 
 The owner is asked after four automatic retries failed, after a start the
 phone refused for a reason another start cannot fix, and after cancelling
-a start.
+a start. An assistant card may open Account. Only pressing Start in
+Account requests an owner start. Showing or opening the card cannot
+restart the agent or clear a Stop.
 
 ```quint
 pure val maxTries = 4
@@ -146,13 +148,15 @@ pure def gaveUp(s: Resident): bool =
 
 pure def ownerIsAsked(s: Resident): bool = s.phase == Down and not(held(s)) and gaveUp(s)
 
-pure def canStart(s: Resident, origin: O::Origin): bool = ownerIsAsked(s) and O::opens(origin)
+pure def canStart(s: Resident, origin: O::Origin): bool = ownerIsAsked(s) and O::acts(origin)
 
 pure def start(s: Resident, found: bool, origin: O::Origin): Moved =
   launched(found, canStart(s, origin), { ...s, tries: 0 })
 
 pure def lawTheAgentNeverStartsItself(origin: O::Origin): bool =
-  not(canStart({ ...initial, why: CannotStart }, O::ByAgent)) and (canStart({ ...initial, why: CannotStart }, origin) iff O::opens(origin))
+  not(canStart({ ...initial, why: CannotStart }, O::ByAgent)) and
+    not(canStart({ ...initial, why: CannotStart }, O::ByCard)) and
+    (canStart({ ...initial, why: CannotStart }, origin) iff O::acts(origin))
 ```
 
 ### Only the owner starts an agent that waits for them

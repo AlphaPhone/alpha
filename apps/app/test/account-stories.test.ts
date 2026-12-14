@@ -557,6 +557,7 @@ describe("Account story specifications", () => {
     expect(boot.out).toEqual([{ tag: "Launch", ticket: boot.state.launch, join: false, explicit: false }]);
     const refused = Resident.started(boot.state, boot.state.launch, "RefusedToStart", 0);
     expect(Resident.canStart(refused.state, "ByAgent")).toBe(false);
+    expect(Resident.canStart(refused.state, "ByCard")).toBe(false);
     expect(Resident.canStart(refused.state, "ByOwner")).toBe(true);
     const resumed = Resident.start(refused.state, false, "ByOwner");
     expect(resumed.out).toEqual([{ tag: "Launch", ticket: resumed.state.launch, join: false, explicit: true }]);
