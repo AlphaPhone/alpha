@@ -587,9 +587,19 @@ public final class ThinNotesObservation {
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
     }
 
-    public static boolean opensBrowserTabPosition(Profile profile, String layer, String role, String label) {
+    private static boolean browserButton(Profile profile, String role) {
         return profile != null && "browser".equals(profile.app().id()) && "ai.alphacompute.browser".equals(profile.app().applicationId())
-            && APP_ACTION.equals(profile.carrier()) && "browser-switcher".equals(layer) && "button".equals(role)
+            && APP_ACTION.equals(profile.carrier()) && "button".equals(role);
+    }
+
+    public static boolean changesPageAddressEditor(Profile profile, String layer, String role, String label) {
+        if (!browserButton(profile, role)) return false;
+        if ("browser-loaded-address".equals(layer)) return "Cancel editing".equals(label) || "Clear address".equals(label);
+        return ("browser-page".equals(layer) || "browser-failed".equals(layer)) && "Edit address".equals(label);
+    }
+
+    public static boolean opensBrowserTabPosition(Profile profile, String layer, String role, String label) {
+        return browserButton(profile, role) && "browser-switcher".equals(layer)
             && label != null && BROWSER_TAB_POSITION_LABEL.matcher(label).matches();
     }
 

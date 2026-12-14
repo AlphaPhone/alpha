@@ -1053,7 +1053,11 @@ shows a hint. Filling that field, pressing **Clear address** and then
 On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
-the same tab and page, if any. The screen offer withholds original and draft
+the same tab and page, if any. When Edit address, Clear address or Cancel
+editing is bound to a loaded or failed page, the standalone app allows
+up to four seconds for that exact visit to confirm the result. It checks
+the original action without pressing again. A replaced visit or an expired
+deadline cannot confirm a change. The screen offer withholds original and draft
 addresses, suggestions and page contents. The owner submits the address.
 In standalone Browser, a normal tab can report **Loading page** while
 navigation is in progress, without an address, page content or actions.

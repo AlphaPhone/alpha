@@ -495,6 +495,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))
             || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
+            || ThinNotesObservation.changesPageAddressEditor(profile, layer, role, label)
             || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
             || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
