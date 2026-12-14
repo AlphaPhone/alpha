@@ -1749,6 +1749,10 @@ final class AlphaNativeScreen {
         });
     }
 
+    private void cancelStaleDescription() {
+        if (cancelRead != null && descriptionOwner != null && !descriptionOwner.getAsBoolean()) runNow(cancelRead);
+    }
+
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(DescriptionRequest request) {
         var reply = request.reply();
@@ -1756,7 +1760,7 @@ final class AlphaNativeScreen {
             reply.accept(null);
             return;
         }
-        if (cancelRead != null && descriptionOwner != null && !descriptionOwner.getAsBoolean()) runNow(cancelRead);
+        cancelStaleDescription();
         Target target = foreground;
         if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
             reply.accept(null);
@@ -1793,6 +1797,7 @@ final class AlphaNativeScreen {
     }
 
     void browserControl(BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
+        cancelStaleDescription();
         Target target = foreground;
         String unavailable = "That control isn’t available on the current Browser screen.";
         if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER

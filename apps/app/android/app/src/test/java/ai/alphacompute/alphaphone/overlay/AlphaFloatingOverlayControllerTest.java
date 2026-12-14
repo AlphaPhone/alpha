@@ -24,6 +24,7 @@ import android.content.Context;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.SystemClock;
 import android.service.voice.VoiceInteractionSession;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -46,6 +47,7 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -58,6 +60,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowChoreographer;
 
 @RunWith(RobolectricTestRunner.class)
@@ -913,7 +917,9 @@ public final class AlphaFloatingOverlayControllerTest {
             visit = session.new CoreAssistVisit();
             setField(session, "coreAssistVisit", visit);
             setField(overlay, "coreAssistVisit", visit);
-            setField(visit, "admittedOwnedApp", true);
+            boolean localBrowser = AlphaNativeScreen.BROWSER_ACTIVITY.equals(app);
+            setField(visit, "localBrowser", localBrowser);
+            setField(visit, "admittedOwnedApp", !localBrowser);
             setField(visit, "localAssistant", screen.isSignedLocalAssistant(app));
             setField(overlay, "sheetOverAssistant", visit.localAssistant());
             setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
@@ -2071,7 +2077,27 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Implements(VoiceInteractionSession.class)
+    public static final class BrowserActions {
+        final List<Consumer<List<DirectAction>>> reads = new ArrayList<>();
+        final List<DirectAction> presses = new ArrayList<>();
+
+        @Implementation protected void requestDirectActions(VoiceInteractionSession.ActivityId activity,
+            CancellationSignal signal, Executor executor, Consumer<List<DirectAction>> reply) {
+            reads.add(reply);
+        }
+
+        @Implementation protected void performDirectAction(DirectAction action, Bundle args,
+            CancellationSignal signal, Executor executor, Consumer<Bundle> reply) {
+            presses.add(action);
+            Bundle result = new Bundle();
+            result.putString(ThinNotesObservation.STATUS, "applied");
+            reply.accept(result);
+        }
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Config(shadows = BrowserActions.class)
     @Test public void readsNativeBrowserControlsOnlyOnTheirMountedLayer() throws Exception {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
@@ -2101,6 +2127,27 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("browser", "browser-page", "button", "Edit address")), 1);
         assertNotNull(page);
         assertTrue(page.summary().contains("Edit address"));
+        try (var host = Robolectric.buildActivity(Activity.class).setup()) {
+            var task = new ComposingControls(host.get(), false, browser);
+            BrowserActions android = org.robolectric.shadow.api.Shadow.extract(getField(task.screen, "session"));
+            var current = new AtomicBoolean(true);
+            var descriptions = new ArrayList<AlphaNativeScreen.Description>();
+            task.visit.describe(current::get, descriptions::add);
+            current.set(false);
+            var replies = new ArrayList<String>();
+            var press = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press New tab"));
+            assertNotNull(press);
+            task.visit.browserControl(press, () -> true, replies::add);
+            assertTrue(replies.isEmpty());
+            android.reads.get(0).accept(List.of(menu));
+            assertTrue(replies.isEmpty());
+            var newTab = nativeAction("browser", "browser-menu", "button", "New tab");
+            android.reads.get(1).accept(List.of(newTab));
+            assertEquals(java.util.Collections.singletonList(null), descriptions);
+            assertEquals(List.of(newTab), android.presses);
+            assertEquals(1, replies.size());
+            task.overlay.chatClientForTest().close();
+        }
         var tab = nativeAction("browser", "browser-tabs", "button", "Open tab in position 8");
         var tabs = AlphaNativeScreen.Offer.parse(browser, List.of(tab,
             nativeAction("browser", "browser-tabs", "button", "Back to page")), 2);
