@@ -216,6 +216,7 @@ interface ScheduledTask {
 
 export interface WorkflowsScene {
   catalogGeneration?: 1;
+  catalogManualOnly?: boolean;
   generatedDraft?: PhoneWorkflowSpec;
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
@@ -232,6 +233,7 @@ export interface WorkflowsScene {
   /** Workflows the typed builder saved, as the agent lists them, and each save's receipt by its mutation. */
   readonly created: Statement[];
   readonly saves: Map<string, Record<string, unknown>>;
+  beforeSaveReply?: (stage: "save" | "check", reply: Response) => Promise<Response>;
   readonly decisions: Array<{ version: string; digest: string; approved: boolean }>;
   run: boolean;
   stage: "Running" | "Waiting" | "Device" | "Done" | "Stopped";
@@ -352,7 +354,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
         }
         case "/api/scheduled-tasks": return Response.json({ tasks: world.tasks });
         case "/api/workflow/workflows": return Response.json({ workflows: [...world.statement.removed ? [] : [world.statement], ...world.created] });
-        case "/api/workflow/phone/catalog": return Response.json({ ...catalog, generationProtocol: world.catalogGeneration });
+        case "/api/workflow/phone/catalog": return Response.json({
+          ...catalog, generationProtocol: world.catalogGeneration,
+          triggers: world.catalogManualOnly ? catalog.triggers.filter(({ kind }) => kind === "manual") : catalog.triggers,
+        });
         case "/api/workflow/removed-workflows": return Response.json({ workflows: world.statement.removed ? [world.statement, removed] : [removed] });
         case `/api/workflow/workflows/${record.id}`: return Response.json(world.statement);
         case `/api/workflow/workflows/${removed.id}`: return Response.json(removed);
@@ -375,7 +380,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       if (saved !== undefined) return Response.json(saved);
       if (world.created.some((one) => url.pathname === `/api/workflow/workflows/${one.id}/executions`)) return Response.json({ executions: [] });
       const mutation = url.pathname.startsWith("/api/workflow/phone/mutations/") ? url.pathname.slice("/api/workflow/phone/mutations/".length) : undefined;
-      if (mutation !== undefined) return Response.json({ mutationId: mutation, receipt: world.saves.get(mutation) ?? null });
+      if (mutation !== undefined) {
+        const reply = Response.json({ mutationId: mutation, receipt: world.saves.get(mutation) ?? null });
+        return world.beforeSaveReply?.("check", reply) ?? reply;
+      }
     },
     (request, url) => {
       if (request.method !== "PUT" || !url.pathname.startsWith("/api/triggers/")) return;
@@ -495,7 +503,8 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
             specDigest, compilerRevision: catalog.compilerRevision, appliedAt: "2026-11-24T09:00:00.000Z",
           };
           world.saves.set(body.mutationId, receipt);
-          return Response.json({ receipt });
+          const reply = Response.json({ receipt });
+          return world.beforeSaveReply?.("save", reply) ?? reply;
         });
       }
       if (url.pathname === `${executionPath}/approvals/${approvalNode}/0`) {

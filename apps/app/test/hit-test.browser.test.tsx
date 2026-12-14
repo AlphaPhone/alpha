@@ -2312,11 +2312,14 @@ describe("Browser hit-test", () => {
     // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
     const discardDraft = page.getByRole("button", { name: "Discard draft", exact: true });
     const confirmDiscard = page.getByRole("button", { name: "Confirm discard", exact: true });
-    const startComposeDraft = async (title: string, text: string) => {
+    const startComposeDraft = async (title: string, ...texts: string[]) => {
       await actThin("Name", title);
-      await actThin("Text", text);
-      add.element().scrollIntoView({ block: "center" });
-      await actThin("Add step");
+      for (const text of texts) {
+        input.element().scrollIntoView({ block: "center" });
+        await actThin("Text", text);
+        add.element().scrollIntoView({ block: "center" });
+        await actThin("Add step");
+      }
       step.element().scrollIntoView({ block: "center" });
       await actThin("Step", "Compose text");
       await actThin("Prefix", prefixText);
@@ -2328,6 +2331,8 @@ describe("Browser hit-test", () => {
     time.element().scrollIntoView({ block: "center" });
     await actThin("Time", "07:15");
     await discardDraft.click();
+    await expect.element(name).toHaveValue("Temporary draft");
+    await expect.element(time).toHaveValue("07:15");
     await expect.element(prefix).toHaveValue(prefixText);
     await expect.element(suffix).toHaveValue(suffixText);
     prefix.element().scrollIntoView({ block: "center" });
@@ -2341,8 +2346,18 @@ describe("Browser hit-test", () => {
     expect(steps.getByRole("listitem").elements()).toHaveLength(0);
     expect(thinBridge()?.perform(discardedPrefix, "Old input")).toBe("refused");
     name.element().scrollIntoView({ block: "center" });
-    await startComposeDraft("No steps yet", "Not yet added");
-    await page.getByRole("button", { name: "Remove last step", exact: true }).click();
+    // spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
+    await startComposeDraft("No steps yet", "First input", "Second input");
+    await expect.element(inputFrom).toHaveTextContent("Step 2");
+    await actThin("Suffix", suffixText);
+    const removeLast = page.getByRole("button", { name: "Remove last step", exact: true });
+    await removeLast.click();
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
+    await expect.element(prefix).toHaveValue("");
+    await expect.element(suffix).toHaveValue("");
+    prefix.element().scrollIntoView({ block: "center" });
+    await actThin("Prefix", prefixText);
+    await removeLast.click();
     await expect.element(input).toHaveValue("");
     input.element().scrollIntoView({ block: "center" });
     await actThin("Text", "No steps committed");

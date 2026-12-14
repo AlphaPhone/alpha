@@ -247,19 +247,23 @@ describe("Account story specifications", () => {
       const old = (await current()).referral;
       expect(old.status).toBe("Loading");
       await reopen();
-      const fresh = shelf.snapshot();
-      if (fresh.tag !== "Read" || fresh.codeVisit === undefined) throw new Error("Missing fresh code visit");
-      expect(fresh.codeVisit).not.toBe(page.codeVisit);
+      const freshVisit = await vi.waitFor(() => {
+        const fresh = shelf.snapshot();
+        if (fresh.tag !== "Read" || fresh.plan?.tag !== "PlanRead" || fresh.codeVisit === undefined) throw new Error("Missing fresh code visit");
+        expect(fresh.codeVisit).not.toBe(page.codeVisit);
+        return fresh.codeVisit;
+      });
+      expect(await runtime.runPromise(visibleCodes(page.codeVisit, await current()))).toBeUndefined();
       await runtime.runPromise(readReferral(page.codeVisit));
       expect((await current()).referral).toMatchObject({ status: "Idle", ticket: old.ticket });
       scene.referral = { ...scene.referral, code: "NEW-REF" };
-      await runtime.runPromise(readReferral(fresh.codeVisit));
+      await runtime.runPromise(readReferral(freshVisit));
       await vi.waitFor(async () => expect((await current()).referral.status).toBe("Loaded"));
       const latest = await current();
       expect(Codes.canReferralRead(latest, old.ticket)).toBe(false);
       expect(latest.referral.ticket).toBeGreaterThan(old.ticket);
       expect(await runtime.runPromise(visibleCodes(page.codeVisit, latest))).toBeUndefined();
-      expect(await runtime.runPromise(visibleCodes(fresh.codeVisit, latest))).toEqual({ code: "NEW-REF" });
+      expect(await runtime.runPromise(visibleCodes(freshVisit, latest))).toEqual({ code: "NEW-REF" });
     } finally {
       gate.release();
     }
