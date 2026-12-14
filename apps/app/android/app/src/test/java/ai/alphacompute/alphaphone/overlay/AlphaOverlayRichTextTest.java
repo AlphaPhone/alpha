@@ -285,6 +285,15 @@ public final class AlphaOverlayRichTextTest {
             assertEquals("Google Maps", result.attribution());
             assertEquals("geo:37.795500,-122.393700?q=coffee", AlphaOverlayRichText.buildOpenMapsIntent(result).getDataString());
         }
+        String reordered = """
+            [MAPSCARD]{"kind":"places","query":"coffee","places":[
+              {"name":"Harbor","address":"1 Pier St"},{"address":"1 Pier St","name":"Harbor"}]}[/MAPSCARD]
+            [MAPSCARD]{"query":"coffee","kind":"places","places":[
+              {"address":"1 Pier St","name":"Harbor"},{"name":"Harbor","address":"1 Pier St"}]}[/MAPSCARD]
+            """;
+        var combined = AlphaOverlayRichText.parse(reordered, false).cards();
+        assertEquals(1, combined.size());
+        assertEquals(List.of("Harbor · 1 Pier St"), combined.get(0).lines());
         for (String other : List.of(card.replace("Sixth", "Another"), card.replace("37.7955", "37.82"),
                 card.replace("Google Maps", "Other source"), card.replace("coffee", "tea"),
                 "[MAPSCARD]{\"kind\":\"place\",\"place\":{\"name\":\"Ferry Building\"}}[/MAPSCARD]",

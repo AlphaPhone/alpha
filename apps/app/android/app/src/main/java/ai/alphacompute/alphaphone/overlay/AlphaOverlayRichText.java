@@ -97,7 +97,7 @@ final class AlphaOverlayRichText {
             return new ParsedReply("", "", "", List.of(), List.of());
         }
         List<CardSpec> cards = new ArrayList<>();
-        Set<String> placeResults = new HashSet<>();
+        Set<Map<String, Object>> placeResults = new HashSet<>();
         Map<String, ShareChoice> choices = new LinkedHashMap<>();
         StringBuilder proseOut = new StringBuilder(rawText.length());
         String[] rawLines = rawText.split("\n", -1);
@@ -348,7 +348,7 @@ final class AlphaOverlayRichText {
         StringBuilder proseOut,
         List<CardSpec> cards,
         Map<String, ShareChoice> choices,
-        Set<String> placeResults
+        Set<Map<String, Object>> placeResults
     ) {
         String cleaned = stripTurnTags(chunk, streaming);
         cleaned = stripToolCallsAndMetaBlocks(cleaned, streaming, choices);
@@ -439,7 +439,7 @@ final class AlphaOverlayRichText {
         return out;
     }
 
-    private static String extractStructuredCards(String text, boolean streaming, List<CardSpec> outCards, Set<String> placeResults) {
+    private static String extractStructuredCards(String text, boolean streaming, List<CardSpec> outCards, Set<Map<String, Object>> placeResults) {
         StringBuilder kept = new StringBuilder(text.length());
         int cursor = 0;
         Matcher openMatcher = CARD_OPEN.matcher(text);
@@ -502,7 +502,26 @@ final class AlphaOverlayRichText {
         return (ticks % 2) == 1;
     }
 
-    private static CardSpec parseCardPayload(String tagName, String payload, Set<String> placeResults) {
+    private static Map<String, Object> placeFields(JSONObject object) {
+        var fields = new LinkedHashMap<String, Object>();
+        for (var keys = object.keys(); keys.hasNext();) {
+            String key = keys.next();
+            fields.put(key, placeValue(object.opt(key)));
+        }
+        return fields;
+    }
+
+    private static Object placeValue(Object value) {
+        if (value instanceof JSONObject object) return placeFields(object);
+        if (value instanceof JSONArray array) {
+            var items = new ArrayList<>(array.length());
+            for (int i = 0; i < array.length(); i++) items.add(placeValue(array.opt(i)));
+            return items;
+        }
+        return value;
+    }
+
+    private static CardSpec parseCardPayload(String tagName, String payload, Set<Map<String, Object>> placeResults) {
         if (payload == null || payload.isBlank()) return null;
         String trimmed = payload.trim();
         if (!trimmed.startsWith("{")) return null;
@@ -510,7 +529,7 @@ final class AlphaOverlayRichText {
             JSONObject obj = new JSONObject(trimmed);
             if ("MAPSCARD".equalsIgnoreCase(tagName)) {
                 String kind = optClean(obj, "kind").toLowerCase(Locale.ROOT);
-                if (("place".equals(kind) || "places".equals(kind)) && !placeResults.add(obj.toString())) return null;
+                if (("place".equals(kind) || "places".equals(kind)) && !placeResults.add(placeFields(obj))) return null;
                 return parseMapsCardObject(obj, kind);
             }
             return parseGenericCardObject(tagName, obj);
@@ -541,12 +560,12 @@ final class AlphaOverlayRichText {
                 String title = PlacePresentation.searchTitle(query, nearName);
                 List<String> lines = new ArrayList<>();
                 JSONArray places = obj.optJSONArray("places");
-                Set<String> seen = new HashSet<>();
+                Set<Map<String, Object>> seen = new HashSet<>();
                 if (places != null) {
                     for (int i = 0; i < places.length() && lines.size() < 5; i++) {
                         JSONObject item = places.optJSONObject(i);
                         String name = optClean(item, "name");
-                        if (name.isEmpty() || !seen.add(item.toString())) continue;
+                        if (name.isEmpty() || !seen.add(placeFields(item))) continue;
                         String address = PlacePresentation.shortAddress(name, optClean(item, "formattedAddress", "address"));
                         lines.add(address.isEmpty() ? name : name + " · " + address);
                     }

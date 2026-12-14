@@ -122,6 +122,11 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
   return mounted;
 }
 
+async function arriveAtHarbour(world: ReturnType<typeof scene>, alpha: Alpha, runtime: ReturnType<typeof maps.runtime>) {
+  move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
+  await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived" && s.link.locator === "Nobody");
+}
+
 describe("Maps on a phone", () => {
   // spec/app/maps/navigation.md, "Story: Reroute"
   // spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
@@ -501,8 +506,7 @@ describe("Maps on a phone", () => {
     await assertTripAndConnection();
 
     // spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"
-    move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
-    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived" && s.link.locator === "Nobody");
+    await arriveAtHarbour(world, alpha, runtime);
     await assertTripAndConnection();
     await until(alpha, runtime, Screen, () => world.maps.watches.size === 0);
 
@@ -599,8 +603,7 @@ describe("Maps on a phone", () => {
     const notice = Promise.withResolvers<void>();
     world.maps.arrivalAnswer = notice.promise;
     onTestFinished(() => notice.resolve());
-    move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
-    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived");
+    await arriveAtHarbour(world, alpha, runtime);
     await expect.poll(() => world.maps.guidance.arrivals).toEqual(["Arrived at Harbour Cafe."]);
     expect(world.maps.guidance.session).toBe(active);
     await drawn(() => notice.resolve());
@@ -616,8 +619,7 @@ describe("Maps on a phone", () => {
     world.maps.arrivalAnswer = notice.promise;
     await seen(false);
     await until(alpha, runtime, Screen, (s) => s.trip.away);
-    move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
-    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived" && s.link.locator === "Nobody");
+    await arriveAtHarbour(world, alpha, runtime);
     await expect.poll(() => world.maps.guidance.arrivals).toHaveLength(1);
     expect(world.maps.guidance.session).toBe("alpha-maps-1");
     await drawn(() => notice.reject(new Error("Notification unavailable")));
