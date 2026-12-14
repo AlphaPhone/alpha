@@ -1239,13 +1239,13 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     world.phone = true;
     const identity = await Effect.runPromise(workflowSha(["https://device.alpha.invalid", world.notes.ownerIdentity, world.notes.owner]));
     const slot = `workflow-draft:v1:${identity}`;
-    const earlierSpec = {
+    const earlierSpec = await Effect.runPromise(validatePhoneWorkflowSpec({
       version: 1,
       name: "Morning note",
       description: "",
       trigger: { kind: "manual" },
       steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }],
-    };
+    }));
     return { world, identity, slot, earlierSpec };
   }
 
@@ -1347,7 +1347,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
   it('Checks a previously submitted draft before allowing another save (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
     const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
 
-    const pending = { mutationId: "c1b49bcd-260f-4220-b516-38dbead28199", specDigest: "a".repeat(64), compilerRevision: "fake-compiler-1" };
+    const pending = { mutationId: "c1b49bcd-260f-4220-b516-38dbead28199", specDigest: await Effect.runPromise(workflowSha(earlierSpec)), compilerRevision: "fake-compiler-1" };
     world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: earlierSpec, pending }));
     const { alpha, area } = await openEarlierDraft(world, earlierSpec.name);
     expect(world.platform.earlier.has(slot)).toBe(false);
@@ -1361,6 +1361,40 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     await press("Allow a different save");
     await until(alpha, area, Builder, (next) => !next.save.offered);
     expect(world.workflows.saves.size).toBe(0);
+  });
+
+  // spec/app/workflows/builder.md, "Each save is applied at most once: a draft is cleared once per save the agent applied"; spec/app/workflows/builder.md, "A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked"
+  it.each(["confirmed", "resend", "different content"])("keeps a later draft when the original submission lacked a revision (%s)", async (answer) => {
+    const { world, earlierSpec: spec } = await earlierDraftSlot();
+    const expected = { mutationId: "696fe827-5223-4752-8e84-b3d9939e6249", specDigest: await Effect.runPromise(workflowSha(spec)), compilerRevision: "fake-compiler-1" };
+    if (answer === "confirmed") world.workflows.saves.set(expected.mutationId, {
+      ...expected, workflowId: "saved-1", operation: "create", previousVersionId: null, versionId: "saved-1-v1", appliedAt: "2026-11-24T09:00:00.000Z",
+    });
+    const { alpha, area } = await onList(world);
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const key = "alpha/workflows/draft/" + encodeURIComponent(await area.runPromise(ownerAt()));
+    const replacement = JSON.stringify({ ...spec, name: answer === "different content" ? "New draft" : spec.name, held: 9 });
+    await area.runPromise(store.set(key, replacement));
+    await area.runPromise(store.set(key + "/submit", JSON.stringify({ id: 7, expected })));
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.save.attempt.outcome === "Sent" && !state.save.live);
+    await press("Check save");
+    if (answer === "different content") {
+      await until(alpha, area, Builder, (state) => state.save.record.status === "Failed");
+      expect(button("Review the same save")).toBeUndefined();
+      await press("Allow a different save");
+      expect(world.workflows.saves.size).toBe(0);
+    } else {
+      if (answer === "resend") {
+        await until(alpha, area, Builder, (state) => state.save.offered);
+        await press("Review the same save");
+        await pressOnTop("Send again");
+      }
+      await until(alpha, area, Builder, (state) => state.saved === 1);
+      expect([...world.workflows.saves.keys()]).toEqual([expected.mutationId]);
+    }
+    await vi.waitFor(async () => expect(await area.runPromise(store.get(key + "/submit"))).toBeUndefined());
+    expect(await area.runPromise(store.get(key))).toBe(replacement);
   });
 
   it('Adopts an earlier Alpha workflow draft once, clears its slot after readback, and never overwrites a kept draft (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
