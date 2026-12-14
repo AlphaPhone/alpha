@@ -27,7 +27,7 @@ import type { LinkCache } from "./link.vibe"
 import { type OwnerReady, followOwner } from "./owner.vibe"
 import { datedReminders } from "./reminders.ts"
 import { type Person, type Read, androidWindowOf, occurrenceOf, onDay, repeatText } from "./shown.ts"
-import { type Requests, Shown } from "./stores.vibe"
+import { type EditPresentation, type Requests, Shown } from "./stores.vibe"
 import { inspectShown } from "./subject.vibe"
 import { civilDay, dayStart, feedParams, localDate, openLink, plainHttps, readWindow } from "./time.ts"
 
@@ -385,4 +385,4 @@ const reminders = started(effect {
 export const calendar = together(kept, told, accessOnReturn, fronted, widened, writing, covering, forms, reviews, detailWatch, reminders)
 
 /** Every machine and scoped store of the Calendar area, which its screen reads, and Alpha's time. */
-export type Calendared = View.Machine | OwnerReady | Writes.Machine | Changes.Machine | Linking.Machine | Held.Machine | Canvas.Machine | Reopen.Machine | Shell.Machine | Cloud | Device | Time | KeyValueStore.KeyValueStore | Shown | Requests | DeletionMeta | LinkCache | Notices.Machine | Said
+export type Calendared = View.Machine | OwnerReady | Writes.Machine | Changes.Machine | Linking.Machine | Held.Machine | Canvas.Machine | Reopen.Machine | Shell.Machine | Cloud | Device | Time | KeyValueStore.KeyValueStore | Shown | Requests | EditPresentation | DeletionMeta | LinkCache | Notices.Machine | Said

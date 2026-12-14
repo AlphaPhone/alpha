@@ -3245,7 +3245,9 @@ describe("the agent on a phone", () => {
     expect(await runtime.runPromise(store.get(key))).toBe("{");
   });
 
-  it("Let the assistant act only on what I have open (spec/app/calendar/index.md, \"Story: Let the assistant act only on what I have open\")", async () => {
+  it("Let the assistant act only on what I have open (spec/app/calendar/index.md, \"Story: Let the assistant act only on what I have open\"; spec/app/calendar/sharing.md, \"A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not\")", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const { world, alpha, runtime } = await onGrantedPhone();
 
     // spec/app/calendar/index.md, "The assistant is given the open event only while it shows, and the day shown only on a plain, current day"
@@ -3256,6 +3258,43 @@ describe("the agent on a phone", () => {
     await hardware("back");
     await until(alpha, runtime, View, (s) => s.open === 0);
     await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));
+    const proposal = (change: Extract<Parameters<typeof executeMedia>[1], { type: "calendar_edit_local" }>["change"]) =>
+      executeMedia(alpha, { type: "calendar_edit_local", event: { title: "Gym", date: "2026-11-24" }, change },
+        { proposalId: "edit-gym", operationId: "edit-gym", attemptId: 1 }, { current: () => Promise.resolve(true) });
+    const refused = { kind: "refused", code: NOT_DISPATCHED };
+    const readDraft = Editor.use((editor) => editor.get());
+    for (const change of [
+      { date: "2027-03-14", time: "02:30" },
+      { date: "2027-11-07", time: "01:30" },
+      { date: "2027-11-07", time: "00:30", durationMinutes: 60 },
+    ]) {
+      expect(await proposal(change)).toEqual(refused);
+      expect(await runtime.runPromise(readDraft)).toMatchObject({ form: "NoForm", kept: false });
+    }
+
+    vi.stubEnv("TZ", "Antarctica/Troll");
+    expect(await proposal({ date: "2027-10-31", time: "01:30" })).toEqual(refused);
+    vi.stubEnv("TZ", "America/New_York");
+
+    for (const ownerEdits of [false, true]) {
+      world.calendar.holdFeed = true;
+      const attempt = proposal({ title: "Training" });
+      await vi.waitFor(() => expect(world.calendar.heldFeed).toHaveLength(1));
+      world.calendar.events.push(agentEvent("Gym", world.at(0, 11), world.at(0, 12)));
+      await drawn(() => world.calendar.heldFeed.shift()?.());
+      await vi.waitFor(() => expect(world.calendar.heldFeed).toHaveLength(1));
+      if (ownerEdits) {
+        await fill("Title", "My training plan");
+        await until(alpha, runtime, Editor, (state) => state.kept && state.draft.edits > 0);
+      }
+      world.calendar.holdFeed = false;
+      await drawn(() => world.calendar.heldFeed.shift()?.());
+      expect(await attempt).toEqual(refused);
+      await until(alpha, runtime, Editor, (state) => ownerEdits ? state.form === "EditEvent" && state.shown && state.kept : state.form === "NoForm" && !state.kept);
+      if (ownerEdits) expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("My training plan");
+      expect(world.calendar.phoneEvents.map((event) => event.title)).toEqual(["Gym"]);
+      world.calendar.events.pop();
+    }
   });
 
   it("Let the agent change my phone's calendar only through my reviews (spec/app/calendar/actions.md, \"Story: Let the agent change my phone's calendar only through my reviews\"; spec/app/calendar/sharing.md, \"Story: Let a reviewed step read my phone's calendars for the range I approved\"; spec/app/calendar/sharing.md, \"Story: Be told plainly what the agent was shown of an event I named\")", async () => {

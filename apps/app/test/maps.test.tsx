@@ -1445,15 +1445,27 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && !s.trip.rerouting && plans().length > original);
     expect(plans().at(-1)?.body).toMatchObject({ from: coordinateOf(pointOf(stepOne)), to: harbour.coordinate });
     expect(plans()).toHaveLength(original + 1);
+
+    // spec/app/maps/index.md, "The owner is told why guidance ended when it was not by their own End"
+    await later(alpha, 60_000);
+    await reroute();
+    const current = () => runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    const kept = await current();
+    expect(kept.guideNotice).toBe("RerouteKept");
+    await hardware("back");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    expect(await current()).toMatchObject({ directions: true, guideNotice: "Quiet", trip: { route: kept.trip.route } });
   });
 
   it("Keeps a previous provider’s saved card removable without sharing or routing it (spec/app/maps/places.md, \"A saved provider place is used only with the open-data provider that served it\"; spec/app/maps/index.md, \"Saved places open from the map or the search\")", async () => {
     localStorage.setItem("alpha/maps/saved@1", JSON.stringify([
       { name: "Former gallery", spot: { name: gallery.name, at: pointOf(gallery.coordinate), providerId: "former-open", id: gallery.id } },
+      { name: "Former stop", spot: { name: "Former stop", at: pointOf(harbour.coordinate), providerId: "former-open" } },
       { name: "Office", spot: { name: "Office", at: pointOf(harbour.coordinate), providerId: "", id: "" } },
     ]));
     const world = scene();
-    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.keepable && s.saved.length === 2);
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.keepable && s.saved.length > 0);
+    expect((await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).saved).toHaveLength(3);
     await press("Former gallery");
     await until(alpha, runtime, Screen, (s) => s.restricted && s.place !== 0);
     expect(button("Remove from saved")).toBeDefined();
@@ -1461,10 +1473,15 @@ describe("Maps in a browser", () => {
     expect(world.maps.asked.some((r) => r.path.endsWith("/details"))).toBe(false);
     expect(button("Directions")).toBeUndefined();
     await press("Remove from saved");
-    await until(alpha, runtime, Screen, (s) => s.saved.length === 1 && s.notice === "PlaceRemoved");
+    await until(alpha, runtime, Screen, (s) => s.saved.length === 2 && s.notice === "PlaceRemoved");
     expect([button("Save"), button("Rename place"), button("Share")]).toEqual([undefined, undefined, undefined]);
     await press("Close place");
     await until(alpha, runtime, Screen, (s) => s.place === 0 && !s.restricted);
+    // spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
+    await press("Former stop");
+    await until(alpha, runtime, Screen, (s) => s.restricted && s.place !== 0);
+    expect(button("Directions")).toBeUndefined();
+    await press("Close place");
     await press("Search");
     await until(alpha, runtime, Screen, (s) => s.searching);
     await press("Office");
@@ -1734,6 +1751,28 @@ describe("Maps in a browser", () => {
 
     // spec/app/maps/index.md, "The agent may reroute the guidance the owner started, from a fix that can guide when the reroute is sent, or stop it": with no guidance the agent is told so
     expect(await asks({ kind: "stop" })).toEqual({ failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } });
+
+    // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation"
+    const current = () => runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    const preview = await current();
+    const reopen = async () => {
+      expect(await asks({ kind: "select", place: cafe })).toMatchObject({ status: { state: "selected" } });
+      expect(await current()).toMatchObject({
+        place: preview.place, directions: false, question: "NoQuestion", review: { showing: false },
+        trip: { route: preview.trip.route }, chosen: preview.chosen,
+      });
+      expect(button("Directions")).toBeDefined();
+    };
+    await reopen();
+    const delayed = Promise.withResolvers<void>();
+    onTestFinished(() => delayed.resolve());
+    world.maps.routeAnswer = delayed.promise;
+    expect(await asks({ kind: "start", request: { destination: cafe, travelMode: "drive" } })).toMatchObject({ status: { state: "awaiting-confirmation" } });
+    await until(alpha, runtime, Screen, (s) => s.trip.plan.status === "Loading");
+    await reopen();
+    await drawn(() => delayed.resolve());
+    await later(alpha, 100);
+    expect(await current()).toMatchObject({ directions: false, question: "NoQuestion", trip: { route: preview.trip.route, plan: { status: "Idle" } } });
   });
 
   it('Proposes a route from Home on cold Maps start and after permission is granted without prompting Android (spec/app/maps/index.md, "Story: Let the agent help with Maps")', async () => {

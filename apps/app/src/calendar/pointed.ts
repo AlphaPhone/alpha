@@ -3,7 +3,8 @@ import type { DeviceOperation } from "@elizaos/agent";
 import type { AndroidCalendarEvent } from "@elizaos/os-bridges";
 import type { Row } from "./shown.ts";
 import { onDay } from "./shown.ts";
-import { civilDay, dayStart, localDate, minutesOf, wallDateTime } from "./time.ts";
+import { wallTimeSavable } from "../../gen/app__calendar__writing.ts";
+import { civilDay, dayStart, localDate, localWallTime, minutesOf } from "./time.ts";
 
 /** The agent's read of the days the owner asked about. */
 export type DayRead = Extract<DeviceOperation, { readonly type: "calendar_read_day" }>;
@@ -141,14 +142,19 @@ export function candidates(rows: ReadonlyArray<Row>): SharedEvent[] {
  * length or else its own. An all-day event keeps whole days and moves only to a new day.
  * @throws {never}
  */
-export function retimed(row: Pick<Row, "begin" | "end" | "allDay">, change: EventEdit["change"]): Retimed {
+export function retimed(row: Pick<Row, "begin" | "end" | "allDay">, change: EventEdit["change"]): Retimed | undefined {
   const day = change.date === undefined ? civilDay(row.begin) : civilOf(change.date);
   if (row.allDay) {
     const begin = dayStart(day);
     return { begin, end: dayStart(day + Math.max(1, civilDay(row.end) - civilDay(row.begin))) };
   }
   const minutes = change.time === undefined ? minutesOf(row.begin) : clockMinutes(change.time);
-  const begin = wallDateTime(day, Math.floor(minutes / 60), minutes % 60);
+  const start = localWallTime(day, Math.floor(minutes / 60), minutes % 60);
+  if (!wallTimeSavable(start.kind)) return undefined;
+  const begin = change.date === undefined && change.time === undefined ? row.begin : start.ms;
   const length = change.durationMinutes === undefined ? row.end - row.begin : change.durationMinutes * 60_000;
-  return { begin, end: begin + Math.max(60_000, length) };
+  const end = begin + length;
+  const endClock = new Date(end);
+  const finish = localWallTime(civilDay(end), endClock.getHours(), endClock.getMinutes());
+  return length > 0 && wallTimeSavable(finish.kind) ? { begin, end } : undefined;
 }

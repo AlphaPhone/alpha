@@ -10,6 +10,22 @@ export service Shown: ShownStore {}
 /** Scoped per-runtime store of agent Calendar approval requests. */
 export service Requests: RequestsStore {}
 
+/** The mounted proposal can attest that its fields are still the ones it first drew. */
+export interface DrawnEdit {
+  readonly owner: number
+  readonly draftId: number
+  readonly mounted: () => boolean
+  readonly untouched: () => boolean
+}
+
+export service EditPresentation {
+  readonly drawn: SubscriptionRef.SubscriptionRef<DrawnEdit | undefined>
+}
+
+const editPresentation = Layer.effect(EditPresentation, effect {
+  return { drawn: try SubscriptionRef.make<DrawnEdit | undefined>(undefined) }
+})
+
 // spec/app/calendar/editor.md, "Another owner signing in closes the editor; the old owner's slot keeps its edits"
 export function isolatedOwner(owner: number): boolean {
   return owner >= 2 ** 32
@@ -51,4 +67,4 @@ const requestsLayer = Layer.effect(Requests, effect {
 })
 
 /** Scoped Calendar side-stores, created freshly per runtime and reset on scope close. */
-export const stores = Layer.mergeAll(shownLayer, requestsLayer)
+export const stores = Layer.mergeAll(shownLayer, requestsLayer, editPresentation)

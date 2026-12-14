@@ -32,7 +32,7 @@ import { OwnerReady } from "./owner.vibe"
 import { type EventEdit, candidates, civilOf, namedExactly, pointedAt, retimed, sharedEvent } from "./pointed.ts"
 import { type CalendarSubject, calendarSubjects } from "./selection.ts"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
-import { Shown, isolatedOwner } from "./stores.vibe"
+import { type DrawnEdit, EditPresentation, Shown, isolatedOwner } from "./stores.vibe"
 import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from "./time.ts"
 
 /** What the owner typed into the form, kept on the phone as it is typed: the spec counts the edits, this holds them. */
@@ -441,17 +441,32 @@ function formChanges(row: Row): boolean {
 }
 
 /** Open `row`'s form holding `fields` as its first edit, with Calendar in front beside Ask Alpha; whether it opened. */
-effect function openChange(row: Row, fields: Fields, current: () => Promise<boolean>) {
+effect function openChange(row: Row, fields: Fields, owner: number, current: () => Promise<boolean>, sameTarget: boolean!!(View.Machine | Shown)) {
   const editor = try Editor.Machine
   const edit: Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring }
   if (!Editor.enabled(try editor.get(), edit) || !(try calendarForward(current))) return false
   const gate = try OwnerReady
   const state = try editor.get()
-  if (gate.confirmed.get() !== state.owner || !Editor.enabled(state, edit) || !(try keep(fields, state.owner, undefined, state))) return false
-  if (!(try contained(editor.send(edit, (s) => s.owner === state.owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === s.owner), "opening the event to change"))) return false
-  const moved = fields.begin !== row.begin || fields.end !== row.end
-  try typed(fields, moved ? { type: "setTiming", start: fields.begin, end: fields.end } : { type: "editTitle", blank: fields.title.trim() === "" })
-  return (try editor.get()).shown
+  if (owner !== state.owner || gate.confirmed.get() !== owner || !Editor.enabled(state, edit) || !(try keep(fields, owner, undefined, state))) return false
+  if (!(try contained(editor.send(edit, (s) => s.owner === owner && s.issuedDraft === state.issuedDraft && gate.confirmed.get() === owner), "opening the event to change"))) return false
+  const draftId = Editor.opened(0, state).draftId
+  const drawn = (try EditPresentation).drawn
+  const pristine = (s: Editor.Editor) => s.owner === owner && gate.confirmed.get() === owner && s.draftId === draftId && s.form === "EditEvent" &&
+    s.target === row.id && s.shown && !s.kept && s.draft.edits === 0 && s.banner === "NoBanner" && s.confirming === "NoConfirm"
+  const confirm = effect {
+    const shown = timeout(Stream.runHead(Stream.filter(SubscriptionRef.changes(drawn), (form) =>
+      form?.owner === owner && form.draftId === draftId && form.mounted())), readsSettleWithin) catch () => Option.none<DrawnEdit>()
+    const receipt = Option.getOrUndefined(shown)
+    if (receipt === undefined || !receipt.mounted() || !receipt.untouched() || !(try sameTarget)) return false
+    const moved = fields.begin !== row.begin || fields.end !== row.end
+    const first: Event = moved ? { type: "setTiming", start: fields.begin, end: fields.end } : { type: "editTitle", blank: fields.title.trim() === "" }
+    return try contained(editor.send(first, (s) => pristine(s) && s.revision === row.revision && receipt.mounted() && receipt.untouched()), "confirming the displayed Calendar proposal")
+  }
+  return try Effect.ensuring(confirm, effect {
+    const drawnForm = try SubscriptionRef.get(drawn)
+    const untouched = (s: Editor.Editor) => pristine(s) && (drawnForm?.owner !== owner || drawnForm.draftId !== draftId || drawnForm.untouched())
+    if (untouched(try editor.get())) try contained(editor.send({ type: "close" }, untouched), "withdrawing the unconfirmed Calendar proposal")
+  })
 }
 
 // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"; spec/app/calendar/editor.md, "A new form opens for a day, and an event opens for editing at the revision read, only when no other draft is kept"
@@ -464,7 +479,8 @@ export effect function draftChange(operation: EventEdit, current: () => Promise<
   const now = try (try Time).latest()
   const today = civilDay(now)
   const access = try calendarReadable()
-  const rows = access && !inTheWay ? try rowsAround(operation.event.date === undefined ? today : civilOf(operation.event.date)) : []
+  const day = operation.event.date === undefined ? today : civilOf(operation.event.date)
+  const rows = access && !inTheWay ? try rowsAround(day) : []
   if (rows === undefined) return unopened
   const found = pointedAt(rows, operation.event, today)
   const [row] = found
@@ -484,8 +500,26 @@ export effect function draftChange(operation: EventEdit, current: () => Promise<
     case "FormOpened": {
       if (row === undefined) return unopened
       const { change } = operation
-      const fields: Fields = { ...rowFields(row), title: change.title ?? row.title, place: change.location ?? row.place, notes: change.description ?? row.notes, ...retimed(row, change) }
-      return (try openChange(row, fields, current)) ? answer("opened", [row], fields) : unopened
+      const timing = retimed(row, change)
+      if (timing === undefined) return unopened
+      const fields: Fields = { ...rowFields(row), ...timing, title: change.title ?? row.title, place: change.location ?? row.place, notes: change.description ?? row.notes }
+      const view = try View.Machine
+      const sameTarget = effect {
+        const before = timeout(Stream.runHead(Stream.filter(view.changes, (s) =>
+          s.front || s.owner !== form.owner || s.anchor !== day)), readsSettleWithin) catch () => Option.none<View.Calendar>()
+        if (Option.isNone(before) || before.value.owner !== form.owner || before.value.anchor !== day) return false
+        const latest = try rowsAround(day)
+        if (latest === undefined) return false
+        const active = try view.get()
+        if (active.owner !== form.owner || !active.front || active.anchor !== day || !View.canRefresh(active) ||
+          (allows(active.access) && active.phone.status !== "Loaded") ||
+          (active.connected && active.google.status !== "Loaded")) return false
+        const visible = (try Shown).visible(active.hidden, allows(active.access), active.connected)
+        const matches = pointedAt(visible, operation.event, today)
+        const [only] = matches
+        return matches.length === 1 && only?.id === row.id && only.revision === row.revision && formChanges(only)
+      }
+      return (try openChange(row, fields, form.owner, current, sameTarget)) ? answer("opened", [row], fields) : unopened
     }
   }
 }
