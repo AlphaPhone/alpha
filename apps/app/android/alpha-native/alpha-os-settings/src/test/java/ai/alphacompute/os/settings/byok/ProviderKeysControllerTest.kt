@@ -64,7 +64,7 @@ class ProviderKeysControllerTest {
             timeoutMs: Long,
         ): SettingsBrokerReply = SettingsBrokerReply(status = 200, body = "{}")
 
-        override suspend fun signInCall(method: String, argsJson: String): String = """{"signedIn":false}"""
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String = """{"signedIn":false}"""
 
         override suspend fun corePluginCall(
             pluginName: String,
