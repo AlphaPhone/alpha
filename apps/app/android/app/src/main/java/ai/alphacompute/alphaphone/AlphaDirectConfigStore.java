@@ -370,9 +370,23 @@ public final class AlphaDirectConfigStore {
 
     /** Clears the stored Direct-Key Voice configuration while preserving any LLM configuration. */
     public static JSONObject clearVoice(Context context) throws IOException, GeneralSecurityException, JSONException {
+        return clearVoice(context, null);
+    }
+
+    static JSONObject clearVoice(Context context, JSONObject expected) throws IOException, GeneralSecurityException, JSONException {
         if (context == null) return emptyVoiceJson("auto");
         synchronized (LOCK) {
             StoredBundle current = readForUpdateLocked(context);
+            VoiceConfig live = current.voice();
+            if (live == null) return emptyVoiceJson("auto");
+            if (expected != null && (!Boolean.valueOf(live.enabled()).equals(expected.opt("enabled"))
+                || !live.provider().equals(expected.opt("provider"))
+                || !live.preferredProvider().equals(expected.opt("provider"))
+                || !live.modelId().equals(expected.opt("modelId"))
+                || !live.voiceId().equals(expected.opt("voiceId"))
+                || !live.apiKey().equals(expected.opt("apiKey")))) {
+                throw new IllegalArgumentException("The saved voice configuration changed.");
+            }
             persistBundleLocked(context, new StoredBundle(current.llm(), null));
             return emptyVoiceJson("auto");
         }
