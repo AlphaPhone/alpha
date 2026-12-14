@@ -8,10 +8,33 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { capabilitiesHeader, encodeTurnContext, readReplyStream } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentCall, agentStream, makeScratch, startOfflineLocalAgent, waitForReady, writeOfflineLaunchDocument } from "./eliza/packed-agent.ts";
 
 describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("closes a stalled health probe at its deadline and releases the resident on runner loss", async () => {
+    const stateDir = makeScratch("alpha-stalled-start-");
+    const preload = path.join(stateDir, "silent-health.mjs");
+    fs.writeFileSync(preload, String.raw`
+      import fs from "node:fs";
+      import net from "node:net";
+      process.stdin.resume();
+      net.createServer((conn) => {
+        conn.once("data", () => {
+          conn.once("close", () => fs.writeFileSync(new URL("./probe-closed", import.meta.url), "true"));
+        });
+      }).listen(process.argv.at(-1));
+      await new Promise(() => {});
+    `);
+    const agent = startOfflineLocalAgent(stateDir, writeOfflineLaunchDocument(stateDir, {}), preload);
+    await vi.waitFor(() => expect(fs.existsSync(agent.socket)).toBe(true), { timeout: 10_000 });
+    await expect(waitForReady(agent, 500)).rejects.toThrow("did not become ready");
+    await vi.waitFor(() => expect(fs.existsSync(path.join(stateDir, "probe-closed"))).toBe(true), { timeout: 5_000 });
+    agent.disconnectRunner();
+    await expect(agent.exited).resolves.toBe(1);
+  }, 20_000);
+
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it('boots agent.mjs offline, proposes enrolled screen actions, streams local replies, and dispatches DEVICE_CONTROL (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const stateDir = makeScratch("alpha-local-llm-e2e-");
