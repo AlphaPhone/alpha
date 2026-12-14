@@ -52,7 +52,7 @@ import { sendTyped } from "./review-support.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
 import { type ListenerScene, notices } from "./fakes/settings.ts";
 import { alphaImage, type Scene, scene } from "./fakes/scene.ts";
-import { textReview } from "./fakes/text-review.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
@@ -390,15 +390,20 @@ describe("Settings", () => {
     expect(world.settings.opened).toEqual([]);
   });
 
-  it("Answer for what the agent did on the phone (spec/app/settings/activity.md, \"Story: Answer for what the agent did on the phone\")", async () => {
+  async function listedAction(...more: Place[]) {
     const world = { ...scene(), phone: true, image: true };
     const review = textReview(world.notes.owner, "draft-for-maya", { type: "sms_compose", query: "Maya", body: "Meet at the front door" });
     world.telephony.textReview = review;
-    const { alpha, machines } = await settingsOpen(world);
+    const { alpha, machines } = await settingsOpen(world, ...more);
     await press("About");
     await tap("Agent activity");
     // spec/app/settings/activity.md, "The journal is read only while the agent is ready, one read at a time, with ten seconds to answer"
     await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.rows.length === 1 && s.rows.every((row) => row.declinable));
+    return { alpha, machines, review };
+  }
+
+  it("Answer for what the agent did on the phone (spec/app/settings/activity.md, \"Story: Answer for what the agent did on the phone\")", async () => {
+    const { alpha, machines, review } = await listedAction();
     // spec/app/settings/activity.md, "A proposal can be declined, and an unsettled action marked as happened or not, while the agent is ready, from a journal read and not being read again"; spec/app/settings/activity.md, "The owner's word goes only for an action shown that takes it, once, and is followed by reading the journal again"
     const before = (await machines.runPromise(Activity.Machine.use((activity) => activity.get()))).journal.read.ticket;
     await press("Decline");
@@ -407,6 +412,81 @@ describe("Settings", () => {
     // spec/app/settings/activity.md, "Leaving the history forgets the proposals and retires a read"
     await hardware("back");
     await until(alpha, machines, Activity.Machine, (s) => s.rows.length === 0);
+  });
+
+  it('Requires a fresh decision if a proposal number is reused (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    const { alpha, machines, review } = await listedAction();
+    review.proposal.digest = "d".repeat(64);
+    await press("Decline");
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.wordResult === "WordUnconfirmed" && s.rows.some((row) => row.declinable));
+    expect(review.rejections).toEqual([]);
+    await press("Decline");
+    await until(alpha, machines, Activity.Machine, (s) => s.wordResult === "WordTaken");
+    expect(review.rejections).toEqual([review.proposal.id]);
+  });
+
+  it('Leaves other enrollments out of the journal and decisions (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    const { alpha, machines, review } = await listedAction();
+    review.proposal.payload.enrollmentId = "another-enrollment";
+    await press("Decline");
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.wordResult === "WordUnconfirmed" && s.rows.length === 0);
+    expect(review.rejections).toEqual([]);
+  });
+
+  it('Refuses an ambiguous proposal number (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    const { alpha, machines, review } = await listedAction();
+    alsoPending(review, review.proposal.id, review.proposal.payload.operation);
+    await press("Decline");
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Failed" && s.wordResult === "WordUnconfirmed");
+    expect(review.rejections).toEqual([]);
+    const failed = (await machines.runPromise(Activity.Machine.use((machine) => machine.get()))).journal.read.ticket;
+    await hardware("back");
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Idle" && s.journal.read.ticket === failed && s.rows.length === 0);
+    review.others.length = 0;
+    await tap("Agent activity");
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.journal.read.ticket > failed && s.rows.some((row) => row.declinable));
+  });
+
+  it('Retires the journal while Ask Alpha covers Settings (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    const { alpha, machines } = await listedAction("assistant");
+    const activity = () => machines.runPromise(Activity.Machine.use((machine) => machine.get()));
+    const before = (await activity()).journal.read.ticket;
+    await vi.waitFor(() => expect(button("New conversation")?.disabled).toBe(false));
+    await press("New conversation");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
+    await drawn(() => vi.waitFor(async () => expect(await activity()).toMatchObject({ journal: { read: { status: "Idle", ticket: before } }, rows: [] })));
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+    await drawn(() => vi.waitFor(async () => {
+      const current = await activity();
+      expect(current.journal.read.status).toBe("Loaded");
+      expect(current.journal.read.ticket).toBeGreaterThan(before);
+      expect(current.rows.some((row) => row.declinable)).toBe(true);
+    }));
+  });
+
+  it('Retires a delayed decision on leaving the journal (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    const { alpha, machines, review } = await listedAction();
+    const pending = Promise.withResolvers<void>();
+    const before = review.pendingReads;
+    review.proposalsGate = pending.promise;
+    try {
+      await press("Decline");
+      await vi.waitFor(() => expect(review.pendingReads).toBeGreaterThan(before));
+      await hardware("back");
+      await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Idle" && s.rows.length === 0);
+      review.proposalsGate = undefined;
+      await tap("Agent activity");
+      await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.rows.some((row) => row.declinable));
+    } finally {
+      review.proposalsGate = undefined;
+      await drawn(() => pending.resolve());
+    }
+    await press("Decline");
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.wordResult === "WordTaken");
+    expect(review.rejections).toEqual([review.proposal.id]);
   });
 
   it("See what the phone says (spec/app/settings/facts.md, \"Story: See what the phone says\")", async () => {

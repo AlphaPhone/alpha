@@ -136,6 +136,7 @@ type ReviewedRead = Extract<DeviceOperation, { type: "sms_latest_sender" | "mess
 interface BoundRead { readonly origin: ReadOrigin; readonly pageTicket: number }
 
 type Proposal = typeof listed.Type.proposals[number]
+type ListedAction = Pick<Proposal, "id" | "digest" | "state" | "expiresAt" | "execution">
 
 function deviceProposal<Operation extends DeviceOperation>(proposal: Proposal, expiresAt: number, operation: Operation) {
   const { id, digest, payload: { requestMessageId } } = proposal
@@ -887,9 +888,9 @@ export service MediaReview {
   /** Builds, for Files as it now shows, the card of each Files change that waited for Files to be opened. */
   reviewInFiles(): void!!(Talk | Conversation | Chats)
   /** Same enrollment and custody as the cards, without exposing its tokens or action payloads. */
-  history(): (readonly ActivityProposal[] | undefined)!!
+  history(current: Effect.Effect<boolean>): (readonly ActivityProposal[] | undefined)!!
   /** Acts only against the exact current proposal and the local receipt the SDK can verify. */
-  settle(proposal: string, action: "decline" | "happened" | "did-not-happen"): boolean!!
+  settle(proposal: string, action: "decline" | "happened" | "did-not-happen", current: Effect.Effect<boolean>): boolean!!
 }
 
 /** Project retained camera evidence for this connection without changing the journal. */
@@ -1750,49 +1751,67 @@ const mediaReviewContext = effect {
   }
   const readyToDecline = (proposal: Proposal, at: number) => proposal.state === "pending" && Date.parse(proposal.expiresAt) > at
   const toSettle = (proposal: Proposal) => proposal.state === "executing" || proposal.state === "reconciliation_required"
-  effect function recoverText(opened: Session, proposal: Proposal) {
+  effect function recoverText(opened: Session, proposal: Proposal, current: Effect.Effect<boolean>) {
     const attempt = proposal.execution?.attemptId
-    if (attempt === undefined || !(try enrollmentIsCurrent(opened))) return undefined
+    if (attempt === undefined || !(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened)) return undefined
     const recovered = tryPromise(() => opened.execute.recover(proposal.id, { attemptId: 1, agentAttemptId: attempt })) catch () => undefined
     return recovered?.kind === "settled" && recovered.synced && recovered.result.tag !== "Unknown"
       ? recovered.result.tag === "Applied" ? "Phone confirmed the text request" : "The phone did not send the text"
       : undefined
   }
+  let nextAction = 0
+  const reviewed = new WeakMap<Session, Map<string, ListedAction>>()
   const history: Pick<MediaReview.Shape, "history" | "settle"> = {
-    effect history() {
+    effect history(current) {
+      if (!(try current)) return undefined
       const opened = try session()
       if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
       const answer = try proposals(opened)
-      if (answer === undefined) return undefined
+      if (answer === undefined || new Set(answer.map((p) => p.id)).size !== answer.length || !(try current)) return undefined
+      const shown = new Map<string, ListedAction>()
       const at = try Clock.currentTimeMillis
       const rows = try Effect.forEach(answer, effect (proposal) => {
-        if (proposal.payload.workflow !== undefined) return undefined
+        if (proposal.payload.workflow !== undefined || !fromThisEnrollment(proposal, opened)) return undefined
         const outcome = outcomes[proposal.state]
         if (outcome === undefined) return undefined
         const visible = operation(proposal.payload.operation)
         const labelled = visible === undefined ? { title: "Phone action", detail: "" } : words(visible)
         const unsettled = toSettle(proposal) && (try hasReceipt(opened, proposal))
         const text = sendsText(visible)
-        const recovered = text && unsettled ? try recoverText(opened, proposal) : undefined
+        const recovered = text && unsettled ? try recoverText(opened, proposal, current) : undefined
         const reported = text && proposal.state === "reconciliation_required" ? "Phone could not confirm the send" : outcome
-        return { proposal: proposal.id, ...labelled, outcome: recovered ?? reported, declinable: readyToDecline(proposal, at), unsettled: unsettled && !text }
+        nextAction += 1
+        const ref = String(nextAction)
+        const { id, digest, state, expiresAt, execution } = proposal
+        const declinable = readyToDecline(proposal, at)
+        if (declinable || (unsettled && !text)) shown.set(ref, { id, digest, state, expiresAt, ...(execution === undefined ? {} : { execution }) })
+        return { proposal: ref, ...labelled, outcome: recovered ?? reported, declinable, unsettled: unsettled && !text }
       }, { concurrency: 4 })
-      if (!(try enrollmentIsCurrent(opened))) return undefined
+      if (!(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened)) return undefined
+      reviewed.set(opened, shown)
       return rows.filter((row) => row !== undefined)
     },
-    effect settle(id, action) {
+    effect settle(ref, action, current) {
       return try lock.withPermits(1)(effect {
+        if (!(try current)) return false
         const opened = try session()
-        if (opened === undefined || !(try enrollmentIsCurrent(opened))) return false
-        const found = (try proposals(opened))?.find((proposal) => proposal.id === id && proposal.payload.workflow === undefined)
-        if (found === undefined || !(try enrollmentIsCurrent(opened))) return false
+        if (opened === undefined) return false
+        const shown = reviewed.get(opened)
+        const row = shown?.get(ref)
+        if (shown === undefined || row === undefined || !(try enrollmentIsCurrent(opened))) return false
+        const matches = (try proposals(opened))?.filter((proposal) => proposal.id === row.id)
+        const found = matches?.[0]
+        if (found === undefined || matches?.length !== 1 || found.payload.workflow !== undefined || !fromThisEnrollment(found, opened)
+          || found.digest !== row.digest || found.state !== row.state || found.expiresAt !== row.expiresAt
+          || found.execution?.attemptId !== row.execution?.attemptId) return false
+        if (action !== "decline" && (!toSettle(found) || sendsText(operation(found.payload.operation)) || !(try hasReceipt(opened, found)))) return false
+        if (!(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened) || reviewed.get(opened) !== shown) return false
+        shown.delete(ref)
         if (action === "decline") {
           if (!readyToDecline(found, try Clock.currentTimeMillis)) return false
           const result = tryPromise(() => opened.decide(found.id, { digest: found.digest, approved: false })) catch () => undefined
           return result !== undefined
         }
-        if (!toSettle(found) || !(try hasReceipt(opened, found))) return false
-        if (sendsText(operation(found.payload.operation))) return (try recoverText(opened, found)) !== undefined
         const result = tryPromise(() => opened.execute.confirmReview(found.id, action === "happened" ? "ReviewedApplied" : "ReviewedNotApplied")) catch () => "refused"
         return result === "sent"
       })
