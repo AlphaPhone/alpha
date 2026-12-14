@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import android.provider.MediaStore.MediaColumns
+import androidx.annotation.ChecksSdkIntAtLeast
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -211,7 +212,8 @@ internal object FilesTrashActions {
         null
     }
 
-    private fun enabled(shown: FilesUiState) = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager() &&
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    private fun enabled(shown: FilesUiState) = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() &&
         shown.rootPath == AndroidFilesRepository.externalRootPath()
 
     suspend fun prepare(

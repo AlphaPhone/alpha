@@ -61,6 +61,7 @@ export interface AccountScene {
   redeemOutcome: "ok" | "invalid" | "unavailable";
   applyReferralStatus: number;
   codeCredentials: Array<string | undefined>;
+  expectedSubmittedCode?: string;
   googleAccounts: FakeGoogleEntry[];
   googleManagementUnavailable?: boolean;
   googleConnectAuthUrl: string;
@@ -576,6 +577,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       if (target === "/api/v1/subscription/redeem" || target === "/api/v1/referrals/apply") {
         scene.codeCredentials.push(expectedCredentialId);
         if (expectedCredentialId !== scene.credentialId) throw rejection("sign-in-required");
+        if (scene.expectedSubmittedCode !== undefined) {
+          const sent = await readJsonBody(new Request(new URL(target, "http://cloud.phone"), { method, body }));
+          if (sent.code !== scene.expectedSubmittedCode) throw rejection("invalid-request");
+        }
       }
       if (target.startsWith("/api/v1/api-keys/")) throw rejection("not-listed");
       if (!scene.signedIn) throw rejection("sign-in-required");

@@ -552,6 +552,69 @@ describe("Settings", () => {
     expect(checkout.confirmations).toEqual([checkoutSession]);
   });
 
+  it('clears both code drafts and the revealed referral on refresh and cached reopen (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
+    const referral = { code: "81D4E6A20F", total_referrals: 0, is_active: true };
+    const world: Scene = { ...scene(), phone: true, redemption: { calls: [], referral } };
+    const { alpha } = await settingsOpen(world);
+    const shelf = await alpha.runtime.runPromise(profileShelf);
+    const freshPlan = async (after: number) => {
+      await drawn(() => new Promise<void>((resolve) => {
+        const check = () => {
+          const page = shelf.snapshot();
+          if (page.tag !== "Read" || page.plan?.tag !== "PlanRead" || page.codeVisit === undefined || page.codeVisit <= after) return;
+          unsubscribe();
+          resolve();
+        };
+        const unsubscribe = shelf.subscribe(check);
+        check();
+      }));
+      const page = shelf.snapshot();
+      if (page.tag !== "Read" || page.plan?.tag !== "PlanRead" || page.codeVisit === undefined) throw new Error("Plan owner changed");
+      expect(page.codeVisit).toBeGreaterThan(after);
+      return page.codeVisit;
+    };
+    await tap("Account");
+    const opened = await freshPlan(0);
+    const form = (name: string) => {
+      const field = document.querySelector<HTMLInputElement>('input[name="' + name + '"]');
+      if (!field) throw new Error("Missing code input");
+      return field;
+    };
+    const reveal = async () => {
+      const input = await vi.waitFor(() => form("referral"));
+      await drawn(() => input.closest("details")?.querySelector("summary")?.click());
+      await press("Show my referral code");
+      await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(referral.code));
+    };
+    await reveal();
+    const old = form("referral");
+    old.value = "FRIEND-2026";
+    form("subscriptionCode").value = "ABCD-2345-EFGH-6789";
+    await drawn(() => shelf.refresh());
+    await vi.waitFor(() => expect(old.isConnected).toBe(false));
+    const refreshed = await freshPlan(opened);
+    expect(form("referral").value).toBe("");
+    expect(form("subscriptionCode").value).toBe("");
+    expect(document.body.textContent).not.toContain(referral.code);
+    await reveal();
+    await backFromAccount(alpha);
+    const check = Promise.withResolvers<void>();
+    const reads = world.accountReads;
+    world.accountAnswer = check.promise;
+    try {
+      await tap("Account");
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(reads));
+      expect(document.querySelector('input[name="referral"]')).toBeNull();
+      expect(document.body.textContent).not.toContain(referral.code);
+    } finally {
+      delete world.accountAnswer;
+      await drawn(() => check.resolve());
+    }
+    await freshPlan(refreshed);
+    expect(form("referral").value).toBe("");
+    expect(document.body.textContent).not.toContain(referral.code);
+  });
+
   it('Redeems the owner’s code once and refreshes the plan (spec/app/account/codes.md, "Story: Redeem a code")', async () => {
     const redemption: RedemptionScene = { calls: [] };
     const { alpha } = await settingsOpen({ ...scene(), phone: true, redemption });
