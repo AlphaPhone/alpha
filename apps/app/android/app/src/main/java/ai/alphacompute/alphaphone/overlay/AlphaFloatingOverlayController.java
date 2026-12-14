@@ -10750,7 +10750,9 @@ public final class AlphaFloatingOverlayController implements
         return keyguardHidden
             || isSensitiveHidden()
             || systemOverlayHidden
-            || (isAssistantSurfaceActive() && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
+            || (mode == Mode.PILL && !controlActive && !isVoiceSessionActive()
+                && (isAssistantSurfaceActive() || (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                    && AlphaContextRegistryService.splitSheetOwnsRestingDock())))
             || cameraHidesDock()
             || (externalImeVisible && mode != Mode.SHEET)
             || dodging

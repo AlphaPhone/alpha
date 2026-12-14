@@ -28,6 +28,8 @@ class AccountBillingControllerTest {
             """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":$epoch}""",
         ))
         override val residentSession = MutableStateFlow<ResidentSession?>(session(1))
+        override val agentStartReview = MutableStateFlow<String?>(null)
+        var beforeLifecycle: () -> Unit = {}
 
         var signInHandler: suspend (String, String) -> String? = { _, _ -> null }
         var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
@@ -79,7 +81,9 @@ class AccountBillingControllerTest {
             return agentHandler(method, path, bodyJson)
         }
 
-        override suspend fun agentLifecycle(command: String): SettingsBrokerReply {
+        override suspend fun agentLifecycle(command: String, current: (() -> Boolean)?): SettingsBrokerReply {
+            beforeLifecycle()
+            if (current?.invoke() == false) return SettingsBrokerReply(errorCode = "stale")
             recordedLifecycleCalls.add(command)
             return lifecycleHandler(command)
         }
@@ -2121,6 +2125,96 @@ class AccountBillingControllerTest {
         bridge.residentSession.value = bridge.session(3)
         advanceUntilIdle()
         assertEquals("fresh", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    fun ownerStartRequiresTheCurrentAccountScreenAndCredential() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        var credential = "first"
+        bridge.signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"$credential"}""" }
+        bridge.residentSession.value = null
+        bridge.agentStatusHandler = { """{"state":"stopped","agentStartReview":"ticket-$credential"}""" }
+        bridge.agentHandler = { _, _, _ ->
+            SettingsBrokerReply(status = 200, body = """{"identity":{"id":"owner"},"access":{"role":"OWNER","mode":"cloud"}}""")
+        }
+        bridge.lifecycleHandler = { command ->
+            if (command.startsWith("startAccount:")) {
+                bridge.residentSession.value = bridge.session(3)
+                SettingsBrokerReply(status = 200, body = """{"requested":true}""")
+            } else {
+                check(command.startsWith("ensureAccount:"))
+                SettingsBrokerReply(status = 200, body = "{}")
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        controller.refresh(force = true, triggerAgentRehandshake = true)
+        advanceUntilIdle()
+        controller.reconnectResidentAgent()
+        advanceUntilIdle()
+        val first = controller.state.value
+        assertEquals("ticket-first", first.agentStartReview?.ticket)
+        assertTrue(bridge.recordedLifecycleCalls.isNotEmpty())
+        assertTrue(bridge.recordedLifecycleCalls.all { it == "ensureAccount:first" })
+        var showing = true
+        controller.startResidentAgent(first) { showing }
+        showing = false
+        advanceUntilIdle()
+        credential = "next"
+        controller.startResidentAgent(first) { true }
+        advanceUntilIdle()
+        val next = controller.state.value
+        assertEquals("ticket-next", next.agentStartReview?.ticket)
+        controller.startResidentAgent(first) { true }
+        controller.startResidentAgent(next) { true }
+        advanceUntilIdle()
+        assertEquals(listOf("startAccount:ticket-next:next"), bridge.recordedLifecycleCalls.filter { it.startsWith("startAccount:") })
+        assertNull(controller.state.value.agentStartReview)
+        assertTrue(controller.state.value.agentConnected)
+        controller.close()
+    }
+
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    fun exhaustedSignedOutLaunchOffersStartEvenWithoutAnInterveningSession() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        bridge.signInHandler = { _, _ -> """{"signedIn":false}""" }
+        bridge.residentSession.value = null
+        bridge.agentStatusHandler = { null }
+        bridge.lifecycleHandler = {
+            bridge.agentStartReview.value = null
+            SettingsBrokerReply(status = 200, body = """{"requested":true}""")
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        assertNull(controller.state.value.agentStartReview)
+        bridge.agentStartReview.value = "exhausted"
+        advanceUntilIdle()
+        val first = controller.state.value
+        assertNotNull(first.agentStartReview)
+        assertFalse(first.toString().contains("exhausted"))
+        var showing = true
+        bridge.beforeLifecycle = { showing = false }
+        controller.startResidentAgent(first) { showing }
+        advanceUntilIdle()
+        assertTrue(bridge.recordedLifecycleCalls.isEmpty())
+        bridge.beforeLifecycle = {}
+        controller.startResidentAgent(controller.state.value) { true }
+        advanceUntilIdle()
+        assertNull(controller.state.value.agentStartReview)
+        bridge.agentStartReview.value = "again"
+        advanceUntilIdle()
+        assertEquals("again", controller.state.value.agentStartReview?.ticket)
+        controller.startResidentAgent(first) { true }
+        assertEquals(listOf("startAccount:exhausted:"), bridge.recordedLifecycleCalls)
+        bridge.residentSession.value = bridge.session(5)
+        advanceUntilIdle()
+        assertNull(controller.state.value.agentStartReview)
+        assertFalse(controller.state.value.isSignedIn)
         controller.close()
     }
 

@@ -3276,6 +3276,94 @@ describe("Account", () => {
     expect(scene.agentState).toBe("running");
   });
 
+  it.each(["Stopping", "Unstopped"] as const)('reopens an interrupted change from %s without starting until Retry stop (spec/app/account/index.md, "Story: Reopen Alpha")', async (phase) => {
+    const prior = await bootAccount({ signedIn: true, agentStopRefused: true });
+    await waitFor(prior.runtime, Resident.Machine, (r) => r.phase === "Up");
+    await drawn(() => prior.runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await vi.waitFor(() => expect(prior.scene.pendingAgentStop).toBe("ForChange"));
+    if (phase === "Unstopped") await prior.advance(30_000);
+    await waitFor(prior.runtime, Resident.Machine, (r) => r.phase === phase);
+    for (const dispose of disposers.splice(0)) await dispose();
+
+    const { alpha, runtime, scene } = await bootAccount({
+      signedIn: true, agentState: "running", pendingAgentStop: prior.scene.pendingAgentStop!,
+    });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" && !r.forSignIn && r.why === "ForChange");
+    expect(scene.agentStartCalls).toBe(0);
+    expect(scene.agentStopCalls).toBe(0);
+    await openAccountSheet(alpha);
+    await press("Retry stop");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.pendingAgentStop).toBeUndefined();
+    expect(scene.agentOwnerStopped).toBe(false);
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it.each(["running", "stopped"] as const)("rechecks a lost boot reply before joining or starting a %s agent", async (agentState) => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, agentState, pendingAgentStop: "ForChange", loseStopRead: true });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped");
+    expect(scene.loseStopRead).toBeUndefined();
+    expect(scene.agentStartCalls).toBe(0);
+    expect(scene.agentStopCalls).toBe(0);
+    const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(state.why).toBe("ForChange");
+    expect(Resident.canStopRetired(state, state.halt + 1)).toBe(false);
+    expect(Resident.canStopFound(state, state.launch, "Cancelled")).toBe(false);
+
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    delete scene.pendingAgentStop;
+    scene.emitAgentStatus?.({ state: agentState, available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    const held = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(held.phase).toBe("Unstopped");
+    expect(Resident.canStopRetired(held, held.halt)).toBe(false);
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentStopCalls).toBe(0);
+    expect(scene.agentResidentStarts).toEqual(agentState === "running" ? [] : [false]);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it("retires another page's confirmed retry without clearing the owner's Stop", async () => {
+    const { scene, runtime } = await bootAccount({
+      signedIn: true, agentState: "stopped", agentOwnerStopped: true, pendingAgentStop: "Cancelled",
+    });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped");
+    delete scene.pendingAgentStop;
+    scene.emitAgentStatus?.({ state: "stopped", available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    await waitFor(runtime, Resident.Machine, (r) => Resident.ownerIsAsked(r));
+    expect(scene.agentStopCalls).toBe(0);
+    expect(scene.agentResidentStarts).toEqual([false]);
+    expect(scene.agentOwnerStopped).toBe(true);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it("waits for both supervisors to settle when a missing key hides the stop", async () => {
+    const { scene, runtime, advance } = await bootAccount({ signedIn: true, maskStoppedAgent: true, settlingStop: true });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await vi.waitFor(() => expect(scene.settlingStop).toBeUndefined());
+    expect(scene.pendingAgentStop).toBe("ForChange");
+    expect((await runtime.runPromise(Resident.Machine.use((m) => m.get()))).phase).toBe("Stopping");
+    await advance(100);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.forSignIn);
+    expect(scene.pendingAgentStop).toBeUndefined();
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.agentStartCalls).toBe(0);
+  });
+
+  it.each(["Cancelled", "Erased"] as const)('retains a pending permanent %s stop and never turns it into a temporary one (spec/app/account/index.md, "Story: Reopen Alpha")', async (purpose) => {
+    const { alpha, runtime, scene } = await bootAccount({ agentState: "running", pendingAgentStop: purpose });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" && r.why === purpose);
+    await openAccountSheet(alpha);
+    await press("Retry stop");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.erasing === (purpose === "Erased"));
+    expect(scene.agentStartCalls).toBe(0);
+    expect(scene.agentOwnerStopped).toBe(true);
+    expect(scene.pendingAgentStop).toBeUndefined();
+  });
+
   it.each([false, true])('resumes after a temporary sign-in hold only if allowed by the native owner Stop (%s) (spec/app/account/index.md, "Story: Change what the agent runs on")', async (ownerStopped) => {
     const { runtime, scene, advance } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0 && s.work === "Resting");

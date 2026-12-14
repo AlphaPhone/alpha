@@ -334,6 +334,7 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.ACCOUNT) { entry ->
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
                 val reviewed = accountState
+                val resident by viewModel.residentSession.collectAsStateWithLifecycle()
                 val view = androidx.compose.ui.platform.LocalView.current
                 val visit = foregroundVisit()
                 val accountCurrent = {
@@ -370,6 +371,8 @@ private fun AlphaSettingsNavApp(
                     onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
                     onDisconnectGoogle = viewModel::disconnectGoogleAccount,
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
+                    serving = resident != null,
+                    onStartResidentAgent = { viewModel.startResidentAgent(reviewed, accountCurrent) },
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
                     onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )

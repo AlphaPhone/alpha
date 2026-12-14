@@ -69,6 +69,9 @@ class ResidentSessions {
     val alertSession = alerts.asStateFlow()
     private val requiresSignIn = MutableStateFlow(false)
     val signInRequired = requiresSignIn.asStateFlow()
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    private val startReview = MutableStateFlow<String?>(null)
+    val agentStartReview = startReview.asStateFlow()
     private var observer: Job? = null
     private var active: String? = null
     private var sequence = 0L
@@ -78,6 +81,7 @@ class ResidentSessions {
         active = null
         observer?.cancel()
         requiresSignIn.value = false
+        startReview.value = null
         current.value = null
         alerts.value = null
         sequence = 0L
@@ -114,13 +118,13 @@ class ResidentSessions {
         sequence = index
         // Display only. A fresh event replaces the hint even when both session reads are null.
         val next = ResidentSession.read(status, current.value)
-        requiresSignIn.value = next == null && status != null && runCatching {
-            val raw = JSONObject(status)
-            raw.opt("signInRequired") == true && raw.opt("available") == true && !raw.has("ownerScope") &&
-                ((raw.opt("state") == "stopped" && !raw.has("failure")) ||
-                    (raw.opt("state") == "failed" && raw.opt("failure") == "credential"))
-        }.getOrDefault(false)
+        val raw = if (next == null && status != null) runCatching { JSONObject(status) }.getOrNull() else null
+        requiresSignIn.value = raw != null && raw.opt("signInRequired") == true &&
+            raw.opt("available") == true && !raw.has("ownerScope") &&
+            ((raw.opt("state") == "stopped" && !raw.has("failure")) ||
+                (raw.opt("state") == "failed" && raw.opt("failure") == "credential"))
         current.value = next
+        startReview.value = (raw?.opt("agentStartReview") as? String)?.takeIf { it.isNotBlank() }
         alerts.value = AlertSession.read(status, current.value)
     }
 }

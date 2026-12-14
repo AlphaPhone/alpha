@@ -240,12 +240,15 @@ private fun SignInAccountInfo.canReadCodes(profile: CloudUserProfile?): Boolean 
     signedIn && !credentialId.isNullOrBlank() &&
         (profile == null || (profile.id == userId && profile.organizationId == organizationId))
 
+class AgentStartReview internal constructor(internal val ticket: String)
+
 data class AccountBillingUiState(
     val loaded: Boolean = false,
     val loading: Boolean = false,
     val busyAction: String? = null,
     val platformConnected: Boolean = false,
     val agentConnected: Boolean = false,
+    val agentStartReview: AgentStartReview? = null,
     val agentRecoveryStatus: AgentRecoveryStatus = AgentRecoveryStatus.IDLE,
     val residentOwner: ResidentOwnerInfo? = null,
     val signIn: SignInAccountInfo = SignInAccountInfo(),
@@ -462,6 +465,7 @@ class AccountBillingController(
                     _state.update { current ->
                         current.copy(
                             agentConnected = false,
+                            agentStartReview = null,
                             residentOwner = null,
                             statusMessage = current.statusMessage?.takeUnless { it == RECONNECTED || it == VERIFIED },
                             agentRecoveryStatus = when {
@@ -483,6 +487,18 @@ class AccountBillingController(
                     if (revalidateIdleAccount(current) && result.session === session && session === bridge.residentSession.value) {
                         _state.update { it.copy(agentConnected = true, residentOwner = result.owner, agentRecoveryStatus = result.status) }
                     }
+                }
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                bridge.agentStartReview?.drop(1)?.collectLatest { ticket ->
+                    if (ticket == null) {
+                        _state.update { it.copy(agentStartReview = null) }
+                        return@collectLatest
+                    }
+                    actionJob?.join()
+                    refreshJob?.join()
+                    val shown = _state.value
+                    if (shown.agentStartReview?.ticket != ticket) revalidateIdleAccount(shown, offered = ticket)
                 }
             }
             unsubscribeEvents = bridge.observePlatformEvents { eventName, eventPayload ->
@@ -545,7 +561,11 @@ class AccountBillingController(
         }
     }
 
-    private suspend fun revalidateIdleAccount(snapshot: AccountBillingUiState, resumed: Boolean = false): Boolean {
+    private suspend fun revalidateIdleAccount(
+        snapshot: AccountBillingUiState,
+        resumed: Boolean = false,
+        offered: String? = null,
+    ): Boolean {
         val previousRefresh = refreshJob
         if (!snapshot.loaded || snapshot.loading || previousRefresh?.isActive == true) return false
         while (true) {
@@ -555,6 +575,13 @@ class AccountBillingController(
             val account = confirmedAccount() ?: return false
             if (previousRefresh !== refreshJob || _state.value.signIn != snapshot.signIn) return false
             if (action !== actionJob || _state.value.busyAction != null) continue
+            if (idle === snapshot && bridge.residentSession.value == null &&
+                (snapshot.signIn.sameAccount(account) || (!snapshot.isSignedIn && !account.signedIn))) {
+                val review = offered?.let(::AgentStartReview) ?: ownerStartReview()
+                _state.update {
+                    if (it === snapshot && bridge.residentSession.value == null) it.copy(agentStartReview = review) else it
+                }
+            }
             if (snapshot.signIn.sameAccount(account)) {
                 if (!resumed || reservations.checkable(account) == null) return _state.value === snapshot
                 refresh(force = false, triggerAgentRehandshake = false, retryAccountChange = true, observedAccount = account)
@@ -707,6 +734,7 @@ class AccountBillingController(
         _state.update { current ->
             current.copy(
                 loading = true,
+                agentStartReview = null,
                 planSwitch = null,
                 referral = null,
                 errorMessage = null,
@@ -917,6 +945,7 @@ class AccountBillingController(
                 checking.owner.sameAccount(signInInfo) && plan != null) {
                 reservations.update(checking.hold)
             }
+            val startReview = if (cloudSignedOut) null else ownerStartReview()
             val verified = if (signInInfo.signedIn && !cloudSignedOut) readSignIn() else null
             val confirmed = if (signInInfo.signedIn) confirmedAccount(verified) else observedAccount ?: confirmedAccount(signInRaw)
             currentCoroutineContext().ensureActive()
@@ -960,6 +989,7 @@ class AccountBillingController(
                     loading = false,
                     platformConnected = platformReachable,
                     agentConnected = resolvedSignIn.signedIn && active.agentConnected,
+                    agentStartReview = startReview?.takeIf { confirmed != null && bridge.residentSession.value == null },
                     agentRecoveryStatus = if (resolvedSignIn.signedIn) active.status else AgentRecoveryStatus.SIGNED_OUT,
                     residentOwner = active.owner.takeIf { resolvedSignIn.signedIn },
                     signIn = resolvedSignIn,
@@ -1332,6 +1362,35 @@ class AccountBillingController(
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    private suspend fun ownerStartReview(): AgentStartReview? {
+        if (bridge.residentSession.value != null) return null
+        val status = bridge.agentStatusJson()
+        val ticket = if (status == null) bridge.agentStartReview?.value else SettingsJson.parseObject(status)?.str("agentStartReview")
+        return ticket?.takeIf { it.isNotBlank() }?.let(::AgentStartReview)
+    }
+
+    fun startResidentAgent(reviewed: AccountBillingUiState, current: () -> Boolean) {
+        val review = reviewed.agentStartReview ?: return
+        fun stillShown() = current() && !_state.value.loading && _state.value.agentStartReview === review &&
+            _state.value.signIn == reviewed.signIn && bridge.residentSession.value == null
+        if (!stillShown()) return
+        launchAction("start-agent") {
+            val account = confirmedAccount()
+            if (!stillShown()) return@launchAction
+            if (account == null || reviewed.signIn.signedIn != account.signedIn ||
+                (account.signedIn && !reviewed.signIn.sameAccount(account))) {
+                refresh(force = true)
+                return@launchAction
+            }
+            val reply = bridge.agentLifecycle("startAccount:" + review.ticket + ":" + account.credentialId.orEmpty(), ::stillShown)
+            if (reply.isSuccess && SettingsJson.parseObject(reply.body)?.bool("requested") == true) {
+                bridge.reconnectAgent()
+            }
+            refresh(force = true)
+        }
+    }
+
     fun reconnectResidentAgent() {
         launchAction("reconnect-agent") {
             val reviewed = _state.value.signIn
@@ -1340,6 +1399,7 @@ class AccountBillingController(
                 return@launchAction
             }
             val handshake = performAgentRehandshake(reviewed)
+            val review = ownerStartReview()
             if (!matchesReviewedAccount(reviewed)) {
                 refresh(force = true)
                 return@launchAction
@@ -1348,6 +1408,7 @@ class AccountBillingController(
             _state.update { current ->
                 current.copy(
                     agentConnected = outcome.agentConnected,
+                    agentStartReview = review?.takeIf { bridge.residentSession.value == null },
                     residentOwner = outcome.owner,
                     agentRecoveryStatus = outcome.status,
                     statusMessage = when (outcome.status) {
@@ -1355,7 +1416,7 @@ class AccountBillingController(
                         AgentRecoveryStatus.CONNECTED_UNVERIFIED -> RECONNECTED
                         else -> null
                     },
-                    errorMessage = if (outcome.status == AgentRecoveryStatus.NEEDS_RETRY) {
+                    errorMessage = if (review == null && outcome.status == AgentRecoveryStatus.NEEDS_RETRY) {
                         "Alpha did not respond yet. Try reconnecting again."
                     } else {
                         null

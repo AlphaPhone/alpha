@@ -59,6 +59,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
           <Button
             size="sm"
             variant="secondary"
+            data-screen-observe-only=""
             disabled={!canRetryStop}
             onClick={() => { void resident.send({ type: "retryStop" }, From.signInChange); }}
           >

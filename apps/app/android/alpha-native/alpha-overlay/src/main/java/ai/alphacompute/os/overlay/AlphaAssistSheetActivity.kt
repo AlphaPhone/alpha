@@ -3,6 +3,7 @@ package ai.alphacompute.os.overlay
 import ai.alphacompute.ipc.AlphaAppAsk
 import ai.alphacompute.ipc.AlphaClipboard
 import ai.alphacompute.ipc.AlphaVoiceContinuation
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
@@ -165,6 +166,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var choiceForeground by mutableStateOf<Any?>(null)
     private var sheetState by mutableStateOf(AssistSheetState.defaultState())
     private val ownerComposer = OwnerComposerVisit()
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private var topResumed = false
     private var owner by mutableStateOf<ResidentSession?>(null)
     private var resumed = false
@@ -644,6 +647,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         agentClient.pauseRecovery()
         voiceEntry.retire()
         topResumed = false
+        foregroundAppBar.setTopResumed(false)
         ownerComposer.leaveForeground(isCurrentOwner())
         SeeScreenPreferenceSync.unregisterObserver(this, seeScreenObserver)
         seeScreenObserver = null
@@ -675,9 +679,15 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         sheetState = stopped
     }
 
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        foregroundAppBar.setTopResumed(topResumed)
+    }
+
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
+        foregroundAppBar.setTopResumed(topResumed)
         renewChoiceWindow()
         syncVoiceScreen()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)

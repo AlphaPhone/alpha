@@ -396,6 +396,14 @@ public final class AlphaAgentService extends AgentService {
     describeSignIn(result, verifiedPackage, () -> AlphaIpcContract.isInteractiveAndUnlocked(context)
         && !held(context) && "cloud".equals(resolvedLlmMode(context)) && !pausedForUpdate()
         && DeviceCustody.deviceOnly(context, BuildConfig.CLOUD_API_ORIGIN));
+    result.remove("agentStartReview");
+    if ("ai.alphacompute.os.settings".equals(verifiedPackage)) {
+      try {
+        result.put("agentStartReview", settingsStartReview(context));
+      } catch (JSONException impossible) {
+        throw new IllegalStateException(impossible);
+      }
+    }
     AlphaAssistantDraftVisit.describe(result, context, serving, verifiedPackage);
     describeCalendarChange(result, serving, verifiedPackage);
     return result;
@@ -472,8 +480,19 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  // spec/app/account/index.md, "Story: Reopen Alpha"
+  private static boolean classicHeld(Context context) {
+    synchronized (AI_MODE_LOCK) {
+      try {
+        return ClassicLifecycle.pending(context) != null || classicChange != null;
+      } catch (RuntimeException unavailable) {
+        return true;
+      }
+    }
+  }
+
   private static boolean held(Context context) {
-    if (classicChange != null || settingsSignOutHeld(context)) return true;
+    if (classicHeld(context) || settingsSignOutHeld(context)) return true;
     return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context);
   }
 
@@ -501,7 +520,7 @@ public final class AlphaAgentService extends AgentService {
 
   static SettingsSignOut beginSettingsSignOut(Context context, String credential) {
     synchronized (AI_MODE_LOCK) {
-      if (classicChange != null || !settingsCredentialCurrent(context, credential) || settingsSignOutHeld(context)) return null;
+      if (classicHeld(context) || !settingsCredentialCurrent(context, credential) || settingsSignOutHeld(context)) return null;
       var owner = AlphaAgentCredentials.owner(context, credential);
       if (owner == null) return null;
       var local = AlphaLocalAgentRunner.shared(context);
@@ -611,12 +630,73 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+  private record SettingsStart(AlphaAgentCredentials.PreferenceVisit visit, String ticket) {}
+  private static SettingsStart pendingSettingsStart;
+
+  private static AlphaAgentCredentials.PreferenceVisit startableSettingsVisit(Context context) {
+    if (classicHeld(context) || !AlphaIpcContract.isInteractiveAndUnlocked(context)
+        || settingsSignOutHeld(context) || pausedForUpdate()) return null;
+    var visit = AlphaAgentCredentials.preferenceVisit(context);
+    if (visit == null) return null;
+    var selected = textSelection(context);
+    boolean local = selected.usesLocalRunner(context);
+    if (selected.missingKey() || (!local && !hasCloudCredentials(context))
+        || !(isOwnerStopped(context) || (local && exhaustedForOwner(context)))) return null;
+    String state = status(context).optString("state");
+    return "stopped".equals(state) || "failed".equals(state) ? visit : null;
+  }
+
+  private static String settingsStartReview(Context context) {
+    synchronized (AI_MODE_LOCK) {
+      var visit = startableSettingsVisit(context);
+      if (visit == null) {
+        pendingSettingsStart = null;
+        return null;
+      }
+      if (pendingSettingsStart == null || !visit.equals(pendingSettingsStart.visit())) {
+        pendingSettingsStart = new SettingsStart(visit, UUID.randomUUID().toString());
+      }
+      return pendingSettingsStart.ticket();
+    }
+  }
+
+  public static boolean startSettingsAgent(Context context, String ticket, String credential) {
+    synchronized (AI_MODE_LOCK) {
+      var review = pendingSettingsStart;
+      if (review == null || !review.ticket().equals(ticket) || !review.visit().credential().equals(credential)) return false;
+      pendingSettingsStart = null;
+      if (!review.visit().equals(startableSettingsVisit(context))) return false;
+      return startReviewed(context);
+    }
+  }
+
+  private static boolean startReviewed(Context context) {
+    boolean stopped = isOwnerStopped(context);
+    try {
+      clearOwnerStopped(context);
+      startConfigured(context, false);
+      return true;
+    } catch (IllegalStateException deferred) {
+      if (stopped) stopForOwner(context);
+      return false;
+    }
+  }
+
+  private static long ownerStopRevision;
   private static volatile ClassicLifecycle classicChange;
 
   // spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"
   // spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it"
   public static final class ClassicLifecycle implements AutoCloseable {
     private boolean closed;
+    private AlphaAgentCredentials.PreferenceVisit reviewedStart;
+    private long reviewedRevision;
+
+    private void reviewStart(Context context) {
+      reviewedStart = AlphaAgentCredentials.preferenceVisit(context);
+      reviewedRevision = ownerStopRevision;
+    }
 
     public enum Start { TRANSPORT, RESTART, AUTOMATIC, OWNER }
 
@@ -630,11 +710,105 @@ public final class AlphaAgentService extends AgentService {
       synchronized (AI_MODE_LOCK) {
         if (closed) return false;
         if (classicChange == this && request == Start.AUTOMATIC) classicChange = null;
-        if (classicChange != null || settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
+        if (classicHeld(context) || settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
             || !AlphaApplication.credentialsReady(context) || pausedForUpdate()) return false;
-        if (request == Start.OWNER) clearOwnerStopped(context);
-        else if (isOwnerStopped(context) || (exhaustedForOwner(context) && shouldUseLocalRunner(context))) return false;
+        // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+        if (request == Start.OWNER) {
+          if (!AlphaIpcContract.isInteractiveAndUnlocked(context)) return false;
+          var prior = reviewedStart;
+          long revision = reviewedRevision;
+          reviewStart(context);
+          if (prior == null || !prior.equals(reviewedStart) || revision != ownerStopRevision) return false;
+          boolean started = startReviewed(context);
+          reviewStart(context);
+          return started;
+        }
+        boolean blocked = isOwnerStopped(context) || (exhaustedForOwner(context) && shouldUseLocalRunner(context));
+        if (request == Start.AUTOMATIC) reviewStart(context);
+        if (blocked) return false;
         startConfigured(context, request == Start.RESTART);
+        return true;
+      }
+    }
+
+    // spec/app/account/index.md, "Story: Reopen Alpha"
+    private static final String PENDING = "classic_pending_stop";
+    private String reviewed;
+    private String dispatched;
+    private java.util.concurrent.Future<Boolean> settled;
+
+    private static SharedPreferences journal(Context context) {
+      return context.getApplicationContext().getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static String visit(Context context) {
+      int boot = android.provider.Settings.Global.getInt(context.getContentResolver(),
+          android.provider.Settings.Global.BOOT_COUNT, -1);
+      if (boot < 0) throw new IllegalStateException("Boot count unavailable");
+      return boot + ":" + AlphaAgentCredentials.stopScope(context) + ":";
+    }
+
+    private static String pending(Context context) {
+      var saved = journal(context);
+      String value = saved.getString(PENDING, null);
+      if (value == null || value.startsWith(visit(context))) return value;
+      if (classicChange != null && value.equals(classicChange.dispatched)) classicChange = null;
+      saved.edit().remove(PENDING).apply();
+      return null;
+    }
+
+    public String checkStop(Context context, JSONObject options) {
+      return checkStop(context, Boolean.TRUE.equals(options.opt("confirm")), Boolean.TRUE.equals(options.opt("inspect")));
+    }
+
+    public String checkStop(Context context, boolean confirm) {
+      return checkStop(context, confirm, false);
+    }
+
+    // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+    String checkStop(Context context, boolean confirm, boolean inspect) {
+      synchronized (AI_MODE_LOCK) {
+        try {
+          if (closed) return "unavailable";
+          String current = pending(context);
+          if (inspect) return Objects.equals(current, reviewed) ? "" : "retired";
+          if (!confirm) {
+            reviewed = current;
+            return current == null ? "" : current.substring(current.lastIndexOf(':') + 1);
+          }
+          if (current == null || !current.equals(dispatched) || settled == null) return "unavailable";
+          if (!settled.isDone() || !settingsSupervisorsStopped(context)) return "settling";
+          if (!settled.get() || !journal(context).edit().remove(PENDING).commit()) return "unavailable";
+          settled = null;
+          dispatched = null;
+          reviewStart(context);
+          return "";
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return "unavailable";
+        } catch (java.util.concurrent.ExecutionException | RuntimeException unavailable) {
+          return "unavailable";
+        }
+      }
+    }
+
+    public boolean stop(Context context, JSONObject options) {
+      boolean temporary = Boolean.TRUE.equals(options.opt("temporary"));
+      if (!Boolean.TRUE.equals(options.opt("resident"))) return stop(context, temporary);
+      synchronized (AI_MODE_LOCK) {
+        if (closed || settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
+        String purpose = temporary ? "ForChange" : Boolean.TRUE.equals(options.opt("erasing")) ? "Erased" : "Cancelled";
+        String current = pending(context);
+        if (!Objects.equals(current, reviewed)
+            || (current != null && !current.endsWith(":" + purpose) && !"Erased".equals(purpose))) return false;
+        String scope = visit(context);
+        if (current != null && !current.startsWith(scope)) return false;
+        String receipt = scope + UUID.randomUUID() + ":" + purpose;
+        reviewed = receipt;
+        if (!journal(context).edit().putString(PENDING, receipt).commit() || !scope.equals(visit(context))) return false;
+        if (!stop(context, temporary)) return false;
+        settled = AlphaLocalAgentRunner.shared(context).settledForSignOut();
+        dispatched = receipt;
         return true;
       }
     }
@@ -676,6 +850,8 @@ public final class AlphaAgentService extends AgentService {
   public static void stopForOwner(Context context) {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
+      pendingSettingsStart = null;
+      ownerStopRevision++;
       stoppedOwner = AlphaAgentCredentials.owner(context);
       ownerStop = true;
       cancelPendingStartModeSyncLocked();
@@ -740,6 +916,8 @@ public final class AlphaAgentService extends AgentService {
     synchronized (AI_MODE_LOCK) {
       stoppedOwner = null;
       ownerStop = false;
+      pendingSettingsStart = null;
+      ownerStopRevision++;
       LAST_AUTO_START_ATTEMPT_MS.set(0L);
       persistOwnerStopped(context, false);
     }
@@ -762,6 +940,7 @@ public final class AlphaAgentService extends AgentService {
   static void resetAutoStartStateForTest() {
     classicChange = null;
     signingOut = null;
+    pendingSettingsStart = null;
     ownerStop = null;
     stoppedOwner = null;
     LAST_AUTO_START_ATTEMPT_MS.set(0L);
@@ -839,7 +1018,7 @@ public final class AlphaAgentService extends AgentService {
   public static void startAgent(Context context) {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
-      if (classicChange != null || settingsSignOutHeld(context)) return;
+      if (classicHeld(context) || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
       startConfigured(context, false);
     }
@@ -882,7 +1061,7 @@ public final class AlphaAgentService extends AgentService {
   public static void restartAgent(Context context) {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
-      if (classicChange != null || settingsSignOutHeld(context)) return;
+      if (classicHeld(context) || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
       startConfigured(context, true);
     }

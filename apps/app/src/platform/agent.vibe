@@ -4,6 +4,7 @@ import { BridgeUnavailable, MalformedReply, rejectionCode } from "@elizaos/os-br
 import type { AgentEvent, AgentMethod, AgentRecoveryArchive, AgentRecoveryReview, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin, ScheduledMessagesReviewOutcome, ScheduledMessagesReviewSelection } from "@elizaos/os-bridges"
 import { type ViewStep, agentStatusOf, chunkTaken, deliveryOf, fingerprintWritten, replied } from "../../gen/app__platform.effect.vibe"
 import { Machine as Feed, type FrameKind, machine as feedMachine } from "../../gen/app__platform__feed.effect.vibe"
+import { registered } from "./device.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { type Failure, type Listening, type Opened, type Remote, type Wired, Refused, Unreachable, Unsent, parsed, patience, refusal, remoteAt, sse } from "./remote.vibe"
 
@@ -18,21 +19,27 @@ module held {
 
   interface Commands {
     start(options: { resident: true; explicit: boolean }): Promise<AgentStatus>
-    stop(options: { temporary: true }): Promise<AgentStatus>
+    stop(options: { resident: true; temporary: boolean; erasing: boolean }): Promise<AgentStatus>
+    checkStop(options: { confirm: boolean; inspect: boolean }): Promise<unknown>
   }
 
   /** Register the phone plugin once. All lifecycle replies still pass through eliza's status decoder. @throws {never} */
   function clients() {
-    const raw = capacitorPlugin<ElizaAgentPlugin>("ElizaAgent")
+    const raw = capacitorPlugin<ElizaAgentPlugin & Pick<Commands, "checkStop">>("ElizaAgent")
     const commands: Commands = raw
     const plugin = agentClient(raw)
     const automatic = agentClient({
       ...plugin,
       start: () => commands.start({ resident: true, explicit: false }),
-      stop: () => commands.stop({ temporary: true }),
+      stop: () => commands.stop({ resident: true, temporary: true, erasing: false }),
     })
-    const owner = agentClient({ ...plugin, start: () => commands.start({ resident: true, explicit: true }) })
-    return { plugin, automatic, owner }
+    const owner = agentClient({
+      ...plugin,
+      start: () => commands.start({ resident: true, explicit: true }),
+      stop: () => commands.stop({ resident: true, temporary: false, erasing: false }),
+    })
+    const erase = agentClient({ ...plugin, stop: () => commands.stop({ resident: true, temporary: false, erasing: true }) })
+    return { plugin, automatic, owner, erase, checkStop: (confirm: boolean, inspect: boolean) => commands.checkStop({ confirm, inspect }) }
   }
 
   let made: ReturnType<typeof clients> | undefined
@@ -125,7 +132,8 @@ export interface Life {
   /** Each status the host reports from now on, until the reader stops. */
   readonly changes: Stream.Stream<AgentStatus, Unsent>
   start(intent: "resident" | "owner" | "recovery"): AgentStatus!(Unsent | Unreachable)
-  stop(temporary: boolean): AgentStatus!(Unsent | Unreachable)
+  stop(temporary: boolean, erasing?: boolean): AgentStatus!(Unsent | Unreachable)
+  checkStop?(confirm: boolean, inspect?: boolean): string!!
   review(): AgentRecoveryReview!(Unsent | Unreachable)
   archive(reviewToken: string): AgentRecoveryArchive!(Unsent | Unreachable)
   /** The phone's own review of whether a saved communications recap may read that day's Phone Messages, and what the owner chose there. */
@@ -534,8 +542,19 @@ function pluginBridge(plugin: ElizaAgentPlugin, observe: Observe): RuntimeJsonBr
 }
 
 /** The agent the phone's host runs, through eliza's client of the `ElizaAgent` plugin. */
-function hosted(plugin: ElizaAgentPlugin, automatic: ElizaAgentPlugin, owner: ElizaAgentPlugin): Life {
+function hosted({ plugin, automatic, owner, erase, checkStop }: ReturnType<typeof client>): Life {
   const asked = <A>(call: () => Promise<A>) => tryPromise({ try: call, catch: undelivered })
+  // spec/app/account/index.md, "Story: Reopen Alpha"
+  effect function readStop(confirm: boolean, inspect = false): string!! {
+    for (const delay of [0, 100, 250, 500, 1000, 2000, 3000]) {
+      if (delay > 0) try Effect.sleep(delay)
+      const raw = asked(() => checkStop(confirm, inspect)) catch () => undefined
+      const result = Schema.decodeUnknownOption(Schema.Struct({ purpose: Schema.String }))(raw)
+      if (Option.isNone(result)) return "unavailable"
+      if (!confirm || result.value.purpose !== "settling") return result.value.purpose
+    }
+    return "unavailable"
+  }
   return {
     status: () => asked(() => plugin.getStatus()),
     changes: Stream.callback<AgentStatus, Unsent>((queue) => effect {
@@ -545,7 +564,8 @@ function hosted(plugin: ElizaAgentPlugin, automatic: ElizaAgentPlugin, owner: El
       }
     }),
     start: (intent) => asked(() => (intent === "owner" ? owner : intent === "resident" ? automatic : plugin).start()),
-    stop: (temporary) => asked(() => (temporary ? automatic : plugin).stop()),
+    stop: (temporary, erasing) => asked(() => (temporary ? automatic : erasing === undefined ? plugin : erasing ? erase : owner).stop()),
+    ...(registered("ElizaAgent", "checkStop") ? { checkStop: readStop } : {}),
     review: () => asked(() => plugin.reviewRecovery()),
     archive: (reviewToken: string) => asked(() => plugin.archiveRecovery({ reviewToken })),
     reviewMessages: (selection: ScheduledMessagesReviewSelection) => asked(() => plugin.reviewScheduledMessages(selection)),
@@ -620,9 +640,10 @@ function fed(plugin: ElizaAgentPlugin, topic: AgentTopic, clientId: string | und
  * and checks each route against the host's list: eliza's `agentClient()` of `@elizaos/os-bridges`.
  */
 export const relayedAgent = Layer.sync(Agent, () => {
-  const { plugin, automatic, owner } = client()
+  const clients = client()
+  const { plugin } = clients
   const { observe, unanswered } = requestWatch()
-  return over(pluginBridge(plugin, observe), plugged(plugin, observe), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin, automatic, owner), unanswered)
+  return over(pluginBridge(plugin, observe), plugged(plugin, observe), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(clients), unanswered)
 })
 
 /** What a form the agent asked to open with the owner's draft came to: applied when it opened or when another unsaved draft held it, refused as not dispatched when it could not open, and nothing when the operation takes no such result. */

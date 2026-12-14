@@ -102,6 +102,15 @@ const SCENARIOS = [
   ["offline", "Offline / Error"],
   ["signed-out", "Signed Out"],
   ["no-plan", "Account / No plan"],
+  ["agent-stopped", "Account / Agent stopped by owner"],
+  ...(P.nativeSuite ? [
+    ["agent-local", "Account / Signed out, local agent retries exhausted"],
+  ] : [
+    ["stop-change", "Account / Reopen during a sign-in change"],
+    ["stop-held", "Account / Reopen with a separate owner Stop"],
+    ["stop-cancelled", "Account / Reopen during a cancelled start"],
+    ["stop-erased", "Account / Reopen during erase"],
+  ]),
   ["model-memory", "Local AI / Insufficient memory"],
   ["pii-retry", "Privacy / Model did not load"],
   ...(P.nativeSuite ? [
