@@ -106,7 +106,7 @@ const openVoicemail = (page: Page, caller: string) => page.getByRole("button", {
 /** The Phone card on Home's row of cards, brought into view by a finger's scroll and tapped. */
 async function phoneCard(page: Page) {
   const row = page.getByRole("region", { name: "Your day" });
-  const card = row.getByRole("button", { name: /^Open Phone/ });
+  const card = row.getByRole("button", { name: /^Phone,/ });
   const box = await row.boundingBox();
   if (box === null) throw new Error("Home draws no row of cards");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

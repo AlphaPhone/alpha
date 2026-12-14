@@ -170,9 +170,16 @@ pure val fair_giveUpOnActions = "weak"
 
 ### A proposal can be declined, and an unsettled action marked as happened or not, while the agent is ready, from a journal read and not being read again
 
-The word goes to the approvals area, under the proposal's own number, and
-the journal is then read again: what changes on screen is what the
-approvals area recorded.
+The journal shows only actions for this phone's current enrollment. Each
+row refers privately to the exact proposal read on that visit. Before
+sending the owner's word, the phone checks that the same visit and read
+are still active, the owner and enrollment still match, and the proposal
+has one match by number with the same digest, state, expiry and execution
+attempt. A replacement needs a fresh decision. Settling an uncertain
+outcome also needs this phone's matching receipt.
+
+The word goes to the approvals area under the proposal's own number. The
+journal is read again and shows what the approvals area recorded.
 
 ```quint
 pure val proposalValues = Set("one", "two")
@@ -215,12 +222,24 @@ pure def stepAWordFitsTheActionShown(before: Activity, after: Activity, out: Lis
 
 ### Leaving the history forgets the proposals and retires a read
 
-The phone reads it again on returning while the agent is ready. It reports an action decision that the agent did not confirm. A new read can never update a closed panel with rows from an earlier visit.
+Switching apps, opening full-screen Ask Alpha or covering the page with
+a blocking panel ends the visit. The journal goes idle after a successful,
+failed or unfinished read, keeping its ticket and forgetting its rows.
+On returning while the agent is ready, the phone reads the journal
+immediately under a new ticket. It reports an action decision the
+agent did not confirm. A new read can never update a closed panel with
+rows from an earlier visit.
 
 ```quint
 pure def canLeaveHistory(s: Activity, by: Sender): bool = answers(by) and (s.journal.read.status != R::Idle or s.rows.length() > 0)
 
-pure def leaveHistory(s: Activity, by: Sender): Activity = { ...s, journal: T::retire(s.journal), rows: List(), wordResult: NoWord }
+pure def leaveHistory(s: Activity, by: Sender): Activity =
+  { ...s, journal: { read: R::drop(s.journal.read), due: 0 }, rows: List(), wordResult: NoWord }
+
+pure def stepLeavingResetsTheJournal(before: Activity, via: str, after: Activity): bool =
+  via == "leaveHistory" implies
+    (after.journal.read.status == R::Idle and after.journal.read.ticket == before.journal.read.ticket
+      and after.rows.length() == 0 and after.wordResult == NoWord)
 ```
 
 ### Nothing has been listed until the journal was read

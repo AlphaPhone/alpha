@@ -3,7 +3,7 @@ import { closedChoice } from "@repo/ui";
 import { currentSurface, parseView } from "../../src/surface.ts";
 import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
-import type { ControlAudit } from "../capture/flow.ts";
+import { type AuditedTarget, type ControlAudit, withheldDialog } from "../capture/flow.ts";
 import { developedRecording } from "./notes.ts";
 import { plugIn, pressButton } from "./phone.ts";
 import type { EditPicture, PhotoEdit } from "./photos.ts";
@@ -112,12 +112,14 @@ async function auditControls(): Promise<ControlAudit> {
     const run = screenRunNow(fill ? { type: "screen_fill", label, value: "example" } : { type: "screen_press", label }, false, visit);
     return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : "absent";
   }
+  const touched: AuditedTarget[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(targets)) {
     const box = touchTarget(element);
     if (!box) continue;
     for (const fill of closedChoice(element) ? [true, false] : [element.matches(fields) || element.isContentEditable]) {
       const kind = classify(element, fill);
       counts[kind]++;
+      if (!standalone && !available) touched.push({ element, kind });
       if (initial?.place?.kind === "dom" && (kind === "direct" || kind === "answer" || kind === "review")
         && !initial.place.exposed.has(element)) result.namedOnly++;
       if (kind === "absent" || kind === "ambiguous") {
@@ -129,7 +131,8 @@ async function auditControls(): Promise<ControlAudit> {
       }
     }
   }
-  return { ...result, ...(initial && { truncated: initial.description.truncated }), status: available ? "ok" : "unavailable" };
+  const status = available ? "ok" : withheldDialog(seen, touched) ? "protected" : "unavailable";
+  return { ...result, ...(initial && { truncated: initial.description.truncated }), status };
 }
 
 /** `picture` as the phone's editor makes it, by the same drawing Alpha's own editor uses; `picture` itself where nothing is asked. */

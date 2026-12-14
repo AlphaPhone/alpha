@@ -19,6 +19,7 @@ function Toasts({ runtime }: Shown<Resident>) {
   const region = (
     <ToastRegion
       data-alpha-toast-region=""
+      data-screen-withheld=""
       aria-live={words?.failure ? "assertive" : "polite"}
       data-dialog={state.shownIn || undefined}
       className={dialog
@@ -47,6 +48,7 @@ function Toasts({ runtime }: Shown<Resident>) {
     <ul
       aria-label="Notices"
       data-alpha-toast-region=""
+      data-screen-withheld=""
       className="fixed inset-x-4 bottom-[calc(max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom))+--spacing(3))] z-toast mx-auto flex max-w-103 flex-col gap-2"
     >
       {state.kept.map(({ area: from, about }) => {

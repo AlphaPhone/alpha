@@ -5,6 +5,7 @@ import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { drawPage, standalone } from "../steps.ts";
+import { agendaCard } from "./home.ts";
 import { behind } from "./shell.ts";
 import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDeviceReview, storageFull } from "./workflows.ts";
 
@@ -1006,7 +1007,7 @@ export const calendar: AreaFlows = {
         const { page, shot } = capture;
         await page.waitForTimeout(2500);
         await shot("Home's agenda card");
-        await button(page, /^Open calendar event:/).click();
+        await agendaCard(page).click();
         await button(page, /^Choose date/).waitFor();
         await page.waitForTimeout(2000);
         await shot("Calendar opened on that day");
@@ -1023,7 +1024,7 @@ export const calendar: AreaFlows = {
         const { page, shot } = capture;
         await page.waitForTimeout(2500);
         await shot("Home's card leads with tomorrow");
-        await button(page, /^Open calendar event:/).click();
+        await agendaCard(page).click();
         await button(page, /^Choose date/).waitFor();
         await page.waitForTimeout(2000);
         await shot("Calendar opened on today, not on tomorrow as tapped");

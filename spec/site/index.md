@@ -1,15 +1,15 @@
 # Site
 
-Alpha's public page at alphaphone.dev, in `apps/site`: what Alpha is, that
-it is available for Pixel 10 and Pixel 10a, a link to its source on GitHub
-as the primary action, and one phone beside them that plays what Alpha
-does, over and over, moving between Home, the conversation and the apps as
-a person would: a question about the day, coffee found and opened in Maps,
-a menu opened in the Browser, the Inbox summed up and a reply sent, and a
-spoken note. The page is that one view, with nothing under it to scroll to.
-Everything the phone shows is staged on the page; it asks no service
-anything. Alpha Cloud's Terms of Service and Privacy Policy are published
-at addresses of their own.
+Alpha’s public site at alphaphone.dev is built in `apps/site`. Its home page
+introduces Enterprise Edition and links to the open source project. Visitors
+scroll or jump to Alpha OS, integrations, security, hardware and Make it yours.
+A site lead, courier, store associate, producer, stock picker or IT admin
+can see a tailored launcher. Hover, focus or tap changes the story, shortcuts
+and accompanying devices together. These examples use staged data. The
+enterprise form sends a real inquiry through the private Pages binding,
+independently of the public inquiries@alphaphone.dev email link. Shared links
+show the Enterprise Edition artwork. The personal phone walkthrough lives at
+`/demo`. Terms and privacy remain available separately without JavaScript.
 
 ## Story: Walk through what Alpha does
 
@@ -173,7 +173,7 @@ pure val eval_witness_sometimesSaved = (("start", 0), ("tick", 3000), ("tick", 6
 ### Each policy has its own public address
 
 Their published text and links are available at their addresses without
-signing in or running JavaScript. Home does not link to them.
+signing in or running JavaScript. The enterprise project invitation links to both policies.
 
 ```quint
 pure val termsPath = "/terms"

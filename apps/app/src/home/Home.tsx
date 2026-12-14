@@ -154,12 +154,20 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const openDrawer = useCallback(() => {
     if (route !== undefined) void runtime.runPromise(openApps(route, alongside));
   }, [runtime, route, alongside]);
-  const startEditing = useCallback(() => {
-    if (route === undefined) return;
-    void runtime.runPromise(beginHomeEditing(route, alongside)).then((accepted) => {
-      if (accepted) void alpha.runtime.runPromise(feel("LongPress"));
-    });
-  }, [runtime, alpha, route, alongside]);
+  const startEditing = useCallback((control?: HTMLButtonElement) => {
+    if (route === undefined || (control && (!control.isConnected || control.closest("[inert]")))) return;
+    const starting = runtime.runPromise(beginHomeEditing(route, alongside));
+    if (control) {
+      reportScreenPress(control, starting.then((accepted) => !accepted ? false : () => mount !== undefined
+        && mount.current() && mount.frame.ownerDocument.visibilityState === "visible" && !control.isConnected
+        && mount.frame.querySelector("[data-home-add-trigger]")?.closest("[inert]") === null
+        && mountedTileOrder(mount.frame) === ""));
+    } else {
+      void starting.then((accepted) => {
+        if (accepted) void alpha.runtime.runPromise(feel("LongPress"));
+      });
+    }
+  }, [runtime, alpha, route, alongside, mount]);
   const whole = h !== undefined && s !== undefined && (h.host === "AssistantOnly" || (ready(h.tiles) && (!Home.showsCards(h) || settled)));
   const markWhole = useCallback(() => {
     if (whole) homeFrame.drawn();

@@ -6,7 +6,7 @@ import type * as Shell from "../../gen/app__shell.effect.vibe"
 import type { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import * as Activity from "../../gen/app__settings__activity.effect.vibe"
-import { activityInFront, needsRecords } from "./recovery.vibe"
+import { activityFront, activityInFront, needsRecords } from "./recovery.vibe"
 import { Agent, Device, native } from "../platform/index.vibe"
 import { type Job, type SentBy, From, answer, contained, due, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
 
@@ -44,10 +44,17 @@ function recover(how: Activity.Recovery): Job<Activity.Event, Agent | Activity.M
 const unconfirmed: Activity.Event = { type: "giveUpOnActions", now: untimed }
 
 // spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone"
-effect function readActions(reading: number, word: { proposal: string; value: "decline" | "happened" | "did-not-happen" } | undefined): Activity.Event!!MediaReview {
+effect function readActions(reading: number, word: { proposal: string; value: "decline" | "happened" | "did-not-happen" } | undefined): Activity.Event!!(MediaReview | Activity.Machine | Shell.Machine | Layers | Pages.Machine | Device) {
   const media = try MediaReview
-  const result: Activity.WordResult = word === undefined ? "NoWord" : (try media.settle(word.proposal, word.value)) ? "WordTaken" : "WordUnconfirmed"
-  const rows = try media.history()
+  const machine = try Activity.Machine
+  const context = try Effect.context<Shell.Machine | Layers | Pages.Machine | Device>()
+  const current = effect {
+    if (!(try Effect.provideContext(activityInFront, context))) return false
+    const state = try machine.get()
+    return state.connection === "Ready" && Activity.canActionsRead(state, reading, true, state.rows, state.wordResult, "Phone")
+  }
+  const result: Activity.WordResult = word === undefined ? "NoWord" : (try media.settle(word.proposal, word.value, current)) ? "WordTaken" : "WordUnconfirmed"
+  const rows = try media.history(current)
   return { type: "actionsRead", reading, ok: rows !== undefined, rows: rows === undefined ? [] : [...rows], result }
 }
 
@@ -72,13 +79,6 @@ const hearingHost = hearing(
   From.phone,
 )
 
-const activityFront = Stream.unwrap(effect {
-  const pages = Stream.map((try Pages.Machine).changes, (state) => state.page === "Activity")
-  const device = try Device
-  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
-  return Stream.changes(Stream.map(Stream.zipLatest(pages, visible), ([activity, seen]) => activity && seen))
-})
-
 const leavingJournal = hearing(
   Stream.filter(activityFront, (front) => !front),
   Activity.Machine,
@@ -88,11 +88,10 @@ const leavingJournal = hearing(
 
 const readingJournal = started(effect {
   const machine = try Activity.Machine
-  const pages = try Pages.Machine
-  const device = try Device
   const refresh = (periodic: boolean) => effect {
+    if (!(try activityInFront)) return
     const state = try machine.get()
-    if ((try pages.get()).page !== "Activity" || !(try device.showing()) || state.connection !== "Ready") return
+    if (state.connection !== "Ready") return
     if (periodic ? Activity.canRefreshActions(state, untimed, "Ready", "Phone") : state.journal.read.status === "Idle") {
       try contained(machine.send({ type: "refreshActions", connection: "Ready", at: untimed }, From.phone), "read the activity journal")
     }

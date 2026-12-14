@@ -2,7 +2,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, readTurnContext, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
-import { AssistantPhotoPreview, AssistantSearchSheet, BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
+import { AssistantChatActions, AssistantPhotoPreview, AssistantSearchSheet, BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { type ReactNode, act } from "react";
 import { createRoot } from "react-dom/client";
@@ -26,6 +26,7 @@ import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import wallet from "../src/wallet/index.tsx";
 import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
+import { withheldDialog } from "./capture/flow.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { approveButtons, discardQuestion, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
@@ -288,6 +289,22 @@ describe("screen-dom and screen-control security hardening", () => {
     const inbox = screenVisit(screenShown("inbox", 5, false, true, false), "Press Compose");
     expect(screenRunNow(compose, false, inbox)).toBe("ControlRunsNow");
     expect(screenRunNow(search, false, inbox)).toBe("ControlRunsNow");
+    act(() => { root.render(<AssistantChatActions placement="sheet" onAttach={nothing} onSearch={nothing} />); });
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')?.click(); });
+    const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-alpha-attach-sheet="assistant"] button'));
+    expect(actions.map((action) => action.textContent)).toEqual(["Attach media", "Search chat"]);
+    expect(actions.every(isScreenTargetProtected)).toBe(true);
+    const blank = seeScreen(document);
+    expect(blank).toEqual({ controls: [], text: "" });
+    expect(screenRunNow(compose, false, inbox)).toBe("ControlNotRun");
+    const protectedActions = actions.map((element) => ({ element, kind: "protected" as const }));
+    expect(withheldDialog(blank, protectedActions)).toBe(true);
+    expect(withheldDialog(undefined, protectedActions)).toBe(false);
+    expect(withheldDialog(blank, [])).toBe(false);
+    expect(withheldDialog(blank, [...protectedActions, { element: host, kind: "protected" }])).toBe(false);
+    for (const kind of ["absent", "ambiguous"] as const) {
+      expect(withheldDialog(blank, protectedActions.map(({ element }) => ({ element, kind })))).toBe(false);
+    }
     for (const portal of [
       <AssistantSearchSheet key="search" open search={{ words: "Friday", hits: [{ id: "1", chat: "Lena Ruiz", snippet: "Friday tacos" }], onWordsChange: nothing }} />,
       <AttachmentSources key="files" tab="Documents" room={1} accept="*" query="" selected={0} reading={false} status="Loaded"
