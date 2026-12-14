@@ -1,11 +1,11 @@
 // spec/app/workflows/index.md, "Story: Change a workflow"
 import type { RemoteWorkflow } from "@elizaos/plugin-workflow-client";
 import { Alert, Button, Input, Spinner, Switch, WorkflowAction, WorkflowActions, cn, focusRing } from "@repo/ui";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__workflows.react.ts";
-import { type Change, type Event, maxName } from "../../gen/app__workflows.ts";
+import { type Change, type Event, changeable, maxName } from "../../gen/app__workflows.ts";
 import { Machine } from "../../gen/app__workflows.effect.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { bindScreenControlVisit, bindScreenFill, screenFullyVisible } from "../assistant/screen-dom.ts";
@@ -97,7 +97,8 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
   if (state === undefined) return null;
   const name = draft?.name;
   const request = (wanted: Change): Event => ({ type: "reviewChange", wanted, unfinished, interrupted });
-  const rename = model.can({ type: "editName", chars: state.renaming === 1 ? 0 : 1 }) && name === undefined;
+  const editable = changeable(state) && !state.removed;
+  const rename = editable && name === undefined;
   const visit = renameTarget && snapshot.seen?.row === row && snapshot.seen.version === state.version
     && snapshot.seen.workflow.id === renameTarget.id && snapshot.seen.workflow.versionId === renameTarget.versionId
     && snapshot.seen.workflow.name === title ? snapshot.seen : undefined;
@@ -158,15 +159,16 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
       {name !== undefined && (
         <form className="mt-5 flex flex-col gap-3" data-alpha-thin-layer={editsName ? nameLayer : undefined} onSubmit={(event) => {
           event.preventDefault();
-          void runtime.runPromiseExit(reviewName(row, name, unfinished, interrupted));
-          setDraft(undefined);
+          void runtime.runPromiseExit(reviewName(row, name, unfinished, interrupted)).then((result) => {
+            if (Exit.isSuccess(result) && result.value) setDraft((held) => held === draft ? undefined : held);
+          });
         }}>
           <Input aria-label="Workflow name" value={name} required maxLength={maxName} placeholder="Workflow name"
             ref={editsName ? bindName : undefined} data-alpha-thin-control={editsName ? "" : undefined}
             data-screen-value-withheld={renameTarget ? "" : undefined} onChange={(event) => setDraft({ name: event.currentTarget.value, visit: undefined })}
             className="h-auto min-h-12 rounded-none border-0 border-b border-border bg-transparent px-0 py-1.5 text-2xl leading-row font-semibold" />
           <div className="flex gap-2">
-            <button type="submit" disabled={name.trim() === ""}
+            <button type="submit" disabled={!editable || name.trim() === ""}
               className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 font-semibold text-primary-foreground disabled:opacity-50")}>Review</button>
             <button type="button" onClick={() => setDraft(undefined)} ref={editsName ? bindCancel : undefined}
               data-alpha-thin-control={editsName ? "workflows-detail" : undefined}

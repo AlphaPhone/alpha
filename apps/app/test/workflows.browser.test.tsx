@@ -673,6 +673,8 @@ it('Open routine after cancelling and confirming a rename (spec/app/workflows/in
     const retired = handle("Workflow name");
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await expect.element(review).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Workflow actions", exact: true })).not.toBeInTheDocument();
+    await expect.element(workflowName).not.toBeInTheDocument();
     expect(bridge?.perform(retired, "Retired name")).toBe("refused");
     expect(fields()).toBeUndefined();
     expect(names).toEqual([]);
