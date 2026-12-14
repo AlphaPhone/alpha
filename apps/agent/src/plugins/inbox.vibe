@@ -32,8 +32,10 @@ export function withInboxReads(plugin: AgentPlugin): AgentPlugin {
     const input = explicitWindow ? undefined : Option.getOrUndefined(decodeRead(parameters))
     if (input === undefined) return read(runtime, message, state, options, callback, responses)
     const day = input.purpose === "today" ? turnDay(message, Date.now()) : undefined
-    const query = day === undefined ? inboxReplyCandidatesQuery : input.window === "today" ? inboxIncomingQuery : `${inboxIncomingQuery} after:${day.startMs / 1000} before:${day.endMs / 1000}`
-    const answer = await read(runtime, message, state, { ...options, parameters: { ...input, query } }, callback, responses)
+    const { window, ...search } = input
+    const query = day === undefined ? inboxReplyCandidatesQuery : `${inboxIncomingQuery} after:${day.startMs / 1000} before:${day.endMs / 1000}`
+    const request = day !== undefined && window === "today" ? search : input
+    const answer = await read(runtime, message, state, { ...options, parameters: { ...request, query } }, callback, responses)
     if (!answer.success || answer.turnComplete) return answer
     const scope = day === undefined ? "important Inbox reply candidates" : `incoming mail for ${day.date} (${day.zone})`
     const evidence = input.purpose === "reply-needed" && Array.isArray(answer.data?.messages) && answer.data.messages.length > 0

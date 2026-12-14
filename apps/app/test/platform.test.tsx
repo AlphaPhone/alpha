@@ -6,6 +6,7 @@ import { CloudError, isCredentialInvalid } from "@elizaos/cloud";
 import { type Context, Effect, Exit, Fiber, Layer, Option, Redacted, Stream } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Resident } from "../gen/app__account.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
 import { accountRuntime } from "../src/account/index.tsx";
@@ -177,10 +178,27 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const first = alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => Stream.runCollect(Stream.take(agent.events(HttpClientRequest.post("/api/platform/drip")), 1))));
     expect(await first).toEqual(["first"]);
     await vi.waitFor(() => expect(world.platform.dripping.size).toBe(0));
-    const hanging = alpha.runtime.runFork(Effect.flatMap(Agent, (agent) => agent.call(HttpClientRequest.put("/api/platform/hang"))));
+    const hang = Effect.flatMap(Agent, (agent) => agent.call(HttpClientRequest.put("/api/platform/hang")));
+    const hanging = alpha.runtime.runFork(hang);
     await vi.waitFor(() => expect(world.platform.hanging.size).toBe(1));
     await alpha.runtime.runPromise(Fiber.interrupt(hanging));
     await vi.waitFor(() => expect(world.platform.hanging.size).toBe(0));
+    // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+    if (phone) {
+      const resident = () => alpha.runtime.runPromise(Effect.flatMap(Resident, (machine) => machine.get()));
+      await vi.waitFor(async () => expect(await resident()).toMatchObject({ phase: "Up", liveness: { ticket: 0 } }));
+      for (const missing of [false, true]) {
+        const reply = alpha.runtime.runPromiseExit(hang);
+        await vi.waitFor(() => expect(world.platform.hanging.size).toBe(1));
+        world.platform.agentCredentialMissing = missing;
+        await later(alpha, 10_000);
+        expect(failed(await reply)?._tag).toBe("Unreachable");
+        await vi.waitFor(async () => expect(await resident()).toMatchObject(missing
+          ? { phase: "Down", why: "FoundDead", checkPending: false }
+          : { phase: "Up", liveness: { ticket: 1, status: "Loaded" }, checkPending: false }));
+      }
+      world.platform.agentCredentialMissing = false;
+    }
     // spec/app/platform/index.md, "Story: Talk to the resident agent": the phone's host reports, stops and starts its agent; a page that is no phone reads the agent it reaches, and starts or stops none.
     const life = <A,>(work: (agent: Reached) => Effect.Effect<A, unknown>) => alpha.runtime.runPromiseExit(Effect.flatMap(Agent, work));
     expect(await life((agent) => Effect.map(agent.life.status(), (status) => [status.available, status.state]))).toEqual(Exit.succeed([true, "running"]));
