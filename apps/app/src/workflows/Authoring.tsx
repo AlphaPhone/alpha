@@ -16,7 +16,7 @@ import type { Preset } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
 import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
@@ -514,6 +514,29 @@ export function Authoring({ runtime, owner, offered = true, standalone }: Author
     draftWords={draftWords} draft={draft} activeRun={activeRun} unfinished={unfinished} tell={tell} />;
 }
 
+function SaveStatus({ state, builder, tell }: {
+  readonly state: Builder;
+  readonly builder: ReturnType<typeof useBuilder>;
+  readonly tell: (event: Event) => void;
+}) {
+  return (
+    <>
+      {state.save.live && <Spinner aria-label="Saving workflow" />}
+      {builder.can({ type: "checkSave" }) && <Alert variant="warn" role="status">
+        Save unconfirmed
+        <Button variant="secondary" onClick={() => tell({ type: "checkSave" })}>Check save</Button>
+      </Alert>}
+      {(builder.can({ type: "reviewResend" }) || builder.can({ type: "letGo" })) && (
+        <div className="flex flex-wrap gap-2">
+          {builder.can({ type: "reviewResend" }) && <Button variant="secondary" onClick={() => tell({ type: "reviewResend" })}>Review the same save</Button>}
+          {builder.can({ type: "letGo" }) && <Button variant="secondary" onClick={() => tell({ type: "letGo" })}>Allow a different save</Button>}
+        </div>
+      )}
+      {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
+    </>
+  );
+}
+
 function AuthoringOpen({ runtime, standalone, builder, generate, state, model, draftWords, draft, activeRun, unfinished, tell }: {
   readonly runtime: AuthoringProps["runtime"];
   readonly standalone: boolean;
@@ -560,6 +583,8 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       return (anchor) => builderRef.current === currentBuilder && currentBuilder.getAttribute("data-alpha-draft-revision") === draftRevision
         && (layer === describeLayer ? anchor === promptRef.current : anchor.contains(currentBuilder));
     });
+  // spec/app/workflows/builder.md, "A timed draft needs a current offer or an explicit switch to Manual before a new save"
+  const manualFallback = { type: "setPreset", preset: "Manual" } as const;
   const review = { type: "reviewSave", unfinished } as const;
   const cancelReview = { type: "cancelSave" } as const;
   const confirm: Event = state.save.offered ? { type: "confirmResend" } : { type: "confirmSave", unfinished };
@@ -635,8 +660,8 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
         <Alert variant="warn" role="status">
           Draft changed elsewhere
           <div className="mt-2 flex flex-wrap gap-2">
-            {builder.can({ type: "keepMine" }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(keepMyDraft())}>Keep mine</Button>}
-            {builder.can({ type: "takeSaved", steps: [], name: state.name, when: state.when }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(takeSavedDraft())}>Take saved</Button>}
+            {builder.can({ type: "keepMine" }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(resolveDraft("keepMine"))}>Keep mine</Button>}
+            {builder.can({ type: "takeSaved", steps: [], name: state.name, when: state.when }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(resolveDraft("takeSaved"))}>Take saved</Button>}
           </div>
         </Alert>
       )}
@@ -659,6 +684,12 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
           ref={mayOfferPrompt ? (element) => bindDestination(element, describeLayer) : undefined}
           onClick={() => void generate.send(describe)}><Sparkles aria-hidden />Describe to Alpha</Button>}
       </div>
+      {!state.schedules && builder.can(manualFallback) && (
+        <Alert variant="warn" role="status">
+          Scheduling is unavailable. Switch to Manual to save this draft.
+          <Button size="sm" variant="secondary" data-screen-observe-only="" onClick={() => tell(manualFallback)}>Manual</Button>
+        </Alert>
+      )}
       {state.schedules && <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-sm text-muted-foreground">When</legend>
         <div className="flex flex-wrap gap-2">
@@ -696,20 +727,14 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
         {builder.can({ type: "discard" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(discardDraft())}>
           {state.discarding ? "Confirm discard" : "Discard draft"}
         </Button>}
-        {state.unwritable && builder.can({ type: "keepDraft" }) && <Button variant="secondary" onClick={() => tell({ type: "keepDraft" })}>Retry keeping draft</Button>}
+        {state.unwritable && builder.can({ type: "keepDraft" }) && (draft.unreadable === undefined
+          ? <Button variant="secondary" onClick={() => tell({ type: "keepDraft" })}>Retry keeping draft</Button>
+          : <Alert variant="warn" role="status" data-screen-withheld="">
+              The stored draft is unreadable. Your edits are only in memory. Back up the original on this phone before keeping them.
+              <Button variant="secondary" data-screen-observe-only="" onClick={() => tell({ type: "keepDraft" })}>Back up and keep draft</Button>
+            </Alert>)}
       </div>
-      {state.save.live && <Spinner aria-label="Saving workflow" />}
-      {builder.can({ type: "checkSave" }) && <Alert variant="warn" role="status">
-        Save unconfirmed
-        <Button variant="secondary" onClick={() => tell({ type: "checkSave" })}>Check save</Button>
-      </Alert>}
-      {(builder.can({ type: "reviewResend" }) || builder.can({ type: "letGo" })) && (
-        <div className="flex flex-wrap gap-2">
-          {builder.can({ type: "reviewResend" }) && <Button variant="secondary" onClick={() => tell({ type: "reviewResend" })}>Review the same save</Button>}
-          {builder.can({ type: "letGo" }) && <Button variant="secondary" onClick={() => tell({ type: "letGo" })}>Allow a different save</Button>}
-        </div>
-      )}
-      {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
+      <SaveStatus state={state} builder={builder} tell={tell} />
       <ConfirmDialog {...(pendingReview ? {
         screenReview: { layer: saveReviewLayer, title: "Review workflow", ref: reviewRef,
           cancel: { layer: builderLayer, ref: bindCancelReview }, confirm: mayPrepareSave ? bindSaveReview : undefined },

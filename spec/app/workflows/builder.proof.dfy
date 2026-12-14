@@ -1,13 +1,13 @@
-lemma offerRead_ensures(b: Builder, ticket: int, ok: bool, speaks: bool, reminders: bool, runDay: bool, schedules: bool, generates: bool, steps: seq<app__workflows__steps_Step>, name: int, when: app__workflows__schedule_When)
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> alwaysTheDraftIsShaped(offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> alwaysAWriteIsNamed(offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> alwaysAKeptSaveLocksTheDraft(offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepAGeneratedDraftIsUsedOnItsBaseline(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepAKeptSaveFreezesTheDraft(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepASaveIsAppliedOnce(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepASaveIsSentOnlyWhenConfirmed(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when), []))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepAKeptSaveIsLetGoOnlyWhenSettled(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
-  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepStepsChangeOnlyByTheOwner(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, steps, name, when)))
+lemma offerRead_ensures(b: Builder, ticket: int, ok: bool, speaks: bool, reminders: bool, runDay: bool, schedules: bool, generates: bool, submitted: bool, steps: seq<app__workflows__steps_Step>, name: int, when: app__workflows__schedule_When)
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> alwaysTheDraftIsShaped(offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> alwaysAWriteIsNamed(offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> alwaysAKeptSaveLocksTheDraft(offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepAGeneratedDraftIsUsedOnItsBaseline(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepAKeptSaveFreezesTheDraft(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepASaveIsAppliedOnce(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepASaveIsSentOnlyWhenConfirmed(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when), []))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepAKeptSaveIsLetGoOnlyWhenSettled(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
+  ensures (inv(b) ==> canOfferRead(b, ticket, steps) ==> stepStepsChangeOnlyByTheOwner(b, "offerRead", offerRead(b, ticket, ok, speaks, reminders, runDay, schedules, generates, submitted, steps, name, when)))
 {
   if inv(b) && canOfferRead(b, ticket, steps) {
     ProofLib.FoldLeftInflationary((n: int, s: app__workflows__steps_Step) => (if (s.id >= n) then (s.id + 1) else n), 1, steps);
@@ -62,5 +62,20 @@ lemma takeSaved_ensures(b: Builder, steps: seq<app__workflows__steps_Step>, name
   if inv(b) && canTakeSaved(b, steps, name, when) {
     ProofLib.FoldLeftInflationary((n: int, s: app__workflows__steps_Step) => (if (s.id >= n) then (s.id + 1) else n), b.next, steps);
     ProofLib.FoldLeftAboveEach((n: int, s: app__workflows__steps_Step) => (if (s.id >= n) then (s.id + 1) else n), (s: app__workflows__steps_Step) => s.id + 1, b.next, steps);
+  }
+}
+
+lemma lawAnUnavailableScheduleHasAManualFallback_ensures(b: Builder, unfinished: bool)
+  ensures (lawAnUnavailableScheduleHasAManualFallback(b, unfinished) == true)
+{
+  if !b.schedules && !b.when.preset.Manual? {
+    assert !canReviewSave(b, unfinished);
+    assert !canConfirmSave(b, unfinished);
+    if unlocked(b) {
+      assert canSetPreset(b, Manual);
+      var manual := setPreset(b, Manual);
+      assert manual.when.preset.Manual?;
+      assert manual.name == b.name && manual.steps == b.steps;
+    }
   }
 }
