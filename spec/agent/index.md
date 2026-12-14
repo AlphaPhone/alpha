@@ -1909,7 +1909,7 @@ The page can read pending receipts. It cannot complete them. The phone's
 native route table is admitted only when it is exactly the native routes
 these rules name: the speech scope and live capture, the digest scope,
 status, results and acknowledgement, this cleanup, the five control routes,
-the Drive review and the two recap review routes.
+the Drive review, the registered phone action upgrade and the two recap review routes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
