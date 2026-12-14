@@ -635,12 +635,46 @@ public final class AlphaOverlayReviewQueueTest {
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals("one", client.activeConversationId());
                 assertEquals("Newer edit", editor.getText().toString());
+                record LateRead(boolean newerNotice, JSONObject reply) {}
+                for (var late : List.of(new LateRead(false, null), new LateRead(true, null), new LateRead(true, messages))) {
+                    var read = new DelayedRead(new CompletableFuture<>(), new CompletableFuture<>());
+                    delayed.set(read);
+                    try {
+                        submit.accept(open);
+                        read.requested().get(5, TimeUnit.SECONDS);
+                        assertEquals("Opening chat…", status.getText().toString());
+                        editor.setText("Keep this draft");
+                        editor.setSelection(5, 9);
+                        if (late.newerNotice()) {
+                            setField(overlay, "pendingScreenReviewRequiresCoreVisit", true);
+                            assertTrue(list.getChildAt(1).performClick());
+                        }
+                    } finally {
+                        setField(overlay, "pendingScreenReviewRequiresCoreVisit", false);
+                        read.release().complete(late.reply());
+                    }
+                    worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    assertEquals("one", client.activeConversationId());
+                    assertEquals("room", client.draftRoute().room());
+                    assertEquals("Keep this draft", editor.getText().toString());
+                    assertEquals(5, editor.getSelectionStart());
+                    assertEquals(9, editor.getSelectionEnd());
+                    assertTrue(list.isShown());
+                    if (late.newerNotice()) {
+                        assertTrue(status.isShown());
+                        assertEquals("Finish the current turn or review before switching chats.", status.getText().toString());
+                    } else {
+                        assertFalse(status.isShown());
+                        assertEquals("", status.getText().toString());
+                    }
+                }
                 submit.accept(open);
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 shadowOf(Looper.getMainLooper()).idle();
                 String first = "/api/conversations/private-1/messages";
                 assertEquals(List.of("/api/conversations", first, first, first,
-                    "/api/conversations/private-2/messages", first, first), paths);
+                    "/api/conversations/private-2/messages", first, first, first, first, first), paths);
                 assertEquals("private-1", client.activeConversationId());
                 assertEquals("room-1", client.draftRoute().room());
                 assertFalse(list.isShown());
