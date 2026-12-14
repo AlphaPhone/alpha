@@ -1308,6 +1308,8 @@ final class AlphaNativeScreen {
         }
     }
 
+    private record Prefetched(Lease lease, BooleanSupplier current) {}
+    private record PendingRead(BooleanSupplier current, Runnable timeout) {}
     private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
@@ -1562,10 +1564,9 @@ final class AlphaNativeScreen {
     private volatile boolean unsupportedAospHomeVisible;
     private volatile long foregroundGeneration;
     private Lease lease;
-    private Lease prefetched;
-    private BooleanSupplier descriptionOwner;
+    private Prefetched prefetched;
     private Prepared prepared;
-    private Runnable cancelRead;
+    private PendingRead pendingRead;
     private Runnable cancelAction;
     private CameraTransition cameraTransition;
 
@@ -1722,35 +1723,36 @@ final class AlphaNativeScreen {
             && current(offered.target());
     }
 
-    void read(Consumer<JSONObject> reply) {
+    private boolean readBusy() {
+        PendingRead previous = pendingRead;
+        if (previous != null && !previous.current().getAsBoolean()) runNow(previous.timeout());
+        return pendingRead != null || cancelAction != null;
+    }
+
+    void read(BooleanSupplier live, Consumer<JSONObject> reply) {
         Target target = foreground;
-        if (!current(target) || target.app().localControlsOnly() || cancelRead != null || cancelAction != null) {
+        if (!live.getAsBoolean() || !current(target) || target.app().localControlsOnly() || readBusy()) {
             reply.accept(new JSONObject());
             return;
         }
-        Lease captured = prefetched;
+        Prefetched captured = prefetched;
         prefetched = null;
-        if (captured != null && lease == captured && hasLease(captured.id())) {
-            if (!descriptionOwner.getAsBoolean()) {
+        if (captured != null && lease == captured.lease() && hasLease(lease.id())) {
+            if (!captured.current().getAsBoolean()) {
                 clearLease();
                 reply.accept(new JSONObject());
                 return;
             }
-            descriptionOwner = null;
-            reply.accept(captured.reply());
+            reply.accept(captured.lease().reply());
             return;
         }
         clearLease();
-        requestOffer(target, offer -> {
+        requestOffer(target, live, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
                 lease = newLease(target, offer, SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
-    }
-
-    private void cancelStaleDescription() {
-        if (cancelRead != null && descriptionOwner != null && !descriptionOwner.getAsBoolean()) runNow(cancelRead);
     }
 
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
@@ -1760,18 +1762,15 @@ final class AlphaNativeScreen {
             reply.accept(null);
             return;
         }
-        cancelStaleDescription();
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localAssistant() || readBusy()) {
             reply.accept(null);
             return;
         }
         invalidateOffer();
         long generation = foregroundGeneration;
-        descriptionOwner = request.current();
-        requestOffer(target, offer -> {
-            if (offer == null || generation != foregroundGeneration || !request.current().getAsBoolean()) {
-                descriptionOwner = null;
+        requestOffer(target, request.current(), offer -> {
+            if (offer == null || generation != foregroundGeneration) {
                 reply.accept(null);
                 return;
             }
@@ -1779,8 +1778,8 @@ final class AlphaNativeScreen {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
                 if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
-                    prefetched = lease;
-                } else descriptionOwner = null;
+                    prefetched = new Prefetched(lease, request.current());
+                }
                 boolean shareContext = unlockedOwner() && !PasswordSurfaces.visible()
                     && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
                 String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
@@ -1797,16 +1796,14 @@ final class AlphaNativeScreen {
     }
 
     void browserControl(BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
-        cancelStaleDescription();
         Target target = foreground;
         String unavailable = "That control isn’t available on the current Browser screen.";
-        if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER
-            || cancelRead != null || cancelAction != null) {
+        if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER || readBusy()) {
             reply.accept(unavailable);
             return;
         }
         invalidateOffer();
-        requestOffer(target, offer -> {
+        requestOffer(target, live, offer -> {
             if (!live.getAsBoolean()) return;
             var offered = offer != null && command.availableOn(offer.layer()) ? offer.actions().get(command.control()) : null;
             if (offered == null || offered.action() == null || !current(target)) {
@@ -1826,13 +1823,12 @@ final class AlphaNativeScreen {
 
     void localAssistantControl(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
         Target target = foreground;
-        if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant()
-            || cancelRead != null || cancelAction != null) {
+        if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant() || readBusy()) {
             reply.accept(ASSISTANT_UNSEEN);
             return;
         }
         invalidateOffer();
-        requestOffer(target, offer -> {
+        requestOffer(target, live, offer -> {
             if (!live.getAsBoolean()) return;
             if (offer == null || !current(target)) {
                 reply.accept(ASSISTANT_UNSEEN);
@@ -1870,22 +1866,23 @@ final class AlphaNativeScreen {
         return new Lease(target, UUID.randomUUID().toString(), expires, offer);
     }
 
-    private void requestOffer(Target target, Consumer<Offer> reply) {
+    private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
-            cancelRead = null;
+            pendingRead = null;
             signal.cancel();
             reply.accept(null);
         };
-        cancelRead = timeout;
+        PendingRead reading = new PendingRead(live, timeout);
+        pendingRead = reading;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
             session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
-                if (cancelRead != timeout) return;
+                if (pendingRead != reading) return;
                 handler.removeCallbacks(timeout);
-                cancelRead = null;
+                pendingRead = null;
                 Offer offer = null;
-                if (current(target)) {
+                if (live.getAsBoolean() && current(target)) {
                     try {
                         offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
                     } catch (RuntimeException malformed) {
@@ -1896,7 +1893,7 @@ final class AlphaNativeScreen {
                 reply.accept(offer);
             });
         } catch (RuntimeException unavailable) {
-            if (cancelRead == timeout) runNow(timeout);
+            if (pendingRead == reading) runNow(timeout);
         }
     }
 
@@ -2290,13 +2287,12 @@ final class AlphaNativeScreen {
     private void invalidateOffer() {
         foregroundGeneration += 1;
         clearLease();
-        if (cancelRead != null) runNow(cancelRead);
+        if (pendingRead != null) runNow(pendingRead.timeout());
     }
 
     private void clearLease() {
         lease = null;
         prefetched = null;
-        descriptionOwner = null;
         prepared = null;
     }
 

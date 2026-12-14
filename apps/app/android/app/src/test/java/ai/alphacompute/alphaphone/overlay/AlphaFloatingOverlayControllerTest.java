@@ -2079,12 +2079,13 @@ public final class AlphaFloatingOverlayControllerTest {
 
     @Implements(VoiceInteractionSession.class)
     public static final class BrowserActions {
-        final List<Consumer<List<DirectAction>>> reads = new ArrayList<>();
+        record Read(CancellationSignal signal, Consumer<List<DirectAction>> reply) {}
+        final List<Read> reads = new ArrayList<>();
         final List<DirectAction> presses = new ArrayList<>();
 
         @Implementation protected void requestDirectActions(VoiceInteractionSession.ActivityId activity,
             CancellationSignal signal, Executor executor, Consumer<List<DirectAction>> reply) {
-            reads.add(reply);
+            reads.add(new Read(signal, reply));
         }
 
         @Implementation protected void performDirectAction(DirectAction action, Bundle args,
@@ -2139,13 +2140,30 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNotNull(press);
             task.visit.browserControl(press, () -> true, replies::add);
             assertTrue(replies.isEmpty());
-            android.reads.get(0).accept(List.of(menu));
+            assertTrue(android.reads.get(0).signal().isCanceled());
+            android.reads.get(0).reply().accept(List.of(menu));
             assertTrue(replies.isEmpty());
             var newTab = nativeAction("browser", "browser-menu", "button", "New tab");
-            android.reads.get(1).accept(List.of(newTab));
+            android.reads.get(1).reply().accept(List.of(newTab));
             assertEquals(java.util.Collections.singletonList(null), descriptions);
             assertEquals(List.of(newTab), android.presses);
             assertEquals(1, replies.size());
+            var filling = new AtomicBoolean(true);
+            var fill = AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Fill Address with draft.example"));
+            assertNotNull(fill);
+            task.visit.browserControl(fill, filling::get, replies::add);
+            filling.set(false);
+            task.visit.describe(() -> true, descriptions::add);
+            assertTrue(android.reads.get(2).signal().isCanceled());
+            var field = nativeAction("browser", "browser-address", "field", "Address");
+            android.reads.get(3).reply().accept(List.of(field));
+            android.reads.get(2).reply().accept(List.of(field));
+            assertEquals(2, descriptions.size());
+            var latest = descriptions.get(1);
+            assertTrue(latest.current().getAsBoolean());
+            assertEquals("browser-address", latest.metadata().getJSONObject("screen").getString("layer"));
+            assertEquals(List.of("Done."), replies);
+            assertEquals(List.of(newTab), android.presses);
             task.overlay.chatClientForTest().close();
         }
         var tab = nativeAction("browser", "browser-tabs", "button", "Open tab in position 8");

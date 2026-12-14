@@ -1403,8 +1403,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             }
             case "getNativeScreen" -> {
                 ScreenAttachment attachment = screenAttachment;
+                AlphaCoreScreenTurn turn = coreScreenTurn;
                 if (!sameAssistant(attachment)) resolveCall(callId, new JSONObject());
-                else attachment.session().nativeScreen().read(data -> resolveCall(callId, data));
+                else attachment.session().nativeScreen().read(
+                    () -> turn == coreScreenTurn && sameAssistant(attachment), data -> resolveCall(callId, data));
             }
             case "performNativeScreenAction" -> {
                 ScreenAttachment attachment = screenAttachment;
