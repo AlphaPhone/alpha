@@ -686,7 +686,7 @@
     {
       "id": "native_calendar",
       "applicationId": "ai.alphacompute.native.calendar",
-      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar"],
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar", "/api/alpha/calendar/reminder-days", "/api/alpha/calendar/reopen-reminder"],
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"]
     },
     { "id": "native_clock", "applicationId": "ai.alphacompute.native.clock", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/alpha/clock"] },

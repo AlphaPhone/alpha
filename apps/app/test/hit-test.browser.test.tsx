@@ -640,7 +640,7 @@ describe("Browser hit-test", () => {
   }, 45_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
@@ -666,6 +666,7 @@ describe("Browser hit-test", () => {
     await dock.getByRole("button", { name: "Open conversation" }).click();
     const composer = dock.getByRole("textbox", { name: "Message Alpha" });
     await composer.click();
+    await page.viewport(390, 540);
     await userEvent.keyboard("Fill Search cities with Tokyo");
     await expect.element(composer).toHaveValue("Fill Search cities with Tokyo");
     await expect.element(search).toHaveValue("");
@@ -681,6 +682,15 @@ describe("Browser hit-test", () => {
     expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Add city", truncated: false } });
     expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Search cities", role: "field" }) as unknown]) as unknown);
     await expect.element(search).toHaveValue("Tokyo");
+    await expect.poll(() => hitAtCenter(search.element())[0]).toBe(search.element());
+    const log = dock.getByRole("log");
+    const reply = log.getByText("Searching for Tokyo.", { exact: true });
+    await expect.poll(() => {
+      const line = reply.element().getBoundingClientRect();
+      const viewport = log.element().getBoundingClientRect();
+      return line.top >= viewport.top && line.bottom <= viewport.bottom && line.bottom <= composer.element().getBoundingClientRect().top;
+    }).toBe(true);
+    await page.viewport(390, 844);
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
     await expect.element(london).not.toBeInTheDocument();
     expect(world.clock.world).toEqual([]);
@@ -6177,6 +6187,23 @@ describe("Browser hit-test", () => {
     const contactView = await openOver(fakeWorld(contacts), only("view:Contacts", "notice"), { world: contacts, surface: { mode: "app", view: "Contacts" } });
     await expect.element(page.getByRole("button", { name: "New contact", exact: true })).toBeVisible();
     await actThin("New contact");
+    await page.viewport(390, 340);
+    const first = page.getByRole("textbox", { name: "First name", exact: true });
+    const oldName = thinOffer()?.controls.find(({ label }) => label === "First name")?.id;
+    expect(oldName).toBeDefined();
+    const fields = first.element().parentElement;
+    if (!fields) throw new Error("The contact editor has no fields");
+    fields.scrollTop += Math.ceil(first.element().getBoundingClientRect().bottom - fields.getBoundingClientRect().top);
+    const clipped = first.element().getBoundingClientRect();
+    expect(clipped.top).toBeGreaterThan(0);
+    expect(clipped.bottom).toBeLessThanOrEqual(fields.getBoundingClientRect().top);
+    expect(thinBridge()?.perform(oldName ?? "", "Hidden")).toBe("refused");
+    const scrolled = thinOffer()?.controls;
+    expect(scrolled?.some(({ label }) => label === "First name")).toBe(false);
+    expect(scrolled?.find(({ label }) => label === "Last name")?.id).toBeDefined();
+    await expect.element(first).toHaveValue("");
+    fields.scrollTop = 0;
+    await page.viewport(390, 844);
     await fillThin({ label: "First name", value: "Elena", layer: "contacts-new", role: "textbox" });
     await fillThin({ label: "Last name", value: "Grant", layer: "contacts-new", role: "textbox" });
     const bridge = thinBridge();
