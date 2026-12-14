@@ -329,7 +329,7 @@ public final class AlphaCoreSignInHost {
         return Collections.unmodifiableMap(found);
     }
 
-    private static final class HeadlessSignInPlugin extends ElizaSignInPlugin {
+    private static final class HeadlessSignInPlugin extends AlphaSignInPlugin {
         private final Context appContext;
         private final PluginConfig config;
         private final BiConsumer<String, JSONObject> events;
