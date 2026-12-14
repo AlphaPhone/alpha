@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../gen/app__browser.effect.vibe";
+import { Machine as Autofill, offerOf } from "../gen/app__browser__autofill.effect.vibe";
 import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { verdict } from "../gen/app__browser__address.ts";
 import { Machine as Library } from "../gen/app__browser__library.effect.vibe";
@@ -1686,5 +1687,23 @@ describe("The Browser on a phone", () => {
     await runtime.runPromise(reviewPage(selectedTab(runtime), "Ask"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
     expect(document.body.textContent).not.toContain("Page reading unavailable");
+  });
+
+  it(`Offers a boolean-only login autofill pill on committed HTTPS normal tabs and hides it on dismiss or private tabs (spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.settings.matchedLoginOrigins.push("https://news.example");
+    const { alpha, runtime } = await onHydratedBrowser(world);
+
+    await goSecure(alpha, runtime, "https://news.example/on-device-agents", "normal");
+    await until(alpha, runtime, Autofill, (s) => offerOf(s).tag === "OfferLogin");
+    await vi.waitFor(() => expect(button(/Fill news\.example login/)).toBeDefined());
+
+    await press("Dismiss login autofill");
+    await until(alpha, runtime, Autofill, (s) => s.dismissed && offerOf(s).tag === "NoOffer");
+    expect(button(/Fill news\.example login/)).toBeUndefined();
+
+    await goSecure(alpha, runtime, "https://news.example/on-device-agents", "private");
+    await until(alpha, runtime, Autofill, (s) => s.privateTab && !s.probing && offerOf(s).tag === "NoOffer");
+    expect(button(/Fill news\.example login/)).toBeUndefined();
   });
 });

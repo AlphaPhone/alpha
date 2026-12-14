@@ -10,6 +10,7 @@ export const LOCAL_PII_CONTROL_LIMIT = 1024;
 
 interface LocalPiiServiceHandle {
   isEnabled(): boolean;
+  isLoaded?: () => boolean;
   setEnabled(enabled: boolean): Promise<unknown>;
 }
 
@@ -134,8 +135,9 @@ export class AlphaLocalPiiController {
       }
       if (!isRecognizer(service)) return this.unavailable();
       const model = this.enabled ? localDetector(runtime) : undefined;
+      const serviceLoaded = typeof service.isLoaded === "function" ? service.isLoaded() === true : service.isEnabled() === true;
       const loaded = this.enabled && this.ready?.service === service
-        && this.ready.model === model && service.isEnabled() === true;
+        && this.ready.model === model && service.isEnabled() === true && serviceLoaded;
       return { enabled: this.enabled, loaded, available: this.enabled ? !!model : service.isEnabled() === false };
     } catch {
       return this.unavailable();
@@ -181,7 +183,8 @@ export class AlphaLocalPiiController {
       let confirmed = false;
       try {
         if (!startup || enabled || service.isEnabled() !== false) await service.setEnabled(enabled);
-        if (!sameService() || service.isEnabled() !== enabled) return this.unavailable();
+        const serviceLoaded = typeof service.isLoaded === "function" ? service.isLoaded() === true : service.isEnabled() === true;
+        if (!sameService() || service.isEnabled() !== enabled || (enabled && !serviceLoaded)) return this.unavailable();
         if (model && (!await verifyDetector(runtime, model) || !sameService() || !service.isEnabled()
           || localDetector(runtime) !== model)) return this.unavailable();
         runtime.setSetting?.(LOCAL_PII_ENABLED_SETTING, enabled ? "true" : "false");

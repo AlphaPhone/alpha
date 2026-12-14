@@ -1,0 +1,63 @@
+// spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"; spec/app/browser/autofill.md, "Browser probes only committed HTTPS normal tabs in front and ignores stale answers"
+import * as Tabs from "../../gen/app__browser.effect.vibe"
+import * as Autofill from "../../gen/app__browser__autofill.effect.vibe"
+import { SystemSettings, TabHost } from "../platform/index.vibe"
+import { answer, contained, reacting, started, together } from "../runtime/index.vibe"
+import { idOf } from "./browser.vibe"
+
+function httpsOriginOf(raw: string | undefined): { readonly origin: string; readonly host: string } | undefined {
+  if (raw === undefined || raw === "") return undefined
+  const parsed = URL.parse(raw)
+  if (parsed === null || parsed.protocol !== "https:" || parsed.hostname === "" || parsed.username !== "" || parsed.password !== "") {
+    return undefined
+  }
+  return { origin: parsed.origin, host: parsed.hostname }
+}
+
+effect function probeOrigin(ticket: number, origin: string): Autofill.Event!!SystemSettings {
+  const matchingLogin = (try SystemSettings).passwordVault()?.matchingLogin
+  if (matchingLogin === undefined) return { type: "probeAnswered", ticket, matched: false }
+  const matched = tryPromise(() => matchingLogin(origin)) catch () => false
+  return { type: "probeAnswered", ticket, matched: matched === true }
+}
+
+function carry(fx: Autofill.AutofillEffect) {
+  return match (fx) {
+    when { tag: "ProbeOrigin", let ticket, let origin }: answer(
+      `probe autofill ${ticket}`,
+      probeOrigin(ticket, origin),
+      { type: "probeAnswered", ticket, matched: false } as const,
+    );
+  }
+}
+
+const pageSync = started(Effect.scoped(effect {
+  const tabs = try Tabs.Machine
+  const host = try TabHost
+  const autofill = try Autofill.Machine
+  const sync = effect () => {
+    const state = try tabs.get()
+    const tab = state.selected
+    const privateTab = state.privates.includes(tab)
+    const uncovered = state.layer === "Uncovered"
+    const id = idOf(tab)
+    const binding = Option.isSome(host.plugin) ? host.session.pageBinding(id, { https: true }) : undefined
+    const info = Option.isSome(host.plugin) ? host.session.info(id) : undefined
+    const parsed = binding !== undefined && (info?.error ?? "") === "" ? httpsOriginOf(binding.url) : undefined
+    const committedHttps = parsed !== undefined
+    const origin = parsed?.origin ?? ""
+    const hostName = parsed?.host ?? ""
+    const current = try autofill.get()
+    if (Autofill.canSyncPage(current, tab, privateTab, committedHttps, uncovered, origin, hostName)) {
+      try contained(
+        autofill.send({ type: "syncPage", tab, privateTab, committedHttps, uncovered, origin, host: hostName }),
+        "sync browser autofill offer",
+      )
+    }
+  }
+  try sync()
+  const triggers = Stream.merge(Stream.map(tabs.changes, () => undefined), Stream.map(host.told, () => undefined))
+  try Stream.runForEach(triggers, sync)
+}), "browser autofill origin probe")
+
+export const browserAutofill = together(reacting(Autofill, { carry }), pageSync)

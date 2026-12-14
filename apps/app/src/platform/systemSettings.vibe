@@ -1,5 +1,5 @@
 // spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/android.md, "Story: Change what only Android can change"; spec/app/settings/android.md, "Home and General offer to enable system updates only on a phone with a qualified updater"
-import type { AndroidRoleStatus, DeviceSettingsStatus, FilesAccess, LibraryScopeKind, LocationPermissionStatus, MirrorStatus, NativeCrashEntry, PasswordsClient, SettingsHandoff, StorageVolume, SystemClient, SystemFacts, SystemSettingsPage, SystemVolumeStream, VolumeChange } from "@elizaos/os-bridges"
+import type { AndroidRoleStatus, DeviceSettingsStatus, FilesAccess, LibraryScopeKind, LocationPermissionStatus, MirrorStatus, NativeCrashEntry, SettingsHandoff, StorageVolume, SystemClient, SystemFacts, SystemSettingsPage, SystemVolumeStream, VolumeChange } from "@elizaos/os-bridges"
 import { systemUpdateAction, type SystemUpdateAction, type Opened, type Target } from "../../gen/app__settings__android.ts"
 import type { Access, AccessGrant, Alert, Holder, Reading } from "../../gen/app__settings__facts.ts"
 import { storageKnown } from "../../gen/app__settings__facts.effect.vibe"
@@ -13,7 +13,7 @@ import { microphoneAccess } from "./voice.vibe"
 module held {
   import { Capacitor } from "@capacitor/core"
   import {
-    type ElizaFilesPlugin, type ElizaPasswordsPlugin, type LocationPlugin, type NotificationsNativePlugin, type PermittedPhotosPlugin, type SystemClient, type SystemVolumeStream, type WiFiPlugin,
+    type ElizaFilesPlugin, type ElizaPasswordsPlugin, type LocationPlugin, type NotificationsNativePlugin, type PasswordsClient, type PaymentCardSummary, type PermittedPhotosPlugin, type SystemClient, type SystemVolumeStream, type WiFiPlugin,
     createPasswordsClient, filesClient, locationClient, noticesClient, permittedPhotosClient, wifiClient,
   } from "@elizaos/os-bridges"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
@@ -99,8 +99,11 @@ module held {
   export function noticesOf(): ReturnType<typeof noticesClient> {
     return (notices ??= noticesClient({ plugin: noticeHostOf() }))
   }
+  export type SavedPaymentCardSummary = PaymentCardSummary
+  export type PasswordVaultClient = PasswordsClient
+
   /** @throws {never} */
-  export function passwordsOf(): ReturnType<typeof createPasswordsClient> {
+  export function passwordsOf(): PasswordVaultClient {
     return (passwords ??= createPasswordsClient(capacitorPlugin<ElizaPasswordsPlugin>("ElizaPasswords")))
   }
   /** @throws {never} */
@@ -108,8 +111,8 @@ module held {
     return capacitorPlugin<SettingsHost>("AlphaDevice")
   }
 }
-import { type AppPermission, type PasswordProviderAction, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, streamMethodAvailable, systemOf, wifiOf } from held
-export { type PasswordProviderAction, noticeHostOf, noticesOf, passwordsOf, systemOf }
+import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, streamMethodAvailable, systemOf, wifiOf } from held
+export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, noticeHostOf, noticesOf, passwordsOf, systemOf }
 
 module web {
   /** The browser's own answer for `name`, or none where it has no such permission. */
@@ -153,7 +156,7 @@ export interface StartupAccessReading {
 
 /** The phone's own settings, as Android reports them: its facts, its roles, its settings pages and the problem log it keeps. */
 export service SystemSettings {
-  readonly passwordVault: () => Pick<PasswordsClient, "status" | "unlock" | "lock" | "list" | "openEditor" | "reveal" | "copy" | "remove"> | undefined
+  readonly passwordVault: () => PasswordVaultClient | undefined
   /** Facts from Android about Proton Pass and its autofill service. */
   passwordProvider(): Option.Option<PasswordProvider>!!
   /** Acknowledges the Android handoff, after an owner action. */
