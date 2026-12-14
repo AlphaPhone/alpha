@@ -230,8 +230,9 @@ pure def voided(r: V::Review): V::Review = V::revise(V::dismiss(r))
 pure def unnamed(n: SavedNotice): SavedNotice = if (n == PinNamed) NoNotice else n
 
 pure def chosen(place: int, m: Maps): Maps =
+  val base = if (handedUnanswered(m)) { ...m, query: "", search: cleared(m.search), results: 0, pausing: false } else m
   if (place == m.place) m
-  else { ...m, place: place, restricted: false, directions: false, sheet: Half, trip: N::forgetRoute(m.trip),
+  else { ...base, place: place, restricted: false, directions: false, sheet: Half, trip: N::forgetRoute(m.trip),
     question: NoQuestion, review: voided(m.review), details: cleared(m.details),
     startPlace: 0, origins: cleared(m.origins), originsFound: 0, copyNotice: Uncopied, guideNotice: Quiet,
     copying: false, renaming: false, missedFix: false, waitingProvider: false, handedOver: false, notice: unnamed(m.notice) }
@@ -579,6 +580,10 @@ pure def handedUnanswered(m: Maps): bool =
 
 pure def stepAHandedQueryNeverInterruptsGuidance(before: Maps, via: str, after: Maps): bool =
   via == "handOver" implies (before.trip.guidance == N::Stopped and after.searching and after.place == 0)
+
+pure def stepChoosingAPlaceRetiresAnUnansweredHandoff(before: Maps, via: str, after: Maps): bool =
+  (handedUnanswered(before) and (via == "dropPin" or via == "pickSaved")) implies
+    (not(after.handedOver) and not(after.waitingProvider) and after.query == "" and after.search.status == R::Idle)
 ```
 
 ### Results answer the query typed, in an open search
