@@ -83,8 +83,12 @@ internal fun PlanSwitchDialog(
     review: PlanSwitchReview?,
     onDecision: (PlanSwitchReview, Boolean) -> Unit,
     onLeave: () -> Unit,
+    onEnter: () -> Unit = {},
 ) {
-    LifecycleResumeEffect(Unit) { onPauseOrDispose { onLeave() } }
+    LifecycleResumeEffect(Unit) {
+        onEnter()
+        onPauseOrDispose { onLeave() }
+    }
     review ?: return
     val due = formatCents(review.dueNowCents, review.offer.currency)
     val starts = if (review.direction == SubscriptionControl.DOWNGRADE) {

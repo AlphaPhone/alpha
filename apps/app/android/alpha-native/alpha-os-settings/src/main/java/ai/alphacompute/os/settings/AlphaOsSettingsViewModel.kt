@@ -403,6 +403,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun decidePlanSwitch(review: PlanSwitchReview, confirm: Boolean) = accountController.decidePlanSwitch(review, confirm)
 
+    fun enterBilling() = accountController.enterBilling()
+
     fun leaveBilling() = accountController.leaveBilling()
 
     fun openBillingPortal(reviewed: AccountBillingUiState) = accountController.openBillingPortal(reviewed)
