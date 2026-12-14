@@ -295,7 +295,7 @@ it('Offers retry without claiming protection after a failed load (spec/app/setti
 });
 
 it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
-  const { ask, phone, page, scenario } = await preview("index");
+  const { ask, phone, page, scenario, submit } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="PhoneUse"]').click();
@@ -305,6 +305,10 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   await sharing.click();
   expect(await ask("What controls are visible")).toContain("Turn on See screen");
   expect(await ask("Press Back")).toContain("Turn on See screen");
+  const local = "Fill Message Alpha with private text";
+  await submit(local);
+  expect(await phone.getByRole("textbox", { name: "Ask Alpha" }).inputValue()).toBe(local);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await sharing.getAttribute("aria-checked")).toBe("false");
   await scenario("control-lease");
   const stop = phone.locator('[data-proto-id="ctrl-stop-btn"]');
@@ -1414,6 +1418,83 @@ it.each(accountBuilds)(`Answers a named question once in %s without sending the 
   expect(await signalReview.allTextContents()).toEqual(original);
   await jump(/^Q2 design review prep/);
   expect(await signalReview.innerText()).toContain("Bring the theme samples.");
+});
+
+it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keeps staged shares private (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/assistant/composer.md, "Story: Keep what I am writing")', async sheet => {
+  const { action, phone, page, scenario } = await preview("assistant");
+  await selectNativeBuild(page);
+  const split = sheet === "split";
+  if (split) await scenario("split-sheet");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const transcript = phone.locator(".asst-msg-wrap");
+  const original = await transcript.allTextContents();
+  const send = action("nativeDraftFillAllowed").and(button("Send"));
+  const fill = "Fill Message Alpha with";
+  for (const suffix of ["", "   ", ": private", "\tprivate", ...(split ? [" a\u2028b", " " + "x".repeat(4001)] : [])]) {
+    await draft.fill(fill + suffix);
+    await draft.press("Enter");
+    expect(await draft.inputValue()).toBe(fill + suffix);
+  }
+  await draft.fill(fill + " retired");
+  await button("Minimize Ask Alpha").click();
+  await button("Open Ask Alpha").click();
+  await send.click();
+  expect(await draft.inputValue()).toBe(fill + " retired");
+  expect(await transcript.allTextContents()).toEqual(original);
+  const literal = "  <private> & notes  ";
+  await draft.fill("  Please fill Message Alpha on the Ask Alpha sheet with " + literal);
+  await send.click();
+  expect(await draft.inputValue()).toBe(literal);
+  expect(await transcript.allTextContents()).toHaveLength(original.length + (split ? 0 : 1));
+  if (!split) expect((await phone.locator("[data-screen-reply]").innerText()).trim()).toBe("Filled Message Alpha.");
+  const after = await transcript.allTextContents();
+  await button("Chat actions").click();
+  await phone.getByRole("button", { name: /^Attach media/ }).click();
+  await button("Whiteboard_Q2.jpg").click();
+  await button("Attach (1)").click();
+  await draft.fill(fill + " unsent");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(split ? "unsent" : fill + " unsent");
+  expect(await transcript.allTextContents()).toEqual(after);
+  await button("Clear Whiteboard_Q2.jpg").click();
+  await draft.fill("Fill Message Alpha without sending anything");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe("");
+  expect(await phone.locator(".asst-msg-wrap.user .asst-bubble-text").last().innerText()).toBe("Fill Message Alpha without sending anything");
+  expect((await transcript.allTextContents()).join(" ")).not.toMatch(/<private>|retired|unsent/);
+});
+
+it('Keeps a dictated command and an unavailable Assistant app fill out of native chat (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
+  const { action, phone, page, scenario } = await preview("assistant");
+  await selectNativeBuild(page);
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const command = "Fill Message Alpha with spoken words";
+  const posted = phone.locator(".asst-msg-wrap.user");
+  const before = await posted.allTextContents();
+  await scenario("spoken-fill");
+  await action("sendTurn").click();
+  await button("Stop voice conversation").click();
+  expect(await draft.inputValue()).toBe("");
+  expect(await posted.allTextContents()).toEqual(before);
+  await button("Dictate message").click();
+  await button("Finish").click();
+  await phone.getByRole("textbox", { name: "Transcribed text" }).fill(command);
+  await button("Use in draft").click();
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(command);
+  await draft.fill("Fill Message Alpha in the Assistant app with private note");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe("");
+  expect(await posted.allTextContents()).toEqual(before);
+  expect(await phone.locator("[data-screen-reply]").innerText()).toContain("Open the Assistant app");
+  expect(await phone.locator('[data-proto-id="asst-transcript"]').innerText()).not.toContain("private note");
+  await scenario("contact-request");
+  await draft.fill(command);
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(command);
+  expect(await posted.allTextContents()).toEqual(before);
 });
 
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {

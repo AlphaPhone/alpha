@@ -114,6 +114,8 @@ const SCENARIOS = [
   ["model-memory", "Local AI / Insufficient memory"],
   ["pii-retry", "Privacy / Model did not load"],
   ...(P.nativeSuite ? [
+    ["split-sheet", "Ask Alpha / Split fallback sheet"],
+    ["spoken-fill", "Ask Alpha / Spoken draft command"],
     ["display-60", "Device / 60 Hz panel"],
     ["display-access", "Device / Modify settings access"],
     ["device-unconfirmed", "Device / Unconfirmed changes"],

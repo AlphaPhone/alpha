@@ -1400,8 +1400,10 @@ fill into a newly opened sheet.
 These local sheet requests send no chat turn and read no app behind the sheet.
 An owner can start a local fill with **Please**. The sheet and the
 standalone Assistant keep the literal after the first separating space,
-including further spaces. A missing or invalid separator cannot send
-the draft to chat. In the native Browser, a fill addressed to a local
+including further spaces. A letter immediately after **with** continues
+the word, so **without** is ordinary prose. If **with** ends the command
+or a nonletter other than a space follows, the request stays local and
+cannot send the draft to chat. In the native Browser, a fill addressed to a local
 field that fails the single-line command format stays on the phone.
 Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
@@ -1410,9 +1412,11 @@ forms of **Fill Message Alpha** from an owner edit in its current unlocked,
 focused composer. A pending approval, open attachment panel or active
 voice session keeps the draft unchanged.
 Submitting that command replaces it with the literal in the same field and
-leaves it as a draft. A retired edit or an unavailable field leaves the
-draft unchanged. The fill sends no turn and uses no attachments or screen
-capture. Launch intents and voice use their regular prompt paths.
+leaves it as a draft. The split sheet accepts a nonblank literal of up
+to 4,000 characters on one line with no control characters. A retired edit,
+invalid literal or unavailable field leaves the draft unchanged. The fill
+sends no turn and uses no attachments or screen capture. Any explicit shares
+stay staged. Launch intents and voice use their regular prompt paths.
 The split fallback sheet answers an explicit screen read locally when it
 has no current screen description. The owner can still ask about an image
 or file they submit from the sheet. An explicit screen read from a new

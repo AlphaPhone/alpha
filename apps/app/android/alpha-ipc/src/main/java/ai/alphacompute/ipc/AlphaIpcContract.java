@@ -227,7 +227,8 @@ public final class AlphaIpcContract {
 
     // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
     public static boolean isScreenCommandChoice(String value) {
-        return isExplicitScreenRead(value) || namedScreenRequest(value) != null;
+        return value != null && (isExplicitScreenRead(value) || namedScreenRequest(value) != null
+            || localComposerDraft(value) != null);
     }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */
