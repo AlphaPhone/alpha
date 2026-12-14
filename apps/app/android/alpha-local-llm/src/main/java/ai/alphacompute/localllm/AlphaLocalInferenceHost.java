@@ -686,6 +686,28 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
+    static String[] parseNativePiiBatchEnvelope(String batchJson, int expectedCount) {
+        if (batchJson == null || batchJson.isEmpty() || expectedCount <= 0) return null;
+        try {
+            JSONObject envelope = new JSONObject(batchJson);
+            if (!envelope.optBoolean("ok", false)) return null;
+            JSONArray items = envelope.optJSONArray("results");
+            if (items == null || items.length() != expectedCount) return null;
+            String[] unpacked = new String[expectedCount];
+            for (int i = 0; i < expectedCount; i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) return null;
+                if (!item.has("ok")) {
+                    item.put("ok", true);
+                }
+                unpacked[i] = item.toString();
+            }
+            return unpacked;
+        } catch (JSONException malformed) {
+            return null;
+        }
+    }
+
     static int resolvePiiThreads(String envValue, int availableProcessors) {
         int fallback = Math.min(PII_DEFAULT_MAX_THREADS, Math.max(1, availableProcessors));
         if (envValue == null || envValue.isBlank()) return fallback;
@@ -2221,7 +2243,11 @@ public final class AlphaLocalInferenceHost {
             if (ensureResolved() && piiScanBatchUtf8 != null && contextHandle != 0L) {
                 try {
                     Object result = piiScanBatchUtf8.invoke(null, contextHandle, utf8Batch, routeThreshold, nerThreshold, recallFirst);
-                    if (result instanceof String[] batch) return batch;
+                    if (result instanceof String[] batch && batch.length == utf8Batch.length) return batch;
+                    if (result instanceof String batchJson) {
+                        String[] unpacked = parseNativePiiBatchEnvelope(batchJson, utf8Batch.length);
+                        if (unpacked != null) return unpacked;
+                    }
                 } catch (ReflectiveOperationException | LinkageError failed) {
                     throw new IllegalStateException("nativePiiScanBatchUtf8 failed", failed);
                 }

@@ -4918,10 +4918,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       detector,
       texts: ["no secrets here", "call 555-0199 today"],
     }));
-    expect(batch).toHaveLength(2);
-    expect(batch[0]?.spans).toEqual([]);
-    expect(batch[1]?.spans).toHaveLength(1);
-    const batchSpan = batch[1]?.spans[0];
+    expect(batch.results).toHaveLength(2);
+    expect(batch.results[0]?.spans).toEqual([]);
+    expect(batch.results[1]?.spans).toHaveLength(1);
+    const batchSpan = batch.results[1]?.spans[0];
     if (!batchSpan) throw new Error("expected batch PII span");
     expect("call 555-0199 today".slice(batchSpan.start, batchSpan.end)).toBe("555-0199");
 
@@ -5003,7 +5003,22 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(custom).toEqual({ redacted: "my password is <REDACTED:password>!", replacementCount: 1 });
     const nativeRedacted = await svc.redactKnownSecrets("my password is s3cr3t-vau1t-pw!");
     expect(nativeRedacted).toEqual({ redacted: "my password is __ELIZA_SECRET_1__!", replacementCount: 1 });
-    expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
+    const redactor = svc.getRedactor();
+    expect(redactor.name).toBe("alpha-native-vault-redactor");
+    expect(redactor.redactKnownSecrets("my password is s3cr3t-vau1t-pw!").replacementCount).toBe(0);
+    const asyncResult = await redactor.redactKnownSecretsAsync?.(
+      "my password is s3cr3t-vau1t-pw!",
+      (span) => `<${span.kind}:${span.rawMatch.length}>`,
+    );
+    expect(asyncResult).toMatchObject({
+      redacted: "my password is <password:15>!",
+      replacementCount: 1,
+    });
+    const session = new SecretSwapSession({ knownSecretRedactor: redactor });
+    const swapped = await session.applyExternalKnownRedactorAsync("use s3cr3t-vau1t-pw now");
+    expect(swapped).not.toContain("s3cr3t-vau1t-pw");
+    expect(swapped).toMatch(/__ELIZA_SECRET_/);
+    expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
 
     const badAuthSvc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, "wrong")!).start({} as never);
     expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });

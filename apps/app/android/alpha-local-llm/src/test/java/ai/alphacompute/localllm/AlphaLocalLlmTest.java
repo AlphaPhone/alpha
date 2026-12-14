@@ -2814,6 +2814,19 @@ public final class AlphaLocalLlmTest {
         assertEquals(8, AlphaLocalInferenceHost.resolvePiiThreads("32", 8));
         assertEquals(1, AlphaLocalInferenceHost.resolvePiiThreads("0", 8));
 
+        String[] unpacked = AlphaLocalInferenceHost.parseNativePiiBatchEnvelope(
+            "{\"ok\":true,\"results\":[{\"routed\":false,\"spans\":[]},{\"routed\":true,\"spans\":[{\"kind\":\"EMAIL\",\"value\":\"a@b.c\",\"startByte\":0,\"endByte\":5,\"score\":0.99}]}]}",
+            2
+        );
+        assertNotNull(unpacked);
+        assertEquals(2, unpacked.length);
+        assertTrue(new JSONObject(unpacked[0]).getBoolean("ok"));
+        assertFalse(new JSONObject(unpacked[0]).getBoolean("routed"));
+        assertTrue(new JSONObject(unpacked[1]).getBoolean("ok"));
+        assertEquals(1, new JSONObject(unpacked[1]).getJSONArray("spans").length());
+        assertNull(AlphaLocalInferenceHost.parseNativePiiBatchEnvelope("{\"ok\":false,\"results\":[]}", 1));
+        assertNull(AlphaLocalInferenceHost.parseNativePiiBatchEnvelope("{\"ok\":true,\"results\":[{\"routed\":false,\"spans\":[]}]}", 2));
+
         Path tempDir = Files.createTempDirectory("pii-batch-");
         Path socketPath = tempDir.resolve("pb.sock");
         Path detector = tempDir.resolve("nym-pii-multilingual-small.gguf");

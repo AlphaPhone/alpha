@@ -2,7 +2,14 @@
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
-import { Service, type IAgentRuntime } from "@elizaos/core";
+import {
+  Service,
+  type IAgentRuntime,
+  type KnownSecretRedactor,
+  type KnownSecretRedactionResult,
+  type KnownSecretRedactorService,
+  type KnownSecretSpan,
+} from "@elizaos/core";
 import { Effect } from "effect";
 import { asRecord, readNumber, readString } from "./types.ts";
 
@@ -57,6 +64,10 @@ export interface PiiScanResultLike {
   readonly spans: readonly PiiDetectedSpanLike[];
 }
 
+export interface PiiBatchScanResultLike {
+  readonly results: readonly PiiScanResultLike[];
+}
+
 export interface LocalInferenceEngineLike {
   load(model: InstalledModelLike): Effect.Effect<void, unknown>;
   unload(): Effect.Effect<void, never>;
@@ -65,7 +76,7 @@ export interface LocalInferenceEngineLike {
   warmPii(models: PiiModelsLike): Effect.Effect<void, unknown>;
   unloadPii(): Effect.Effect<void, never>;
   scanPii(request: PiiScanRequestLike): Effect.Effect<PiiScanResultLike, unknown>;
-  scanPiiBatch?(request: PiiBatchScanRequestLike): Effect.Effect<readonly PiiScanResultLike[], unknown>;
+  scanPiiBatch?(request: PiiBatchScanRequestLike): Effect.Effect<PiiBatchScanResultLike, unknown>;
   speechReady(): Effect.Effect<{ readonly synthesis: boolean; readonly transcription: boolean }, never>;
   synthesize(text: string): Effect.Effect<unknown, unknown>;
   transcribe(audio: unknown): Effect.Effect<string, unknown>;
@@ -348,7 +359,7 @@ export function localInferenceEngineFor(
       );
     },
     scanPiiBatch: (request) => {
-      if (request.texts.length === 0) return Effect.succeed([]);
+      if (request.texts.length === 0) return Effect.succeed({ results: [] });
       const paths = piiPaths({ detector: request.detector, router: request.router });
       if (paths === undefined) return Effect.fail(engineUnavailable("pii", `${request.detector.model.name} has no GGUF file`));
       const recallFirst = request.mode !== "argmax";
@@ -373,7 +384,7 @@ export function localInferenceEngineFor(
             if (one === undefined) return Effect.fail(engineFailed("pii", "Local PII batch item out of shape"));
             decoded.push(one);
           }
-          return Effect.succeed(decoded);
+          return Effect.succeed({ results: decoded });
         }),
       );
     },
@@ -464,9 +475,9 @@ export function createLoopbackPasswordsRedactorBackend(
 function applySecretMatches(
   text: string,
   matches: readonly KnownSecretMatch[],
-  mintPlaceholder: (kind: string, key: string, matched: string) => string,
-): KnownSecretRedactionOutcome {
-  if (matches.length === 0) return { redacted: text, replacementCount: 0 };
+  replace: (span: KnownSecretSpan, key: string) => string,
+): KnownSecretRedactionResult {
+  if (matches.length === 0) return { redacted: text, spans: [], replacementCount: 0 };
   const sorted = [...matches].sort((a, b) => a.start - b.start || b.end - a.end);
   const nonOverlapping: KnownSecretMatch[] = [];
   let cursor = 0;
@@ -475,20 +486,25 @@ function applySecretMatches(
     nonOverlapping.push(item);
     cursor = item.end;
   }
-  if (nonOverlapping.length === 0) return { redacted: text, replacementCount: 0 };
+  if (nonOverlapping.length === 0) return { redacted: text, spans: [], replacementCount: 0 };
   let out = "";
   let pos = 0;
+  const spans: KnownSecretSpan[] = [];
   for (const item of nonOverlapping) {
     out += text.slice(pos, item.start);
-    out += mintPlaceholder(item.kind, item.key, text.slice(item.start, item.end));
+    const rawMatch = text.slice(item.start, item.end);
+    const span: KnownSecretSpan = { start: item.start, end: item.end, kind: item.kind, rawMatch };
+    const placeholder = replace(span, item.key);
+    spans.push({ ...span, placeholder });
+    out += placeholder;
     pos = item.end;
   }
   out += text.slice(pos);
-  return { redacted: out, replacementCount: nonOverlapping.length };
+  return { redacted: out, spans, replacementCount: spans.length };
 }
 
 export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedactorBackend) {
-  return class AlphaKnownSecretRedactorService extends Service {
+  return class AlphaKnownSecretRedactorService extends Service implements KnownSecretRedactorService {
     static serviceType = KNOWN_SECRET_REDACTOR_SERVICE_NAME;
     capabilityDescription = "Redacts known Alpha vault passwords and payment cards via native Android bridge";
 
@@ -496,24 +512,28 @@ export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedact
       return Promise.resolve(new AlphaKnownSecretRedactorService(runtime));
     }
 
-    async redactKnownSecrets(
+    private async redactWithBackend(
       text: string,
-      mintPlaceholder?: (value: string, kind?: string) => string,
-    ): Promise<KnownSecretRedactionOutcome> {
-      if (text === "") return { redacted: text, replacementCount: 0 };
+      replace?: (span: KnownSecretSpan) => string,
+    ): Promise<KnownSecretRedactionResult> {
+      if (text === "") return { redacted: text, spans: [], replacementCount: 0 };
       const reply = await backend.redact(text);
-      if (reply === undefined) return { redacted: text, replacementCount: 0 };
-      if (reply.matches !== undefined && reply.matches.length > 0 && mintPlaceholder !== undefined) {
-        return applySecretMatches(text, reply.matches, (kind, _key, matched) => mintPlaceholder(matched, kind));
+      if (reply === undefined) return { redacted: text, spans: [], replacementCount: 0 };
+      if (reply.matches !== undefined && reply.matches.length > 0 && replace !== undefined) {
+        return applySecretMatches(text, reply.matches, (span) => replace(span));
       }
       if (reply.redacted !== undefined) {
-        return { redacted: reply.redacted, replacementCount: reply.replacementCount ?? reply.matches?.length ?? 0 };
+        return {
+          redacted: reply.redacted,
+          spans: [],
+          replacementCount: reply.replacementCount ?? reply.matches?.length ?? 0,
+        };
       }
       if (reply.matches !== undefined && reply.matches.length > 0) {
         let index = 0;
         const assigned = new Map<string, string>();
-        return applySecretMatches(text, reply.matches, (kind, key) => {
-          const id = `${kind}:${key}`;
+        return applySecretMatches(text, reply.matches, (span, key) => {
+          const id = `${span.kind}:${key}`;
           let token = assigned.get(id);
           if (token === undefined) {
             index += 1;
@@ -523,7 +543,27 @@ export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedact
           return token;
         });
       }
-      return { redacted: text, replacementCount: 0 };
+      return { redacted: text, spans: [], replacementCount: 0 };
+    }
+
+    getRedactor(): KnownSecretRedactor {
+      return {
+        name: "alpha-native-vault-redactor",
+        redactKnownSecrets: (text: string) => ({ redacted: text, spans: [], replacementCount: 0 }),
+        redactKnownSecretsAsync: (text: string, replace?: (span: KnownSecretSpan) => string) =>
+          this.redactWithBackend(text, replace),
+      };
+    }
+
+    async redactKnownSecrets(
+      text: string,
+      mintPlaceholder?: (value: string, kind?: string) => string,
+    ): Promise<KnownSecretRedactionOutcome> {
+      const result = await this.redactWithBackend(
+        text,
+        mintPlaceholder === undefined ? undefined : (span) => mintPlaceholder(span.rawMatch, span.kind),
+      );
+      return { redacted: result.redacted, replacementCount: result.replacementCount };
     }
 
     async stop(): Promise<void> {
