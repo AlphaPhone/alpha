@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
+import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
 import { generateLocalTlsCerts, installedApkVariant, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed, patternFlags, patternOf } from "../src/commands/qa/evaluate.ts";
@@ -2271,6 +2272,86 @@ sys.exit(2)
     }
     expect((await invoke("invalid")).code).toBe(2);
     expect((await invoke("plan", "--target", "bogus")).code).toBe(2);
+  });
+
+  test('alpha-next pixel-deploy distinguishes installed native IDs from APK candidates on the selected owner (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
+    const sdk = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-inventory-"));
+    const tools = path.join(sdk, "platform-tools");
+    const ids = PIXEL_NATIVE_SUITE_ENTRIES.map((app) => app.applicationId);
+    const serial = "PIXELFIXTURE";
+    const write = (name: string, text: string) => fs.writeFileSync(path.join(tools, name), text);
+    const calls = () => fs.readFileSync(path.join(tools, "calls"), "utf8");
+    const inspect = async (...args: string[]) => {
+      write("calls", "");
+      const recorder = createRecorder();
+      expect(await runCli({
+        argv: ["alpha-next", "pixel-deploy", "--dry-run", "--json", "--apk-dir", sdk, "--models-dir", sdk, ...args],
+        commands, rootDir: templateRoot, cwd: templateRoot, io: recorder.io,
+      })).toBe(0);
+      const { data } = parseJson(recorder.out()) as { readonly data: PixelDeployReport };
+      expect(data.executed).toBe(false);
+      expect(calls()).not.toContain("unexpected");
+      return data;
+    };
+    try {
+      fs.mkdirSync(tools);
+      vi.stubEnv("ANDROID_HOME", sdk);
+      fs.writeFileSync(path.join(tools, "adb"), [
+        "#!/bin/sh",
+        'cd "${0%/*}" || exit 1',
+        'echo "$*" >> calls',
+        'if [ "$1" = devices ]; then echo "PIXELFIXTURE device"; exit 0; fi',
+        'if [ "$1 $2 $3" != "-s PIXELFIXTURE shell" ]; then echo unexpected >> calls; exit 1; fi',
+        'shift 3',
+        'case "$*" in',
+        '  "getprop ro.product.device") cat product ;;',
+        '  "getprop ro.serialno") cat serial ;;',
+        '  "getprop "*) ;;',
+        '  "am get-current-user") cat user ;;',
+        '  "dumpsys package ai.alphacompute.alphaphone") echo "versionCode=123" ;;',
+        '  "pm list packages --user 0 ai.alphacompute.")',
+        '    if [ -f switch ]; then echo 10 > user; fi',
+        '    cat packages ;;',
+        '  *) echo unexpected >> calls; exit 1 ;;',
+        'esac',
+      ].join("\n"), { mode: 0o755 });
+      write("product", "stallion");
+      write("serial", serial);
+      write("user", "0");
+      write("launcher.apk", "");
+      write("unrelated.apk", "");
+      const unknown = { userId: 0, expectedCount: ids.length, installed: null, missing: null };
+      const local = await inspect();
+      expect(calls()).toBe("");
+      expect(local.localApks.thinApkPaths).toHaveLength(1);
+      expect(local.device.nativePackages).toEqual(unknown);
+      const onDevice = () => inspect("--serial", serial);
+      for (const [field, value, original] of [["product", "other", "stallion"], ["serial", "OTHER", serial], ["user", "10", "0"]] as const) {
+        write(field, value);
+        expect((await onDevice()).device.nativePackages).toEqual(unknown);
+        expect(calls()).not.toContain("package");
+        write(field, original);
+      }
+      const failed = await onDevice();
+      expect(failed.device.installedCore.versionCode).toBe(123);
+      expect(failed.device.nativePackages).toEqual(unknown);
+      write("packages", "Error: no owner user");
+      expect((await onDevice()).device.nativePackages).toEqual(unknown);
+      write("packages", "");
+      expect((await onDevice()).device.nativePackages).toEqual({ ...unknown, installed: [], missing: ids });
+      const [first, second] = ids;
+      if (!first || !second) throw new Error("Expected two distinct native app IDs");
+      write("packages", [first, first, second + ".other", "ai.alphacompute.alphaphone"].map((id) => "package:" + id).join("\n"));
+      const partial = await onDevice();
+      expect(partial.device.nativePackages).toEqual({ ...unknown, installed: ids.slice(0, 1), missing: ids.slice(1) });
+      write("packages", ids.map((id) => "package:" + id).reverse().join("\n"));
+      expect((await onDevice()).device.nativePackages).toEqual({ ...unknown, installed: ids, missing: [] });
+      write("switch", "");
+      expect((await onDevice()).device.nativePackages).toEqual(unknown);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(sdk, { recursive: true, force: true });
+    }
   });
 
   test(`alpha-next pixel-deploy inspects the installed Pixel and preserves OS updates during deployment (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
