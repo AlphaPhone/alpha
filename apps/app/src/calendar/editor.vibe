@@ -167,18 +167,18 @@ export effect function checkSlot(): void!!(KeyValueStore.KeyValueStore | Editor.
   if (Editor.canSlotUnreadable(state)) try contained(editor.send({ type: "slotUnreadable" }, current), "saying the kept draft cannot be read")
 }
 
-// spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"
-export effect function resumeDraft(owner: number, draftId: number, revision: number) {
+// spec/app/calendar/editor.md, "The returning owner's kept form is offered once, only over the fields it belongs to"; spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+export effect function resumeDraft(owner: number, draftId: number, revision: number, guard?: (s: Editor.Editor) => boolean) {
   const editor = try Editor.Machine
   const gate = try OwnerReady
   const current = (s: Editor.Editor) => s.owner === owner && gate.confirmed.get() === owner && s.draftId === draftId && s.revision === revision && s.banner === "Available"
-  if (!current(try editor.get())) return
+  if (!current(try editor.get())) return false
   const read = try readKept(owner)
   if (Option.isNone(read) || (read.value.draftId ?? 0) !== draftId) {
     if (current(try editor.get())) try say("Calendar couldn't read the draft that was offered.", true)
-    return
+    return false
   }
-  try contained(editor.send({ type: "restore", revision }, current), "resuming the offered draft")
+  return try contained(editor.send({ type: "restore", revision }, (s) => current(s) && (guard === undefined || guard(s))), "resuming the offered draft")
 }
 
 /** Remove the owner's unreadable slot, only while it holds exactly what was read when the owner was shown it; whether it was removed. */

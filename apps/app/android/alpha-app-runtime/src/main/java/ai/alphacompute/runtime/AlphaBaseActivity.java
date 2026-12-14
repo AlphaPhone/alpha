@@ -481,6 +481,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
             || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
             || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
+            || ThinNotesObservation.resumesCalendarEventDraft(profile, layer, role, label)
             || ThinNotesObservation.resizesMapsSheet(profile, layer, role, label)
             || ThinNotesObservation.opensReminderPosition(profile, layer, role, label)
             || ThinNotesObservation.returnsFromReminderEditor(profile, layer, role, label)
