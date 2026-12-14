@@ -297,6 +297,34 @@ describe("pnpm cli emulate", () => {
     );
   });
 
+  test("emulate twins rejects a relative emulator checkout before starting a browser", async () => {
+    const root = makeTempDir("alpha-cli-twins-");
+    const result = createRecorder();
+    vi.stubEnv("VIBESTACK_EMULATORS_DIR", "../untrusted");
+    try {
+      const argv = ["emulate", "twins", "gmail", "--run", "qa", "--browse", "--json"];
+      expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: result.io })).toBe(2);
+      expect(parseJson(result.out())).toMatchObject({ ok: false, error: expect.stringContaining("VIBESTACK_EMULATORS_DIR") });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test.runIf(process.env.VIBESTACK_EMULATORS_DIR)("emulate twins drives two local sites and returns the named browser links", { timeout: 120_000 }, async () => {
+    const root = path.resolve(import.meta.dirname, "../../..");
+    const result = createRecorder();
+    const argv = ["emulate", "twins", "gmail", "gcal", "--run", "qa", "--browse", "--json"];
+    expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: result.io })).toBe(0);
+    expect(parseJson(result.out())).toMatchObject({
+      ok: true,
+      data: {
+        run: "qa",
+        sites: [{ id: "gmail", url: expect.stringContaining("/sites/gmail/?run=qa") }, { id: "gcal", url: expect.stringContaining("/sites/gcal/?run=qa") }],
+        verified: ["gmail", "gcal"],
+      },
+    });
+  });
+
   test("returns exit code 2 for unknown emulate subcommands and unknown flags", async () => {
     const root = makeTempDir("alpha-cli-emulate-err-");
     const badSub = createRecorder();
