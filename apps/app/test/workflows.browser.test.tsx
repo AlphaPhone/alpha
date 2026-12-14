@@ -636,8 +636,20 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
 
-// spec/app/workflows/index.md, "Story: Change a workflow"; spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"
-it.each(["same version", "newer version", "offline release", "verification retry"])("Reopens a pending rename (%s)", async (scenario) => {
+function renameControls() {
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const review = page.getByRole("group", { name: "Review workflow change", exact: true });
+  const openName = async () => {
+    await action("Workflow actions").click();
+    await page.getByRole("menuitem", { name: "Change", exact: true }).click();
+    return page.getByRole("textbox", { name: "Workflow name" });
+  };
+  return { action, review, openName };
+}
+
+// spec/app/workflows/index.md, "Story: Change a workflow"
+it.each(["same version", "newer version", "offline release", "verification retry"])(
+  'Reopens a pending rename (%s) (spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart")', async (scenario) => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
@@ -676,12 +688,10 @@ it.each(["same version", "newer version", "offline release", "verification retry
     await row.click();
     return close;
   };
-  const action = (name: string) => page.getByRole("button", { name, exact: true });
-  const review = page.getByRole("group", { name: "Review workflow change", exact: true });
+  const { action, review, openName } = renameControls();
   const close = await launch();
-  await action("Workflow actions").click();
-  await page.getByRole("menuitem", { name: "Change", exact: true }).click();
-  await page.getByRole("textbox", { name: "Workflow name" }).fill(proposal);
+  const field = await openName();
+  await field.fill(proposal);
   await action("Review").click();
   await expect.element(review.getByText(proposal, { exact: false })).toBeVisible();
   await action("Rename").click();
@@ -753,8 +763,9 @@ it.each(["same version", "newer version", "offline release", "verification retry
   expect(writes).toEqual([pending, pending]);
 });
 
-// spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"; spec/app/workflows/index.md, "Story: Change a workflow"
-it.each(["pending", "applied", "newer"])("Checks an older rename (%s)", async (scenario) => {
+// spec/app/workflows/index.md, "Story: Change a workflow"
+it.each(["pending", "applied", "newer"])(
+  'Checks an older rename (%s) (spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart")', async (scenario) => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
@@ -792,8 +803,7 @@ it.each(["pending", "applied", "newer"])("Checks an older rename (%s)", async (s
     await page.getByRole("list", { name: "Workflows", exact: true }).getByText(current.name, { exact: true }).click();
     return close;
   };
-  const action = (name: string) => page.getByRole("button", { name, exact: true });
-  const review = page.getByRole("group", { name: "Review workflow change", exact: true });
+  const { action, review, openName } = renameControls();
   const close = await launch();
   await action("Check change").click();
   const release = action("Allow a different change");
@@ -809,9 +819,7 @@ it.each(["pending", "applied", "newer"])("Checks an older rename (%s)", async (s
   await close();
 
   await launch();
-  await action("Workflow actions").click();
-  await page.getByRole("menuitem", { name: "Change", exact: true }).click();
-  const field = page.getByRole("textbox", { name: "Workflow name" });
+  const field = await openName();
   await expect.element(field).toHaveValue(current.name);
   const proposal = "Fresh statement";
   await field.fill(proposal);
