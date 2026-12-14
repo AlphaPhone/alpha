@@ -519,8 +519,10 @@ async function handleListOp(
   if (op === "create_list") {
     const name = readString(params, "name") ?? readString(params, "listName") ?? readString(params, "title");
     if (name === undefined) return { success: false, text: "Please provide a name for the new reminder list." };
-    const list = store.createList({ name, color: normalizeListColor(params.color), icon: normalizeListIcon(params.icon) });
-    return { success: true, text: `Created list "${list.name}".`, data: { op, list } };
+    const created = store.createList({ name, color: normalizeListColor(params.color), icon: normalizeListIcon(params.icon) });
+    const list = store.getReminders().lists.find((row) => row.id === created.id && row.name === created.name && !row.isDefault);
+    if (list === undefined) return { success: false, text: "I couldn’t confirm the new list. Check Reminders before trying again." };
+    return { success: true, turnComplete: true, text: `Created list "${list.name}".`, data: { op, list } };
   }
   const targetId = findListId(store, params);
   if (targetId === undefined) return { success: false, text: "Reminder list not found." };
@@ -784,10 +786,10 @@ export function remindersAction(
   const action: AgentAction = {
     name: "REMINDERS_MANAGE",
     similes: ["MANAGE_REMINDERS", "ALPHA_REMINDERS", "REMINDER_LISTS"],
-    description: "Primary tool for all reminders, to-dos, and task lists in the Alpha Reminders app (due reminders fire on time, custom lists, subtasks, flags, priorities, smart views). Prefer REMINDERS_MANAGE over OWNER_TODOS or OWNER_REMINDERS unless explicitly asked for follow-up escalation nudges or quiet hours. create saves the reminder at once from the title and time the owner gave, with no review, and answers with the day and time it is due: tell the owner those. When the owner asks for a new reminder and gives no title, show the New Reminder view with VIEWS instead of create. list with view=today answers what is due today.",
+    description: "For a new named list in Alpha Reminders use op=create_list with name. It creates an empty list and confirms the saved name in one step. To add a reminder use op=create with title and optionally an existing listName. This saves it immediately without review. Report the returned due day and time. For an untitled new reminder, show New Reminder with VIEWS. Use op=list with view=today for reminders due today. Supports subtasks, flags, priorities and smart views. Prefer REMINDERS_MANAGE for reminders, to-dos and lists over OWNER_TODOS or OWNER_REMINDERS unless asked for follow-up escalation nudges or quiet hours.",
     parameters: [
       {
-        name: "op", description: "Op.", required: true,
+        name: "op", description: "create_list makes a list with name. create adds a reminder with title.", required: true,
         schema: { type: "string", enum: ["list", "query", "create", "update", "complete", "reopen", "snooze", "flag", "move", "delete", "add_subtask", "toggle_subtask", "create_list", "rename_list", "delete_list"] },
       },
       { name: "title", description: "Title (create/target).", required: false, schema: { type: "string" } },

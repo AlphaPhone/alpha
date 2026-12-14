@@ -383,6 +383,11 @@ public final class AlphaOverlayRichTextTest {
             View shareOnceBtn = findByContentDescription(messagesList, "Share once");
             assertNotNull(shareOnceBtn);
 
+            Object host = org.robolectric.util.ReflectionHelpers.callInstanceMethod(messagesList, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainUi();
+            assertTrue(messagesList.hasWindowFocus());
             assistantBubble.performClick();
             drainUi();
             View copyBtn = findByContentDescription(messagesList, "Copy");

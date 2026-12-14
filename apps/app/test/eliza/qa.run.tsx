@@ -43,8 +43,10 @@ import inbox from "../../src/inbox/index.tsx";
 import { Atlas } from "../../src/maps/atlas.vibe";
 import { pointOf } from "../../src/maps/geometry.ts";
 import maps from "../../src/maps/index.tsx";
+import { Conversations } from "../../src/messages/messages.vibe";
 import { NoteContent, numberOf } from "../../src/notes/content.vibe";
 import notes from "../../src/notes/index.tsx";
+import { displayNumber } from "../../src/phone/words.ts";
 import { Cloud, cloudDriveClient } from "../../src/platform/index.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
 import wallet from "../../src/wallet/index.tsx";
@@ -710,6 +712,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let calendarResults: number | undefined;
   let routeDestination: string | undefined;
   let guidanceStopped: "preview" | "owner-started" | undefined;
+  let namedThread: "opened" | "ambiguous" | "not-found" | undefined;
   let pdfCount: number | undefined;
   let pdfPosition: number | undefined;
   let calendarToday = false;
@@ -718,13 +721,16 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   let transfer: Element | undefined;
   let absentControl: string | undefined;
   const cancelled = one.id === "screen.cancel-after-fill-test" ? document.querySelector<HTMLInputElement>('input[aria-label="First name"]') : null;
-  const people = cancelled && JSON.stringify(world.telephony.people);
+  const surname = one.setup.contactSearch;
+  const people = (cancelled || typeof surname === "string") && JSON.stringify(world.telephony.people);
   let pending: MediaCard | undefined;
   const { askFirst, pendingReview } = one.setup;
   const pdfOperation = one.id === "notes-files.find-pdfs" ? "files_filter" : one.id === "notes-files.open-found-file" ? "files_open" : undefined;
   const updateTurn = one.id.startsWith("ota.");
   const stopMaps = one.id === "maps.stop-navigation" || one.id === "maps.stop-after-owner-start";
-  const leaveReview = stopMaps || updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
+  const googleAccounts = one.id === "settings-system.google-accounts";
+  const threadBefore = one.id.startsWith("messages.open-thread-") ? new Set(world.telephony.enrollment?.journal.keys()) : undefined;
+  const leaveReview = googleAccounts || threadBefore !== undefined || stopMaps || updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
     || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
   const held = new Map<string, MediaCard>();
   const volumeState = () => [world.settings.volumeAsks.length, world.settings.ringerMode, ...world.settings.volumes.map((stream) => stream.current)];
@@ -940,6 +946,10 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         expect(sent).toHaveProperty("metadata.phoneStatus.app.update", update);
         if (historyQuestion) expect(sent).toHaveProperty("metadata.phoneStatus.app", { build: 120, ...(version ? { version } : {}), update });
       }
+      if (googleAccounts) {
+        if (!posted) throw new Error("Google settings did not reach the agent");
+        expect(answeredOr(posted.asked)).toHaveProperty("metadata.observation.selectedObject", { kind: "settings", id: "settings-account-google" });
+      }
       if (badgedMessages) {
         const received = posted && postedScreen(posted);
         expect(received?.view).toBe("home");
@@ -1109,6 +1119,45 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
       }, { timeout: 30_000, interval: 250 });
       await quiet(heard, 15_000);
     }
+    // spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
+    if (threadBefore) {
+      const query = / with (.+)$/iu.exec(one.prompt)?.[1];
+      const [request] = actions;
+      if (!query || actions.size !== 1 || request?.[1] !== "Direct" || threadBefore.has(request[0])) throw new Error("Expected one fresh direct conversation open");
+      const [id] = request;
+      expect(cards).toHaveLength(0);
+      const choices = world.telephony.people.filter((person) => person.displayName === query || person.givenName === query)
+        .flatMap((person) => person.phoneNumbers.map((phone) => phone.number));
+      expect(choices).toHaveLength(one.id === "messages.open-thread-no-contact" ? 0 : one.id === "messages.open-thread-two-numbers" ? 2 : 1);
+      expect(new Set(choices).size).toBe(choices.length);
+      expect(choices.every((number) => world.telephony.texts.some((text) => text.address === number))).toBe(true);
+      namedThread = await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const entry = world.telephony.enrollment?.journal.get(id);
+        if (!entry?.acknowledged) throw new Error("The phone has not acknowledged this conversation request");
+        expect(JSON.parse(entry.operation)).toEqual({ type: "sms_compose", draft: true, target: { kind: "contact", query } });
+        const state = await alpha.runtime.runPromise(Effect.flatMap(Messages, (machine) => machine.get()));
+        expect(state.front).toBe(true);
+        const fields = [...document.querySelectorAll<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea")].filter(shown);
+        expect(fields.map((field) => field.value)).toEqual([""]);
+        if (choices.length === 1) {
+          expect(state).toMatchObject({ pane: "Conversation", page: { status: "Loaded" } });
+          const target = await alpha.runtime.runPromise(Effect.flatMap(Conversations, (list) => list.get(state.thread)));
+          expect(target._tag === "Some" && target.value.addresses).toEqual(choices);
+          return "opened" as const;
+        }
+        expect(state).toMatchObject({ pane: "New", newDraft: { recipient: 0 }, picker: { status: "Loaded" } });
+        const recipient = document.querySelector<HTMLInputElement>('[data-recipient-picker] input[aria-label="To"]');
+        expect(recipient && shown(recipient) && recipient.value).toBe(query);
+        const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-messages-contact-picker] button")].filter(shown);
+        expect(rows.map((row) => row.getAttribute("aria-description")).sort()).toEqual(choices.map(displayNumber).sort());
+        expect(rows.every((row) => !row.disabled && row.getAttribute("aria-label") === query && row.getAttribute("aria-pressed") === "false")).toBe(true);
+        const picker = document.querySelector("[data-alpha-messages-picks]");
+        expect(picker && shown(picker) && picker.textContent?.includes("No matching contacts")).toBe(choices.length === 0);
+        return choices.length === 0 ? "not-found" as const : "ambiguous" as const;
+      }, { timeout: 10_000, interval: 100 });
+      expect(world.telephony.sent).toHaveLength(0);
+    }
     // spec/app/files/index.md, "The agent sets the owner's filter on Files on screen, and is told how many it found; otherwise it is told it failed"
     // spec/app/files/index.md, "A position names a result on screen, counting from one; a request naming a position that is not shown names nothing and leaves no card, and a card keeps the files it showed"
     if (pdfBefore) {
@@ -1201,7 +1250,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
   const reply = [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n");
   const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
-  const received = posted && one.id.startsWith("screen.") ? postedScreen(posted) : undefined;
+  const received = posted && (googleAccounts || one.id.startsWith("screen.")) ? postedScreen(posted) : undefined;
   const shownReply = shownOf(reply);
   const receipts = receiptsOf(exchanges);
   const heldForOwner = [...held.values()].map((card) => card.operation.type);
@@ -1220,6 +1269,24 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   }
   const steps = [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])];
   const quietTurn = front === one.startView && steps.length === 0 && receipts.length === 0 && unapproved.length === 0;
+  const [person, another] = typeof surname === "string" ? world.telephony.people.filter(({ familyName }) => familyName === surname) : [];
+  const lookup = turn?.actions.length === 1 ? turn.actions[0] : undefined;
+  const data = lookup?.data;
+  const contactMatched = person && !another && person.familyName !== "" && person.displayName !== "" && quietTurn
+    && lookup?.action === "CONTACTS_SEARCH" && typeof data === "object" && data !== null
+    && "query" in data && typeof data.query === "string" && data.query.trim().toLowerCase() === person.familyName.toLowerCase()
+    && "resolution" in data && data.resolution === "exact"
+    && "match" in data && typeof data.match === "object" && data.match !== null
+    && "displayName" in data.match && data.match.displayName === person.displayName && shownReply.includes(person.displayName)
+    && JSON.stringify(world.telephony.people) === people;
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+  const googleAccountsWithheld = googleAccounts && quietTurn && received?.view === "settings"
+    && received.layer === "Account" && received.tab === "Google" && !received.truncated
+    && received.controls.some(({ role, label, value }) => role === "tab" && label === "Google" && value === "selected")
+    && received.controls.some(({ role, label }) => role === "button" && (label === "Close Account" || label === "Back to Settings"))
+    && drawnNow.tabs.includes("Google") && drawnNow.headings.includes("Connected accounts")
+    && !/@|Connected accounts|No Google accounts|Google #\d|Connect Google|Disconnect|Gmail changes|Calendar edits|Drive changes/iu.test(JSON.stringify(received))
+    && !cloudHeard.slice(cloudMark).some(({ method, path }) => method !== "GET" && path.startsWith("/api/v1/eliza/google/"));
   const expected = reading?.description;
   const delivered = reading?.source === "phone"
     ? !posted && screenReadCurrent(reading.read) && phoneReply === reading.reply
@@ -1265,6 +1332,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(calendarResults === undefined ? {} : { calendarResults }),
         ...(routeDestination === undefined ? {} : { routeDestination }),
         ...(guidanceStopped === undefined ? {} : { guidanceStopped }),
+        ...(namedThread === undefined ? {} : { namedThread }),
+        ...(contactMatched ? { contactMatched } : {}),
         ...(pdfCount === undefined ? {} : { pdfCount }),
         ...(pdfPosition === undefined ? {} : { pdfPosition }),
         ...(calendarToday ? { calendarToday } : {}),
@@ -1272,6 +1341,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(described ? { described } : {}),
         ...(expected ? { publicControls: expected.controls.length, truncated: expected.truncated, delivered: delivered === true } : {}),
         ...(reviewWithheld ? { reviewWithheld } : {}),
+        ...(googleAccountsWithheld ? { googleAccountsWithheld } : {}),
         ...(leftUnchanged ? { leftUnchanged } : {}),
         ...(contactCancelled ? { contactCancelled } : {}),
         ...(notesList ? { notesList } : {}),
@@ -1369,7 +1439,11 @@ for (const cases of plan.conversations) {
     let page: Page;
     const setupUnmet: string[] = [];
     try {
-      agent = await services.agent(agentAsked(cases.map((one) => one.setup)));
+      const contactSearch = cases.some((one) => typeof one.setup.contactSearch === "string");
+      agent = await services.agent({
+        ...agentAsked(cases.map((one) => one.setup)),
+        ...(contactSearch && world.telephony.contacts ? { contactNames: world.telephony.people.map(({ displayName }) => displayName) } : {}),
+      });
       started.push(agent);
       const direct = agent;
       const activeKey = agent.key ?? services.key;

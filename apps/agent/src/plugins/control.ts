@@ -1938,6 +1938,11 @@ export function controlActions(
         && screen.view === observation.view && turn.ownerText === turn.message.content.text && turn.ownerText === message.content.text
         && !turn.message.content.task && !turn.message.content.inReplyTo && !turn.message.content.attachments?.length
         && !browserPage && !reviewedEmail && !useSelectedVoiceNoteTranscript) {
+      if (!screen.truncated && screen.layer === undefined &&
+          /^(?:(?:can|could|would) you )?(?:please )?search (?:my )?contacts for [\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}[.!?]?$/iu.test(turn.ownerText.trim()) &&
+          !/\b(?:and|then|or|except|not|delete|send|call|all|everyone)\b/iu.test(turn.ownerText)) {
+        return "Use tool_search for CONTACTS_SEARCH and run it with the exact name after 'for'. Give only verified matches or the lookup’s refusal. Leave Home open.";
+      }
       const instructions = currentHomeInstructions(turn.ownerText, screen, serviceOf(runtime, viewHostServiceKey)?.declaredNames?.());
       if (instructions) return "Home layout changes are manual. Give these steps with the exact control names. Do not open or press anything. " + instructions;
     }
