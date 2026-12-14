@@ -250,4 +250,21 @@ eval "set -- $(
         tr '\n' ' '
     )" '"$@"'
 
+# Separate QA clients share the same AIDL, Java and Kotlin outputs. Keep
+# one test build at a time per checkout, with Gradle's own workers in parallel.
+for task do
+    case $task in
+        testDebugUnitTest|*:testDebugUnitTest)
+            mkdir -p "$APP_HOME/.gradle" || exit 1
+            lock=$APP_HOME/.gradle/native-unit-tests.lock
+            if "$darwin"; then
+                exec /usr/bin/lockf -k "$lock" "$JAVACMD" "$@"
+            elif command -v flock >/dev/null 2>&1; then
+                exec flock -o "$lock" "$JAVACMD" "$@"
+            fi
+            break
+            ;;
+    esac
+done
+
 exec "$JAVACMD" "$@"
