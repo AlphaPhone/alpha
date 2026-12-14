@@ -7,9 +7,12 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import android.app.Application;
@@ -18,6 +21,7 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.database.Cursor;
@@ -39,6 +43,7 @@ import android.widget.EditText;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Assume;
@@ -913,6 +918,82 @@ public final class AlphaOgOverlayDockTest {
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
+    }
+
+    @Test
+    public void voiceReadyHonorsDirectBootUpdatePauseAndOwnerStopWithOneAdmission() {
+        AlphaAgentService.clearOwnerStopped(app);
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local");
+        var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        var admissions = new AtomicInteger();
+        RuntimeUpdatePause.configureStartAdmission(() -> {
+            admissions.incrementAndGet();
+            return false;
+        });
+        try {
+            users.setUserUnlocked(false);
+            AlphaVoiceInteractionService.startReadyServices(app);
+            assertEquals(0, admissions.get());
+
+            users.setUserUnlocked(true);
+            AlphaVoiceInteractionService.startReadyServices(app);
+            assertEquals(1, admissions.get());
+
+            AlphaAgentService.stopAgent(app);
+            AlphaVoiceInteractionService.startReadyServices(app);
+            assertTrue(AlphaAgentService.isOwnerStopped(app));
+            assertEquals(1, admissions.get());
+        } finally {
+            users.setUserUnlocked(true);
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            AlphaAgentService.clearOwnerStopped(app);
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void settingsQueryWaitsForUnlockedAssistAndRefreshesBeforeColdCapture() {
+        Signature coreSig = new Signature(new byte[] {0x41, 0x4C, 0x50, 0x48});
+        installSignedPackage(app.getPackageName(), coreSig);
+        ProviderInfo info = new ProviderInfo();
+        info.packageName = "ai.alphacompute.os.settings";
+        info.name = info.packageName + ".ThemeProvider";
+        info.authority = info.packageName + ".theme";
+        info.exported = true;
+        installSignedPackage(info.packageName, coreSig);
+        Shadows.shadowOf(app.getPackageManager()).addOrUpdateProvider(info);
+        var reads = new AtomicInteger();
+        ShadowContentResolver.registerProviderInternal(info.authority, new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
+                var row = new MatrixCursor(new String[] {AlphaFloatingOverlayController.COLUMN_SEE_SCREEN_ENABLED});
+                row.addRow(new Object[] {reads.incrementAndGet() == 1 ? 1 : 0});
+                return row;
+            }
+            @Override public String getType(Uri uri) { return null; }
+            @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+            @Override public int delete(Uri uri, String selection, String[] args) { return 0; }
+            @Override public int update(Uri uri, ContentValues values, String selection, String[] args) { return 0; }
+        });
+        var controller = new AlphaFloatingOverlayController(app, null);
+        assertEquals(0, reads.get());
+        assertFalse(controller.isSeeScreenEnabled());
+
+        var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserUnlocked(false);
+        try {
+            assertNull(controller.prepareExternalScreen());
+            assertEquals(0, reads.get());
+        } finally {
+            users.setUserUnlocked(true);
+        }
+        controller.prepareExternalScreen();
+        assertEquals(1, reads.get());
+        var consent = controller.ambientScreenConsent();
+        assertTrue(consent.getAsBoolean());
+        assertNull(controller.prepareExternalScreen());
+        assertEquals(2, reads.get());
+        assertFalse(consent.getAsBoolean());
     }
 
     private void installSignedPackage(String packageName, Signature signature) {

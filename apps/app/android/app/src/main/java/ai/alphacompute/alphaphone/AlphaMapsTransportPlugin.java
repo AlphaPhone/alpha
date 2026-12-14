@@ -15,7 +15,11 @@ public final class AlphaMapsTransportPlugin extends Plugin {
  private static String text(PluginCall call,String name){String value=call.getString(name,"");return value==null?"":value.length()>200?value.substring(0,200):value;}
  @PluginMethod public void consumeNavigationOpen(PluginCall call){
   Activity activity=getActivity();JSObject result=new JSObject();
-  result.put("open",!destroyed&&activity instanceof MainActivity&&!activity.isFinishing()&&!activity.isDestroyed()&&((MainActivity)activity).consumeNavigationOpen());call.resolve(result);
+  String session=!destroyed&&activity instanceof MainActivity main&&!main.isAssistantSurface()&&!main.isFinishing()&&!main.isDestroyed()
+   ?AlphaNavigationService.consumeShowMaps(navigationStops):null;
+  result.put("open",session!=null);
+  if(session!=null)result.put("sessionId",session);
+  call.resolve(result);
  }
  @PluginMethod public void clearNavigationOpen(PluginCall call){Activity activity=getActivity();if(activity instanceof MainActivity)((MainActivity)activity).clearNavigationOpen();call.resolve();}
  @PluginMethod public void navigationAvailability(PluginCall call){JSObject result=new JSObject();result.put("background",AlphaNavigationService.declared(getContext()));result.put("activeSessionId",AlphaNavigationService.activeSession());call.resolve(result);}

@@ -156,6 +156,11 @@ class MapsGuidanceTest {
         preview()
         assertTrue(store.startNavigation())
         val navigating = state
+        val turn = requireNotNull(navigating.spokenTurn(first))
+        assertEquals("Continue east", turn.words(start))
+        assertNull(navigating.copy(activeRoute = route.copy(google = true)).spokenTurn(first))
+        assertNull(navigating.copy(selectedPlace = requireNotNull(state.selectedPlace).copy(google = true)).spokenTurn(first))
+        assertNull(navigating.copy(isNavigating = false).spokenTurn(first))
         assertFalse(visits.refresh(store) { error("rotation must not retire the same visit") })
         assertTrue(state === navigating)
         assertTrue(visits.accepts(first))
@@ -269,7 +274,7 @@ class MapsGuidanceTest {
         store.updateSearchQuery("New visit")
         gate.complete(Unit)
         assertNull(previous.await())
-        assertEquals(MapsUiState(searchQuery = "New visit"), state)
+        assertEquals(MapsUiState(searchQuery = "New visit", autoCenterOnFirstFix = false), state)
     }
 
     @Test
@@ -574,6 +579,62 @@ class MapsGuidanceTest {
             maps.submitSearch("Monument")
             assertEquals(MapsUiState().cameraCenter, centers.last())
         }
+    }
+
+    // spec/app/maps/index.md, "Typing searches once the owner pauses for 350 milliseconds, and Enter searches at once"
+    @Test
+    fun ownerAndAssistantSearchChangesRetireTheFinderBeforeALateFixCanMoveTheMap() = runTest {
+        suspend fun checkEdit(expected: String, edit: suspend (MapsStore, MapsUiState) -> Unit) {
+            var cancellations = 0
+            val maps = MapsStore(remote, elapsedMs = { now }, cancelFinder = { cancellations++ })
+            maps.updateSearchQuery("Museum")
+            maps.setLocationPermissionGranted(true)
+            val stale = maps.uiState.value
+            assertFalse(maps.recenterOnUserLocation())
+            maps.onLocationWaitSlow()
+            assertTrue(maps.beginNetworkLookup(maps.uiState.value))
+            val checking = maps.uiState.value
+            val count = cancellations
+            assertNull(maps.clearSearchOnScreen(stale))
+            assertNull(maps.replaceSearchOnScreen(stale, "Wrong visit"))
+            assertEquals(count, cancellations)
+            assertTrue(checking === maps.uiState.value)
+            edit(maps, checking)
+            val edited = maps.uiState.value
+            assertEquals(count + 1, cancellations)
+            assertEquals(expected, edited.searchQuery)
+            assertFalse(edited.isLocatingUser)
+            assertFalse(edited.isFollowingUser)
+            maps.onLocationWaitSlow()
+            maps.onUserLocationUpdated(start, 6f)
+            val after = maps.uiState.value
+            assertEquals(edited.statusMessage, after.statusMessage)
+            assertEquals(expected, after.searchQuery)
+            assertEquals(checking.cameraCenter, after.cameraCenter)
+            assertEquals(checking.zoom, after.zoom, 0.0)
+            assertTrue(maps.recenterOnUserLocation())
+            assertEquals(start, maps.uiState.value.cameraCenter)
+        }
+        checkEdit("Museum Lane") { maps, _ -> maps.updateSearchQuery("Museum Lane") }
+        checkEdit("") { maps, _ -> maps.clearSearch() }
+        checkEdit("Museum") { maps, _ -> maps.submitSearch() }
+        checkEdit("Square") { maps, shown -> assertTrue(maps.replaceSearchOnScreen(shown, "Square") != null) }
+        checkEdit("") { maps, shown -> assertTrue(maps.clearSearchOnScreen(shown) != null) }
+    }
+
+    @Test
+    fun clearingDuringTheFirstQuietLocationReadKeepsTheCameraUntilAnExplicitRecenter() {
+        store.setLocationPermissionGranted(true)
+        val initial = state.cameraCenter
+        store.clearSearch()
+        store.onUserLocationUpdated(start, 6f)
+        assertEquals(initial, state.cameraCenter)
+        assertTrue(store.recenterOnUserLocation())
+        assertEquals(start, state.cameraCenter)
+        store.forgetVisit()
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(end, 6f)
+        assertEquals(end, state.cameraCenter)
     }
 
     @Test

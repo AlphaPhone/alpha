@@ -12,6 +12,7 @@ import android.Manifest;
 import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.content.Intent;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -41,6 +42,59 @@ public final class AlphaNavigationServiceTest {
 
    assertTrue(AlphaNavigationService.arrived(app, owner, "Reached Delta", "Arrived at Delta"));
    assertPrivate(shadowOf(manager).getNotification(AlphaNavigationService.ARRIVAL_NOTIFICATION_ID), "Reached Delta", "Arrived at Delta", false);
+  } finally {
+   controller.destroy();
+  }
+ }
+
+ // spec/app/maps/index.md, "The notification of this journey opens Maps on its guidance, or stops it"
+ @Test public void aTapBelongsToTheRendererAndJourneyThatPublishedItEvenIfTheNextIdMatches() {
+  Application app = RuntimeEnvironment.getApplication();
+  shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.ACCESS_FINE_LOCATION);
+  var controller = Robolectric.buildService(AlphaNavigationService.class).create();
+  var service = controller.get();
+  AlphaNavigationService.StopListener owner = (session, reason) -> {};
+  try {
+   assertTrue(AlphaNavigationService.start(app, "journey-1", "First", "First turn", owner, null, () -> true));
+   service.onStartCommand(shadowOf(app).getNextStartedService(), 0, 1);
+   Notification first = shadowOf(service).getLastForegroundNotification();
+   Intent oldOpen = shadowOf(first.contentIntent).getSavedIntent();
+   Intent oldStop = shadowOf(first.actions[0].actionIntent).getSavedIntent();
+   assertNotNull(oldOpen.getIdentifier());
+   assertTrue(first.contentIntent.isImmutable());
+   assertFalse(AlphaNavigationService.offerFromIntent(new Intent(AlphaNavigationService.ACTION_SHOW_MAPS)));
+   Intent delivered = new Intent(oldOpen);
+   assertTrue(AlphaNavigationService.offerFromIntent(delivered));
+   assertFalse(AlphaNavigationService.offerFromIntent(delivered));
+
+   assertTrue(AlphaNavigationService.start(app, "journey-1", "Second", "Second turn", owner, null, () -> true));
+   service.onStartCommand(shadowOf(app).getNextStartedService(), 0, 2);
+   service.onStartCommand(shadowOf(app).getNextStartedService(), 0, 3);
+   Notification next = shadowOf(service).getLastForegroundNotification();
+   Intent open = shadowOf(next.contentIntent).getSavedIntent();
+   assertFalse(oldOpen.filterEquals(open));
+   assertNull(AlphaNavigationService.consumeShowMaps(owner));
+   assertFalse(AlphaNavigationService.offerFromIntent(new Intent(oldOpen)));
+   service.onStartCommand(oldStop, 0, 4);
+   assertEquals("journey-1", AlphaNavigationService.activeSession());
+
+   assertTrue(AlphaNavigationService.offerFromIntent(new Intent(open)));
+   assertNull(AlphaNavigationService.consumeShowMaps((session, reason) -> {}));
+   assertEquals("journey-1", AlphaNavigationService.consumeShowMaps(owner));
+   assertNull(AlphaNavigationService.consumeShowMaps(owner));
+   assertTrue(AlphaNavigationService.offerFromIntent(new Intent(open)));
+   AlphaNavigationService.clearShowMaps();
+   assertNull(AlphaNavigationService.consumeShowMaps(owner));
+
+   assertTrue(AlphaNavigationService.arrived(app, owner, "Arrived", "At destination"));
+   var manager = app.getSystemService(NotificationManager.class);
+   var arrived = shadowOf(manager).getNotification(AlphaNavigationService.ARRIVAL_NOTIFICATION_ID);
+   assertFalse(AlphaNavigationService.offerFromIntent(new Intent(shadowOf(arrived.contentIntent).getSavedIntent())));
+   assertTrue(AlphaNavigationService.offerFromIntent(new Intent(open)));
+   service.onStartCommand(shadowOf(next.actions[0].actionIntent).getSavedIntent(), 0, 5);
+   assertNull(AlphaNavigationService.consumeShowMaps(owner));
+   assertFalse(AlphaNavigationService.offerFromIntent(new Intent(open)));
+   assertNull(AlphaNavigationService.activeSession());
   } finally {
    controller.destroy();
   }

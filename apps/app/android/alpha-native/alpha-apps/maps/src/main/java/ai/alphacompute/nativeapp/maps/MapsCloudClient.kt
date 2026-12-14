@@ -605,8 +605,10 @@ object MapsJsonCodec {
         if (geometry.size < 2) return null
 
         val rows = firstRoute.optJSONArray("steps") ?: return null
+        var google = envelope.googleData() || firstRoute.googleData()
         val steps = (0 until rows.length()).map { index ->
             val step = rows.optJSONObject(index) ?: return null
+            if (step.googleData()) google = true
             RouteStep(
                 instruction = step.text("instruction") ?: return null,
                 maneuver = step.text("maneuver") ?: "straight",
@@ -623,7 +625,7 @@ object MapsJsonCodec {
             steps = steps,
             attribution = attribution,
             source = MapsDataSource.ALPHA_CLOUD,
-            google = envelope.googleData() || firstRoute.googleData(),
+            google = google,
         ).takeIf { it.validPreview }
     }
 

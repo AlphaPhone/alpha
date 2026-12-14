@@ -29,9 +29,13 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
     @Override public void onReady() {
         super.onReady();
         liveService = new WeakReference<>(this);
-        ensureResidentAgentStarted(this);
-        if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            AlphaBootReceiver.bootstrapHeadlessCore(this, "voice_interaction_ready");
+        startReadyServices(this);
+    }
+
+    static void startReadyServices(Context context) {
+        ensureResidentAgentStarted(context);
+        if (BuildConfig.ALPHA_CORE_HEADLESS && AlphaAgentService.isUnlockedForegroundUser(context)) {
+            AlphaFloatingOverlayService.start(context);
         }
     }
 

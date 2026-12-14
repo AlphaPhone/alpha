@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -110,7 +111,13 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,6 +134,7 @@ private val FloatingDarkSurface = Color(0xFF141414)
 @Composable
 internal fun MapsScreen(
     uiState: MapsUiState,
+    announceStatus: Boolean,
     tileLoader: AndroidMapsTileLoader,
     placements: MapsPlacements,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -255,6 +263,7 @@ internal fun MapsScreen(
             if (uiState.statusMessage != null) {
                 MapsStatusCard(
                     message = uiState.statusMessage,
+                    announce = announceStatus && LocalWindowInfo.current.isWindowFocused,
                     isLoading = uiState.isLocatingUser,
                     surfaceColor = floatingSurface,
                     onDismiss = onDismissStatus,
@@ -798,8 +807,9 @@ private fun SavedPlacesChipRow(
 }
 
 @Composable
-private fun MapsStatusCard(
+internal fun MapsStatusCard(
     message: String,
+    announce: Boolean,
     isLoading: Boolean,
     surfaceColor: Color,
     onDismiss: () -> Unit,
@@ -829,11 +839,19 @@ private fun MapsStatusCard(
                     color = colors.onSurface,
                 )
             }
+            val publicStatus = when (message) {
+                MapsStore.FINDING_LOCATION_MESSAGE, MapsStore.WAITING_FOR_GPS_MESSAGE,
+                MapsStore.DEVICE_LOCATION_OFF_MESSAGE, MapsStore.LOCATION_PERMISSION_NEEDED_MESSAGE,
+                MapsStore.PRECISE_GUIDANCE_MESSAGE, MapsStore.PREVIEW_ONLY_MESSAGE -> true
+                else -> false
+            }
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics {
+                    if (announce && publicStatus) liveRegion = LiveRegionMode.Polite
+                },
             )
             if (onTryNetwork != null) {
                 TextButton(onClick = onTryNetwork) { Text("Network options") }
@@ -1423,7 +1441,7 @@ private fun PlaceDetailSheet(
 }
 
 @Composable
-private fun DirectionsSheet(
+internal fun DirectionsSheet(
     placements: MapsPlacements,
     destination: MapPlace?,
     travelMode: TravelMode,
@@ -1477,7 +1495,7 @@ private fun DirectionsSheet(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TravelMode.entries.forEach { mode ->
@@ -1489,9 +1507,10 @@ private fun DirectionsSheet(
                     TravelMode.TRANSIT -> Icons.Rounded.DirectionsTransit
                 }
                 Surface(
+                    selected = selected,
                     onClick = { onSelectMode(mode) },
                     enabled = !isNavigating,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
                     shape = CircleShape,
                     color = if (selected) AlphaElectricBlue else colors.surfaceContainer,
                     border = BorderStroke(1.dp, if (selected) AlphaElectricBlue else colors.outlineVariant),
@@ -1503,7 +1522,7 @@ private fun DirectionsSheet(
                     ) {
                         Icon(
                             imageVector = icon,
-                            contentDescription = mode.label,
+                            contentDescription = null,
                             tint = if (selected) Color.White else colors.onSurface,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1566,6 +1585,7 @@ private fun DirectionsSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics(mergeDescendants = true) { if (isNavigating) selected = active }
                             .background(
                                 color = if (active) colors.surfaceContainerHigh else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp),

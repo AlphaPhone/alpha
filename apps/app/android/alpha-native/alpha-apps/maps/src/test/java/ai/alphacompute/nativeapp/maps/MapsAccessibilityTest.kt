@@ -1,0 +1,98 @@
+package ai.alphacompute.nativeapp.maps
+
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h740dp-mdpi")
+class MapsAccessibilityTest {
+    private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+    private fun SemanticsNode.labels() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
+    private fun render(content: @Composable () -> Unit, check: (List<SemanticsNode>) -> Unit) {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            view.setContent(content)
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(740, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 360, 740)
+            check((view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk())
+        }
+    }
+
+    // spec/app/maps/index.md, "Directions are asked for a way of travelling the provider offers, and another way asks again from the same start"
+    @Test
+    fun modesExposeOneNameAndOneSelectionAndOnlyTheActiveTurnIsSelectedDuringGuidance() {
+        val start = GeoPoint(0.0, 0.0)
+        val end = GeoPoint(0.0, 0.01)
+        val route = RoutePlan(
+            TravelMode.WALK, 1100.0, 900.0, listOf(start, end),
+            listOf(RouteStep("Walk east", "depart", 1100.0, start), RouteStep("Arrive", "arrive", 0.0, end)),
+            "Test", MapsDataSource.ALPHA_CLOUD,
+        )
+        val chosen = mutableListOf<TravelMode>()
+        for (guiding in listOf(false, true)) {
+            val placements = MapsPlacements {}
+            render({
+                DirectionsSheet(
+                    placements, null, TravelMode.WALK, false, route, true, guiding, 1,
+                    { chosen.add(it) }, {}, {}, {},
+                )
+            }) { nodes ->
+                val modes = nodes.filter { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton }
+                assertEquals(TravelMode.entries.map { it.label }, modes.map { it.labels().single() })
+                assertEquals("Walk", modes.single { it.config[SemanticsProperties.Selected] }.labels().single())
+                for (mode in modes) {
+                    assertTrue(mode.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty())
+                    assertEquals(guiding, mode.config.contains(SemanticsProperties.Disabled))
+                }
+                if (guiding) {
+                    assertTrue(nodes.single { "Arrive" in it.labels() }.config[SemanticsProperties.Selected])
+                    assertFalse(nodes.single { "Walk east" in it.labels() }.config[SemanticsProperties.Selected])
+                } else {
+                    val drive = modes.single { "Drive" in it.labels() }
+                    assertTrue(drive.config[SemanticsActions.OnClick].action!!.invoke())
+                }
+            }
+        }
+        assertEquals(listOf(TravelMode.DRIVE), chosen)
+    }
+
+    // spec/app/maps/index.md, "A fix goes to whoever holds the location"
+    @Test
+    fun onlyForegroundGenericStatusIsAPoliteLiveRegion() {
+        render({
+            Column {
+                MapsStatusCard(MapsStore.PRECISE_GUIDANCE_MESSAGE, true, false, Color.White, {}, null)
+                MapsStatusCard(MapsStore.WAITING_FOR_GPS_MESSAGE, false, false, Color.White, {}, null)
+                MapsStatusCard("Arrived at Private Place.", true, false, Color.White, {}, null)
+            }
+        }) { nodes ->
+            val status = nodes.single { it.config.contains(SemanticsProperties.LiveRegion) }
+            assertEquals(LiveRegionMode.Polite, status.config[SemanticsProperties.LiveRegion])
+            assertEquals(listOf(MapsStore.PRECISE_GUIDANCE_MESSAGE), status.labels())
+        }
+    }
+}

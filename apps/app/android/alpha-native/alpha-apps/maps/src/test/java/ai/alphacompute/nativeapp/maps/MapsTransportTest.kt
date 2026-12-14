@@ -606,6 +606,9 @@ class MapsTransportTest {
         val route = requireNotNull(parse(json))
         assertEquals(2, route.steps.size)
         assertTrue(route.supportsGuidance)
+        val mixed = requireNotNull(parse(json.replaceFirst(""""instruction":""", """"providerId":"google","instruction":""")))
+        assertTrue(mixed.google)
+        assertFalse(mixed.supportsGuidance)
         for (bad in listOf(
             json.replace("walk", "drive"),
             json.replace("from", "missingFrom"),

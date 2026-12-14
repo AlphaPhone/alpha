@@ -570,6 +570,10 @@ describe("Maps on a phone", () => {
     expect(heard.spoken).toEqual(["Head north", "Head north"]);
     await hardware("home");
     await until(alpha, runtime, Screen, (s) => s.trip.away && s.trip.service === "Running");
+    world.maps.guidance.opened = "alpha-maps-99";
+    await drawn(() => { window.dispatchEvent(new Event("alpha:maps-open")); });
+    await vi.waitFor(() => expect(world.maps.guidance.opened).toBe(false));
+    expect((await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).trip.away).toBe(true);
     world.maps.guidance.opened = true;
     await drawn(() => { window.dispatchEvent(new Event("alpha:maps-open")); });
     await until(alpha, runtime, Screen, (s) => !s.trip.away && s.trip.guidance === "Going");
