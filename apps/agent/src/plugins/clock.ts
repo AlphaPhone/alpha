@@ -794,7 +794,10 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
         askFirstConfirmedParam(),
       ],
       (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params, message, gate, lastDeleted),
-    ), (runtime, message) => ringingAlarmNote(store) ?? oneTimeAlarmNote(deviceTurnFor(runtime, message), launchZone)),
+    ), (runtime, message) => [
+      oneTimeAlarmNote(deviceTurnFor(runtime, message), launchZone),
+      ringingAlarmNote(store),
+    ].filter(Boolean).join("\n") || undefined),
     noted(makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],

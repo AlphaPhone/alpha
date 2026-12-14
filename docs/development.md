@@ -1297,6 +1297,9 @@ again on the target after recording the new boot. Keep those reports in
 `sourceInput` and `input` in the corresponding cable or unattended report.
 Record `bootIdSha256` with each independent `device.before` and `device.after`
 reading. Each input report must match the recorded boot and fingerprint.
+Check that both launcher hashes in each report match `launcherSha256` in
+the protected signing receipt for that end of that run. A launcher update
+can survive an OS installation and hide a regression in the image.
 Use four distinct boots and keep the phone idle during the scheduled update.
 
 Before offering the scheduled update, start the [boot and log capture](#observe-a-production-os-update-on-the-pixel)
@@ -1400,6 +1403,16 @@ keyboard that omits the rendered theme from Android diagnostics, match its
 checked Settings choice to the theme IDs in that release’s signed keyboard.
 Save the target’s passing `ask-input-report.json` under `input` and its independently
 observed boot digest under `bootIdSha256`. Each source needs its own target boot.
+Compare the factory APK with `apk.sha256` in the public bundle. If an
+existing owner is running a newer launcher, save its stable launcher manifest
+as a reviewed file and include its file reference under `laterLauncher` in
+the field report. Check the downloaded APK against that manifest. Its version
+and digest must match the active launcher. This exception applies only to
+the field installation test.
+
+Check coverage against the original factory releases before announcing it.
+In particular, verify v1508 and v1532 separately. Their original updater
+APKs match, but a field result admits only the tested OS fingerprint.
 
 #### Pixel input check
 
@@ -1413,6 +1426,11 @@ trailing newline. For example, on the USB host run
 `printf %s "$(cat "$evidence/after/boot")" | shasum -a 256` for the target.
 Keep the raw UUID private. The public launcher check requires the standard Alpha
 Home screen. A native Launcher3 lab run cannot substitute for that check.
+Use the primary owner. The check records the launcher's Android version
+code and the SHA-256 digests of the active APK and the copy in the product
+partition under `launcher.versionCode`, `launcher.activeSha256` and
+`launcher.productSha256`. It checks that the same launcher holds Home
+before and after sending.
 
 ```sh
 node apps/app/scripts/cuttlefish-e2e.ts --ask-input --serial "${ANDROID_SERIAL:?}" --out "${evidence:?}/input"

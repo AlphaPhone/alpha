@@ -2051,9 +2051,11 @@ export function parseKeyboardDiagnostics(method: string) {
 }
 
 const positivePixels = Schema.Int.check(Schema.isGreaterThan(0));
+const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const pixelMeasurements = Schema.Struct({
   schemaVersion: Schema.Literal(1), stage: Schema.Literal("public-launcher-ask-input"), home: Schema.String,
-  bootIdSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  bootIdSha256: digest,
+  launcher: Schema.Struct({ activeSha256: digest, productSha256: digest, versionCode: Schema.Int.check(Schema.isGreaterThan(0)) }),
   conversationSheet: Schema.Literal(true), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true),
   activeIme: Schema.String.check(Schema.isPattern(/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/)),
   configuredTheme: Schema.Literal(4), contactsNotice: Schema.Literal(false), navigation: Schema.Literal("2"),
@@ -2078,13 +2080,27 @@ export const passedPixelInput = Schema.Struct({
   ...pixelMeasurements.fields, fingerprint: Schema.String, ok: Schema.Literal(true),
 }).check(compactPixelInput);
 
+function inputLauncher(adb: AdbClient) {
+  const home = parseResolvedActivityComponent(adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
+  if (!home?.startsWith(CORE_PACKAGE + "/") || adb.shell("am get-current-user").trim() !== "0") {
+    throw new Error("The public Alpha launcher must hold HOME for the primary owner");
+  }
+  const product = "/product/priv-app/AlphaPhone/AlphaPhone.apk";
+  const paths = adb.shell(`pm path --user 0 ${CORE_PACKAGE}`).trim();
+  const active = /^package:(\/[A-Za-z0-9_./~=+-]+\.apk)$/.exec(paths)?.[1];
+  if (!active || (active !== product && !active.startsWith("/data/app/"))) throw new Error("Expected one installed Alpha launcher APK");
+  const hash = (apk: string) => Schema.decodeUnknownSync(digest)(adb.shell(`sha256sum ${apk}`).trim().split(/\s+/)[0]);
+  const activeSha256 = hash(active);
+  const { versionCode } = parsePackageFacts(CORE_PACKAGE, adb.shell(`dumpsys package ${CORE_PACKAGE}`), paths);
+  return { home, launcher: { activeSha256, productSha256: active === product ? activeSha256 : hash(product), versionCode } };
+}
+
 /** Runs the compact WebView sheet journey with the same shell access available on signed Pixel user builds. */
 async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
   const readBoot = () => adb.shell("cat /proc/sys/kernel/random/boot_id").trim();
   const boot = readBoot();
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot)) throw new Error("Could not identify the Pixel boot");
-  const home = parseResolvedActivityComponent(adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"));
-  if (!home?.startsWith(CORE_PACKAGE + "/")) throw new Error("The public monolith Alpha launcher must hold HOME for the compact WebView check");
+  const { home, launcher } = inputLauncher(adb);
   adb.shell("input keyevent KEYCODE_WAKEUP");
   adb.shell("wm dismiss-keyguard");
   adb.shell("cmd statusbar collapse");
@@ -2130,13 +2146,17 @@ async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
     schemaVersion: 1,
     stage: "public-launcher-ask-input",
     home,
+    launcher,
     bootIdSha256: createHash("sha256").update(boot).digest("hex"),
     conversationSheet: true,
     fingerprint: adb.shell("getprop ro.build.fingerprint").trim(),
     ...target,
     promptSubmitted,
   };
-  const report = { ...observation, ok: readBoot() === boot && Schema.is(pixelMeasurements.check(compactPixelInput))(observation) };
+  const after = inputLauncher(adb);
+  const report = { ...observation, ok: readBoot() === boot && home === after.home && launcher.versionCode === after.launcher.versionCode
+    && launcher.activeSha256 === after.launcher.activeSha256 && launcher.productSha256 === after.launcher.productSha256
+    && Schema.is(pixelMeasurements.check(compactPixelInput))(observation) };
   writeFileSync(join(outDir, "ask-input-report.json"), JSON.stringify(report, null, 2) + "\n");
   return report;
 }

@@ -27,7 +27,7 @@ import * as Os from "../gen/release__os.ts";
 import { passedPixelInput } from "./cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
-import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
+import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, parseLauncherOffer, runCli } from "./release.ts";
 
 export { NATIVE_SUITE_APKS, type NativeSuiteApkSpec };
 
@@ -1077,7 +1077,7 @@ const signerIdentity = { ...attemptOwner.fields, commit: sha1, signerCommit: sha
 const fullSigningReceipt = Schema.Struct({
   schema: Schema.Literal("alpha-pixel-signing/v1"), ...signerIdentity, buildAttempt: executionId, builderImageId: executionId, privateBridges: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   privateBridgeSelection: Schema.optionalKey(Schema.String), enrollment: Schema.optionalKey(Schema.Struct({ qualificationSha256: reviewDigest, receipt: objectRef })),
-  record: objectRef, ota: objectRef, targetFiles: objectRef, image: objectRef,
+  record: objectRef, ota: objectRef, targetFiles: objectRef, image: objectRef, launcherSha256: reviewDigest,
 });
 const historicalSigningReceipt = Schema.Struct({ schema: Schema.Literal("alpha-pixel-historical-signing/v1"), ...signerIdentity,
   privateBridgeSelection: Schema.Literal("original-v1508-v1532"), privateBridges: Schema.Tuple([Schema.Unknown]),
@@ -1421,10 +1421,11 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   objects.push(enrolled);
   preservedDevice(automatic.device, autoFrom.fingerprint, autoTo.fingerprint, device);
   const boots = new Set<string>();
-  for (const [name, drill] of [["cable", cable], ["scheduled", automatic]] as const) {
-    for (const [reading, input] of [[drill.device.before, drill.sourceInput], [drill.device.after, drill.input]] as const) {
-      requireHistorical(input.fingerprint === reading.boot.fingerprint && input.bootIdSha256 === reading.bootIdSha256 && !boots.has(input.bootIdSha256),
-        name + " keyboard and Send observations must match distinct installed boots");
+  for (const [name, drill, source, target] of [["cable", cable, from, to], ["scheduled", automatic, autoFrom, autoTo]] as const) {
+    for (const [reading, input, image] of [[drill.device.before, drill.sourceInput, source], [drill.device.after, drill.input, target]] as const) {
+      requireHistorical(input.fingerprint === reading.boot.fingerprint && input.bootIdSha256 === reading.bootIdSha256 && !boots.has(input.bootIdSha256)
+        && input.launcher.activeSha256 === image.signer.launcherSha256 && input.launcher.productSha256 === image.signer.launcherSha256,
+        name + " keyboard and Send observations must match distinct installed boots and their signed launchers");
       boots.add(input.bootIdSha256);
     }
   }
@@ -1554,7 +1555,8 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
     ref => load(reviewed(ref)), manifest);
   if (!historical && purpose === "fleet") {
     const proof = Schema.decodeUnknownSync(Schema.Struct(installedInput))(load(reviewed(approval.evidence["signed-update"])));
-    if (proof.input.fingerprint !== manifest.buildFingerprint || proof.input.bootIdSha256 !== proof.bootIdSha256) {
+    if (proof.input.fingerprint !== manifest.buildFingerprint || proof.input.bootIdSha256 !== proof.bootIdSha256 ||
+        proof.input.launcher.activeSha256 !== proof.input.launcher.productSha256) {
       throw new UsageError({ message: "The signed update needs a passing keyboard and Send check on the observed production boot" });
     }
   }
@@ -1589,6 +1591,7 @@ const fieldFingerprint = Schema.String.check(Schema.isPattern(/^Alpha\/alpha_sta
 const fieldSource = Schema.Struct({ fingerprint: fieldFingerprint, versionCode: Schema.Literal(37), sha256: reviewDigest });
 const productionFieldBundle = Schema.Struct({
   schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: fieldFingerprint, buildNumber: Schema.String }),
+  apk: Schema.Struct({ sha256: reviewDigest }),
   ota: Schema.Struct({ sha256: reviewDigest }), signedRecord: Schema.Struct({ sha256: reviewDigest }),
   systemUpdater: Schema.Struct({ packageName: Schema.Literal("ai.eliza.systemupdater"), versionCode: Schema.Int,
     certificateSha256: reviewDigest, sha256: reviewDigest, bytes: Schema.Int }),
@@ -1599,7 +1602,7 @@ const fieldObservation = Schema.Struct({
   }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
-  ...installedInput,
+  ...installedInput, laterLauncher: Schema.optionalKey(reviewFile),
 });
 
 /** Derives the field offer from the public production bundle and the reviewed physical result for each admitted source. */
@@ -1621,7 +1624,12 @@ export function reviewedFieldUpdater(root: string) {
   const boots = new Set<string>();
   const sources = approval.evidence.map(ref => {
     const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
-    if (result.source.fingerprint === result.targetFingerprint ||
+    const { launcher } = result.input;
+    const later = result.laterLauncher && parseLauncherOffer(readFileSync(reviewedEvidence(root, result.laterLauncher), "utf8"));
+    const active = later ? later.signer && later.kept && later.offer.versionCode > published.version && later.offer.sha256 !== published.apk.sha256 &&
+      launcher.versionCode === later.offer.versionCode && launcher.activeSha256 === later.offer.sha256 :
+      launcher.versionCode === published.version && launcher.activeSha256 === published.apk.sha256;
+    if (!active || launcher.productSha256 !== published.apk.sha256 || result.source.fingerprint === result.targetFingerprint ||
         result.input.bootIdSha256 !== result.bootIdSha256 || boots.has(result.bootIdSha256) ||
         result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
         result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter) {

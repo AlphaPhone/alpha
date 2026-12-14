@@ -1687,7 +1687,7 @@ const launcherOffer = Schema.Struct({
 export type Offer = Omit<typeof launcherOffer.Type, "schema" | "variant">;
 const isLauncherOffer = Schema.is(launcherOffer);
 
-function parseLauncherOffer(source: string) {
+export function parseLauncherOffer(source: string) {
   const offer: unknown = JSON.parse(source);
   if (!isLauncherOffer(offer) || offer.versionCode < 1 || offer.sizeBytes < 1 || offer.sizeBytes > maxApkBytes || !HEX.test(offer.sha256)) {
     throw new ReleaseRefused({ message: "the channel is not healthy: the launcher offer is malformed" });
