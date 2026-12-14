@@ -3470,8 +3470,41 @@ describe("Browser hit-test", () => {
       loadingSearch.resolve();
     }
     await expect.element(page.getByText("No messages match this search", { exact: true })).toBeVisible();
-    expect(thinOffer()?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
-    await closeSearch.click();
+    const emptyResults = thinOffer();
+    expect(emptyResults?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
+    expect(emptyResults?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail"]);
+    expect(JSON.stringify(emptyResults)).not.toContain(query);
+    const submittedReads = world.inbox.pageReads.length;
+    expect(thinBridge()?.perform(emptyResults?.controls.find(({ label }) => label === "Search mail")?.id ?? "", "")).toBe("refused");
+    await expect.element(search).toHaveValue(query);
+    await actThin("Search mail", "Standup");
+    await expect.element(search).toHaveValue("Standup");
+    expect(world.inbox.pageReads).toHaveLength(submittedReads);
+    const staleBack = thinOffer()?.controls.find(({ label }) => label === "Back to inbox")?.id ?? "";
+    expect(staleBack).not.toBe("");
+    await search.click();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(standup).toBeEnabled();
+    expect(thinBridge()?.perform(staleBack)).toBe("refused");
+    await expect.element(closeSearch).toBeEnabled();
+    const matchingResults = thinOffer();
+    expect(JSON.stringify(matchingResults)).not.toContain("Standup");
+    const leaveResults = matchingResults?.controls.find(({ label }) => label === "Back to inbox")?.id ?? "";
+    const beforeLeaving = inboxReads();
+    const heldReturn = Promise.withResolvers<void>();
+    refreshedInbox = heldReturn.promise;
+    try {
+      expect(thinBridge()?.perform(leaveResults)).toBe("pending");
+      await expect.poll(inboxReads).toBe(beforeLeaving + 1);
+      expect(thinBridge()?.status(leaveResults)).toBe("pending");
+      heldReturn.resolve();
+      await expect.poll(() => thinBridge()?.status(leaveResults)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldReturn.resolve();
+    }
+    expect(inboxReads()).toBe(beforeLeaving + 1);
+    await expect.element(search).not.toBeInTheDocument();
     await expect.element(standup).toBeEnabled();
     await page.getByRole("button", { name: "More folders", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Drafts", exact: true }).click();
@@ -7322,7 +7355,7 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).toBeVisible();
     await expect.element(lightOn).toBeEnabled();
     expect(bridge?.perform(idleLight)).toBe("refused");
-    expect(thinOffer()).toBeUndefined();
+    expect(thinOffer()).toMatchObject({ view: "camera", layer: "camera-recording", controls: [] });
     await page.getByRole("button", { name: "Stop recording", exact: true }).click();
     await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
     // spec/app/camera/index.md, "The banner says what was not taken or not saved, until the owner dismisses it"
@@ -7491,6 +7524,35 @@ describe("Browser hit-test", () => {
       await expect.element(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
       expect(thinOffer()?.controls.find((control) => control.label === label)?.id).toBeUndefined();
     }
+    // spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const viewerStatus = (layer: string) => expect.poll(thinOffer).toEqual({
+      protocol: "ai.alphacompute.screen.v1", view: "photos", layer, revision: expect.any(Number) as unknown, controls: [],
+    });
+    const pendingRead = Promise.withResolvers<void>();
+    const reads = photos.photos.readCount;
+    photos.photos.readGate = pendingRead.promise;
+    try {
+      await page.getByRole("button", { name: "Park.jpg", exact: true }).click();
+      await expect.poll(() => photos.photos.readCount).toBe(reads + 1);
+      await viewerStatus("photos-viewer-loading");
+      pendingRead.reject(new Error("Cannot read Park.jpg"));
+      await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
+      await viewerStatus("photos-viewer-failed");
+    } finally {
+      delete photos.photos.readGate;
+      pendingRead.resolve();
+    }
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    const backFromPhoto = () => thinOffer()?.controls.find(({ label }) => label === "Back from photo")?.id;
+    await expect.poll(backFromPhoto).toBeDefined();
+    const priorBack = backFromPhoto() ?? "";
+    const preview = page.getByRole("group", { name: /^Photo\. Zoom/u });
+    await preview.click();
+    await viewerStatus("photos-viewer-hidden");
+    expect(thinBridge()?.perform(priorBack)).toBe("refused");
+    await preview.click();
+    await actThin("Back from photo");
+    await expect.element(page.getByRole("button", { name: "Park.jpg", exact: true })).toBeVisible();
     await photosView.close();
 
     const settings = { ...scene(), phone: true, image: true };
@@ -7541,7 +7603,7 @@ describe("Browser hit-test", () => {
         await settingsConnection;
       }
       return cloud(request);
-    } }), only("view:Settings", "notice"), {
+    } }), only("view:Settings", "settings/phone", "notice"), {
       world: settings, requireNativeSignIn: true, surface: { mode: "app", view: "Settings" },
     });
     // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
@@ -7553,8 +7615,23 @@ describe("Browser hit-test", () => {
     await phoneRow.click();
     await expect.element(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Back to General", exact: true })).toBeEnabled();
+    const phoneDetails = page.getByRole("region", { name: "Phone details", exact: true });
+    const privateNumber = phoneDetails.getByText("+14155550199", { exact: true });
+    await expect.element(privateNumber).toBeVisible();
+    await expect.element(phoneDetails.getByRole("button", { name: /^Mobile network/ })).toBeEnabled();
+    const phoneSettings = thinOffer();
+    expect(phoneSettings).toEqual({
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-phone", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to General", id: expect.any(String) as unknown }],
+    });
     await hardware("back");
     await expect.element(phoneRow).toHaveFocus();
+    await actThin("Phone");
+    await expect.element(privateNumber).toBeVisible();
+    expect(thinBridge()?.perform(phoneSettings?.controls[0]?.id ?? "")).toBe("refused");
+    await actThin("Back to General");
+    await expect.element(phoneRow).toHaveFocus();
+    expect([settings.settings.opened, settings.telephony.roleRequests]).toEqual([[], []]);
     await hardware("back");
     await expect.element(generalRow).toHaveFocus();
     await actThin("General");
@@ -9996,8 +10073,17 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Tabs, 2 open", exact: true })).toBeVisible();
     await expect.element(field).toHaveValue("");
 
-    await field.fill(loadedUrl);
-    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const navigation = Promise.withResolvers<void>();
+    world.browser.hold = navigation.promise;
+    try {
+      await field.fill(loadedUrl);
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      await expect.poll(thinOffer).toMatchObject({ view: "browser", layer: "browser-loading", controls: [] });
+      expect(JSON.stringify(thinOffer())).not.toContain(loadedUrl);
+    } finally {
+      delete world.browser.hold;
+      navigation.resolve();
+    }
     await expect.element(field).not.toBeInTheDocument();
     await expect.poll(() => [...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([loadedUrl]);
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
