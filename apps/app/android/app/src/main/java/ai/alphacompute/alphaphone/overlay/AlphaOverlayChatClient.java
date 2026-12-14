@@ -457,6 +457,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final class SpeechOrder {
         boolean readAloud;
         SpokenTurn turn;
+        volatile BooleanSupplier screenCurrent;
         volatile String requestId;
         volatile boolean queued;
     }
@@ -1526,7 +1527,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Reads an individual assistant message aloud via local TTS regardless of prior Talk mute state. */
     boolean readMessageAloud(String text) {
-        return speakText(text, true, this::canReadAloud, null);
+        return speakText(text, true, this::canReadAloud, null, null);
     }
 
     private boolean canReadAloud() {
@@ -1540,6 +1541,31 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         onVoiceThread(() -> {
             if (speechOrder.get() == stopped) stopSpeech(latestSpeechRequest.getAndSet(null));
         });
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // Only explicit screen descriptions have this guard. Ordinary Talk and manual readings can follow the owner.
+    void retireScreenSpeech() {
+        var order = speechOrder.get();
+        if (order.screenCurrent != null) onVoiceThread(() -> retireScreenSpeech(order));
+    }
+
+    private void retireScreenSpeech(SpeechOrder order) {
+        if (!speechOrder.compareAndSet(order, new SpeechOrder())) return;
+        String request = order.requestId;
+        if (request != null && latestSpeechRequest.compareAndSet(request, null)) stopSpeech(request);
+    }
+
+    private boolean screenSpeechAllowed(SpeechOrder order) {
+        var current = order.screenCurrent;
+        if (current == null) return true;
+        try {
+            if (listener.isSeeScreenEnabled() && current.getAsBoolean()) return true;
+        } catch (RuntimeException unavailable) {
+            // The originating activity or its permission is no longer available.
+        }
+        retireScreenSpeech(order);
+        return false;
     }
 
     /** Cancels any in-flight assistant stream. */
@@ -2360,7 +2386,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && (nativePage || (!screen.ownedDirectActionApp
                     && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())))) {
                 String observed = readExternalScreen(screen, leaseSourceCurrent, reveal);
-                if (turnCurrent.getAsBoolean()) finishLocal(screenRead.reply(observed), speakReply, turnCurrent);
+                BooleanSupplier source = SCREEN_UNAVAILABLE.equals(observed) ? null : () ->
+                    leaseSourceCurrent.getAsBoolean() && (!nativePage ||
+                        sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson()));
+                finishLocal(screenRead.reply(observed), speakReply, turnCurrent, source);
                 return;
             }
             if (readingScreen && !hasUserAttachments && notes != null) {
@@ -2371,7 +2400,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
                     finishLocal(screenRead.reply(visible ? shown.summary() : unavailableAppScreen(coreScreen)),
-                        speakReply, turnCurrent);
+                        speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
                 }
                 return;
             }
@@ -2625,8 +2654,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void finishLocal(String reply, boolean speakReply, BooleanSupplier current) {
+        finishLocal(reply, speakReply, current, null);
+    }
+
+    private void finishLocal(String reply, boolean speakReply, BooleanSupplier current, BooleanSupplier screenCurrent) {
         if (!current.getAsBoolean()) return;
-        if (speakReply) speakTurnReply(reply, current);
+        if (speakReply) speakTurnReply(reply, current, screenCurrent);
         listener.onAssistantDone(reply, speakReply);
     }
 
@@ -4481,13 +4514,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void speakTurnReply(String text, BooleanSupplier current) {
+        speakTurnReply(text, current, null);
+    }
+
+    private void speakTurnReply(String text, BooleanSupplier current, BooleanSupplier screenCurrent) {
         var turn = spokenTurn.get();
         if (turn != null) speakText(text, false,
-            () -> turn == spokenTurn.get() && !turn.interrupted && current.getAsBoolean(), turn);
+            () -> turn == spokenTurn.get() && !turn.interrupted && current.getAsBoolean(), turn, screenCurrent);
     }
 
     private void speechRequestEnded(String requestId) {
         if (!latestSpeechRequest.compareAndSet(requestId, null)) return;
+        var order = speechOrder.get();
+        if (requestId.equals(order.requestId)) order.screenCurrent = null;
         speakerRequest.compareAndSet(requestId, null);
         setSpeakingState(false);
     }
@@ -4497,16 +4536,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     boolean speakText(String text) {
-        return speakText(text, false, () -> true, null);
+        return speakText(text, false, () -> true, null, null);
     }
 
     // spec/app/voice/index.md, "Story: Hold a spoken conversation"
-    private boolean speakText(String text, boolean readAloud, BooleanSupplier current, SpokenTurn turn) {
+    private boolean speakText(String text, boolean readAloud, BooleanSupplier current, SpokenTurn turn,
+        BooleanSupplier screenCurrent) {
         var previous = speechOrder.get();
         if (closed.get() || (!readAloud && speakerMuted.get()) || text == null || text.isBlank() || !current.getAsBoolean()) return false;
         var order = new SpeechOrder();
         order.readAloud = readAloud;
         order.turn = turn;
+        // The worker releases spokenTurn after enqueueing. Only the screen permission survives until playback.
+        order.screenCurrent = screenCurrent;
         if (turn != null && previous.turn == turn) order.requestId = previous.requestId;
         order.queued = true;
         if (!speechOrder.compareAndSet(previous, order)) return false;
@@ -4524,7 +4566,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         SpeechDispatch dispatcher;
         String requestId;
         try {
-            if (!canStartSpeech(order)) return false;
+            if (!canStartSpeech(order) || !screenSpeechAllowed(order)) return false;
             try {
                 dispatcher = speechDispatch();
             } catch (RuntimeException failed) {
@@ -4561,6 +4603,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 result -> onVoiceThread(() -> {
                     if (!settled.compareAndSet(false, true) || speechOrder.get() != order
                         || !requestId.equals(latestSpeechRequest.get())) return;
+                    if (!screenSpeechAllowed(order)) return;
                     String playbackId = result == null ? "" : result.optString("playbackId", "");
                     if (playbackId.isEmpty()) {
                         speechRequestEnded(requestId);
