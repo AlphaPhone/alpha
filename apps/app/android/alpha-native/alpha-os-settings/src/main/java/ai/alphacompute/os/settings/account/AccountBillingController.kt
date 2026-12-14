@@ -1181,7 +1181,7 @@ class AccountBillingController(
     fun startGoogleSignIn(resumeWelcome: (() -> Unit)? = null) {
         val shown = _state.value
         if (shown.isSignedIn || !shown.signIn.googleEnabled || shown.emailSignIn.busy || shown.emailSignIn.attemptId != null) return
-        val session = bridge.residentSession.value
+        var session = bridge.residentSession.value
         val visit = signInVisit
         launchAction("google-sign-in") {
             if (visit !== signInVisit) return@launchAction
@@ -1189,7 +1189,16 @@ class AccountBillingController(
             val args = if (resumeWelcome != null) {
                 SettingsJson.obj("environment" to SettingsJson.quote("production"), AlphaOobeContract.EXTRA_RESUME_RETURN to "true")
             } else PRODUCTION_ENV_JSON
-            val reply = SettingsJson.parseObject(bridge.signInCall("startGoogle", args))
+            fun current(): Boolean {
+                val now = _state.value
+                return signInVisit === visit && !now.isSignedIn && now.signIn.sameIdentity(shown.signIn) &&
+                    bridge.residentSession.value === session
+            }
+            val raw = bridge.signInCall("startGoogle", args) {
+                if (session == null) session = bridge.residentSession.value
+                current()
+            }
+            val reply = SettingsJson.parseObject(raw)
             val err = reply?.str("error")
             val verdict = reply?.str("verdict")
             val attempt = reply?.integer("attempt")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
@@ -1200,6 +1209,7 @@ class AccountBillingController(
                 return@launchAction
             }
             when {
+                reply == null && !current() -> _state.update { it.copy(awaitingSignInReturn = false) }
                 reply == null || reply.failedGoogleSignIn() -> {
                     _state.update {
                         it.copy(
