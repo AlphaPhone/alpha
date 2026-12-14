@@ -21,7 +21,7 @@ const noNodeInBrowser = [
 ]
 const intraAppBarrels = [
   { regex: String.raw`^\.\./runtime/(?!index\.vibe$|ui\.tsx$|store\.ts$)`, message: "Import app runtime through ../runtime/index.vibe, ../runtime/ui.tsx, or ../runtime/store.ts." },
-  { regex: String.raw`^\.\./platform/(?!index\.vibe$)`, message: "Import app platform services through ../platform/index.vibe." },
+  { regex: String.raw`^\.\./platform/(?!index\.vibe$|homeRecovery\.vibe$)`, message: "Import app platform services through ../platform/index.vibe, or ../platform/homeRecovery.vibe for recovery that must load without the phone layer." },
   { regex: String.raw`^\.\./shell/(?!index\.vibe$|ui\.tsx$|views\.tsx$)`, message: "Import app shell through ../shell/index.vibe or ../shell/ui.tsx." },
   { regex: String.raw`^\.\./notices/(?!index\.vibe$)`, message: "Import app notices through ../notices/index.vibe." },
   { regex: String.raw`^\.\./comms/(?!index\.vibe$|ui\.tsx$)`, message: "Import shared comms through ../comms/index.vibe or ../comms/ui.tsx." },
