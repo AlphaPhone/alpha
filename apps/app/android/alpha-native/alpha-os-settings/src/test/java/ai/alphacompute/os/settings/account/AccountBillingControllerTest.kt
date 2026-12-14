@@ -2959,6 +2959,27 @@ class AccountBillingControllerTest {
         welcome.close()
         assertTrue(disk.keys.single().matches(Regex("[a-f0-9]{64}")))
         assertTrue(disk.values.single().matches(Regex("[a-f0-9-]{36}:86401000")))
+        val saved = disk
+        val (owner, receipt) = saved.entries.single()
+        val id = receipt.substringBefore(':')
+        for (damaged in listOf(
+            mapOf(owner.dropLast(1) to receipt),
+            mapOf(owner to "1"),
+            mapOf(owner to "invalid:1"),
+            mapOf(owner to "$id:-1"),
+            mapOf(owner to "$id:01"),
+        )) {
+            disk = damaged
+            val blocked = screen(store())
+            advanceUntilIdle()
+            assertFalse(blocked.state.value.canChoosePlan(stale.offers.first()))
+            blocked.chooseBillingPlan("plus_monthly")
+            advanceUntilIdle()
+            assertEquals(1, starts)
+            assertEquals(damaged, disk)
+            blocked.close()
+        }
+        disk = saved
         val restarted = screen(store())
         advanceUntilIdle()
         assertNotNull(restarted.state.value.checkoutNotice)

@@ -686,9 +686,8 @@ private fun PassDeckCard(
     }
 }
 
-internal fun walletAddPassSheetContentModifier(scrollState: ScrollState): Modifier =
-    Modifier
-        .fillMaxWidth()
+internal fun Modifier.walletAddPassSheetContent(scrollState: ScrollState): Modifier =
+    fillMaxWidth()
         .navigationBarsPadding()
         .verticalScroll(scrollState)
         .padding(horizontal = 20.dp)
@@ -725,7 +724,7 @@ internal fun AddPassSheetContent(
     )
 
     Column(
-        modifier = walletAddPassSheetContentModifier(rememberScrollState()),
+        modifier = Modifier.walletAddPassSheetContent(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

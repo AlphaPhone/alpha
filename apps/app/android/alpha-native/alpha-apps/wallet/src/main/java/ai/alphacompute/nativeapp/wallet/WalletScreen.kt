@@ -1383,9 +1383,8 @@ private fun QrCodeVectorCanvas(
     }
 }
 
-internal fun walletSendSheetContentModifier(scrollState: ScrollState): Modifier =
-    Modifier
-        .fillMaxWidth()
+internal fun Modifier.walletSendSheetContent(scrollState: ScrollState): Modifier =
+    fillMaxWidth()
         .verticalScroll(scrollState)
         .navigationBarsPadding()
         .padding(horizontal = 20.dp)
@@ -1408,7 +1407,7 @@ private fun SendSheetContent(
     val draft = uiState.sendDraft
 
     Column(
-        modifier = walletSendSheetContentModifier(rememberScrollState()),
+        modifier = Modifier.walletSendSheetContent(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         WalletSheetHeading("Send", WalletSheet.SEND, CLOSE_TRANSFER, placements, palette, onClose, !draft.isSubmitting)
