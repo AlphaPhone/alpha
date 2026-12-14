@@ -237,6 +237,15 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 }
 
+internal fun accountRouteObserver(onLeave: () -> Unit): (String?) -> Unit {
+    var inAccount = false
+    return { route ->
+        val wasInAccount = inAccount
+        inAccount = route == AlphaSettingsRoute.ACCOUNT
+        if (wasInAccount && !inAccount) onLeave()
+    }
+}
+
 @Composable
 private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
@@ -265,8 +274,12 @@ private fun AlphaSettingsNavApp(
     val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
-    DisposableEffect(navController) {
-        val listener = NavController.OnDestinationChangedListener { _, _, _ -> onRouteChanged() }
+    DisposableEffect(navController, viewModel) {
+        val accountRoute = accountRouteObserver(viewModel::closeEmailSignInForm)
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            accountRoute(destination.route)
+            onRouteChanged()
+        }
         navController.addOnDestinationChangedListener(listener)
         onDispose { navController.removeOnDestinationChangedListener(listener) }
     }

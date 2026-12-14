@@ -166,6 +166,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val oobeController = OobeController(
         preferences = oobePreferences,
         systemAdapter = oobeSystemAdapter,
+        onAbandonSignIn = accountController::closeEmailSignInForm,
     )
     private val providerKeysController = ProviderKeysController(
         keyStore = AlphaByokKeyStore.forAndroid(appContext),

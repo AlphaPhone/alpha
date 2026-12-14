@@ -29,6 +29,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaSettingsRouteTest {
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun onlyLeavingAccountClosesSignInAcrossRestoredDestinations() {
+        var closed = 0
+        val initial = accountRouteObserver { closed++ }
+        initial(AlphaSettingsRoute.HUB)
+        initial(AlphaSettingsRoute.ACCOUNT)
+        val restored = accountRouteObserver { closed++ }
+        restored(AlphaSettingsRoute.ACCOUNT)
+        restored(AlphaSettingsRoute.ACCOUNT)
+        assertEquals(0, closed)
+        restored(AlphaSettingsRoute.HUB)
+        restored(AlphaSettingsRoute.THEMES)
+        assertEquals(1, closed)
+    }
+
     // spec/app/settings/index.md, "Story: Find a setting and come back"
     @Test
     fun themeShortcutsNavigateWithoutOverridingAnExplicitPageOrChoosingForTheOwner() {

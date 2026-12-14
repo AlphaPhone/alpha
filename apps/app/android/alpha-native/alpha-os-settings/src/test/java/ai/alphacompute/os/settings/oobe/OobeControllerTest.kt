@@ -21,7 +21,9 @@ import ai.alphacompute.os.settings.screens.deviceFitLabel
 import ai.alphacompute.os.settings.screens.recommendedForDevice
 import ai.alphacompute.os.settings.selectRecommendedLocalModel
 import android.content.Intent
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -355,6 +357,36 @@ class OobeControllerTest {
         assertTrue(shouldLaunchFresh)
         assertFalse(freshPrefs.completed)
         assertEquals(0, freshSystem.receiverDisabledCount)
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun backAndSkipCloseTheEmailChallengeBeforeReturningToSignIn() = runTest {
+        val bridge = FakeCoreBridge("""{"attempt":23,"verdict":"code-on-its-way"}""", null)
+        val account = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val wizard = OobeController(
+            preferences = FakeOobePreferences(),
+            systemAdapter = FakeOobeSystemAdapter(),
+            onAbandonSignIn = account::closeEmailSignInForm,
+        )
+        wizard.start()
+        wizard.beginSetup()
+        wizard.skipScreenLock()
+        for (exit in listOf(OobeStep.SCREEN_LOCK, OobeStep.POWER_AI)) {
+            account.startEmailSignIn("owner@alpha.test")
+            testScheduler.runCurrent()
+            wizard.refreshDeviceBasics()
+            assertTrue(account.state.value.emailSignIn.awaitingCode)
+            if (exit == OobeStep.SCREEN_LOCK) wizard.previousStep() else wizard.skipSignIn()
+            assertEquals(exit, wizard.state.value.step)
+            assertFalse(account.state.value.emailSignIn.active)
+            testScheduler.runCurrent()
+            if (exit == OobeStep.SCREEN_LOCK) wizard.nextStep() else wizard.previousStep()
+            assertEquals(OobeStep.SIGN_IN, wizard.state.value.step)
+            assertNull(account.state.value.emailSignIn.attemptId)
+        }
+        account.close()
     }
 
     @Test

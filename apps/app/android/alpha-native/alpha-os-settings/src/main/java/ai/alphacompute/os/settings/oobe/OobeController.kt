@@ -236,6 +236,7 @@ data class OobeUiState(
 class OobeController(
     private val preferences: OobePreferences,
     private val systemAdapter: OobeSystemAdapter,
+    private val onAbandonSignIn: () -> Unit = {},
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val _state = MutableStateFlow(OobeUiState())
@@ -318,6 +319,7 @@ class OobeController(
     }
 
     fun previousStep() {
+        if (_state.value.step == OobeStep.SIGN_IN) onAbandonSignIn()
         _state.update { current ->
             current.copy(
                 step = current.step.previous(),
@@ -340,6 +342,7 @@ class OobeController(
     }
 
     fun skipSignIn() {
+        if (_state.value.step == OobeStep.SIGN_IN) onAbandonSignIn()
         _state.update { current ->
             val nextOption = if (current.selectedAiOption == OobeAiOption.ALPHA_CLOUD) {
                 OobeAiOption.BYOK

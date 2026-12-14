@@ -102,6 +102,7 @@ data class BillingPlanSummary(
     val complimentaryCompute: Boolean = false,
     val sponsoredInference: Boolean = false,
     val allowanceOpen: Boolean = false,
+    internal val verifiedSnapshot: Boolean = false,
 ) {
     val canFundChat: Boolean
         get() = accountStatus == "active" && (includedPlanUsage || complimentaryCompute || sponsoredInference ||
@@ -258,7 +259,7 @@ data class EmailSignInFlowState(
         get() = awaitingSecondFactor && secondFactorMethod == "sms" && !awaitingCode
 }
 
-private fun SignInAccountInfo.canReadCodes(profile: CloudUserProfile?): Boolean =
+private fun SignInAccountInfo.matchesCloudAccount(profile: CloudUserProfile?): Boolean =
     signedIn && !credentialId.isNullOrBlank() &&
         (profile == null || (profile.id == userId && profile.organizationId == organizationId))
 
@@ -303,14 +304,18 @@ data class AccountBillingUiState(
     val isSignedIn: Boolean
         get() = signIn.signedIn || profile != null
 
+    private val verifiedCloudPlan: BillingPlanSummary?
+        get() = plan?.takeIf { loaded && !loading && signIn.matchesCloudAccount(profile) && it.verifiedSnapshot }
+
     internal val cloudChatReady: Boolean
-        get() = loaded && !loading && signIn.signedIn && !signIn.credentialId.isNullOrBlank() &&
-            agentConnected && agentRecoveryStatus == AgentRecoveryStatus.VERIFIED && plan?.canFundChat == true
+        get() = agentConnected && agentRecoveryStatus == AgentRecoveryStatus.VERIFIED && verifiedCloudPlan?.canFundChat == true
 
     internal val needsCloudPlan: Boolean
-        get() = loaded && !loading && signIn.signedIn && plan?.accountStatus == "active" &&
-            plan.planSource == "free" && plan.balanceUsdMicros == 0L && !plan.canFundChat &&
-            !codePending && checkoutPendingUntil == null && !awaitingBillingPageReturn && busyAction == null
+        get() {
+            val current = verifiedCloudPlan ?: return false
+            return current.accountStatus == "active" && current.planSource == "free" && current.balanceUsdMicros == 0L &&
+                !current.canFundChat && !codePending && checkoutPendingUntil == null && !awaitingBillingPageReturn && busyAction == null
+        }
 
     internal val canEditGoogle: Boolean
         get() = loaded && platformConnected && !loading && busyAction == null &&
@@ -320,7 +325,7 @@ data class AccountBillingUiState(
         get() = canEditGoogle && googleAccountsKnown && !googleLeaseUpgradeNeeded && !awaitingGoogleReturn
 
     internal val canUseCodes: Boolean
-        get() = loaded && !loading && busyAction == null && signIn.canReadCodes(profile)
+        get() = loaded && !loading && busyAction == null && signIn.matchesCloudAccount(profile)
 
     internal val canSubmitCode: Boolean
         get() = canUseCodes && !codePending && !awaitingBillingPageReturn && checkoutPendingUntil == null && planSwitch == null
@@ -415,6 +420,7 @@ class AccountBillingController(
 
     private var refreshJob: Job? = null
     private var actionJob: Job? = null
+    private var emailSession: ResidentSession? = null
     private var unsubscribeEvents: (() -> Unit)? = null
     private var lastSyncedAccount: SignInAccountInfo? = null
     private var wasSignedOutBeforeLogin: Boolean = false
@@ -521,6 +527,9 @@ class AccountBillingController(
                 bridge.residentSession.drop(1).collectLatest { session ->
                     _state.update { current ->
                         current.copy(
+                            emailSignIn = if (session !== emailSession && current.emailSignIn.hasAttempt) {
+                                EmailSignInFlowState()
+                            } else current.emailSignIn,
                             agentConnected = false,
                             agentStartReview = null,
                             residentOwner = null,
@@ -843,6 +852,7 @@ class AccountBillingController(
                         googleAccountsKnown = false,
                         awaitingGoogleReturn = false,
                         signIn = signInInfo,
+                        emailSignIn = if (signInInfo.signedIn) EmailSignInFlowState() else current.emailSignIn,
                         codePending = reservations.blocksBilling(signInInfo),
                         checkedCode = null,
                         checkoutPendingUntil = null,
@@ -938,7 +948,7 @@ class AccountBillingController(
                         invoices = parseInvoices(invoicesReply.body)
                     }
 
-                    if (accountPageVisible && billingVisit === visit && signInInfo.canReadCodes(profile)) {
+                    if (accountPageVisible && billingVisit === visit && signInInfo.matchesCloudAccount(profile)) {
                         referralReadVisit = visit
                         val referralsReply = bridge.cloudRequest(
                             method = "GET",
@@ -1014,7 +1024,7 @@ class AccountBillingController(
             val retired = confirmed != null && reservations.retireOtherCodes(confirmed, observedCodes)
             if (planRefreshAtMs != null && planTimeMs() >= planRefreshAtMs) plan = null
             val codeChecked = pendingCode != null && confirmed != null && signInInfo.sameAccount(confirmed) &&
-                signInInfo.canReadCodes(profile) && plan?.accountStatus == "active" && reservations.planChecked(pendingCode)
+                signInInfo.matchesCloudAccount(profile) && plan?.accountStatus == "active" && reservations.planChecked(pendingCode)
             val last = if (retired || codeChecked) readSignIn() else verified
             val changed = signInInfo.signedIn && !cloudSignedOut && !signInInfo.sameAccount(parseSignInStatus(last))
             currentCoroutineContext().ensureActive()
@@ -1056,6 +1066,7 @@ class AccountBillingController(
                     agentRecoveryStatus = if (resolvedSignIn.signedIn) active.status else AgentRecoveryStatus.SIGNED_OUT,
                     residentOwner = active.owner.takeIf { resolvedSignIn.signedIn },
                     signIn = resolvedSignIn,
+                    emailSignIn = if (resolvedSignIn.signedIn || profile != null) EmailSignInFlowState() else current.emailSignIn,
                     codePending = reservations.blocksBilling(resolvedSignIn),
                     checkedCode = reservations.checkedCode(resolvedSignIn),
                     statusMessage = when {
@@ -1158,7 +1169,7 @@ class AccountBillingController(
 
     fun closeEmailSignInForm() {
         val current = _state.value
-        val session = bridge.residentSession.value
+        val session = emailSession
         _state.update { it.copy(emailSignIn = EmailSignInFlowState()) }
         current.emailSignIn.attemptId?.let { attempt ->
             scope.launch { cancelClosedEmailAttempt(attempt, current.signIn, session) }
@@ -1166,15 +1177,25 @@ class AccountBillingController(
     }
 
     private suspend fun cancelClosedEmailAttempt(attempt: Int, owner: SignInAccountInfo, session: ResidentSession?) {
+        fun canCancel() = _state.value.let {
+            !it.emailSignIn.active && !it.isSignedIn && it.signIn == owner && bridge.residentSession.value === session
+        }
+        if (canCancel()) invokeSignInMethod("cancel", SettingsJson.obj("attempt" to attempt.toString()), ::canCancel)
+    }
+
+    private val EmailSignInFlowState.hasAttempt: Boolean get() = busy || attemptId != null
+
+    private fun currentEmailAttempt(pending: EmailSignInFlowState): Boolean {
         val current = _state.value
-        if (current.emailSignIn.active || current.isSignedIn || current.signIn != owner ||
-            bridge.residentSession.value !== session) return
-        invokeSignInMethod("cancel", SettingsJson.obj("attempt" to attempt.toString()))
+        if (current.emailSignIn !== pending) return false
+        if (!current.isSignedIn && bridge.residentSession.value === emailSession) return true
+        _state.update { if (it.emailSignIn === pending) it.copy(emailSignIn = EmailSignInFlowState()) else it }
+        return false
     }
 
     fun startEmailSignIn(rawEmail: String) {
         val owner = _state.value.signIn
-        if (_state.value.emailSignIn.busy) return
+        if (_state.value.isSignedIn || _state.value.emailSignIn.busy) return
         val email = rawEmail.trim()
         if (!email.contains('@') || email.length < 5) {
             _state.update {
@@ -1185,22 +1206,23 @@ class AccountBillingController(
             return
         }
         val session = bridge.residentSession.value
+        emailSession = session
         val pending = EmailSignInFlowState(active = true, email = email, busy = true)
         _state.update { it.copy(emailSignIn = pending) }
         scope.launch {
-            if (_state.value.emailSignIn !== pending) return@launch
+            if (!currentEmailAttempt(pending)) return@launch
             val payload = SettingsJson.obj(
                 "email" to SettingsJson.quote(email),
                 "environment" to SettingsJson.quote("production"),
             )
-            val reply = invokeSignInMethod("startEmail", payload)
+            val reply = invokeSignInMethod("startEmail", payload) { currentEmailAttempt(pending) }
             val err = reply?.str("error")
             val verdict = reply?.str("verdict")
             val attempt = reply?.takeIf {
                 !it.hasFailure() && it.bool("ok") != false &&
                     (verdict == "code-on-its-way" || (verdict == null && it.bool("ok") == true))
             }?.integer("attempt")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
-            if (_state.value.emailSignIn !== pending) {
+            if (!currentEmailAttempt(pending)) {
                 if (attempt != null) cancelClosedEmailAttempt(attempt, owner, session)
                 return@launch
             }
@@ -1258,8 +1280,11 @@ class AccountBillingController(
         val pending = flow.copy(busy = true, feedback = null)
         _state.update { it.copy(emailSignIn = pending) }
         scope.launch {
-            if (_state.value.emailSignIn !== pending) return@launch
-            val reply = invokeSignInMethod("sendFactorCode", SettingsJson.obj("attempt" to attempt.toString()))
+            if (!currentEmailAttempt(pending)) return@launch
+            val reply = invokeSignInMethod("sendFactorCode", SettingsJson.obj("attempt" to attempt.toString())) {
+                currentEmailAttempt(pending)
+            }
+            if (!currentEmailAttempt(pending)) return@launch
             val ended = reply?.terminalSignInFailure(attempt)
             val sent = reply != null && !reply.hasFailure() && reply.bool("ok") != false &&
                 reply.integer("attempt") == attempt.toLong()
@@ -1303,7 +1328,7 @@ class AccountBillingController(
         val pending = currentFlow.copy(busy = true, feedback = null)
         _state.update { it.copy(emailSignIn = pending) }
         scope.launch {
-            if (_state.value.emailSignIn !== pending) return@launch
+            if (!currentEmailAttempt(pending)) return@launch
             val secondFactor = currentFlow.secondFactorMethod?.takeIf { currentFlow.awaitingSecondFactor && it.isNotBlank() }
             val payload = if (secondFactor != null) {
                 SettingsJson.obj(
@@ -1317,8 +1342,8 @@ class AccountBillingController(
                     "code" to SettingsJson.quote(rawCode),
                 )
             }
-            val reply = invokeSignInMethod("verify", payload)
-            if (_state.value.emailSignIn !== pending) return@launch
+            val reply = invokeSignInMethod("verify", payload) { currentEmailAttempt(pending) }
+            if (!currentEmailAttempt(pending)) return@launch
             val err = reply?.str("error")
             val verdict = reply?.str("verdict")
             val ended = reply?.terminalSignInFailure(attempt)
@@ -2214,12 +2239,17 @@ class AccountBillingController(
         }
     }
 
-    private suspend fun invokeSignInMethod(method: String, argsJson: String): SettingsJsonValue.Obj? {
+    private suspend fun invokeSignInMethod(
+        method: String,
+        argsJson: String,
+        canFallback: () -> Boolean = { true },
+    ): SettingsJsonValue.Obj? {
         val directRaw = bridge.signInCall(method, argsJson)
         val direct = SettingsJson.parseObject(directRaw)
         if (direct != null && direct.str("error") != "rejected") {
             return direct
         }
+        if (!canFallback()) return null
         val pluginReply = bridge.corePluginCall("ElizaSignIn", method, argsJson)
         if (pluginReply.ok) {
             return pluginReply.result ?: SettingsJsonValue.Obj(mapOf("ok" to SettingsJsonValue.Bool(true)))
@@ -2641,6 +2671,7 @@ class AccountBillingController(
                 complimentaryCompute = versioned && data.obj("complimentaryCompute") != null,
                 sponsoredInference = versioned && data.bool("sponsoredInference") == true,
                 allowanceOpen = allowanceObj?.str("state") == "open",
+                verifiedSnapshot = versioned,
             )
         }
 

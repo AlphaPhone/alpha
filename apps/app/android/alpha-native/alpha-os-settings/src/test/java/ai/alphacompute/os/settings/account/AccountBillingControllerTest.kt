@@ -776,6 +776,7 @@ class AccountBillingControllerTest {
         controller.start()
         runCurrent()
         assertTrue(requireNotNull(controller.state.value.plan).canFundChat)
+        assertTrue(controller.state.value.cloudChatReady)
         now = 301_000
         advanceTimeBy(300_000)
         runCurrent()
@@ -784,6 +785,7 @@ class AccountBillingControllerTest {
         advanceTimeBy(1)
         runCurrent()
         assertNull(controller.state.value.plan)
+        assertFalse(controller.state.value.cloudChatReady)
         assertFalse(controller.state.value.hasPlanChoices)
         now = 1000L
         controller.onActivityResumed()
@@ -795,11 +797,37 @@ class AccountBillingControllerTest {
         runCurrent()
         assertEquals(3, requests)
         assertNotNull(controller.state.value.plan)
+        assertTrue(controller.state.value.cloudChatReady)
         now = 603_000L
         controller.onActivityResumed()
         runCurrent()
         assertNull(controller.state.value.plan)
         assertFalse(controller.state.value.needsCloudPlan)
+        controller.close()
+    }
+
+    // spec/app/account/plan.md, "Cloud's verified answer makes the plan a member's, funded, unfunded or refused; an answer already out of date counts as none"
+    @Test
+    fun cloudRecommendationsRequireVerifiedBillingForTheCurrentAccount() = runTest {
+        val controller = AccountBillingController(codeAccountBridge(1000L), StandardTestDispatcher(testScheduler), clockMs = { 1000L })
+        controller.start()
+        runCurrent()
+        val free = controller.state.value
+        val profile = requireNotNull(free.profile)
+        val funded = free.copy(plan = requireNotNull(free.plan).copy(balanceUsdMicros = 1000L))
+        assertTrue(free.needsCloudPlan)
+        assertTrue(funded.cloudChatReady)
+        assertTrue(funded.copy(profile = null).cloudChatReady)
+        for (wrong in listOf(profile.copy(id = "other"), profile.copy(organizationId = "other"))) {
+            assertFalse(free.copy(profile = wrong).needsCloudPlan)
+            assertFalse(funded.copy(profile = wrong).cloudChatReady)
+        }
+        assertFalse(free.copy(signIn = free.signIn.copy(credentialId = null)).needsCloudPlan)
+        val legacy = requireNotNull(AccountBillingController.parseBillingSnapshot(freePlan))
+        val credits = legacy.copy(balanceUsdMicros = 1000L, fundingInference = "creditsOnly")
+        assertTrue(credits.canFundChat)
+        assertFalse(free.copy(plan = legacy).needsCloudPlan)
+        assertFalse(funded.copy(plan = credits).cloudChatReady)
         controller.close()
     }
 
@@ -3276,6 +3304,76 @@ class AccountBillingControllerTest {
                 assertEquals("new@alpha.test", flow.email)
                 assertTrue(flow.awaitingCode)
             } else assertEquals(EmailSignInFlowState(), flow)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun leavingDuringVerificationSuppressesLateSmsChallengesAndPluginRetries() = runTest {
+        for (scenario in listOf("close", "rejected after close", "new session")) {
+            val verification = CompletableDeferred<String>()
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "startEmail" -> """{"attempt":23,"verdict":"code-on-its-way"}"""
+                        "verify" -> verification.await()
+                        "cancel" -> """{"cancelled":true}"""
+                        else -> error("Unexpected sign-in call: $method")
+                    }
+                }
+                corePluginHandler = { _, method, _ -> error("Unexpected fallback: $method") }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startEmailSignIn("owner@alpha.test")
+            runCurrent()
+            controller.verifyEmailCode("123456")
+            runCurrent()
+            assertTrue(controller.state.value.emailSignIn.busy)
+            if (scenario == "new session") bridge.residentSession.value = bridge.session(2)
+            else controller.closeEmailSignInForm()
+            runCurrent()
+            verification.complete(if (scenario == "rejected after close") """{"error":"rejected"}"""
+                else """{"attempt":23,"verdict":"factor-asked","factors":["sms"]}""")
+            advanceUntilIdle()
+            assertEquals(EmailSignInFlowState(), controller.state.value.emailSignIn)
+            assertEquals(1, bridge.recordedSignInCalls.count { it.first == "verify" })
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+            assertEquals(if (scenario == "new session") 0 else 1, bridge.recordedSignInCalls.count { it.first == "cancel" })
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun sessionReplacementCannotInheritOrCancelAnEmailAttempt() = runTest {
+        for (stage in listOf("sending", "awaiting code", "closing")) {
+            val delivery = CompletableDeferred<String>()
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "status" -> """{"signedIn":false}"""
+                        "startEmail" -> delivery.await()
+                        else -> error("Unexpected sign-in call: $method")
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            runCurrent()
+            controller.startEmailSignIn("owner@alpha.test")
+            runCurrent()
+            if (stage == "sending") bridge.residentSession.value = bridge.session(2)
+            delivery.complete("""{"attempt":23,"verdict":"code-on-its-way"}""")
+            runCurrent()
+            if (stage != "sending") {
+                assertTrue(controller.state.value.emailSignIn.awaitingCode)
+                bridge.residentSession.value = bridge.session(2)
+                if (stage == "closing") controller.closeEmailSignInForm()
+            }
+            advanceUntilIdle()
+            assertEquals(EmailSignInFlowState(), controller.state.value.emailSignIn)
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "cancel" || it.first == "verify" })
             controller.close()
         }
     }
