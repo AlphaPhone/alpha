@@ -50,7 +50,7 @@ final class AssistantPartials implements AutoCloseable {
     private final Consumer<String> publish;
     private final AtomicReference<Decoder> decoder = new AtomicReference<>();
     private final AtomicBoolean closed = new AtomicBoolean();
-    private volatile boolean cancelled;
+    private final CompletableFuture<Void> cancellation = new CompletableFuture<>();
     private volatile boolean failed;
     private int fed;
     private String previous = "";
@@ -65,25 +65,25 @@ final class AssistantPartials implements AutoCloseable {
 
     /** Schedule at most one decode and retain the unread offset for a slow worker. */
     void offer(float[] samples, int count) {
-        if (cancelled || closed.get() || !pending.isDone() || failed || count - fed < 12_000) return;
+        if (cancellation.isDone() || closed.get() || !pending.isDone() || failed || count - fed < 12_000) return;
         float[] block = Arrays.copyOfRange(samples, fed, count);
         fed = count;
         try {
             pending = CompletableFuture.runAsync(() -> {
                 try {
-                    if (cancelled || closed.get() || !current.getAsBoolean()) return;
+                    if (cancellation.isDone() || closed.get() || !current.getAsBoolean()) return;
                     Decoder active = decoder.get();
                     if (active == null) {
                         active = factory.call();
                         decoder.set(active);
-                        if (cancelled || closed.get() || !current.getAsBoolean()) {
+                        if (cancellation.isDone() || closed.get() || !current.getAsBoolean()) {
                             try { active.cancel(); } catch (RuntimeException | LinkageError ignored) {}
                             return;
                         }
                     }
-                    if (cancelled || closed.get() || !current.getAsBoolean()) return;
+                    if (cancellation.isDone() || closed.get() || !current.getAsBoolean()) return;
                     String text = active.decode(block, false);
-                    if (!cancelled && !closed.get() && text != null && !text.isBlank()
+                    if (!cancellation.isDone() && !closed.get() && text != null && !text.isBlank()
                         && !text.equals(previous) && current.getAsBoolean()) {
                         previous = text;
                         publish.accept(text.trim());
@@ -103,14 +103,14 @@ final class AssistantPartials implements AutoCloseable {
 
     /** After microphone release, return the final words or null to use the whole recording. */
     String finish(float[] audio) {
-        if (cancelled || closed.get() || failed || !current.getAsBoolean()) return null;
+        if (cancellation.isDone() || closed.get() || failed || !current.getAsBoolean()) return null;
         if (!awaitPending()) return null;
         Decoder active = decoder.get();
-        if (cancelled || closed.get() || failed || active == null || !current.getAsBoolean()) return null;
+        if (cancellation.isDone() || closed.get() || failed || active == null || !current.getAsBoolean()) return null;
         float[] tail = Arrays.copyOfRange(audio, fed, audio.length);
         try {
             String result = active.decode(tail, true);
-            return cancelled || closed.get() || !current.getAsBoolean() ? null : result;
+            return cancellation.isDone() || closed.get() || !current.getAsBoolean() ? null : result;
         } catch (RuntimeException | LinkageError unavailable) {
             return null;
         } finally {
@@ -120,7 +120,7 @@ final class AssistantPartials implements AutoCloseable {
 
     private boolean awaitPending() {
         try {
-            pending.get();
+            CompletableFuture.anyOf(pending, cancellation).get();
             return true;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -133,7 +133,7 @@ final class AssistantPartials implements AutoCloseable {
     }
 
     void cancel() {
-        cancelled = true;
+        if (!cancellation.complete(null)) return;
         Decoder active = decoder.get();
         if (active != null) {
             try { active.cancel(); } catch (RuntimeException | LinkageError ignored) {}
