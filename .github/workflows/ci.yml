@@ -524,7 +524,9 @@ jobs:
       - name: Materialize app test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
       - name: Run @repo/app node test shard ${{ matrix.shard }}/6
-        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/6
+        # The Vitest bin shim prepends its own NODE_PATH. Keep the same module
+        # lookup paths as the root check when recording each shard's test inputs.
+        run: pnpm --filter @repo/app exec node ./node_modules/vitest/vitest.mjs run --project node --shard=${{ matrix.shard }}/6
       - name: Upload shard test receipt
         if: success()
         uses: actions/upload-artifact@v7
