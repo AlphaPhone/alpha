@@ -577,6 +577,7 @@ class SystemUpdatesController(
             _state.update { current ->
                 val settled = current.copy(installing = false, coordinatorState = readback ?: current.coordinatorState)
                 when {
+                    refusal?.disconnected == true && readback == null -> settled.readFailed()
                     refusal != null -> settled.copy(errorMessage = refusal.errorMessage ?: "Update install request failed.")
                     status == "permission-required" -> settled.copy(installPermissionRequired = true,
                         statusMessage = "Grant install permission for Alpha Core to stage OTA updates.")

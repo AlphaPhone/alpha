@@ -536,16 +536,29 @@ class SystemUpdatesControllerTest {
         val observing = backgroundScope.launch(dispatcher) { controller.observeWhileVisible() }
         runCurrent()
         updateState = "{}"
-        for (rejection in listOf(
-            CorePluginReply(ok = false, errorCode = "DISCONNECTED", disconnected = true),
-            CorePluginReply(ok = false, errorCode = "UNAUTHORIZED"),
-        )) {
-            installReply = rejection
-            controller.installAvailableUpdate()
-            runCurrent()
-            assertFalse(controller.state.value.busy)
-            assertNotNull(controller.state.value.errorMessage)
-        }
+        installReply = CorePluginReply(ok = false, errorCode = "DISCONNECTED", disconnected = true)
+        val attempts = bridge.calls.count { it.second == "installUpdate" }
+        controller.installAvailableUpdate()
+        runCurrent()
+        assertFalse(controller.state.value.busy)
+        assertFalse(controller.state.value.brokerConnected)
+        assertNotNull(controller.state.value.errorMessage)
+        assertEquals(UpdateCheckStatus.FAILED, controller.state.value.checkStatus)
+        assertNull(controller.state.value.availableOffer)
+        controller.installAvailableUpdate()
+        runCurrent()
+        assertEquals(attempts + 1, bridge.calls.count { it.second == "installUpdate" })
+
+        updateState = """{"pending":false,"idle":true}"""
+        controller.checkForUpdates()
+        runCurrent()
+        assertEquals(240L, controller.state.value.availableOffer?.versionCode)
+        updateState = "{}"
+        installReply = CorePluginReply(ok = false, errorCode = "UNAUTHORIZED")
+        controller.installAvailableUpdate()
+        runCurrent()
+        assertFalse(controller.state.value.busy)
+        assertNotNull(controller.state.value.errorMessage)
         for (missingAck in listOf(
             CorePluginReply(ok = false, errorCode = "TIMEOUT"),
             CorePluginReply(ok = false, errorCode = "BROKER_ERROR"),
