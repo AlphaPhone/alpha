@@ -232,7 +232,7 @@ public final class NativeAppScreensTest {
         }
     }
 
-    private static void checkReview(String layer, Control control) throws Exception {
+    private static String checkReview(String layer, Control control) throws Exception {
         String view = layer.substring(0, layer.indexOf('-'));
         var offer = parse(view, layer, control);
         assertNotNull(layer + " " + control.label(), offer);
@@ -250,6 +250,7 @@ public final class NativeAppScreensTest {
         String detail = operation.draftReviewDetail(view, layer);
         if (fill) assertTrue(detail, detail.contains("Test value"));
         assertTrue(detail, detail.toLowerCase(java.util.Locale.ROOT).contains(view));
+        return detail;
     }
 
     @Test public void ownerReviewNamesTheSignedAppAndFieldWithoutReadingItsPreviousContents() throws Exception {
@@ -272,7 +273,9 @@ public final class NativeAppScreensTest {
             checkReview(layer, button("Time"));
         }
         for (String name : List.of("To", "Cc", "Subject", "Message")) checkReview("inbox-compose", field(name));
-        for (String name : List.of("Name", "Instructions")) checkReview("workflows-editor", field(name));
+        for (String name : List.of("Name", "Instructions", "Date (YYYY-MM-DD)", "Time (e.g. 09:00 or 8:30 AM)")) {
+            checkReview("workflows-editor", field(name));
+        }
         for (String name : List.of("Pass title", "Issuer", "Subtitle")) checkReview("wallet-add-pass", field(name));
         checkReview("signal-conversation", field("Signal message"));
         checkReview("signal-conversation", field("Add a caption to send"));
@@ -294,6 +297,12 @@ public final class NativeAppScreensTest {
         checkReview("inbox-compose", button("Close compose"));
         checkReview("inbox-message", button("Restore to Inbox"));
         checkReview("workflows-editor", button("Close editor"));
+        var discard = checkReview("workflows-editor", button("Cancel"));
+        assertTrue(discard, discard.contains("Cancel") && discard.contains("discard"));
+        for (String preset : List.of("Daily", "Weekdays", "Weekends", "Mondays", "One-time")) {
+            var detail = checkReview("workflows-editor", button(preset));
+            assertTrue(detail, detail.contains(preset) && !detail.contains("discard"));
+        }
         for (String view : ACTIVITIES.keySet()) {
             for (var entry : layers(component(view)).entrySet()) {
                 for (Object registered : entry.getValue()) {

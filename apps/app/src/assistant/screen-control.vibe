@@ -477,6 +477,8 @@ const publicNativeChoices: readonly {
   { view: "settings", layer: "settings-os-phone-use", role: "option" },
   { view: "settings", layer: "settings-os-phone-use", role: "toggle" },
   { view: "workflows", layer: "workflows-filters", role: "option" },
+  { view: "workflows", layer: "workflows-editor", role: "option",
+    labels: new Set(["Daily", "Weekdays", "Weekends", "Mondays", "One-time"]) },
   { view: "reminders", layer: "reminders-filters", role: "option" },
   { view: "reminders", layer: "reminders-sort-filter", role: "option" },
   { view: "wallet", layer: walletSectionsLayer, role: "tab" },

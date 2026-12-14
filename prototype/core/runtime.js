@@ -950,12 +950,14 @@ function bootPrototype(config = {}) {
       S.view === "Inbox" ? [S.inbox.selectedAccount, S.inbox.openId, S.inbox.folder, S.inbox.composeOpen && S.inbox.draft] : null,
       view.title, control.label, control.el.dataset, control.el.value, view.controls.map(c => c.label)]);
     const original = identity(seen, target);
+    const workflowReview = seen.native && S.view === "Workflows" && seen.page.dataset.protoId === "wf-native-editor"
+      ? P.workflowDraftReview(label, value) : undefined;
     S.assistantDetent = "Bar";
     openConfirm({
       id: "screen-review",
       title: (fill ? "Fill" : "Press") + " “" + label + "”?",
-      description: fill ? seen.title + " · " + value : seen.native && label === "Back to chats"
-        ? seen.title + " · Going back can discard your unsent draft." : seen.title,
+      description: workflowReview ?? (fill ? seen.title + " · " + value : seen.native && label === "Back to chats"
+        ? seen.title + " · Going back can discard your unsent draft." : seen.title),
       confirmLabel: "Approve",
       onConfirm: () => {
         const current = screenControls();

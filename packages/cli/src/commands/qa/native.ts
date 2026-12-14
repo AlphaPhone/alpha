@@ -965,9 +965,13 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
   const fields = editors.map((editor) => {
     if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
     const blankMessage = pkg === nativePackage("Messages") && !editor.text;
-    if (!blankMessage && !(draftCaption && editors.length === 1 && editor.text)) return editor;
+    const focusedDate = pkg === nativePackage("Workflows") && editors.length === 4 && editor === editors[2]
+      && editor.text !== "" && editor.attrs.includes('focused="true"');
+    if (!blankMessage && !focusedDate && !(draftCaption && editors.length === 1 && editor.text)) return editor;
     const [child, ...captions] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
-    if (!child || child.bounds !== editor.bounds || !child.description || child.text
+    if (!child || !child.description || child.text
+      || (focusedDate ? child.description !== workflowDate || child.left !== editor.left || child.right !== editor.right
+        || child.top < editor.top || child.bottom > editor.bottom : child.bounds !== editor.bounds)
       || (draftCaption && child.description !== draftCaption)
       || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
       || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
@@ -1612,6 +1616,15 @@ const settingsHub: Matches = ({ has, fields }) => fields.length === 0 && has("Al
 const updateStatus: Matches = ({ has, fields, buttonEnabled }) => fields.length === 0 && has("System updates")
   && !has("Resident Agent") && !has("Open Android settings?") && buttonEnabled("Refresh update status") === true;
 const localAi: Matches = ({ has, fields }) => fields.length === 0 && has("Local AI") && has("Refresh local AI status") && !has("Resident Agent");
+const workflowList: Matches = ({ has, fields }) => has("Filter workflows") && has("All workflows") && !has("Close filters") && fields.length === 0;
+const workflowStart: Matches = (ui) => workflowList(ui) && ui.has("Add to Workflows") && !ui.has("Close editor");
+const workflowDate = "Date (YYYY-MM-DD)";
+const workflowSchedule = (date?: string): Matches => ({ has, fields, disabled }) =>
+  ["New automation", "Close editor", "Cancel", "Schedule", "Daily", "Weekdays", "Weekends", "Mondays", "One-time"].every(has)
+  && disabled("Review") && fields.every(({ attrs }) => attrs.includes('enabled="true"'))
+  && isDeepStrictEqual(fields.map(({ description, text }) => [description, text]), [
+    ["Name", ""], ["Instructions", ""], ...(date === undefined ? [] : [[workflowDate, date]]), ["Time (e.g. 09:00 or 8:30 AM)", "09:00"],
+  ]);
 const workflowFilters = (query: string): Matches => ({ has, field }) => has("Close filters") && has("Filter workflows")
   && has("Type") && has("Status") && field?.text === query && has("Clear search") === (query !== "");
 const refreshableFilters: Matches = (ui) => workflowFilters("")(ui) && ui.has("Done")
@@ -1789,13 +1802,30 @@ export const liveJourneys: readonly LiveJourney[] = [
   {
     id: "live-workflows-filters", app: "Workflows",
     criterion: "Ask Alpha opens Workflow filters, fills Search routines, clears it and refreshes with the sheet still open",
-    initial: ({ has, fields }) => has("Filter workflows") && has("All workflows") && !has("Close filters") && fields.length === 0,
+    initial: workflowList,
     steps: [
       { prompt: "Press Filter workflows", reply: /^Done\.$/, after: workflowFilters("") },
       { prompt: "What controls are visible", reply: /^Workflow filters\s+Visible controls include .*Search routines/u, after: workflowFilters("") },
       { prompt: "Fill Search routines with Morning", reply: /^Done\.$/, after: workflowFilters("Morning") },
       { prompt: "Press Clear search", reply: /^Done\.$/, after: refreshableFilters },
       { prompt: "Press Refresh workflows", reply: /^Done\.$/, after: refreshableFilters },
+    ],
+  },
+  {
+    id: "live-workflows-schedule", app: "Workflows", initial: workflowStart,
+    criterion: "Ask Alpha opens a new automation, selects One-time, fills its date and cancels the draft after review without scheduling it",
+    steps: [
+      { prompt: "Press Add to Workflows", reply: /^Done\.$/u,
+        after: ({ has, fields }) => !fields.length && ["Back", "Add to Workflows", "Automation", "Scheduled digest", "More options"].every(has) },
+      { prompt: "Press Automation", reply: /^Done\.$/u, after: workflowSchedule() },
+      { prompt: "Press One-time", shownPrompt: "Press One-time", reply: /^Done\.$/u, after: workflowSchedule(""),
+        review: { title: "Press “One-time”", detail: "Workflows\n\nThis changes the schedule to “One-time” in the new draft. It won’t save, schedule or run it." } },
+      { prompt: "What controls are visible", after: workflowSchedule(""),
+        reply: /^New workflow\s+Visible controls include Close editor, Cancel, Daily, Weekdays, Weekends, Mondays, One-time \(selected\), Name, Instructions, Date \(YYYY-MM-DD\)(?:, Time \(e\.g\. 09:00 or 8:30 AM\))?\.$/u },
+      { prompt: "Fill Date (YYYY-MM-DD) with 2032-02-29", reply: /^Filled the workflow draft\.$/u, after: workflowSchedule("2032-02-29"),
+        review: { title: "Fill “Date (YYYY-MM-DD)”", detail: "2032-02-29\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it." } },
+      { prompt: "Press Cancel", shownPrompt: "Press Cancel", reply: /^Done\.$/u, after: workflowStart,
+        review: { title: "Press “Cancel”", detail: "Workflows\n\nCancel discards the unsaved workflow." } },
     ],
   },
   {

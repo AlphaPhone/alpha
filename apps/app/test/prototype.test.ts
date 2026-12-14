@@ -813,6 +813,54 @@ it('Returns from the drawer preview and opens Notes from Home (spec/app/home/ind
   await phone.locator('[data-alpha-view="Notes"]').waitFor();
 });
 
+it('Reviews schedule choices in the current native workflow draft and cancels without creating it (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { ask, phone, page, submit } = await preview("index");
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Workflows");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const rows = phone.locator('[data-act="wf-open-detail"]');
+  const before = await rows.count();
+  const review = phone.getByRole("dialog");
+  const approve = review.getByRole("button", { name: "Approve" });
+  const date = phone.getByRole("textbox", { name: "Date (YYYY-MM-DD)" });
+  const name = phone.getByRole("textbox", { name: "Name", exact: true });
+  await submit("Press Add to Workflows");
+  await submit("Press Automation");
+  expect(await ask("What controls are visible")).not.toContain("Date (YYYY-MM-DD)");
+  expect(await ask("Press Daily")).toContain("couldn’t find");
+  await submit("Press One-time");
+  await approve.waitFor();
+  await name.fill("Temporary");
+  await name.fill("");
+  await approve.click();
+  expect(await button("Daily").isDisabled()).toBe(true);
+  expect(await date.count()).toBe(0);
+  for (const preset of ["Weekdays", "Weekends", "Mondays", "One-time"]) {
+    await submit(`Press ${preset}`);
+    await approve.waitFor();
+    expect(await button(preset).isEnabled()).toBe(true);
+    await approve.click();
+    expect(await button(preset).isDisabled()).toBe(true);
+  }
+  await date.scrollIntoViewIfNeeded();
+  expect(await ask("What controls are visible")).toContain("Date (YYYY-MM-DD)");
+  await submit("Fill Date (YYYY-MM-DD) with 2098-02-17");
+  await approve.click();
+  expect(await date.inputValue()).toBe("2098-02-17");
+  await button("Daily").scrollIntoViewIfNeeded();
+  await submit("Press Daily");
+  await approve.click();
+  expect(await date.count()).toBe(0);
+  await button("Cancel").scrollIntoViewIfNeeded();
+  await submit("Press Cancel");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await name.waitFor();
+  await submit("Press Cancel");
+  await approve.click();
+  await button("Add to Workflows").waitFor();
+  expect(await rows.count()).toBe(before);
+});
+
 it('Stops the pending run from Workflows (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
   const { action, phone, page } = await preview("index");
   await page.getByRole("link", { name: "Workflows" }).click();

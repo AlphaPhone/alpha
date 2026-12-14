@@ -502,9 +502,13 @@ pure def closeEditor(a: Automations): Automations = { ...a, editing: false, revi
 The editor may hold empty text or an unchosen workflow while drafting.
 Those limits apply to the draft offered for review. Every edit voids the review.
 
-In the native Android editor, Ask Alpha may fill the visible Time field
-of a new automation and the Date field when the owner selects One-time.
-The owner reviews the exact text first. Time accepts a 24-hour or 12-hour
+In the native Android editor, Ask Alpha can read the selected schedule
+of a new automation and press another visible schedule choice after review.
+Choosing One-time reveals Date. Selecting another schedule hides Date
+and keeps the typed date in the draft for a return to One-time.
+Ask Alpha may fill the visible Time and Date fields. The owner reviews
+the exact text first. Cancel and Close editor discard the unsaved draft
+only after review when pressed through Ask Alpha. Time accepts a 24-hour or 12-hour
 clock with optional minutes and a required AM or PM for the 12-hour form.
 Date takes a real calendar date in YYYY-MM-DD form. The editor confirms
 only the same visible field showing the reviewed text on that draft.

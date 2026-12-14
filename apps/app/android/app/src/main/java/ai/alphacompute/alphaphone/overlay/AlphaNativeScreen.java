@@ -252,6 +252,9 @@ final class AlphaNativeScreen {
     private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
     private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
     private static final String WORKFLOWS_EDITOR = "workflows-editor";
+    private static final Control WORKFLOW_DATE = new Control("field", "Date (YYYY-MM-DD)");
+    private static final Control WORKFLOW_ONCE = new Control("option", "One-time");
+    private static final Set<String> WORKFLOW_PRESETS = Set.of("Daily", "Weekdays", "Weekends", "Mondays", WORKFLOW_ONCE.label());
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position " + ROW_ORDINAL);
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -601,9 +604,8 @@ final class AlphaNativeScreen {
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),
             "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
             "workflows-detail", Set.of(new Control("button", "Back")),
-            WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("button", "Review workflow"), new Control("field", "Name"),
-                new Control("field", "Instructions"), new Control("field", "Date (YYYY-MM-DD)"),
-                new Control("field", "Time (e.g. 09:00 or 8:30 AM)")))),
+            WORKFLOWS_EDITOR, withButtons(Set.of(new Control("field", "Name"), new Control("field", "Instructions"),
+                WORKFLOW_DATE, new Control("field", "Time (e.g. 09:00 or 8:30 AM)")), "Close editor", "Cancel", "Review workflow"))),
         new App(SETTINGS_HUB, "Settings", settingsLayers()));
 
     private static Map<String, Set<Control>> settingsLayers() {
@@ -852,6 +854,7 @@ final class AlphaNativeScreen {
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
             if (matching.size() != 1) return null;
             var selected = matching.getFirst();
+            if (selected.getValue().action() == null) return null;
             if (value != null && MAPS_PLACE_NAME.equals(layer) && selected.getValue().controlId() == null
                 && (value.length() > 300 || value.codePoints().allMatch(Character::isSpaceChar)
                     || value.codePoints().anyMatch(Character::isISOControl))) return null;
@@ -919,6 +922,8 @@ final class AlphaNativeScreen {
                 } else if (NATIVE_CONTACTS.equals(activity) && CONTACTS_NEW.equals(place)) {
                     if (CONTACT_PHONE_KINDS.contains(label)) group = CONTACT_PHONE_KINDS;
                     if (CONTACT_EMAIL_KINDS.contains(label)) group = CONTACT_EMAIL_KINDS;
+                } else if (NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_EDITOR.equals(place) && WORKFLOW_PRESETS.contains(label)) {
+                    group = WORKFLOW_PRESETS;
                 } else if (NATIVE_PHONE.equals(activity.getPackageName()) && NATIVE_PHONE_RECENTS.equals(place)
                         && PHONE_FILTERS.contains(label)) {
                     group = PHONE_FILTERS;
@@ -939,8 +944,9 @@ final class AlphaNativeScreen {
                         workflowType = label;
                     }
                     var option = new Control("option", label);
-                    if (byControl.put(option, new OfferedAction(selected ? null : action, null, null, null, false,
-                        selected ? "selected" : null)) != null) return null;
+                    var offered = selected ? new OfferedAction(null, null, null, null, false, "selected")
+                        : new OfferedAction(action, null, null, consequence(app, place, option), false, null);
+                    if (byControl.put(option, offered) != null) return null;
                     continue;
                 }
                 Object role = extras.get("role");
@@ -1022,6 +1028,10 @@ final class AlphaNativeScreen {
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
                 && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
             if (workflowStatusVisible && workflowType != null && WORKFLOW_TABS.contains(workflowType)) return null;
+            if (WORKFLOWS_EDITOR.equals(layer) && byControl.containsKey(WORKFLOW_DATE)) {
+                var once = byControl.get(WORKFLOW_ONCE);
+                if (once == null ? selectedGroups.contains(WORKFLOW_PRESETS) : once.action() != null) return null;
+            }
             if (NATIVE_WALLET.equals(app.activity()) && WALLET_SECTIONS.equals(layer)) {
                 var crypto = byControl.remove(WALLET_CRYPTO);
                 var passes = byControl.remove(WALLET_PASSES);
@@ -1427,7 +1437,15 @@ final class AlphaNativeScreen {
                     return "Inbox\n\nClosing the composer can discard this unsent email.";
                 }
                 if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
-                    return "Workflows\n\nClosing the editor discards the unsaved workflow.";
+                    if (WORKFLOW_PRESETS.contains(control.label())) {
+                        return "Workflows\n\nThis changes the schedule to “" + control.label()
+                            + "” in the new draft. It won’t save, schedule or run it.";
+                    }
+                    return switch (control.label()) {
+                        case "Cancel" -> "Workflows\n\nCancel discards the unsaved workflow.";
+                        case "Close editor" -> "Workflows\n\nClosing the editor discards the unsaved workflow.";
+                        default -> null;
+                    };
                 }
                 if ("telegram".equals(app) && TELEGRAM_CONVERSATION.equals(layer) && TELEGRAM_BACK.equals(control)) {
                     return "Telegram\n\nGoing back can discard the current unsent message.";
@@ -1931,7 +1949,7 @@ final class AlphaNativeScreen {
         }
         clearLease();
         var selected = offered.offer().measured(operation);
-        if (selected == null || selected.getValue().action() == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
+        if (selected == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
             reply.accept(false);
             return;
         }

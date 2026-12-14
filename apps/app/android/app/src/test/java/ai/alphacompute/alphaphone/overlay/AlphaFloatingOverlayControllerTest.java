@@ -2944,9 +2944,41 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(back,
                 nativeAction("workflows", "workflows-detail", "button", label)), 2));
         }
-        var instructions = nativeAction("workflows", "workflows-editor", "field", "Instructions");
-        var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions,
-            nativeAction("workflows", "workflows-editor", "field", "Date (YYYY-MM-DD)"),
+        var editor = "workflows-editor";
+        var daily = nativeAction("workflows", editor, "selected", "Daily");
+        var once = nativeAction("workflows", editor, "button", "One-time");
+        var cancel = nativeAction("workflows", editor, "button", "Cancel");
+        var presets = AlphaNativeScreen.Offer.parse(workflows, List.of(daily, once, cancel,
+            nativeAction("workflows", editor, "button", "Review workflow")), 2);
+        assertNotNull(presets);
+        var controls = AlphaNativeScreen.metadata(presets, null, null, 0L).getJSONObject("screen").getJSONArray("controls");
+        assertEquals("option", controls.getJSONObject(0).getString("role"));
+        assertEquals("selected", controls.getJSONObject(0).getString("value"));
+        assertFalse(controls.getJSONObject(0).has("consequence"));
+        assertEquals("option", controls.getJSONObject(1).getString("role"));
+        assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
+        assertEquals("destructive", controls.getJSONObject(2).getString("consequence"));
+        assertFalse(controls.getJSONObject(3).has("consequence"));
+        var press = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616").put("role", "button");
+        assertNull(presets.measured(AlphaNativeScreen.Operation.parse(press.put("label", "Daily"))));
+        var chooseOnce = AlphaNativeScreen.Operation.parse(press.put("label", "One-time"));
+        assertNotNull(presets.measured(chooseOnce));
+        var selectedOnce = nativeAction("workflows", editor, "selected", "One-time");
+        var date = nativeAction("workflows", editor, "field", "Date (YYYY-MM-DD)");
+        var oneTimeDraft = AlphaNativeScreen.Offer.parse(workflows, List.of(selectedOnce, date), 3);
+        assertNotNull(oneTimeDraft);
+        assertNull(oneTimeDraft.measured(chooseOnce));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(daily, selectedOnce), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(daily, date), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(once, date), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", editor, "field", "Daily")), 3));
+        for (String label : List.of("One-time", "Cancel")) {
+            assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(nativeAction("workflows", "workflows-filters", "button", label)), 3));
+        }
+        once.getExtras().putString("value", "private schedule");
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(once), 3));
+        var instructions = nativeAction("workflows", editor, "field", "Instructions");
+        var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions, date,
             nativeAction("workflows", "workflows-editor", "field", "Time (e.g. 09:00 or 8:30 AM)")), 2);
         assertNotNull(draft);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));

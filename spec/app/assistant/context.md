@@ -1185,8 +1185,13 @@ names, identifiers, instructions, history and approval details. The press
 uses the owner's handler and succeeds when the same routine's detail is
 drawn in that visit. Back returns to the filtered list. Running, editing,
 stopping and approving a routine stay with the owner. It can open the add
-menu. The owner reviews changes to Name, Instructions, Time and the
-one-time Date on a new draft. An invalid time or date cannot be applied.
+menu. On a new draft the agent can see which visible schedule choice is
+selected. The owner reviews a change to Daily, Weekdays, Weekends,
+Mondays or One-time before it reaches that draft. One-time reveals the
+Date field. Changing the choice retires the old field and button actions.
+The owner reviews changes to Name, Instructions, Time and the one-time
+Date. Draft values stay private. An invalid time or date cannot be applied.
+Cancel and Close editor each require review before discarding the draft.
 **Review workflow** can open the app’s own confirmation for an eligible
 new draft. Sending messages, saving a workflow and scheduling it remain
 with the owner. An interrupted review is

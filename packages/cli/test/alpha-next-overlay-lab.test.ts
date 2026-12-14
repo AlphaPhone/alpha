@@ -1430,6 +1430,29 @@ test('live journeys distinguish missing Files access and the opposite map style 
   expect(refresh.after(filters(true))).toBe(true);
   expect(refresh.after(filters(false))).toBe(false);
   expect(refresh.after(filters(true, "Morning"))).toBe(false);
+  const date = "Date (YYYY-MM-DD)";
+  const schedule = (editor: string, name = "") => liveUi("ai.alphacompute.native.workflows",
+    ["New automation", "Close editor", "Cancel", "Schedule", "Daily", "Weekdays", "Weekends", "Mondays", "One-time"]
+      .map((label) => liveNode(label)).join("") + liveField("Name", name) + liveField("Instructions") + editor
+      + liveField("Time (e.g. 09:00 or 8:30 AM)", "09:00") + liveNode("Review", 'clickable="true" enabled="false"', "Button"));
+  expect(liveStep("workflows-schedule", 1).after(schedule(""))).toBe(true);
+  const once = liveStep("workflows-schedule", 2);
+  expect(once.after(schedule(""))).toBe(false);
+  expect(once.after(schedule(liveField(date)))).toBe(true);
+  const scheduled = liveStep("workflows-schedule", 3);
+  const controls = "New workflow\n\nVisible controls include Close editor, Cancel, Daily, Weekdays, Weekends, Mondays, One-time (selected), Name, Instructions, Date (YYYY-MM-DD).";
+  expect(scheduled.reply.test(controls)).toBe(true);
+  expect(scheduled.reply.test(controls.replace(" (selected)", ""))).toBe(false);
+  const filledDate = liveStep("workflows-schedule", 4);
+  const caption = fieldCaption(date).replace("[2,4][12,16]", "[2,7][12,12]");
+  const focused = nestedField(caption, "2032-02-29").replace('enabled="true"', 'enabled="true" focused="true"');
+  expect(filledDate.after(schedule(focused))).toBe(true);
+  expect(filledDate.after(schedule(liveField(date, "2032-02-29")))).toBe(true);
+  expect(filledDate.after(schedule(focused, "Existing draft"))).toBe(false);
+  for (const wrong of [focused.replace("[2,7]", "[2,3]"), focused.replace(date, "Name"), focused.replace(caption, caption + caption),
+    focused.replace('focused="true"', 'focused="false"'), focused.replace("2032-02-29", "2032-02-28")]) {
+    expect(filledDate.after(schedule(wrong))).toBe(false);
+  }
 });
 
 test('live drafts wait for the owner and the exact new receipt (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
