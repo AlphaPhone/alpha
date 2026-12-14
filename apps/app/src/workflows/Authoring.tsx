@@ -21,9 +21,9 @@ import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
   readonly owner: number;
-  /** Add shows the Steps choice, or this exact saved workflow is ready for editing. */
+  /** Add shows the Steps choice, or this exact saved workflow is ready to open. */
   readonly offered?: boolean;
-  readonly edit?: { readonly row: number; readonly version: number; readonly workflowId: string; readonly versionId: string | undefined };
+  readonly edit?: { readonly row: number; readonly version: number; readonly workflowId: string; readonly versionId: string | undefined; readonly readOnly: boolean };
   readonly standalone: boolean;
 }
 
@@ -511,17 +511,20 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
   if (!state.open) {
     if (state.save.live && workflow === state.workflow) return <Spinner aria-label="Saving workflow" />;
     if (!offered) return null;
+    if (edit?.readOnly && (draft.owner !== owner || (draft.target?.workflowId ?? draft.storedWorkflowId) !== edit.workflowId)) return null;
     if (!slotFree(state, workflow)) return <Alert role="status">Save or discard your other draft first.</Alert>;
     const open = { type: "openBuilder", workflow, version: edit?.version ?? 0, unfinished: activeRun } as const;
     if (!builder.can(open)) return null;
     return edit
       ? <Button variant="secondary" className="mt-3" onClick={() => tell(open)}
-          data-story='spec/app/workflows/builder.md, "Story: Write a workflow step by step"' data-quint="openBuilder">Edit steps</Button>
+          data-story='spec/app/workflows/builder.md, "Story: Write a workflow step by step"' data-quint="openBuilder">
+          {edit.readOnly ? "Review saved draft" : "Edit steps"}
+        </Button>
       : <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} />;
   }
   if (state.workflow !== workflow || state.offer.status === "Loading") return <Spinner aria-label="Reading available steps" />;
   if (draft.editProblem === "otherDraft") return <Alert role="status">Save or discard your other draft first.</Alert>;
-  const current = !edit || (offered && state.version === edit.version && draft.target?.workflowId === edit.workflowId
+  const current = !edit || (offered && !edit.readOnly && state.version === edit.version && draft.target?.workflowId === edit.workflowId
     && draft.target.versionId === edit.versionId && state.offer.status === "Loaded");
   const draftIncomplete = draft.name.trim() === "" || draft.steps.length === 0 || state.draft.sync !== "Kept";
   const unfinished = !current || activeRun || draftIncomplete;

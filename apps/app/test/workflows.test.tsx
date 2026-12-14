@@ -680,6 +680,11 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     const { alpha } = mounted;
     const area = workflows.runtime(alpha);
     await until(alpha, area, Listing, (state) => state.list.status === "Loaded" && state.complete);
+    if (world.workflows.statement.removed) {
+      await press("Filter workflows");
+      await pressOnTop("Removed");
+      await pressOnTop("Done");
+    }
     await selectRoutine(alpha, area, world.workflows.statement.name);
     const key = "alpha/workflows/draft/" + encodeURIComponent(await area.runPromise(ownerAt()));
     return { ...mounted, world, area, key, store: area.runSync(KeyValueStore.KeyValueStore) };
@@ -796,6 +801,18 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(button("Edit steps")).toBeUndefined();
     expect(await readSlot(page)).toBe(saved);
 
+    await leave();
+    delete statement.metadata;
+    await selectRoutine(alpha, area, statement.name);
+    await press("Review saved draft");
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Failed");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ ...blank, target });
+    expect(button("Review workflow")).toBeUndefined();
+    expect(button("Discard draft")).toBeDefined();
+    expect(await readSlot(page)).toBe(saved);
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    editableStatement(world.workflows);
     await leave();
     await area.runPromise(page.store.remove(page.key));
     statement.versionId = "monthly-statement-v4";
@@ -915,7 +932,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(host.phoneWrites).toHaveLength(1);
   });
 
-  it.each(["applied", "missing"])("checks a pending step edit through restart and reuses only its reviewed mutation (%s)", async (answer) => {
+  it.each(["applied", "missing", "removed", "unsupported"])("checks a pending step edit through restart and reuses only its reviewed mutation (%s)", async (answer) => {
     // spec/app/workflows/builder.md, "A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked"
     const page = await changedStatement();
     const host = page.world.workflows;
@@ -929,13 +946,36 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     if (!pending) throw new Error("Lost the submitted edit");
     expect(JSON.parse(pending)).toMatchObject({ expected: { workflowId: host.statement.id, versionId: "monthly-statement-v3", mutationId: sent?.body.mutationId } });
     await page.close();
+    if (answer === "removed") {
+      host.statement.removed = true;
+      host.statement.triggerCleanup = "complete";
+    }
+    if (answer === "unsupported") delete host.statement.metadata;
     const reopened = await statementPage(page.world, true);
     const { alpha, area } = reopened;
-    await press("Edit steps");
+    const recovering = answer === "removed" || answer === "unsupported";
+    await press(recovering ? "Review saved draft" : "Edit steps");
     await until(alpha, area, Builder, (state) => state.open && state.save.attempt.outcome === "Sent" && !state.save.live);
     expect(host.phoneWrites).toHaveLength(1);
     expect(button("Review workflow")).toBeUndefined();
+    expect(button("Discard draft")).toBeUndefined();
+    expect(await readSlot(reopened, "/submit")).toBe(pending);
     await press("Check save");
+    if (recovering) {
+      await until(alpha, area, Builder, (state) => state.save.record.status === "Loaded");
+      expect(button("Review the same save")).toBeUndefined();
+      if (answer === "unsupported") await press("Allow a different save");
+      await until(alpha, area, Builder, (state) => !state.save.offered && state.offer.status === "Failed");
+      expect(button("Remove last step")).toBeUndefined();
+      expect(await readSlot(reopened)).toContain(revised);
+      await press("Discard draft");
+      await press("Confirm discard");
+      await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Kept");
+      expect(button("Review saved draft")).toBeUndefined();
+      expect(await readSlot(reopened, "/submit")).toBeUndefined();
+      expect(host.phoneWrites).toEqual([sent]);
+      return;
+    }
     if (answer === "missing") {
       await until(alpha, area, Builder, (state) => state.save.offered);
       await press("Review the same save");
