@@ -903,33 +903,39 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     @Test
     public void cancelDuringReadinessWaitAbortsImmediatelyWithoutBlockingNextTurn() throws Exception {
-        AgentChannel channel = newTestChannel("Second turn succeeded.");
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        AgentChannel channel = newTestChannel("Second turn succeeded.", requests);
         RecordingListener listener = new RecordingListener();
+        CountDownLatch released = new CountDownLatch(1);
 
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(
                 () -> channel,
                 () -> {},
-                cb -> () -> {},
+                cb -> released::countDown,
                 10_000L,
-                500L
+                10_000L // A polling wake-up must not satisfy the two-second cancellation deadline.
             );
 
             client.sendPrompt("First prompt while booting", null, false, false, null, null);
-            Thread.sleep(60L);
+            AlphaOverlayChatClientTestWait.untilCancellable(client, System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
             client.cancelActiveTurn();
 
             assertTrue(channel.open(1L, "fast-token", Path.of("/tmp/fast.sock")));
             CountDownLatch secondDone = new CountDownLatch(1);
             listener.nextSettled.set(secondDone);
-            long startedMs = System.currentTimeMillis();
+            long started = System.nanoTime();
             client.sendPrompt("Second prompt", null, false, false, null, null);
-            assertTrue(secondDone.await(2, TimeUnit.SECONDS));
-            long elapsedMs = System.currentTimeMillis() - startedMs;
+            assertTrue("second turn blocked after cancellation", secondDone.await(2, TimeUnit.SECONDS));
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(2));
 
-            assertTrue(elapsedMs < 2_000L);
+            assertEquals("cancelled turn left a readiness subscription", 0L, released.getCount());
+            assertEquals(1, requests.size());
+            assertEquals("Second prompt", requests.get(0).getString("text"));
             assertEquals(List.of("Second turn succeeded."), listener.replies);
             assertTrue(listener.errors.isEmpty());
+        } finally {
+            channel.retire(1L);
         }
     }
 
