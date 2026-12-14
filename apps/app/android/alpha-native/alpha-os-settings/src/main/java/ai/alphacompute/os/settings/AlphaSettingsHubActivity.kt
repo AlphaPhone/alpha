@@ -357,6 +357,7 @@ private fun AlphaSettingsNavApp(
                     onOpenEmailSignIn = viewModel::openEmailSignInForm,
                     onCloseEmailSignIn = viewModel::closeEmailSignInForm,
                     onSendEmailCode = viewModel::sendEmailSignInCode,
+                    onRetrySms = viewModel::retrySmsCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
                     onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
                     onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },

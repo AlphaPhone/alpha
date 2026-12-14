@@ -1,9 +1,13 @@
 package ai.alphacompute.os.settings.oobe
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
+import ai.alphacompute.os.settings.account.AccountBillingController
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.AgentRecoveryStatus
+import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.configuredEngine
 import ai.alphacompute.nativeipc.LocalAiModelFit
@@ -27,6 +31,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OobeControllerTest {
+    // spec/app/account/plan.md, "Cloud AI runs only for a member, an account funded by credits or personal sponsorship, or a plan kept from its record"
+    @Test
+    fun setupOnlyRecommendsCloudChatAfterSignInFundingAndConnection() {
+        val free = """{"schemaVersion":3,"observedAt":1000,"account":{"status":"active"},
+            "balance":{"usdMicros":0,"revision":1},"plan":{"key":"free","source":"free","effectiveUntil":null},
+            "subscription":null,"grant":null,"allowance":null,
+            "funding":{"inference":"creditsOnly","speech":"creditsOnly","maps":"creditsOnly"}}"""
+        val connection = AccountBillingUiState(
+            loaded = true, agentConnected = true, agentRecoveryStatus = AgentRecoveryStatus.VERIFIED,
+            signIn = SignInAccountInfo(signedIn = true, credentialId = "test"),
+        )
+        val local = LocalAiState(loaded = true, brokerConnected = true, mode = LocalAiMode.CLOUD)
+        fun summary(state: AccountBillingUiState, provider: HostedInference? = HostedInference.CLOUD) =
+            configuredEngine(OobeAiOption.ALPHA_CLOUD, state, ProviderKeysUiState(), local, provider)
+        fun account(json: String) = connection.copy(plan = requireNotNull(AccountBillingController.parseBillingSnapshot(json)))
+        assertNull(summary(connection))
+        assertNull(summary(account(free)))
+        val credited = account(free.replace("""usdMicros":0""", """usdMicros":5000000"""))
+        assertEquals("Credits", summary(credited))
+        assertNull(summary(credited, null))
+        assertNull(summary(credited, HostedInference.CEREBRAS))
+        assertNull(summary(credited.copy(loading = true)))
+        assertNull(summary(credited.copy(signIn = SignInAccountInfo())))
+        assertNull(summary(credited.copy(agentConnected = false)))
+        assertNull(summary(credited.copy(agentRecoveryStatus = AgentRecoveryStatus.CONNECTED_UNVERIFIED)))
+        assertNull(summary(credited.copy(plan = credited.plan!!.copy(accountStatus = "deleting"))))
+        assertNull(summary(credited.copy(plan = credited.plan!!.copy(fundingInference = "refused"))))
+        assertNotNull(summary(account(free.replace("""grant":null""", """grant":null,"sponsoredInference":true"""))))
+        assertNotNull(summary(account(free.replace("""grant":null""",
+            """grant":null,"complimentaryCompute":{"priceMicros":0,"effectiveUntil":null}"""))))
+        val included = free.replaceFirst("free", "pro_monthly").replace("free", "grant")
+            .replace("""grant":null""", """includedPlanUsage":true,"grant":{"id":"plan","family":"test",
+                "planKey":"pro_monthly","effectiveFrom":100,"effectiveUntil":null,"revoked":false}""")
+        assertEquals("Alpha Pro", summary(account(included)))
+        val allowance = free.replace("""allowance":null""", """allowance":{"state":"open","periodStart":500,"resetsAt":5000,
+            "granted":5,"adjustment":0,"available":5,"reserved":0,"settled":0,"expired":0,"clawedBack":0}""")
+        assertNull(summary(account(allowance)))
+        val available = allowance.replace("creditsOnly", "allowanceThenCredits")
+        assertNotNull(summary(account(available)))
+        assertNull(summary(account(available.replace("open", "expired"))))
+        assertNull(summary(account(available.replace("""available":5""", """available":0"""))))
+    }
+
+
     private class FakeOobePreferences : OobePreferences {
         var completed = false
         var completedAtMs = 0L
@@ -422,7 +470,7 @@ class OobeControllerTest {
             activeStatus = "ready", engineAvailable = true, models = listOf(installed),
         )
         fun summary(option: OobeAiOption, state: LocalAiState) =
-            configuredEngine(option, AccountBillingUiState(), ProviderKeysUiState(), state)
+            configuredEngine(option, AccountBillingUiState(), ProviderKeysUiState(), state, null)
         assertNull(summary(OobeAiOption.BYOK, local.copy(mode = LocalAiMode.OWN_KEY)))
         assertNull(summary(OobeAiOption.ALPHA_CLOUD, local.copy(mode = LocalAiMode.CLOUD)))
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(brokerConnected = false)))

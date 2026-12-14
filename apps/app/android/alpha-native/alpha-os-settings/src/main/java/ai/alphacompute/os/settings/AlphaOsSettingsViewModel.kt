@@ -389,6 +389,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun sendEmailSignInCode(email: String) = accountController.startEmailSignIn(email)
 
+    fun retrySmsCode() = accountController.retrySmsCode()
+
     fun verifyEmailSignInCode(code: String) = accountController.verifyEmailCode(code)
 
     fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
