@@ -2984,6 +2984,43 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Send")), 4));
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+    @Test public void followsTheStandaloneViewerAndWorkspaceMenusWithoutKeepingTheOpener() throws Exception {
+        record Visit(String view, String layer, String opener, String menu) {}
+        for (Visit visit : List.of(
+            new Visit("photos", "photos-still-viewer", "Photo actions", "photos-viewer-actions"),
+            new Visit("photos", "photos-clip-viewer", "Photo actions", "photos-viewer-actions"),
+            new Visit("slack", "slack-sections", "Slack options", "slack-options"),
+            new Visit("slack", "slack-composer", "Conversation options", "slack-conversation-options")
+        )) {
+            var activity = new ComponentName("ai.alphacompute." + visit.view(), AlphaSuitePolicy.THIN_ACTIVITY);
+            String field = visit.layer().equals("slack-composer")
+                ? ",{\"role\":\"field\",\"label\":\"Message\",\"consequence\":\"destructive\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"}" : "";
+            Bundle visible = new Bundle();
+            visible.putString(ThinNotesObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":9,"controls":[
+                  {"role":"button","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}%s]}
+                """.formatted(visit.view(), visit.layer(), visit.opener(), field));
+            var host = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(visible).build();
+            var before = AlphaNativeScreen.Offer.parse(activity, List.of(host), 1);
+            assertNotNull(before);
+            var press = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+                .put("role", "button").put("label", visit.opener()));
+            assertNotNull(before.measured(press));
+            Bundle opened = new Bundle();
+            opened.putString(ThinNotesObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":10,"controls":[]}
+                """.formatted(visit.view(), visit.menu()));
+            var menu = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(opened).build();
+            var after = AlphaNativeScreen.Offer.parse(activity, List.of(menu), 2);
+            assertNotNull(after);
+            var screen = AlphaNativeScreen.metadata(after, null, null, 0L).getJSONObject("screen");
+            assertEquals(visit.opener(), screen.getString("text"));
+            assertEquals(0, screen.getJSONArray("controls").length());
+            assertNull(after.measured(press));
+        }
+    }
+
     // spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
     @Test public void reviewsOnlyTheVisibleAutomationEditAndDiscardInStandaloneWorkflows() throws Exception {
         var workflows = new ComponentName("ai.alphacompute.workflows", AlphaSuitePolicy.THIN_ACTIVITY);

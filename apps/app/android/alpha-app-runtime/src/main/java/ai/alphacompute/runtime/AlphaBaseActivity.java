@@ -469,6 +469,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.fillsWalletPassField(profile, layer, role, label)
             || ThinNotesObservation.handlesFilesScan(profile, layer, role, label)
             || ThinNotesObservation.opensNotePosition(profile, layer, role, label)
+            || ThinNotesObservation.opensVoicemail(profile, layer, role, label)
             || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
             || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
             || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)

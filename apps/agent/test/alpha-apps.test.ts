@@ -2918,7 +2918,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly maxTokens?: number;
             readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera";
+              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera" | "slack";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -3185,6 +3185,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
         const homeMenu = { view: "launcher", displayed: [{ role: "button", label: "Apps list" }],
           reading: { layer: "launcher-home-menu", text: "Home menu" } } as const;
+        for (const [view, layer, text] of [
+          ["photos", "photos-viewer-actions", "Photo actions"],
+          ["slack", "slack-options", "Slack options"],
+          ["slack", "slack-conversation-options", "Conversation options"],
+        ] as const) {
+          expect(await ask("Which menu is open?", { view, displayed: [], reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open.`, toolCalls: [] });
+        }
         expect(await ask("Which menu is open?", homeMenu))
           .toMatchObject({ text: "[answer] Home menu is open.", toolCalls: [] });
         expect(await ask("Which menu is open?", { ...homeMenu, sensitive: true })).toMatchObject(unavailable);
@@ -3359,6 +3367,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         for (const [view, layer, text, label] of [
           ["notes", "notes-list", "Notes", "Open note in position 2"],
           ["inbox", "inbox-search", "Search mail", "Clear search"],
+          ["photos", "photos-still-viewer", "", "Photo actions"],
+          ["slack", "slack-sections", "", "Slack options"],
+          ["slack", "slack-composer", "", "Conversation options"],
         ] as const) {
           expect(await ask(`Press ${label}`, {
             view, displayed: [{ role: "button", label }], reading: { layer, text },
@@ -3562,6 +3573,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expectUnavailable(draftRequest, { ...draftControl, sensitive: true });
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
+        expect(await ask("Press Voicemail", {
+          view: "phone", displayed: [{ role: "tab", label: "Voicemail" }], reading: { layer: "phone-keypad", text: "" },
+        })).toMatchObject(proposal({ type: "screen_press", label: "Voicemail" }));
         await expectUnavailable("Tap the Keypad button", keypad);
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));

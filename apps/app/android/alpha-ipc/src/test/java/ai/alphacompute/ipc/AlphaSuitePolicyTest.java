@@ -1563,7 +1563,7 @@ public final class AlphaSuitePolicyTest {
         var borrowed = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.APP_ACTION, true);
         var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
         Map.of("photos-viewer-loading", "Loading preview", "photos-viewer-failed", "Preview unavailable",
-            "photos-viewer-hidden", "Viewer controls hidden").forEach((layer, title) -> {
+            "photos-viewer-hidden", "Viewer controls hidden", "photos-viewer-actions", "Photo actions").forEach((layer, title) -> {
                 String status = """
                     {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"%s","revision":6,"controls":[]}
                     """.formatted(layer);
@@ -1574,6 +1574,18 @@ public final class AlphaSuitePolicyTest {
                 assertNull(ThinNotesObservation.offer(photos, status.replace("[]", "[{\"role\":\"button\",\"label\":\"Back from photo\"}]")));
                 assertNull(ThinNotesObservation.offer(photos, status.replace("[]", "[],\"text\":\"private.jpg\"")));
             });
+        for (String layer : List.of("photos-clip-viewer", "photos-still-viewer")) {
+            String actions = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"%s","revision":6,
+                 "controls":[{"role":"button","label":"Photo actions","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+                """.formatted(layer);
+            assertNotNull(ThinNotesObservation.offer(photos, actions));
+            assertNull(ThinNotesObservation.offer(borrowed, actions));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, actions));
+            assertNull(ThinNotesObservation.offer(photos, actions.replace("viewer", "editor")));
+            assertNull(ThinNotesObservation.offer(photos, actions.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(photos, actions.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
+        }
         assertTrue(ThinNotesObservation.needsActionFocus(photos, "photos-clip-viewer", "button", "Edit video"));
         assertFalse(ThinNotesObservation.needsActionFocus(files, "photos-clip-viewer", "button", "Edit video"));
         assertFalse(ThinNotesObservation.needsActionFocus(photos, "photos-clip-editor", "button", "Edit video"));
@@ -3924,6 +3936,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(legacy, displayed));
         assertNull(ThinNotesObservation.offer(phone, displayed.replace("phone-voicemail-playback", "phone-tabs")));
         assertNull(ThinNotesObservation.offer(phone, displayed.replace("Play", "Call back")));
+        for (String layer : List.of("phone-tabs", "phone-keypad")) {
+            String tab = displayed.replace("phone-voicemail-playback", layer).replace("button", "tab").replace("Play", "Voicemail");
+            assertNotNull(ThinNotesObservation.offer(phone, tab));
+            assertTrue(ThinNotesObservation.opensVoicemail(phone, layer, "tab", "Voicemail"));
+            assertNull(ThinNotesObservation.offer(legacy, tab));
+            assertNull(ThinNotesObservation.offer(phone, tab.replace("\"tab\"", "\"button\"")));
+            assertNull(ThinNotesObservation.offer(phone, tab.replace(layer, "phone-voicemail-playback")));
+            assertNull(ThinNotesObservation.offer(phone, tab.replace("\"id\"", "\"value\"")));
+        }
         assertNull(ThinNotesObservation.offer(phone, displayed.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
@@ -4794,6 +4815,19 @@ public final class AlphaSuitePolicyTest {
             allowed.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertTrue(ThinNotesObservation.readsSlackSearch(slack, allowed.layer(), "field", "Search Slack"));
         assertTrue(ThinNotesObservation.readsSlackSearch(slack, allowed.layer(), "button", "Clear search"));
+        String options = offer.replace("Clear search", "Slack options");
+        assertNotNull(ThinNotesObservation.offer(slack, options));
+        assertNull(ThinNotesObservation.offer(slack, options.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(slack, options.replace("Slack options", "Conversation options")));
+        assertNull(ThinNotesObservation.offer(slack, options.replace(",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24285\"", "")));
+        Map.of("slack-options", "Slack options", "slack-conversation-options", "Conversation options").forEach((layer, title) -> {
+            String menu = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"%s","revision":8,"controls":[]}
+                """.formatted(layer);
+            assertEquals(new ThinNotesObservation.Offer(8, layer, List.of(), title), ThinNotesObservation.offer(slack, menu));
+            assertNull(ThinNotesObservation.offer(slack, menu.replace("[]", "[{\"role\":\"button\",\"label\":\"Sign out\"}]")));
+            assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), menu));
+        });
         assertFalse(ThinNotesObservation.needsActionFocus(slack, allowed.layer(), "button", "Clear search"));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("slack-sections", "slack-thread")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"field\"", "\"button\"")));
@@ -4834,6 +4868,13 @@ public final class AlphaSuitePolicyTest {
         String offer = composer.formatted(field);
         assertNotNull(ThinNotesObservation.offer(slack, offer));
         assertNotNull(ThinNotesObservation.offer(telegram, offer.replace("slack", "telegram")));
+        String options = "{\"role\":\"button\",\"label\":\"Conversation options\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24285\"}";
+        String conversation = composer.formatted(field + "," + options);
+        assertNotNull(ThinNotesObservation.offer(slack, conversation));
+        assertNull(ThinNotesObservation.offer(slack, composer.formatted(options)));
+        assertNull(ThinNotesObservation.offer(slack, conversation.replace("Conversation options", "Slack options")));
+        assertNull(ThinNotesObservation.offer(slack, conversation.replace("\"destructive\"", "\"outward\"")));
+        assertNull(ThinNotesObservation.offer(telegram, conversation.replace("slack", "telegram")));
         assertNull(ThinNotesObservation.offer(telegram, offer.replace("\"view\":\"slack\"", "\"view\":\"telegram\"")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("slack-composer", "slack-sections")));
         assertNull(ThinNotesObservation.offer(slack, offer.replace("\"role\":\"field\"", "\"role\":\"button\"")));

@@ -645,6 +645,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["photos", new Map([
     ["photos-crop", "Crop photo"],
     ["photos-clip-viewer", "Video"],
+    ["photos-viewer-actions", "Photo actions"],
     ["photos-clip-editor", "Edit video"],
     ["photos-albums-tools", "Photos tools"],
     ["photos-album-tools", "Photos tools"],
@@ -677,7 +678,11 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-os-recording-preview", "Preview: Recording Mode"],
     ["settings-os-sandboxed-play", "Sandboxed Play"],
   ])],
-  ["slack", new Map([["slack-thread", "Thread"]])],
+  ["slack", new Map([
+    ["slack-thread", "Thread"],
+    ["slack-options", "Slack options"],
+    ["slack-conversation-options", "Conversation options"],
+  ])],
   ["telegram", new Map([
     ["telegram-chat", "Chat"],
     ["telegram-chat-options", "Chat options"],
@@ -920,7 +925,7 @@ function screenTitles(screen: ScreenDescription) {
 
 const menuTitles = new Set([
   "Home menu", "Browser menu", "Photos tools", "Chat options", "Notes options", "Note actions", "Files tools", "File actions",
-  "Mail options", "Note options", "Telegram options", "Slack options", "City options", "Sort and filter",
+  "Mail options", "Note options", "Telegram options", "Slack options", "Conversation options", "Photo actions", "City options", "Sort and filter",
 ]);
 
 function publicControlState(screen: ScreenDescription, panel: string | undefined, { role, label, value, disabled, consequence }: ScreenControl) {

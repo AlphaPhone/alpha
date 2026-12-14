@@ -5134,6 +5134,7 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
+  // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
   it('Drives standalone heard voicemail playback (spec/app/phone/voicemail.md, "Story: Listen to a voicemail")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true, now: 1_700_000_400_000 };
@@ -5144,8 +5145,14 @@ describe("Browser hit-test", () => {
     phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, seconds, heard: false, deleted: false, name: caller, transcript }];
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail && state.telecom === "NoCall");
-    await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
+    const tab = page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u });
+    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
+    await actThin("Voicemail");
+    await expect.element(tab).toHaveAttribute("aria-selected", "true");
     const voicemailRow = page.getByRole("button", { name: /^Voicemail from Private voicemail caller,/u });
+    await expect.element(voicemailRow).toHaveAttribute("aria-expanded", "false");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550123|Unheard voicemail/u);
+    expect([player.paused, phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed]).toEqual([true, [], [], []]);
     await voicemailRow.click();
     const voicemail = page.getByRole("region", { name: "Open voicemail", exact: true });
     const play = voicemail.getByRole("button", { name: "Play", exact: true });
@@ -5153,7 +5160,6 @@ describe("Browser hit-test", () => {
     await expect.element(play).toBeEnabled();
     expect(thinOffer()?.controls.some(({ label }) => label === "Play" || label === "Pause")).toBe(false);
     expect(phone.telephony.voicemailHeardWrites).toEqual([]);
-    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
     const expectPlayback = async (after: number) => {
       await expect.poll(() => player.currentTime, { timeout: 3_500 }).toBeGreaterThan(after);
       expect([player.duration, player.paused, player.error]).toEqual([seconds, false, null]);
@@ -5481,6 +5487,7 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
     phone.telephony.callStateKnown = false;
+    phone.telephony.voicemails = [];
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     const keypad = page.getByRole("tab", { name: "Keypad", exact: true });
     const phoneNumber = page.getByRole("textbox", { name: "Phone number", exact: true });
@@ -5495,11 +5502,11 @@ describe("Browser hit-test", () => {
 
     phone.telephony.callStateKnown = true;
     phone.telephony.report();
-    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.telecom === "NoCall");
+    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.voicemail && state.telecom === "NoCall");
     await expect.element(zero).toBeEnabled();
     expect(thinOffer()?.controls.find(({ label }) => label === "0")?.id).toBeTypeOf("string");
     expect(thinOffer()?.layer).toBe("phone-keypad");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "Voicemail", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
     await actThin("0");
     await expect.element(phoneNumber).toHaveValue("0");
     await actThin("5");
@@ -5515,7 +5522,7 @@ describe("Browser hit-test", () => {
     await phoneNumber.fill(mayaNumber);
     await expect.element(page.getByRole("button", { name: "Call Maya Chen", exact: true })).toBeVisible();
     const ownedKeys = thinOffer();
-    expect(ownedKeys?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Delete digit"]);
+    expect(ownedKeys?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "Voicemail", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Delete digit"]);
     for (const secret of [mayaNumber, "Maya Chen", "Phone number", "Call"]) expect(JSON.stringify(ownedKeys)).not.toContain(secret);
     const replaced = ownedKeys?.controls.find(({ label }) => label === "5")?.id;
     expect(replaced).toBeTypeOf("string");
@@ -5523,6 +5530,21 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Call Ben Ortiz", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(replaced ?? "")).toBe("refused");
     await expect.element(phoneNumber).toHaveValue(benNumber);
+
+    // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
+    const oldVoicemail = thinOffer()?.controls.find(({ label, role }) => label === "Voicemail" && role === "tab")?.id;
+    expect(oldVoicemail).toBeTypeOf("string");
+    await phoneNumber.fill(mayaNumber);
+    await phoneNumber.fill(benNumber);
+    await expect.element(page.getByRole("button", { name: "Call Ben Ortiz", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(oldVoicemail ?? "")).toBe("refused");
+    await expect.element(keypad).toHaveAttribute("aria-selected", "true");
+    const entered = await actThin("Voicemail");
+    await expect.element(page.getByText("No voicemails", { exact: true })).toBeVisible();
+    await actThin("Keypad");
+    await expect.element(phoneNumber).toHaveValue(benNumber);
+    expect(thinBridge()?.perform(entered)).toBe("refused");
+    expect([phone.telephony.dialed, phone.telephony.placed, phone.telephony.voicemailHeardWrites]).toEqual([[], [], []]);
 
     const beforeCall = thinOffer()?.controls.find(({ label }) => label === "6")?.id;
     expect(beforeCall).toBeTypeOf("string");
@@ -5537,6 +5559,7 @@ describe("Browser hit-test", () => {
     phone.telephony.report();
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.telecom === "MaybeEmergencyCall");
     expect(thinOffer()?.controls.some(({ role }) => role === "button") ?? false).toBe(false);
+    expect(thinOffer()?.controls.some(({ label }) => label === "Voicemail") ?? false).toBe(false);
     phone.telephony.emergency = false;
     phone.telephony.live = [];
     phone.telephony.report();
@@ -8680,8 +8703,20 @@ describe("Browser hit-test", () => {
     await expect.element(channel).toBeVisible();
     const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
     await expect.element(slackSearch).toBeEnabled();
+    const inspectSlackMenu = async (label: string, layer: string, item: string) => {
+      const opener = await actThin(label);
+      const ownerAction = page.getByRole("menuitem", { name: item, exact: true });
+      await expect.element(ownerAction).toBeVisible();
+      const menu = thinBridge()?.read();
+      expect(menu?.offer).toMatchObject({ view: "slack", layer, controls: [] });
+      expect(JSON.stringify(menu)).not.toMatch(/Sign out|Mute conversation|Fixture confidential|fixture-confidential-channel|Slack history|T724311|U724392/u);
+      await userEvent.keyboard("{Escape}");
+      await expect.element(ownerAction).not.toBeInTheDocument();
+      expect(thinBridge()?.perform(opener)).toBe("refused");
+    };
+    await inspectSlackMenu("Slack options", "slack-options", `Sign out ${workspace}`);
     const slackSearchOffer = thinOffer();
-    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Search Slack", "All", "Channels", "DMs"]);
+    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Slack options", "Search Slack", "All", "Channels", "DMs"]);
     const searchId = slackSearchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
     const heldSearch = Promise.withResolvers<void>();
     slack.slack.holdConversations = new Map([[slackAccount, heldSearch.promise]]);
@@ -8705,6 +8740,7 @@ describe("Browser hit-test", () => {
     const onSearch = thinOffer();
     const retiredClear = onSearch?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
     expect(retiredClear).not.toBe("");
+    expect(onSearch?.controls.some(({ label }) => label === "Slack options")).toBe(false);
     expect(JSON.stringify(onSearch)).not.toMatch(/Slack history|fixture-confidential-channel|T724311|U724392/u);
     await slackSearch.fill("No matching confidential results");
     await expect.poll(async () => {
@@ -8724,20 +8760,27 @@ describe("Browser hit-test", () => {
     await expect.element(channel).not.toBeInTheDocument();
     await actThin("Channels");
     await expect.element(channel).toBeVisible();
+    const workspaceOptions = thinOffer()?.controls.find(({ label }) => label === "Slack options")?.id;
+    expect(workspaceOptions).toBeDefined();
     await channel.click();
     const slackField = page.getByRole("textbox", { name: "Message #fixture-confidential-channel", exact: true });
     await expect.element(slackField).toBeVisible();
     const slackBack = page.getByRole("button", { name: "Back to conversations", exact: true });
     await expect.element(slackBack).toBeEnabled();
     await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(workspaceOptions ?? "")).toBe("refused");
+    await inspectSlackMenu("Conversation options", "slack-conversation-options", "Mute conversation");
     const slackConversation = thinBridge()?.read();
     expect(slackConversation?.offer).toMatchObject({ view: "slack", layer: "slack-composer", controls: [
       { role: "button", label: "Back to conversations", id: expect.any(String) as unknown },
+      { role: "button", label: "Conversation options", id: expect.any(String) as unknown },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(slackConversation)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Attach media|T724311|U724392/u);
     const slackBackId = slackConversation?.offer?.controls[0]?.id ?? "";
+    const conversationOptions = slackConversation?.offer?.controls[1]?.id ?? "";
     await slackField.fill(" ");
+    expect(thinBridge()?.perform(conversationOptions)).toBe("refused");
     expect(thinBridge()?.perform(slackBackId)).toBe("refused");
     await expect.element(slackField).toHaveValue(" ");
     const slackDraft = await draftId(slackField, "slack-composer", "fixture-confidential-channel");

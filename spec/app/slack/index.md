@@ -148,6 +148,14 @@ drawn again with the history that opened the thread. Typing or reopening a
 thread retires an earlier offer. Its fixed title and Back label are shared,
 while workspace and channel names, the messages and reply draft stay on the phone.
 
+In standalone Slack, Ask Alpha can press **Slack options** on a loaded,
+unfiltered workspace list and **Conversation options** in an ordinary
+conversation with an empty draft. The owner sees the usual menu. The
+press succeeds only when that button opens its own menu in the same
+workspace and conversation. Changing the visit, searching, typing or
+opening another layer retires the offer. Only the fixed menu title is
+shared. Choosing an item stays with the owner.
+
 In native Slack, a screen reader's **Show message actions** on a channel
 message or thread reply opens the same menu as a long press on that
 message. A regular tap leaves the menu closed. The thread button still
