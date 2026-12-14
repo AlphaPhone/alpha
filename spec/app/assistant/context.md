@@ -1247,7 +1247,9 @@ and fill **Name** in the local draft. On idle routine details,
 **Back to workflows** returns to the same owner's list and filters.
 Opening an editor or review retires that offer. The offer omits routine names,
 step text, versions and identifiers. Only the owner can save the edit.
-On an idle editable routine, **Workflow actions** offers **Change**.
+On the details of an idle editable routine, Ask Alpha can open
+**Workflow actions** and choose **Change**. When run history is shown,
+only the owner can open that menu.
 Ask Alpha can fill **Workflow name** in the local rename draft or press
 **Cancel**. Once the owner types in the draft, replacing the text or
 discarding it requires approval for the exact field and replacement
