@@ -1,11 +1,15 @@
 // spec/app/workflows/index.md, "Story: Change a workflow"
+import type { RemoteWorkflow } from "@elizaos/plugin-workflow-client";
 import { Alert, Button, Input, Spinner, Switch, WorkflowAction, WorkflowActions, cn, focusRing } from "@repo/ui";
+import { Effect } from "effect";
 import { Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__workflows.react.ts";
-import { type Change, type Event } from "../../gen/app__workflows.ts";
-import type { Machine } from "../../gen/app__workflows.effect.vibe";
+import { type Change, type Event, maxName } from "../../gen/app__workflows.ts";
+import { Machine } from "../../gen/app__workflows.effect.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
+import { bindScreenControlVisit, bindScreenFill, screenFullyVisible } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { DefinitionWords, reviewName } from "./lifecycle.vibe";
 
 interface LifecycleProps extends Pick<Shown<Resident | Machine | DefinitionWords>, "runtime"> {
@@ -81,15 +85,55 @@ interface LifecycleRowProps extends LifecycleProps {
   /** The round run button, beside the actions. */
   readonly run?: ReactNode;
   readonly editSteps?: ReactNode;
+  readonly renameTarget?: RemoteWorkflow;
 }
 
+const nameLayer = "workflows-rename-draft";
+
 /** The workflow's standing, its run button and its further actions, with the change's progress under them. */
-export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted, status, run, editSteps }: LifecycleRowProps) {
-  const { model, state, send } = useLifecycle({ runtime, row, owner });
-  const [name, setName] = useState<string>();
+export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted, status, run, editSteps, renameTarget }: LifecycleRowProps) {
+  const { model, state, send, snapshot } = useLifecycle({ runtime, row, owner });
+  const [draft, setDraft] = useState<{ readonly name: string; readonly visit: typeof snapshot.seen }>();
   if (state === undefined) return null;
+  const name = draft?.name;
   const request = (wanted: Change): Event => ({ type: "reviewChange", wanted, unfinished, interrupted });
   const rename = model.can({ type: "editName", chars: state.renaming === 1 ? 0 : 1 }) && name === undefined;
+  const visit = renameTarget && snapshot.seen?.row === row && snapshot.seen.version === state.version
+    && snapshot.seen.workflow.id === renameTarget.id && snapshot.seen.workflow.versionId === renameTarget.versionId
+    && snapshot.seen.workflow.name === title ? snapshot.seen : undefined;
+  const current = () => visit !== undefined && runtime.runSync(DefinitionWords).snapshot().seen === visit
+    && runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get())) === state;
+  const opensName = visit !== undefined && rename;
+  const editsName = visit !== undefined && draft?.visit === visit;
+  const bindActions = (button: HTMLButtonElement | null) => {
+    if (button) return thinScreenDestination(button, () => current() ? (menu) => {
+      const item = menu.querySelector(`[data-alpha-thin-control="${nameLayer}"]`);
+      return current() && button.isConnected && button.getAttribute("aria-controls") === menu.id
+        && item !== null && screenFullyVisible(item);
+    } : undefined, state);
+  };
+  const bindChange = (item: HTMLDivElement | null) => {
+    if (item) return thinScreenDestination(item, () => current()
+      ? (form) => current() && !item.isConnected && form.querySelector("input")?.value === title
+      : undefined, state);
+  };
+  const bindName = (input: HTMLInputElement | null) => {
+    if (!input || !draft) return;
+    const release = bindScreenControlVisit(input, draft);
+    const clear = bindScreenFill(input, (value) => {
+      if (!current() || input.value !== draft.name || !value.trim() || value.length > maxName) return undefined;
+      return { apply: () => setDraft({ name: value, visit }), confirmed: () => current() && input.value === value };
+    });
+    return () => { clear(); release(); };
+  };
+  const bindCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !draft) return;
+    return thinScreenDestination(button, () => {
+      const pane = button.closest("[data-alpha-workflows-run-pane]");
+      if (!current() || !pane || button.form?.querySelector("input")?.value !== draft.name) return undefined;
+      return (arrived) => current() && arrived === pane && !button.isConnected;
+    }, draft);
+  };
   const remove = request("Remove");
   const restore = request("Restore");
   return (
@@ -102,25 +146,30 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
       <div className="mt-3.5 flex items-center gap-2">
         <span role="status" aria-label="Workflow run status" className="min-w-0 flex-1 text-caption leading-chat text-muted-foreground">{status}</span>
         {run}
-        {(rename || model.can(remove) || model.can(restore)) && <WorkflowActions label="Workflow actions" align="end" thinLayer="workflows-actions">
-          {rename && <WorkflowAction icon={<Pencil aria-hidden />} onSelect={() => setName(title)}>Change</WorkflowAction>}
+        {(rename || model.can(remove) || model.can(restore)) && <WorkflowActions label="Workflow actions" align="end" thinLayer="workflows-actions"
+          thinTrigger={opensName ? bindActions : undefined}>
+          {rename && <WorkflowAction icon={<Pencil aria-hidden />} ref={opensName ? bindChange : undefined}
+            data-alpha-thin-control={opensName ? nameLayer : undefined} onSelect={() => setDraft({ name: title, visit })}>Change</WorkflowAction>}
           {model.can(remove) && <WorkflowAction icon={<Trash2 aria-hidden />} data-alpha-thin-control="" onSelect={() => send(remove)}>Remove workflow</WorkflowAction>}
           {model.can(restore) && <WorkflowAction icon={<Trash2 aria-hidden />} onSelect={() => send(restore)}>Restore workflow</WorkflowAction>}
         </WorkflowActions>}
       </div>
       {name === undefined && editSteps}
       {name !== undefined && (
-        <form className="mt-5 flex flex-col gap-3" onSubmit={(event) => {
+        <form className="mt-5 flex flex-col gap-3" data-alpha-thin-layer={editsName ? nameLayer : undefined} onSubmit={(event) => {
           event.preventDefault();
           void runtime.runPromiseExit(reviewName(row, name, unfinished, interrupted));
-          setName(undefined);
+          setDraft(undefined);
         }}>
-          <Input aria-label="Workflow name" value={name} required maxLength={80} placeholder="Workflow name" onChange={(event) => setName(event.currentTarget.value)}
+          <Input aria-label="Workflow name" value={name} required maxLength={maxName} placeholder="Workflow name"
+            ref={editsName ? bindName : undefined} data-alpha-thin-control={editsName ? "" : undefined}
+            data-screen-value-withheld={renameTarget ? "" : undefined} onChange={(event) => setDraft({ name: event.currentTarget.value, visit: undefined })}
             className="h-auto min-h-12 rounded-none border-0 border-b border-border bg-transparent px-0 py-1.5 text-2xl leading-row font-semibold" />
           <div className="flex gap-2">
             <button type="submit" disabled={name.trim() === ""}
               className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 font-semibold text-primary-foreground disabled:opacity-50")}>Review</button>
-            <button type="button" onClick={() => setName(undefined)}
+            <button type="button" onClick={() => setDraft(undefined)} ref={editsName ? bindCancel : undefined}
+              data-alpha-thin-control={editsName ? "workflows-detail" : undefined}
               className={cn(focusRing, "min-h-11 rounded-full bg-secondary px-4.5 font-semibold")}>Cancel</button>
           </div>
         </form>

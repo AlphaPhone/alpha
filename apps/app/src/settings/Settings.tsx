@@ -24,6 +24,7 @@ import {
   SettingsFactRow,
   type SettingsFactReading,
   SettingsGeneralPage,
+  type SettingsGeneralPageProps,
   SettingsLayerPage,
   SettingsCarrierPage,
   type SettingsNeighbour,
@@ -120,9 +121,8 @@ export interface PageProps {
 /** The props every page of Settings shares: the way back, the rows below, Android's pages and where the owner was. */
 export interface Common {
   readonly onBack?: () => void;
-  readonly displayBack?: RefCallback<HTMLButtonElement>;
-  readonly displayOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
-  readonly networkBack?: RefCallback<HTMLButtonElement>;
+  readonly generalBack?: RefCallback<HTMLButtonElement>;
+  readonly generalOpen?: SettingsGeneralPageProps["generalOpen"];
   readonly privacyBack?: RefCallback<HTMLButtonElement>;
   readonly privacyOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
   readonly permissionsOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
@@ -155,6 +155,7 @@ const navigationPanels: Readonly<Partial<Record<Page, { readonly layer: string; 
   General: { layer: "settings-general", title: "General" },
   Display: { layer: "settings-display", title: "Display" },
   NetworkPage: { layer: "settings-network", title: "Network" },
+  PhonePage: { layer: "settings-phone", title: "Phone" },
   Permissions: { layer: "settings-app-permissions", title: "App permissions" },
   PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
   InboxApp: { layer: "settings-privacy-inbox", title: "Inbox" },
@@ -384,7 +385,6 @@ function General({ runtime, alpha, common }: PageProps) {
   return (
     <SettingsGeneralPage
       {...common}
-      displayRef={common.displayOpen}
       wifi={reading(facts, "Wifi")}
       bluetooth={reading(facts, "Bluetooth")}
       mobileData={reading(facts, "MobileData")}
@@ -424,7 +424,7 @@ function Display({ runtime, common }: PageProps) {
   return (
     <SettingsDisplayPage
       {...common}
-      backRef={common.displayBack}
+      backRef={common.generalBack}
       settled={settled}
       onPhone={onPhone}
       theme={themeNames[state.theme]}
@@ -544,7 +544,7 @@ function Permissions({ runtime, common }: PageProps) {
 
 function Phone({ alpha, common }: PageProps) {
   return (
-    <SettingsPhonePage told={common.told} onBack={common.onBack}>
+    <SettingsPhonePage told={common.told} onBack={common.onBack} backRef={common.generalBack}>
       {alpha.slot("settings/phone")}
     </SettingsPhonePage>
   );
@@ -858,7 +858,6 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   if (!state) return <section aria-label="Settings" aria-busy className="relative flex h-full min-h-0 flex-col"><SettingsPage title="Settings" top leading={<AppBack alpha={alpha} firstPage />} /></section>;
   const page = state.page;
   const goBack = { type: "goBack" } as const;
-  const goDisplay = { type: "open", page: "Display" } as const;
   const goPrivacy = { type: "open", page: "Privacy" } as const;
   const goPermissions = { type: "open", page: "Permissions" } as const;
   const closeAccount = { type: "closeLayer", id: accountLayer } as const;
@@ -877,14 +876,13 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       ? <Button variant="ghost" size="sm" className="min-h-11" onClick={() => void facts.send(refresh)}>Refresh</Button>
       : undefined,
     onBack: can(goBack) ? () => void send(goBack) : undefined,
-    displayBack: panel !== undefined && page === "Display" && can(goBack)
+    generalBack: panel !== undefined && parent(page) === "General" && can(goBack)
       ? settingsNavigation(state, backState(state), currentMount, "unmounted")
       : undefined,
-    networkBack: panel !== undefined && page === "NetworkPage" && can(goBack)
-      ? settingsNavigation(state, backState(state), currentMount, "unmounted")
-      : undefined,
-    displayOpen: panel !== undefined && page === "General" && can(goDisplay)
-      ? (row) => settingsNavigation(state, openPage(focusPlace(state, row), goDisplay.page), currentMount, "covered")
+    generalOpen: panel !== undefined && page === "General"
+      ? (name, row) => can({ type: "open", page: pagesNamed[name] })
+        ? settingsNavigation(state, openPage(focusPlace(state, row), pagesNamed[name]), currentMount, "covered")
+        : undefined
       : undefined,
     privacyBack: hasPrivacyBack ? settingsNavigation(state, backState(state), currentMount, "unmounted") : undefined,
     privacyOpen: panel !== undefined && page === "Top" && can(goPrivacy)

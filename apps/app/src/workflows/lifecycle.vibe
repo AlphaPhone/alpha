@@ -260,7 +260,7 @@ export effect function reviewName(row: number, proposed: string, unfinished: boo
   const machine = try Model.Machine
   const state = try machine.get()
   const name = proposed.trim()
-  if (state.target !== row || state.review.showing || name === "" || name.length > Model.maxName) return
+  if (state.target !== row || !Model.changeable(state) || state.removed || name === "" || name.length > Model.maxName) return
   try (try DefinitionWords).rename(row, name)
   if (name.length !== state.renaming) try ignore(machine.send({ type: "editName", chars: name.length }))
   try ignore(machine.send({ type: "reviewChange", wanted: "Rename", unfinished, interrupted }))
