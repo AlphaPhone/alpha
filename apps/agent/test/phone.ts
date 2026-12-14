@@ -121,12 +121,14 @@ export async function startInboxBroker(zone: string) {
   });
   const mail = [
     message("today", "Camilla <camilla@example.test>", "Review tomorrow", "Could you confirm the agenda by tomorrow?", start, ["INBOX", "IMPORTANT"]),
+    message("permit", "Robin <robin@example.test>", "Permit", "Submit the form by Monday.", start - 60, ["INBOX", "IMPORTANT"]),
     message("previous", "Morgan <morgan@example.test>", "Yesterday's note", "Older mail", start - 1, ["INBOX"]),
     message("sent", email, "An outgoing email", "Sent by the owner", start, ["SENT"]),
     message("draft", email, "A private draft", "Unsent", start, ["DRAFT"]),
   ];
   const incomingQuery = `-in:sent -in:drafts after:${start} before:${end}`;
   const importantQuery = "in:inbox is:important";
+  const importantToday = `${importantQuery} after:${start - 1} before:`;
   const recapQuery = `after:${start - 1} before:${start + 1} -in:drafts`;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -148,14 +150,15 @@ export async function startInboxBroker(zone: string) {
     queries.push(query);
     const messages = query === recapQuery ? mail : query === incomingQuery
       ? mail.filter((item) => Date.parse(item.receivedAt) >= start * 1000 && Date.parse(item.receivedAt) < end * 1000 && !item.labels.includes("SENT") && !item.labels.includes("DRAFT"))
-      : mail.filter((item) => query === importantQuery && item.labels.includes("IMPORTANT"));
+      : mail.filter((item) => item.labels.includes("IMPORTANT") &&
+        (query === importantQuery || (query.startsWith(importantToday) && Date.parse(item.receivedAt) >= start * 1000)));
     json(200, { messages, syncedAt: new Date().toISOString(), nextPageToken: null, mailboxHistoryId: "1", supportsSpamTrash: true });
   });
   await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("Gmail test broker did not listen on a loopback port");
   return {
-    date, queries, incomingQuery, importantQuery,
+    date, queries, incomingQuery, importantQuery, importantToday,
     recap: { query: recapQuery, startAt: new Date(start * 1000).toISOString(), endAt: new Date(start * 1000 + 1).toISOString() },
     environment: { ELIZA_MANAGED_GMAIL_READ_BROKER: `http://127.0.0.1:${address.port}/__owner-gmail`, ELIZA_MANAGED_GMAIL_READ_BROKER_TOKEN: token },
     stop: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),

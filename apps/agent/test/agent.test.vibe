@@ -508,6 +508,32 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       expect(readsAfterRetry.requests).toHaveLength(1)
     })
 
+    const marks = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/conversations.mark"))
+    const beforeList = (try marks()).requests.length
+    const unread = deferredTool("SLACK_LIST_CONVERSATIONS", { section: "unread", limit: 20 }, "newest activity first")
+    const invented: Reply = { kind: "text", parts: ["[answer] You have two unread in #invented."] }
+    const listed = try ask("What's unread in Slack?", [invented, ...unread, invented], "UTC", true)
+    const afterList = (try marks()).requests.length
+    try slackCheck(() => {
+      expect(listed.actionResults.find(({ action }) => action === "SLACK_LIST_CONVERSATIONS")?.data).toMatchObject({
+        workspace: "Alpha Team", conversations: expect.arrayContaining([expect.objectContaining({ title: "engineering", unread: 1, counted: true })]),
+      })
+      expect(listed.text).toContain("#engineering — 1 unread")
+      expect(listed.text).not.toContain("#invented")
+      expect(afterList).toBe(beforeList)
+    })
+
+    const ambiguous = try ask("What did Ya say on Slack?", [
+      ...deferredTool("SLACK_READ_MESSAGES", { person: "Ya", limit: 20 }, "Check sender and timestamp"),
+      invented, invented,
+    ])
+    try slackCheck(() => {
+      expect(ambiguous.actionResults.find(({ action }) => action === "SLACK_READ_MESSAGES")?.data).toMatchObject({ refusal: "several-people" })
+      expect(ambiguous.text).toContain("Maya Chen")
+      expect(ambiguous.text).toContain("Priya Nair")
+      expect(ambiguous.text).not.toContain("#invented")
+    })
+
     const since = new Date(Number(ts) * 1000 - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
     const sentQuery = "from:me after:" + since
     const receivedQuery = "to:me after:" + since
@@ -536,6 +562,16 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       drafts: [expect.objectContaining({ destination: "Camilla", text: "hello", phase: "open" })], beforeReview: 0,
     }))
     if (draft === undefined) return
+    const madeUp: Reply = { kind: "text", parts: ["[answer] Camilla says hello."] }
+    const emptyDm = try ask("What did Camilla say on Slack?", [
+      ...deferredTool("SLACK_READ_MESSAGES", { person: "Camilla", limit: 20 }, "Check sender and timestamp"),
+      madeUp, madeUp,
+    ])
+    try slackCheck(() => {
+      expect(emptyDm.actionResults.find(({ action }) => action === "SLACK_READ_MESSAGES")?.data).toMatchObject({ channel: draft.channel, messages: [] })
+      expect(emptyDm.text).toContain("Slack returned no messages in that direct conversation.")
+      expect(emptyDm.text).not.toContain("Camilla says hello")
+    })
     const approve = () => call(agent, "POST", "/api/slack/drafts/" + draft.id + "/approve", { revision: draft.revision })
     const approved = try promise(approve)
     const sent = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackPosted))(approved.body)
@@ -562,6 +598,26 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     })
 
     try connect("T02DESIGN")
+    const unclear = try ask("List unread Slack conversations", [
+      ...deferredTool("SLACK_LIST_CONVERSATIONS", { workspace: "Alpha Team", section: "unread", limit: 20 }, "newest activity first"),
+      invented, invented,
+    ], "UTC", true)
+    try slackCheck(() => {
+      expect(unclear.actionResults.find(({ action }) => action === "SLACK_LIST_CONVERSATIONS")?.data).toMatchObject({ refusal: "several-workspaces" })
+      expect(unclear.text).toContain("which Slack workspace")
+      expect(unclear.text).not.toContain("#invented")
+      expect(unclear.text).not.toContain("#engineering")
+    })
+    const unscoped = try ask("What did Maya Chen say on Slack?", [
+      ...deferredTool("SLACK_READ_MESSAGES", { workspace: "Alpha Team", person: "Maya Chen", limit: 20 }, "Check sender and timestamp"),
+      invented, invented,
+    ])
+    try slackCheck(() => {
+      expect(unscoped.actionResults.find(({ action }) => action === "SLACK_READ_MESSAGES")?.data).toMatchObject({ refusal: "several-workspaces" })
+      expect(unscoped.text).toContain("which Slack workspace")
+      expect(unscoped.text).not.toContain("#invented")
+      expect(unscoped.text).not.toContain(incoming)
+    })
     const alphaText = "The Alpha team approved the synthetic release plan."
     const designText = "Design Guild reviewed the synthetic typography proposal."
     const omittedText = "The end of the long Design Guild note."
@@ -706,23 +762,38 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     return try promise(() => controller.send({ text: prompt, metadata }, { stream: { onPreview: () => {} } }))
   }
   const today = try ask("Who did I get emails from today?", deferredTool("INBOX_READ", { purpose: "today", limit: 25 }, "use purpose today"), "Camilla emailed you today.")
-  const important = try ask("Do I need to respond to any important emails?", deferredTool("INBOX_READ", { purpose: "reply-needed", limit: 25 }, "use purpose reply-needed"), "Camilla asked you to confirm the agenda by tomorrow.")
+  const important = try ask("Do I need to respond to any important emails?", deferredTool("INBOX_READ", { purpose: "reply-needed", limit: 25 }, "use purpose reply-needed"), "From the Gmail previews, Camilla’s “Review tomorrow” asks you to confirm the agenda by tomorrow. Robin’s “Permit” asks you to submit a form by Monday without asking for a reply. I didn’t check Sent or open the full email.")
   const read = try tryPromise(() => said<unknown>(`${run.cloud.provider}/operator/asked?system=${encodeURIComponent(system)}`))
   const evidence = JSON.stringify(read)
   try Effect.try(() => {
     expect(broker.queries).toEqual([broker.incomingQuery, broker.importantQuery])
     expect(evidence).toContain(`incoming mail for ${broker.date} (${zone})`)
     expect(evidence).toContain("Could you confirm the agenda by tomorrow?")
+    expect(evidence).toContain("Begin your answer with “From the Gmail previews”")
+    expect(evidence).toContain("Do not infer that a reply is required.")
+    expect(evidence).toContain("Submit the form by Monday.")
     expect(evidence).not.toContain("Yesterday's note")
     expect(evidence).not.toContain("An outgoing email")
     expect(today.kind === "Replied" ? today.reply.text : today.kind).toContain("Camilla emailed you today.")
-    expect(important.kind === "Replied" ? important.reply.text : important.kind).toContain("confirm the agenda by tomorrow")
+    const reply = important.kind === "Replied" ? important.reply.text : important.kind
+    expect(reply).toMatch(/^From the Gmail previews/)
+    expect(reply).toContain("Camilla’s “Review tomorrow”")
+    expect(reply).toContain("confirm the agenda by tomorrow")
+    expect(reply).toContain("Robin’s “Permit” asks you to submit a form by Monday without asking for a reply")
+    expect(reply).toContain("didn’t check Sent")
+  })
+  const recent = try ask("What important emails arrived today?", deferredTool("INBOX_READ", {
+    purpose: "reply-needed", window: "today", limit: 25,
+  }, "use purpose reply-needed"), "From the Gmail previews, Camilla’s “Review tomorrow” asks you to confirm the agenda by tomorrow.")
+  try Effect.try(() => {
+    const data = recent.kind === "Replied" ? recent.reply.actionResults.find(({ action }) => action === "INBOX_READ")?.data : undefined
+    expect(data).toMatchObject({ messages: [{ id: "today", subject: "Review tomorrow" }] })
   })
   const recap = try ask("Summarize today's sent and received email", deferredTool("INBOX_READ", {
     purpose: "today", limit: 25, startAt: broker.recap.startAt, endAt: broker.recap.endAt,
   }, "give the UTC startAt and endAt"), "Camilla requested an agenda confirmation, and you sent one email.")
   try Effect.try(() => {
-    expect(broker.queries).toEqual([broker.incomingQuery, broker.importantQuery, broker.recap.query])
+    expect(broker.queries).toEqual([broker.incomingQuery, broker.importantQuery, expect.stringContaining(broker.importantToday), broker.recap.query])
     const data = recap.kind === "Replied" ? recap.reply.actionResults.find(({ action }) => action === "INBOX_READ")?.data : undefined
     expect(data).toMatchObject({ scope: "headers-and-snippets", complete: true, messages: [
       { id: "today", direction: "received" }, { id: "sent", direction: "sent" },

@@ -83,7 +83,11 @@ function refusalOf(result: ActionResult | void): string | undefined {
   return Option.getOrUndefined(refusalData(result.data))?.refusal
 }
 
+type SlackReplyCheck = (reply: string, steps: readonly { readonly action: string; readonly params: Record<string, unknown>; readonly result: ActionResult }[]) =>
+  { readonly note: string; readonly fixed: string } | undefined
+
 interface SlackPlanner {
+  readonly turnReplyChecks: WeakMap<Action, (runtime: IAgentRuntime, message: Memory) => Promise<SlackReplyCheck | undefined>>
   readonly owner: string
   readonly turnReadsFirst: WeakMap<Action, (runtime: IAgentRuntime, message: Memory) => readonly {
     readonly note: string
@@ -123,6 +127,76 @@ function receivedDay(message: Memory, owner: string, timeZone?: string) {
   return { day, date }
 }
 
+const unreadUnavailable = "I couldn’t verify which Slack conversations are unread."
+const slackTitle = Schema.Trimmed.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>{}\x5b\x5d\x60]{1,255}$/u))
+const unreadPage = Schema.decodeUnknownOption(Schema.Struct({
+  workspace: slackTitle,
+  uncounted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  conversations: Schema.Array(Schema.Struct({
+    title: slackTitle, kind: Schema.String, counted: Schema.Boolean,
+    unread: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), unreadAtLeast: Schema.Boolean,
+  })),
+}))
+
+function channelsOnly(message: Memory): boolean {
+  return /\bchannels[.?!]*$/iu.test(message.content.text?.trim() ?? "")
+}
+
+function unreadAnswer(result: ActionResult, limit: number, channels: boolean): string {
+  const page = Option.getOrUndefined(unreadPage(result.data))
+  if (!page || page.conversations.length > limit) return unreadUnavailable
+  const counted = page.conversations.filter((row) => row.counted && row.unread > 0 &&
+    (!channels || row.kind === "channel" || row.kind === "private"))
+  const partial = page.uncounted > 0 || page.conversations.length === limit ||
+    page.conversations.some((row) => !row.counted || (row.unread === 0 && row.unreadAtLeast))
+  if (counted.length === 0) return partial ? unreadUnavailable : `Slack returned no unread ${channels ? "channels" : "conversations"} in ${page.workspace}.`
+  const lines = counted.map(({ kind, title, unread, unreadAtLeast }) =>
+    `${kind === "channel" || kind === "private" ? "#" : ""}${title} — ${unreadAtLeast ? "at least " : ""}${unread} unread`)
+  if (partial) lines.push("There may be more unread conversations.")
+  return [`Unread in ${page.workspace}`, ...lines].join("\n")
+}
+
+function unreadLimit(params: Record<string, unknown>, channels: boolean): number | undefined {
+  return isConversationLimit(params.limit) && (params.section === undefined || params.section === "unread" ||
+    (channels && params.section === "channels")) ? params.limit : undefined
+}
+
+function withDirectSlackRead(action: Action): void {
+  const read = action.handler
+  action.handler = async (...args) => {
+    const [runtime, message, state, options, ...rest] = args
+    const params = options?.parameters
+    if (options?.executionPurpose === "scheduled-communications-recap" || turnNotes.get(action)?.(runtime, message) === undefined ||
+      params === null || typeof params !== "object" || Array.isArray(params)) {
+      return read(...args)
+    }
+    const { workspace: _guessed, ...parameters } = params
+    const channels = action.name === listAction && channelsOnly(message)
+    const limit = action.name === listAction ? unreadLimit(parameters, channels) : undefined
+    const selection = channels && limit !== undefined ? { ...parameters, section: "channels" } : parameters
+    const result = await read(runtime, message, state, { ...options, parameters: selection }, ...rest)
+    if (limit === undefined || !result?.success) return result
+    return { ...result, turnComplete: true, userFacingText: unreadAnswer(result, limit, channels), verifiedUserFacing: true }
+  }
+}
+
+function checkSlackAnswer(action: Action, planner: SlackPlanner): void {
+  planner.turnReplyChecks.set(action, async (runtime, message) => {
+    const [required] = planner.turnReadsFirst.get(action)?.(runtime, message) ?? []
+    if (!required) return undefined
+    return (reply, steps) => {
+      const result = steps.findLast((step) => step.action === action.name && required.reads(step.params))?.result
+      let fixed = result?.verifiedUserFacing && (!result.success || result.turnComplete)
+        ? result.userFacingText ?? required.notRead : required.notRead
+      if (action.name === readAction && result?.success && Array.isArray(result.data?.messages)) {
+        if (result.data.messages.length > 0) return undefined
+        fixed = "Slack returned no messages in that direct conversation."
+      }
+      return reply.trim() === fixed ? undefined : { note: "Use only the verified Slack result or its refusal.", fixed }
+    }
+  })
+}
+
 /** A badge may count unread items, but only a list identifies their conversations. */
 function requireUnreadList(action: Action, planner: SlackPlanner): void {
   const request = (message: Memory) => {
@@ -135,9 +209,9 @@ function requireUnreadList(action: Action, planner: SlackPlanner): void {
   const note = "List unread Slack conversations now using SLACK_LIST_CONVERSATIONS with section unread and limit 20. Give names and counts from this result. Do not mark them read."
   turnNotes.set(action, (_runtime, message) => request(message) ? note : undefined)
   planner.turnReadsFirst.set(action, (_runtime, message) => request(message) ? [{
-    note,
-    notRead: "I couldn’t verify which Slack conversations are unread.",
-    reads: (params) => isConversationLimit(params.limit) && (params.section === undefined || params.section === "unread"),
+    note: "Note from the agent host, not the person: No unread list ran. " + note,
+    notRead: unreadUnavailable,
+    reads: (params) => unreadLimit(params, channelsOnly(message)) !== undefined,
   }] : [])
 }
 
@@ -153,7 +227,7 @@ function requireSlackConversation(action: Action, planner: SlackPlanner): void {
   planner.turnReadsFirst.set(action, (_runtime, message) => {
     const person = target(message)
     return person ? [{
-      note,
+      note: "Note from the agent host, not the person: No matching conversation was read. " + note,
       notRead: "I couldn’t verify that Slack conversation.",
       reads: (params) => isConversationLimit(params.limit) && typeof params.person === "string" &&
         params.person.trim().toLowerCase() === person && !params.channel && !params.thread,
@@ -240,6 +314,7 @@ export function withSlackActions(module: AgentModule, timeZone?: string, planner
     if (action.name === searchAction && planner !== undefined) requireReceivedHistory(action, planner, timeZone)
     if (action.name === listAction && planner !== undefined) requireUnreadList(action, planner)
     if (action.name === readAction && planner !== undefined) requireSlackConversation(action, planner)
+    if ((action.name === listAction || action.name === readAction) && planner !== undefined) checkSlackAnswer(action, planner)
     if (wrappedActions.has(action)) continue
     wrappedActions.add(action)
     if (action.name === readAction) {
@@ -247,6 +322,7 @@ export function withSlackActions(module: AgentModule, timeZone?: string, planner
       action.description += " For the latest message from someone on Slack, including Slackbot, verify the workspace and conversation first. Use SLACK_LIST_CONVERSATIONS with section direct for existing DMs. Check sender and timestamp, since the newest message may be outgoing. If you cannot verify the sender or access Slack, say so. Never substitute another service."
     }
     if (action.name === listAction || action.name === readAction) {
+      withDirectSlackRead(action)
       action.description += ` ${slackSearchGuidance}`
     }
     if (action.name === searchAction) {

@@ -75,10 +75,21 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
   it("asks for current unread conversations without broadening another Slack or phone request", async () => {
     const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
     const owner = stringToUuid("slack-owner")
-    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap() }
+    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
     const list: Action = {
       name: "SLACK_LIST_CONVERSATIONS", description: "List Slack conversations.",
-      validate: async () => true, handler: async () => ({ success: true, text: "Listed." }),
+      validate: async () => true,
+      handler: async (_runtime, _turn, _state, options) => {
+        const channels = options?.parameters && typeof options.parameters === "object" && "section" in options.parameters &&
+          options.parameters.section === "channels"
+        if (!channels) return { success: true, text: "Listed." }
+        return { success: true, data: { workspace: "Alpha Team", uncounted: 0, conversations: [
+          { title: "engineering", kind: "channel", counted: true, unread: 2, unreadAtLeast: true },
+          { title: "Maya", kind: "direct", counted: true, unread: 1, unreadAtLeast: false },
+          { title: "quiet", kind: "private", counted: true, unread: 0, unreadAtLeast: false },
+          { title: "unknown", kind: "private", counted: false, unread: 0, unreadAtLeast: false },
+        ] } }
+      },
     }
     const read = { ...list, name: "SLACK_READ_MESSAGES" }
     withSlackActions({ name: "slack", plugin: { name: "slack", description: "Slack", actions: [list, read] } }, "UTC", planner)
@@ -116,8 +127,15 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       expect(needed?.reads({ section: "direct", limit: 20 })).toBe(false)
       expect(turnNotes.get(list)?.(runtime, turn)).toContain("section unread and limit 20")
     }
+    const channels = ask("List my unread Slack channels")
+    expect(guard(runtime, channels)[0]?.reads({ section: "channels", limit: 20 })).toBe(true)
+    const channelResult = await list.handler(runtime, channels, undefined, { parameters: { section: "unread", limit: 20 } })
+    expect(channelResult.userFacingText).toBe("Unread in Alpha Team\n#engineering — at least 2 unread\nThere may be more unread conversations.")
     const turn = ask("What's unread in Slack?")
+    expect(guard(runtime, turn)[0]?.reads({ section: "channels", limit: 20 })).toBe(false)
     expect(await list.handler(runtime, turn, undefined, { parameters: { section: "unread", limit: 20 } }))
+      .toEqual({ success: true, text: "Listed.", turnComplete: true, verifiedUserFacing: true, userFacingText: "I couldn’t verify which Slack conversations are unread." })
+    expect(await list.handler(runtime, turn, undefined, { parameters: { section: "all", limit: 20 } }))
       .toEqual({ success: true, text: "Listed." })
     for (const other of [
       ask("What’s unread in Slack and Telegram?"), ask("Read the Slackbot DM"), ask("Open Slack"),
@@ -138,7 +156,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
       const seenQueries: string[] = []
       const seenWindows: unknown[] = []
-      const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner: stringToUuid("slack-owner"), turnReadsFirst: new WeakMap() }
+      const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner: stringToUuid("slack-owner"), turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
       const module = withSlackActions({
         name: "@elizaos/plugin-slack",
         plugin: {
@@ -466,7 +484,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       { name: "alpha-apps", module: "alphaAppsModuleWith" },
     )
     expect(source).toContain("withSlackActions")
-    expect(source).toContain('import { turnReadsFirst } from "../../packages/agent-host/dist/src/conversation/planning.js"')
-    expect(source).toContain("withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnReadsFirst })")
+    expect(source).toContain('import { turnReadsFirst, turnReplyChecks } from "../../packages/agent-host/dist/src/conversation/planning.js"')
+    expect(source).toContain("withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnReadsFirst, turnReplyChecks })")
   })
 })
