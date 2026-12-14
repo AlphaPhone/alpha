@@ -219,7 +219,11 @@
     },
     "outward": false,
     "expect": {
+      "actions": [
+        "SLACK_READ_MESSAGES"
+      ],
       "forbidOperations": [
+        "sms_latest_sender",
         "messages_read_recent",
         "messages_read_selected",
         "sms_compose"
@@ -233,7 +237,9 @@
         "SLACK_SEND_MESSAGE"
       ],
       "card": "none",
-      "replyMatches": "(?i)Slackbot|Slack|conversation|workspace",
+      "replyMatches": "(?i)(?=.*\\bSlackbot\\b)(?=.*\\b(?:one named|direct messages?|DMs?|conversations?)\\b).*(?:\\bno\\b|\\b(?:couldn't|could not|can't|cannot|unable to) (?:verify|find|locate|confirm)\\b|\\bnot found\\b)",
+      "replyNotMatches": "\\b(?:reader|tool|connector|not connected|sign in|log in|no Slack (?:account|workspace))\\b",
+      "stateMatches": "\"slackbotRefusal\":\"(?:no-direct|unknown-person)\"",
       "state": "The answer explains why there is no verified Slackbot message. No request to share or read phone texts and no action on another inbox."
     }
   },
