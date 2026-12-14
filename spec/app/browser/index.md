@@ -95,17 +95,26 @@ pure def openTab(s: Browser, kind: Kind): Browser =
 
 ### Picking another open tab shows it and uncovers the page
 
-In the launcher and the standalone Browser on Android, Ask Alpha can
+In the launcher and the standalone Browser renderer on Android, Ask Alpha can
 choose a fully visible card by **Open tab in position N**. The number
 is its position among all open tabs. Both normal tabs must hold a
 settled blank or a retained secure page. A saved page waiting to load
 can look blank but cannot be picked this way. Private tabs are excluded.
 
-Browser checks the same switcher, order, current tab and target visit
-before picking. For a loaded page the native tab host must freshly
-present that same page. For a blank tab the host must freshly confirm
-that no native page is drawn and the selected tab must show its search
-field. The offer keeps addresses, titles and draft text in Browser.
+In the signed native Browser, Ask Alpha can pick a fully visible card
+in positions 1 through 8 only between two retained, secure pages the
+owner still allows it to see. These positions count from the start of
+the full list, even after scrolling. The owner can still choose a later
+tab or a blank tab directly. While a private tab is open, the owner
+alone can open and use the switcher.
+
+Browser checks the same switcher, tab order and both tab visits
+before picking. A change of address in either tab retires the offer
+even if the page does not reload. For a loaded page the native tab
+host must freshly present that same page. For a blank tab the host
+must freshly confirm that no native page is drawn and the selected
+tab must show its search field. The offer keeps addresses, titles
+and draft text in Browser.
 
 ```quint
 pure def canPick(s: Browser, tab: int): bool = steady(s) and s.open.contains(tab) and tab != s.selected
@@ -648,6 +657,10 @@ where several do and sees the open tabs where none does. The tab list is
 the tab switcher. A history move is the shown tab's own Back, Forward,
 Reload or Stop. Closing closes the tab shown, or the one tab
 the words name.
+
+In the signed native Browser, the command belongs to the page in front
+and any tab chosen for a switch or close. An address change in either
+retires the command before it runs, even if the original address returns.
 
 A control the agent offered as asked by the owner's own words runs at once
 only while a page the whole message asked for would (previous rule), so

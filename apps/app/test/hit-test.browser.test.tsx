@@ -9782,6 +9782,40 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.browser.shown && world.browser.tabs.get(world.browser.shown.id)?.history).toEqual([requested]);
   });
 
+  it('Retires a stale Browser offer (spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    world.browser.saved = { history: [], tabs: [], cur: "" };
+    const { alpha } = await open(world, only("home", "notice", "view:Browser"));
+    await coverLifted(alpha);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Browser" })));
+    await expect.poll(() => world.browser.calls, { timeout: 4_000 }).toContain("browsingState");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Menu").click();
+    await button("New tab").click();
+    const url = "https://example.org/start";
+    await page.getByRole("textbox", { name: "Address", exact: true }).fill(url);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    await expect.poll(() => world.browser.shown?.id).toBeDefined();
+    const selected = world.browser.shown?.id;
+    if (!selected) throw new Error("Missing selected Browser page");
+    await button("Tabs, 2 open").click();
+    const pick = { type: "screen_press", label: "Open tab in position 1" } as const;
+    const visit = () => screenVisit(screenShown("browser", 1, false, true, false), "Press " + pick.label);
+    await expect.poll(() => screenRunNow(pick, false, visit())).toBe("ControlRunsNow");
+    const offered = visit();
+    expect(screenRunNow(pick, false, offered)).toBe("ControlRunsNow");
+    const changed = url + "#next";
+    world.browser.readdressFromPage?.(selected, changed);
+    await expect.element(page.getByText(changed, { exact: true })).toBeVisible();
+    expect(screenRunNow(pick, false, offered)).toBe("ControlNotRun");
+    world.browser.readdressFromPage?.(selected, url);
+    await expect.element(page.getByText(url, { exact: true })).toBeVisible();
+    expect(screenRunNow(pick, false, offered)).toBe("ControlNotRun");
+    expect(screenRunNow(pick, false, visit())).toBe("ControlRunsNow");
+  });
+
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };

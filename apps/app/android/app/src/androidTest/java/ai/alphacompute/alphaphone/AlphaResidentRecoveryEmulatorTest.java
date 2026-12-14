@@ -30,9 +30,24 @@ public final class AlphaResidentRecoveryEmulatorTest {
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(context);
     assertFalse(AlphaAgentService.hasCloudCredentials(context));
     assertFalse(AlphaAgentService.hasDirectLlmConfig(context));
-    assertFalse(runner.isActive());
+    var args = InstrumentationRegistry.getArguments();
+    String boot = args.getString("residentRecoveryBoot");
+    boolean warm = "true".equals(args.getString("warmStart"));
+    if (boot != null || warm) {
+      var ui = InstrumentationRegistry.getInstrumentation().getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+      assertNotNull(boot);
+      requireEmptyDevice(context, ui, boot);
+      assertFalse(AlphaAgentService.isOwnerStopped(context));
+      if (warm) {
+        AlphaAgentService.ensureAgentStarted(context);
+      } else {
+        runner.stop();
+        assertTrue(runner.settledForSignOut().get(15, TimeUnit.SECONDS));
+      }
+    }
+    if (!warm) assertFalse(runner.isActive());
     try {
-      AlphaAgentService.startLocalForSelfTest(context);
+      if (!warm) AlphaAgentService.startLocalForSelfTest(context);
       long first = awaitServing(runner, 0L);
       AlphaAgentService.startLocalForSelfTest(context);
       assertEquals(first, AgentService.channel().policy().servingEpoch());
@@ -65,17 +80,7 @@ public final class AlphaResidentRecoveryEmulatorTest {
     var context = instrumentation.getTargetContext();
     var ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
     String boot = args.getString("ownerStartBoot", "");
-    assertTrue("Wrong lab boot", boot.matches("[0-9a-f-]{36}") && boot.equals(shell(ui, "cat /proc/sys/kernel/random/boot_id")));
-    assertEquals("0", shell(ui, "am get-current-user"));
-    var users = shell(ui, "pm list users").lines().map(String::trim).filter(line -> line.startsWith("UserInfo{")).toList();
-    assertEquals(1, users.size());
-    assertTrue(users.get(0).startsWith("UserInfo{0:"));
-    var accounts = shell(ui, "dumpsys account").lines().map(String::trim).filter(line -> line.startsWith("Accounts:")).toList();
-    assertEquals(java.util.List.of("Accounts: 0"), accounts);
-    assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(context));
-    assertTrue(AlphaAgentService.isLocalLlmMode(context));
-    assertFalse(AlphaAgentService.hasCloudCredentials(context));
-    assertFalse(AlphaAgentService.hasDirectLlmConfig(context));
+    requireEmptyDevice(context, ui, boot);
     var visit = AlphaAgentCredentials.preferenceVisit(context);
     assertNotNull(visit);
     assertTrue(visit.credential().isEmpty());
@@ -122,6 +127,20 @@ public final class AlphaResidentRecoveryEmulatorTest {
         AlphaAgentService.ensureAgentStarted(context);
       }
     }
+  }
+
+  private static void requireEmptyDevice(Context context, UiAutomation ui, String boot) throws Exception {
+    assertTrue("Wrong lab boot", boot.matches("[0-9a-f-]{36}") && boot.equals(shell(ui, "cat /proc/sys/kernel/random/boot_id")));
+    assertEquals("0", shell(ui, "am get-current-user"));
+    var users = shell(ui, "pm list users").lines().map(String::trim).filter(line -> line.startsWith("UserInfo{")).toList();
+    assertEquals(1, users.size());
+    assertTrue(users.get(0).startsWith("UserInfo{0:"));
+    var accounts = shell(ui, "dumpsys account").lines().map(String::trim).filter(line -> line.startsWith("Accounts:")).toList();
+    assertEquals(java.util.List.of("Accounts: 0"), accounts);
+    assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(context));
+    assertTrue(AlphaAgentService.isLocalLlmMode(context));
+    assertFalse(AlphaAgentService.hasCloudCredentials(context));
+    assertFalse(AlphaAgentService.hasDirectLlmConfig(context));
   }
 
   private static String startReview(Context context) throws Exception {

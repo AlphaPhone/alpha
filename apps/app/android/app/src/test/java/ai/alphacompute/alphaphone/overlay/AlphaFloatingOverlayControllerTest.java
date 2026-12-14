@@ -2182,7 +2182,10 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(pick.availableOn(page.layer()));
         tab.getExtras().putString("url", "https://example.test/private");
         assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(tab), 3));
-        for (String label : List.of("Open tab in position 0", "Open tab in position 9", "Open tab in position 02", "Close tab")) {
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(nativeAction("browser", "browser-page", "button", "Open tab in position 1")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(nativeAction("browser", "browser-tabs", "field", "Open tab in position 1")), 3));
+        for (String label : List.of("Open tab in position 0", "Open tab in position 9", "Open tab in position 02",
+            "Open tab in position 2 Page", "Open tab by title", "Close tab")) {
             assertNull(AlphaNativeScreen.BrowserCommand.parse(AlphaOverlayChatClient.namedPhoneUse("Press " + label)));
             assertNull(AlphaNativeScreen.Offer.parse(browser, List.of(nativeAction("browser", "browser-tabs", "button", label)), 3));
         }
