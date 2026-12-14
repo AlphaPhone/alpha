@@ -586,7 +586,11 @@ the local hour and minute. It leaves scheduling to Clock without asking
 whether to wait until tomorrow. Ask Alpha shows that confirmation
 in Clock's words. A new alarm and a new timer are made at once with no
 review, and each safe Clock change ends the turn in one step without
-opening a view. The Clock action and its context use the turn's observed
+opening a view. For a timed countdown on Home, the planner sees that
+`CLOCK_TIMER` takes the duration in seconds and an optional label.
+Starting the requested timer leaves Home in front, so returning there
+needs no additional action. A mention alone starts nothing.
+The Clock action and its context use the turn's observed
 time zone, or its voice time zone, ahead of the agent's launch time zone.
 For a named Reminders list, `REMINDERS_MANAGE` takes `create_list` and
 `name`. It makes an empty custom list, checks its saved ID and name, and
@@ -749,7 +753,12 @@ search, the host asks once more. A refusal is reported as such. Without
 a matching lookup Alpha says it could not verify the messages.
 
 A Slack history request stays in Slack. To summarize a message from
-Slackbot, verify the conversation and sender there. If Slack is signed
+Slackbot, verify the conversation and sender there. A private request
+for the latest Slackbot message requires a current direct conversation
+lookup. Formatting instructions do not change the recipient. Ask the
+planner once more if it skipped the read. A request about Slackbot, a
+named channel or several sources does not select that direct conversation.
+If Slack is signed
 out or no conversation matches, say so. A missing result never permits
 a substitute read of phone texts, even after another Slack lookup.
 The system members' IDs and mentions identify Slack even when a

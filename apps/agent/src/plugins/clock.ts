@@ -735,15 +735,32 @@ function makeClockAction(
   return action;
 }
 
-/** Supply the wall time only for a direct, unambiguous one-time alarm. Clock chooses the date. */
-function oneTimeAlarmNote(turn: DeviceTurn | undefined, launchZone: string): string | undefined {
-  if (!turn || turn.by.actorId !== turn.message.entityId || turn.observation?.sensitive) return undefined;
+function directClockRequest(turn: DeviceTurn): string | undefined {
+  if (turn.by.actorId !== turn.message.entityId || turn.observation?.sensitive) return undefined;
   const { source, channelType, attachments, inReplyTo, task } = turn.message.content;
   if (source !== "device" || attachments?.length || inReplyTo || task !== undefined ||
     (channelType !== undefined && channelType !== ChannelType.DM && channelType !== ChannelType.VOICE_DM)) return undefined;
   const text = turn.ownerText;
   if (text.length > 160 || /[\r\n]/u.test(text)) return undefined;
-  const request = text.trim().toLowerCase().replace(/\s+/gu, " ");
+  return text.trim().toLowerCase().replace(/\s+/gu, " ");
+}
+
+function homeTimerNote(turn: DeviceTurn | undefined): string | undefined {
+  if (turn?.observation?.view !== "home" || turn.ownerText !== turn.message.content.text) return undefined;
+  const request = directClockRequest(turn);
+  if (!request || !/\b(?:timer|countdown)\b/u.test(request) || !/\b(?:hours?|minutes?|seconds?|hrs?|mins?|secs?)\b/u.test(request)) return undefined;
+  const { metadata } = turn.message.content;
+  if (metadata && typeof metadata === "object" && ("pendingReviews" in metadata || "replyToMessageId" in metadata)) return undefined;
+  const { screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
+  if (screen?.layer !== undefined || browserPage || reviewedEmail || useSelectedVoiceNoteTranscript) return undefined;
+  return "CLOCK_TIMER works directly on the current screen. An explicit request for a new timer takes one call with action=start, durationSeconds in seconds and the requested label if given. If Home is already visible, finishing there needs no navigation. A mention, negation or quotation alone does not authorize a start.";
+}
+
+/** Supply the wall time only for a direct, unambiguous one-time alarm. Clock chooses the date. */
+function oneTimeAlarmNote(turn: DeviceTurn | undefined, launchZone: string): string | undefined {
+  if (!turn) return undefined;
+  const request = directClockRequest(turn);
+  if (!request) return undefined;
   const time = request.replace(/^(?:please )?(?:(?:create|set) (?:an? )?(?:new )?alarm (?:for|at)|wake me (?:up )?at) /u, "");
   if (time === request) return undefined;
   const match = /^(0?[1-9]|1[0-2])(?::([0-5]\d))? ?([ap])\.?m\.?(?: today)?[.!]?$/u.exec(time);
@@ -810,7 +827,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
         askFirstConfirmedParam(),
       ],
       (params, message) => handleClockTimer(store, params, message, gate),
-    ), () => ringingTimerNote(store)),
+    ), (runtime, message) => ringingTimerNote(store) ?? homeTimerNote(deviceTurnFor(runtime, message))),
     makeClockAction(
       "CLOCK_STOPWATCH",
       ["START_STOPWATCH", "STOP_STOPWATCH", "LAP_STOPWATCH", "RESET_STOPWATCH"],

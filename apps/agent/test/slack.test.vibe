@@ -112,6 +112,25 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     expect(named?.reads({ channel: "#Casey", limit: 20 })).toBe(false)
     expect(named?.reads({ person: "Casey Lee", channel: "#Casey", limit: 20 })).toBe(false)
     expect(named?.reads({ person: "Casey Lee", thread: "123.456", limit: 20 })).toBe(false)
+    for (const text of [
+      "Summarize the latest message from Slackbot in one sentence without quoting it.",
+      "Could you read my last Slackbot DM?", "Show me the most recent direct message from @Slackbot",
+    ]) {
+      const request = ask(text)
+      const [direct] = lookup(runtime, request)
+      expect(turnNotes.get(read)?.(runtime, request)).toContain("SLACK_READ_MESSAGES")
+      expect(direct?.reads({ person: "Slackbot", limit: 20 })).toBe(true)
+      expect(direct?.reads({ person: "another member", limit: 20 })).toBe(false)
+      expect(direct?.reads({ person: "Slackbot", channel: "#general", limit: 20 })).toBe(false)
+      expect(lookup(runtime, { ...request, entityId: stringToUuid("another-owner") })).toEqual([])
+    }
+    for (const text of [
+      "Read my latest message about Slackbot", "Read the latest message from Slackbot in #general",
+      "Read the last message from Slackbot and check email", "Don't read my latest Slackbot DM",
+      "Read the newest message from Slackbot Support", "Write a message to Slackbot",
+    ]) {
+      expect(lookup(runtime, ask(text))).toEqual([])
+    }
     const polite = ask("Please tell me what Casey Lee said in Slack.")
     expect(lookup(runtime, polite)[0]?.reads({ person: "Casey Lee", limit: 20 })).toBe(true)
     await read.handler(runtime, polite, undefined, { parameters: { person: "Casey Lee", limit: 20, workspace: "Guessed" } })
