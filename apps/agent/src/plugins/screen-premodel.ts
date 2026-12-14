@@ -681,6 +681,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-os-sandboxed-play", "Sandboxed Play"],
   ])],
   ["slack", new Map([
+    ["slack-new-dm", "New message"],
     ["slack-thread", "Thread"],
     ["slack-options", "Slack options"],
     ["slack-conversation-options", "Conversation options"],

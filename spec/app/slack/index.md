@@ -156,6 +156,16 @@ workspace and conversation. Changing the visit, searching, typing or
 opening another layer retires the offer. Only the fixed menu title is
 shared. Choosing an item stays with the owner.
 
+On the same loaded, unfiltered list, Ask Alpha can press **New message**
+to open the empty person search. It can fill **Find a person** and press
+**Close new message**. Typing uses Slack’s usual workspace directory
+search. A fill confirms the text drawn in the field. A close confirms
+the return to that list. An edit, a different list or account, a pending
+review or reopening the sheet retires the previous controls. Only the
+fixed title and control labels reach Ask Alpha. The search text and
+people stay private. Only the owner can choose a person to open a
+direct message.
+
 In native Slack, a screen reader's **Show message actions** on a channel
 message or thread reply opens the same menu as a long press on that
 message. A regular tap leaves the menu closed. The thread button still

@@ -786,6 +786,11 @@ options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
 button. The offer reports only the menu title. Workspace and conversation
 names, menu items and controls behind the menu stay private.
+From the unfiltered, loaded list in packaged Slack, Ask Alpha can
+open New message, fill Find a person and close the same sheet. The
+field searches the workspace directory. A fill confirms the local
+edit only. The search text, directory matches and workspace identity
+stay out of the offer. Only the owner can choose a recipient.
 An ordinary loaded Slack thread with an empty reply draft offers Back to
 channel. The same workspace's conversation confirms the return when it is
 drawn again. A thread visit and its reply draft stay on the phone.

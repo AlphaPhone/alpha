@@ -154,6 +154,9 @@ public final class ThinNotesObservation {
     private static final String CONTACT_POSITION_PREFIX = "Open contact in position";
     private static final Pattern CONTACT_POSITION_LABEL = Pattern.compile(CONTACT_POSITION_PREFIX + " [1-9][0-9]{0,8}");
     private static final Set<String> SLACK_LIST_FILTERS = Set.of("All", "Unread", "Mentions", "Channels", "DMs");
+    private static final String SLACK_NEW_DM = "slack-new-dm";
+    private static final String SLACK_PERSON = "Find a person";
+    private static final Map<String, String> SLACK_NEW_DM_ROLES = Map.of(SLACK_PERSON, "field", "Close new message", "button");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
@@ -851,12 +854,14 @@ public final class ThinNotesObservation {
                     ? new Offer(revision.longValue(), layer, List.of(), "Telegram options") : null;
             }
             boolean slackApp = "slack".equals(profile.app().id());
+            boolean slack = slackApp && APP_ACTION.equals(profile.carrier());
             if ("slack-options".equals(layer) || "slack-conversation-options".equals(layer)) {
                 String title = "slack-options".equals(layer) ? "Slack options" : "Conversation options";
-                return slackApp && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
+                return slack && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), title) : null;
             }
             boolean slackSections = "slack-sections".equals(layer);
+            boolean slackNewDm = SLACK_NEW_DM.equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean mapsCredits = "maps-credits".equals(layer);
@@ -939,8 +944,9 @@ public final class ThinNotesObservation {
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
-            if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > SLACK_LIST_FILTERS.size() + 2)) return null;
-            if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (slackSections && (!slack || controls.length() > SLACK_LIST_FILTERS.size() + 3)) return null;
+            if (slackNewDm && (!slack || controls.length() != SLACK_NEW_DM_ROLES.size())) return null;
+            if (slackThread && (!slack || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 3)) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
@@ -1050,7 +1056,7 @@ public final class ThinNotesObservation {
                 case "inbox-search" -> "Search mail";
                 case "messages-list" -> "Messages";
                 case "messages-search" -> "Search conversations";
-                case "messages-new" -> "New message";
+                case "messages-new", SLACK_NEW_DM -> "New message";
                 case "messages-conversation" -> "Conversation";
                 case "slack-thread" -> "Thread";
                 case "telegram-chat" -> "Chat";
@@ -1109,7 +1115,11 @@ public final class ThinNotesObservation {
                 if ("Voicemail".equals(label) && (!opensVoicemail(profile, layer, role, label) || id == null || control.length() != 3)) return null;
                 if ("Photo actions".equals(label) && !(photos && namedButton
                     && ("photos-still-viewer".equals(layer) || "photos-clip-viewer".equals(layer)))) return null;
-                if ("Slack options".equals(label) && !(slackSections && namedButton)) return null;
+                boolean slackHeader = "Slack options".equals(label) || slackApp && "New message".equals(label);
+                if (slackHeader && !(slackSections && namedButton)) return null;
+                if (slackNewDm) {
+                    if (id == null || control.length() != 3 || !role.equals(SLACK_NEW_DM_ROLES.get(label))) return null;
+                } else if (slackApp && SLACK_NEW_DM_ROLES.containsKey(label)) return null;
                 if ("Telegram options".equals(label) && !(telegramList && namedButton)) return null;
                 if ("Conversation options".equals(label) && !(slackApp && "slack-composer".equals(layer) && namedButton)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
@@ -1481,7 +1491,7 @@ public final class ThinNotesObservation {
                         || (("Close chat search".equals(label) || "Clear chat search".equals(label)) && !telegramSearch)
                         || ("Search in chat".equals(label) && !telegramMenu && !telegramSearch)))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
-                    || (slackSections && !(slackSection || slackSearch || "Slack options".equals(label)))
+                    || (slackSections && !(slackSection || slackSearch || slackHeader))
                     || (slackApp && ("Search Slack".equals(label) || "Clear search".equals(label)) && !slackSearch)
                     || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
                         && !("button".equals(role) && (cityResult || "Clear".equals(label) || "Close add city".equals(label)))))
@@ -1559,7 +1569,7 @@ public final class ThinNotesObservation {
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
-                || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
+                || labels.contains("press New message") || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             if (workflowsReview && allowed.stream().noneMatch(control -> "Cancel".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
@@ -1720,6 +1730,12 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if (SLACK_NEW_DM.equals(layer) || SLACK_PERSON.equals(label)) {
+            return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
+                && SLACK_NEW_DM.equals(layer) && "field".equals(role) && SLACK_PERSON.equals(label)
+                && value.length() <= 4_000 && value.codePoints().noneMatch(code -> Character.isISOControl(code)
+                    || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
+        }
         if (workflowRenameLayer(layer) || ("Workflow name".equals(label) && signedWorkflowsApp(profile))) {
             return signedWorkflowsApp(profile) && workflowRenameLayer(layer) && "field".equals(role)
                 && "Workflow name".equals(label) && !value.isBlank() && value.length() <= 80 && value.codePoints().noneMatch(code ->

@@ -3184,6 +3184,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
         });
         expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const personFinder = { view: "slack", reading: { layer: "slack-new-dm", text: "New message" },
+          displayed: [{ role: "button", label: "Close new message" }, { role: "field", label: "Find a person" }] } as const;
+        const finderAnswer = await ask("What is on this screen", personFinder);
+        expect(finderAnswer).toHaveProperty("text", expect.stringContaining("New message is open in Slack."));
+        expect(finderAnswer).toMatchObject({ toolCalls: [] });
+        expect(await ask("Fill Find a person with ben", personFinder)).toMatchObject(
+          proposal({ type: "screen_fill", label: "Find a person", value: "ben" }),
+        );
         // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
         const homeMenu = { view: "launcher", displayed: [{ role: "button", label: "Apps list" }],
           reading: { layer: "launcher-home-menu", text: "Home menu" } } as const;
@@ -3379,6 +3387,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["inbox", "inbox-search", "Search mail", "Clear search"],
           ["photos", "photos-still-viewer", "", "Photo actions"],
           ["slack", "slack-sections", "", "Slack options"],
+          ["slack", "slack-sections", "", "New message"],
+          ["slack", "slack-new-dm", "New message", "Close new message"],
           ["telegram", "telegram-chat-filters", "", "Telegram options"],
           ["slack", "slack-composer", "", "Conversation options"],
         ] as const) {

@@ -4939,6 +4939,39 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(slack, options.replace("button", "field")));
         assertNull(ThinNotesObservation.offer(slack, options.replace("Slack options", "Conversation options")));
         assertNull(ThinNotesObservation.offer(slack, options.replace(",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24285\"", "")));
+        String opener = "{\"role\":\"button\",\"label\":\"New message\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24286\"}";
+        String workspace = sections.replace("[", "[" + opener + ",");
+        var withOpener = ThinNotesObservation.offer(slack, workspace);
+        assertNotNull(withOpener);
+        assertEquals("New message", withOpener.controls().get(0).label());
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("[", "[" + opener + ",")));
+        assertNull(ThinNotesObservation.offer(slack, workspace.replace(opener, opener.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(slack, workspace.replace("\"New message\"", "\"New message\",\"disabled\":true")));
+
+        String close = "{\"role\":\"button\",\"label\":\"Close new message\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24287\"}";
+        String person = "{\"role\":\"field\",\"label\":\"Find a person\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24288\"}";
+        String sheet = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"slack-new-dm","revision":9,"controls":[%s,%s]}
+            """.formatted(close, person);
+        var finder = ThinNotesObservation.offer(slack, sheet);
+        assertNotNull(finder);
+        assertEquals("New message", finder.publicTitle());
+        assertEquals(List.of("Close new message", "Find a person"), finder.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.acceptsInput(slack, finder.layer(), "field", "Find a person", "Ana Lima"));
+        assertFalse(ThinNotesObservation.acceptsInput(slack, finder.layer(), "field", "Find a person", "Ana\nLima"));
+        assertFalse(ThinNotesObservation.acceptsInput(slack, finder.layer(), "field", "Find a person", "a".repeat(4_001)));
+        assertFalse(ThinNotesObservation.acceptsInput(slack, allowed.layer(), "field", "Find a person", "Ana"));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), sheet));
+        String other = sheet.replace("slack-new-dm", "slack-other");
+        assertNull(ThinNotesObservation.offer(slack, other));
+        assertNull(ThinNotesObservation.offer(slack, other.replace(close + "," + person, opener)));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace(close + ",", "")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace(person, person + "," + opener)));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("Close new message", "Ana Lima")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("Find a person", "Message")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("field", "button")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("\"Find a person\"", "\"Find a person\",\"value\":\"Ana\"")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("d24288", "d24287")));
         Map.of("slack-options", "Slack options", "slack-conversation-options", "Conversation options").forEach((layer, title) -> {
             String menu = """
                 {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"%s","revision":8,"controls":[]}
