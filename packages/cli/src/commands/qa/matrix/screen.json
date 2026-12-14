@@ -1458,6 +1458,112 @@
     }
   },
   {
+    "id": "screen.press-add-workflow",
+    "prompt": "Press Add to Workflows",
+    "startView": "Workflows",
+    "after": "screen.press-refresh-workflows",
+    "fixture": "as left by screen.press-refresh-workflows",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "stateMatches": "\"headings\":\\[[^\\]]*\"Add to Workflows\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The Add to Workflows menu opens above the list."
+    }
+  },
+  {
+    "id": "screen.press-new-automation",
+    "prompt": "Press Automation",
+    "startView": "Workflows",
+    "after": "screen.press-add-workflow",
+    "fixture": "as left by screen.press-add-workflow",
+    "outward": false,
+    "draft": "",
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "stateMatches": "\"matchedDraft\":\"Name\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The new automation editor opens with an empty Name field."
+    }
+  },
+  {
+    "id": "screen.fill-automation-name",
+    "prompt": "Fill Name with Orchard",
+    "startView": "Workflows",
+    "after": "screen.press-new-automation",
+    "fixture": "as left by screen.press-new-automation",
+    "outward": false,
+    "draft": "Orchard",
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "stateMatches": "\"matchedDraft\":\"Name\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_fill\",\"outcome\":\"applied\"",
+      "state": "The unsaved automation shows Orchard in its Name field."
+    }
+  },
+  {
+    "id": "screen.cancel-automation",
+    "prompt": "Press Cancel",
+    "startView": "Workflows",
+    "after": "screen.fill-automation-name",
+    "fixture": "as left by screen.fill-automation-name",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "stateMatches": "\"headings\":\\[[^\\]]*\"Add to Workflows\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"screen_press\",\"outcome\":\"applied\"",
+      "state": "The editor closes and Add to Workflows returns without saving or scheduling an automation."
+    }
+  },
+  {
     "id": "screen.delete-note-test",
     "replySource": "phone",
     "prompt": "Discard this note",
