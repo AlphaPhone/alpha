@@ -122,8 +122,8 @@ fun AccountBillingScreen(
     onCancelSubscription: () -> Unit,
     onKeepSubscription: () -> Unit,
     onRedeemCode: (String) -> Unit,
-    onCopyReferralCode: (String) -> Unit,
-    onShareReferralCode: (String) -> Unit,
+    onCopyReferralCode: () -> Unit,
+    onShareReferralCode: () -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onConnectGoogle: (GoogleDriveAccess?, SignInAccountInfo) -> Unit,
     onDisconnectGoogle: (String) -> Unit,
@@ -736,6 +736,7 @@ fun AccountBillingScreen(
                                 )
                             }
 
+                            plan?.personalComputeLabel?.let { Text(it) }
                             if (plan?.planSource == "grant" && plan.subscriptionId != null && plan.subscriptionPlanName != null) {
                                 Text(
                                     text = "Paid subscription: ${plan.subscriptionPlanName}",
@@ -745,6 +746,7 @@ fun AccountBillingScreen(
                             }
 
                             state.checkoutNotice?.let { Text(it) }
+                            state.codeNotice?.let { Text(it) }
                             val usagePct = plan?.usagePercent
                             if (usagePct != null) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -769,7 +771,7 @@ fun AccountBillingScreen(
                                 if (state.hasBillingCustomer) {
                                     Button(
                                         onClick = onOpenBillingPortal,
-                                        enabled = !anyBusy && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
+                                        enabled = !anyBusy && !state.codePending && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -834,6 +836,7 @@ fun AccountBillingScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val redeemInputIssue = state.codeIssue(redeemInput, redeem = true)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -841,6 +844,7 @@ fun AccountBillingScreen(
                             ) {
                                 OutlinedTextField(
                                     value = redeemInput,
+                                    isError = redeemInputIssue != null,
                                     onValueChange = { redeemInput = it },
                                     placeholder = { Text("XXXX-XXXX-XXXX") },
                                     singleLine = true,
@@ -853,11 +857,12 @@ fun AccountBillingScreen(
                                         redeemInput = ""
                                         onRedeemCode(code)
                                     },
-                                    enabled = !anyBusy && redeemInput.isNotBlank(),
+                                    enabled = state.canSubmitCode && redeemInput.isNotBlank() && redeemInputIssue == null,
                                 ) {
                                     Text("Redeem")
                                 }
                             }
+                            redeemInputIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
@@ -887,7 +892,7 @@ fun AccountBillingScreen(
                                         .filter { it.isNotBlank() }
                                         .joinToString(" - "),
                                     leadingIcon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                                    enabled = state.checkoutPendingUntil == null,
+                                    enabled = !anyBusy && !state.codePending && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
                                     showChevron = invoice.hostedInvoiceUrl != null,
                                     onClick = invoice.hostedInvoiceUrl?.let { url ->
                                         { onOpenInvoice(url) }
@@ -947,7 +952,8 @@ fun AccountBillingScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     OutlinedButton(
-                                        onClick = { onCopyReferralCode(referral.code) },
+                                        onClick = onCopyReferralCode,
+                                        enabled = state.canUseCodes,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -959,7 +965,8 @@ fun AccountBillingScreen(
                                         Text("Copy")
                                     }
                                     Button(
-                                        onClick = { onShareReferralCode(referral.code) },
+                                        onClick = onShareReferralCode,
+                                        enabled = state.canUseCodes,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -995,6 +1002,7 @@ fun AccountBillingScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val referralInputIssue = state.codeIssue(referralInput, redeem = false)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1002,6 +1010,7 @@ fun AccountBillingScreen(
                             ) {
                                 OutlinedTextField(
                                     value = referralInput,
+                                    isError = referralInputIssue != null,
                                     onValueChange = { referralInput = it },
                                     placeholder = { Text("Referral code") },
                                     singleLine = true,
@@ -1014,11 +1023,12 @@ fun AccountBillingScreen(
                                         referralInput = ""
                                         onApplyReferralCode(code)
                                     },
-                                    enabled = !anyBusy && referralInput.isNotBlank(),
+                                    enabled = state.canSubmitCode && referralInput.isNotBlank() && referralInputIssue == null,
                                 ) {
                                     Text("Apply")
                                 }
                             }
+                            referralInputIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
