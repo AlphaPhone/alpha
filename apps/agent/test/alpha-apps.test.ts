@@ -3356,6 +3356,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
           })).toMatchObject(proposal({ type: "screen_press", label }));
         }
+        for (const [view, layer, text, label] of [
+          ["notes", "notes-list", "Notes", "Open note in position 2"],
+          ["inbox", "inbox-search", "Search mail", "Clear search"],
+        ] as const) {
+          expect(await ask(`Press ${label}`, {
+            view, displayed: [{ role: "button", label }], reading: { layer, text },
+          })).toMatchObject(proposal({ type: "screen_press", label }));
+        }
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);

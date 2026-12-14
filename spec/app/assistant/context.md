@@ -683,8 +683,16 @@ unchanged. The attachment sheet, a different dialog, or a verification-code
 conversation withholds the whole offer.
 It shares no address, typed value, conversation content, attachment, or send
 control.
-The packaged WebView Notes app can report the visible list heading and its public header
-buttons through the same elected Assistant gesture. Its foreground list
+The packaged WebView Notes app can report the visible list heading, its public header
+buttons and eligible rows through the same elected Assistant gesture. On a
+settled list, **Open note in position 2** opens the second row if fully visible
+and eligible. Positions count all rows of the filtered list, pinned first,
+including rows the agent cannot open. The offer carries no note words or
+stored identifiers. Only a saved, unlinked text note or checklist with content
+or a saved voice note can open this way. The owner, read, filter, shelf, row
+and revision must still match. Opening is confirmed only when that note's
+editor or voice detail is on screen with its return control.
+The foreground list
 can offer Notes options, its Notes options menu can offer New folder, and
 its open new-folder draft can offer Folder name and Cancel. An offer can
 be used once, on the activity and screen that drew it. Filling the folder
@@ -696,7 +704,7 @@ one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
 The More menu on a new note reports **Note actions** without publishing
 draft words or offering to share, pin or delete the note.
-An owner-opened saved checklist can offer New item and More. Filling New
+A saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the
 pending item. An owner edit to the pending field requires a new offer.
@@ -802,9 +810,11 @@ the phone. Inbox can choose which mailbox folder to show. On the same loaded
 mailbox, Inbox can open Search email, fill its visible Search mail draft and
 go Back to inbox. The owner submits a search. Once the submitted results
 have loaded, even when empty, Ask Alpha can replace the local draft with
-a nonempty search or go Back to inbox. The offer omits the query and
-result rows. Back waits for the same mailbox to load and draw its
-first page. It never submits another search. The elected Assistant carries these
+a nonempty search, press Clear search on a nonempty field or go Back to inbox.
+The offer omits the query and result rows. Clearing an unsubmitted draft
+leaves the folder read alone. Clearing after submission or going Back waits
+for the same mailbox and folder to load and draw the first page. Clear keeps
+the empty field open. Neither action submits another search. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and

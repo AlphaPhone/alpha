@@ -280,7 +280,10 @@ function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
 }
 
 function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
-  return record.type === "childList" && shelf.contains(record.target) && !button.contains(record.target)
+  if (!shelf.contains(record.target) || button.contains(record.target)) return false;
+  if (record.type === "attributes") return record.attributeName === controlMarker
+    && record.target instanceof HTMLButtonElement && record.target.hasAttribute("data-alpha-notes-row");
+  return record.type === "childList"
     && [...record.addedNodes, ...record.removedNodes].every((entry) =>
       !(entry instanceof Element) || (!entry.contains(button) && !entry.matches(notesScopeBoundary)
         && entry.querySelector(notesScopeBoundary) === null));

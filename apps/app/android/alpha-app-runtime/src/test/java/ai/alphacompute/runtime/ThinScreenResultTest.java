@@ -150,15 +150,18 @@ public final class ThinScreenResultTest {
         var offer = ThinNotesObservation.offer(inbox, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":1,
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Back to inbox"},
-                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"field","label":"Search mail"}]}
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"field","label":"Search mail"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clear search"}]}
             """);
-        var pending = new WebViewBoundary();
-        pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, offer.controls().getFirst(), false, false));
-        pending.respond(0, "\"pending\"");
-        while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
-        pending.respond(pending.calls.size() - 1, "\"applied\"");
-        assertEquals(List.of("applied"), pending.replies);
-        assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+        for (var button : List.of(offer.controls().getFirst(), offer.controls().getLast())) {
+            var pending = new WebViewBoundary();
+            pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, button, false, false));
+            pending.respond(0, "\"pending\"");
+            while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+            pending.respond(pending.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("applied"), pending.replies);
+            assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+        }
     }
 
     @Test public void waitsForTheOriginalBrowserPageToConfirmAnAddressPressWithoutRepeatingIt() {
