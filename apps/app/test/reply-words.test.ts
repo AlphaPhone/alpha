@@ -48,6 +48,11 @@ describe("a reply's words as the owner reads and hears them", () => {
     expect(replyBlocks("[CHOICE:task id=t]\nok=OK\n[/CHOICE]").words).toBe("[CHOICE:task id=t]\nok=OK\n[/CHOICE]");
     expect(replyBlocks("```\n[FORM]x[/FORM]\n```").words).toBe("```\n[FORM]x[/FORM]\n```");
     expect(replyBlocks("[MAPSCARD]\nnot json\n[/MAPSCARD]").words).toBe("[MAPSCARD]\nnot json\n[/MAPSCARD]");
+    const bracketText = "[BROWSERCARD]\nhttps://example.org/\n[/BROWSERCARD]";
+    const interrupted = "[CHOICE id=q]\nA=Alpha\n```text\nB=Beta\n[/CHOICE]\n```";
+    for (const text of [bracketText, "```\n" + bracketText + "\n```", interrupted]) {
+      expect(replyBlocks(text)).toEqual({ words: text, choices: [] });
+    }
   });
 
   it("takes out a tool call written as text outside a fence, holds back an unclosed one only while streaming, and keeps fenced lines exactly", () => {
