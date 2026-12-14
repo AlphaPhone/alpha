@@ -675,6 +675,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
   if (!state || !records.state || held === undefined) return null;
   const recovery = { type: "recover", how: state.connection === "NeedsRestart" ? "Restart" : "Retry", connection: state.connection } as const;
   const review = records.state;
+  // spec/app/account/records.md, "Story: Restart after a failure that kept records"
   const archive = { type: "archive", review: review.review.ticket, reviewing: state.connection === "NeedsRestart", held } as const;
   const close = { type: "closeReview" } as const;
   const canConfirm = records.can(archive);
@@ -710,7 +711,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
       <ConfirmDialog screen="asks"
         open={review.showing && (canConfirm || archiving)}
         title="Restart Alpha?"
-        confirmLabel="Archive and restart"
+        confirmLabel={<span data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"' data-quint="archive">Archive and restart</span>}
         destructive
         loading={archiving}
         onConfirm={() => { if (canConfirm) void records.send(archive); }}

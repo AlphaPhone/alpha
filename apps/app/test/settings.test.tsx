@@ -459,6 +459,8 @@ describe("Settings", () => {
     await press("Restart Alpha");
     await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("3 records"));
     world.signedIn = false;
+    expect(button("Archive and restart")?.querySelector('[data-quint="archive"]')?.getAttribute("data-story"))
+      .toBe('spec/app/account/records.md, "Story: Restart after a failure that kept records"');
     await press("Archive and restart");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Alpha couldn’t confirm the recovery"));
     expect(recovery.tokens).toEqual([]);
@@ -467,6 +469,8 @@ describe("Settings", () => {
 
     await press("Restart Alpha");
     await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("3 records"));
+    expect(button("Archive and restart")?.querySelector('[data-quint="archive"]')?.getAttribute("data-story"))
+      .toBe('spec/app/account/records.md, "Story: Restart after a failure that kept records"');
     await press("Archive and restart");
     await vi.waitFor(() => {
       expect(recovery.tokens).toEqual(["1.check"]);
@@ -583,11 +587,16 @@ describe("Settings", () => {
     const reveal = async () => {
       const input = await vi.waitFor(() => form("referral"));
       await drawn(() => input.closest("details")?.querySelector("summary")?.click());
-      await press("Show my referral code");
+      expect(button("Show my referral code")?.dataset.story).toBe('spec/app/account/codes.md, "Story: Share or apply a referral"');
+      await press("Show my referral code", "readReferral");
       await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(referral.code));
     };
     await reveal();
     const old = form("referral");
+    expect(button("Apply referral")?.dataset.story).toBe('spec/app/account/codes.md, "Story: Share or apply a referral"');
+    await press("Apply referral", "applyReferral");
+    expect(old.validity.valueMissing).toBe(true);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(referral.code);
     old.value = "FRIEND-2026";
     form("subscriptionCode").value = "ABCD-2345-EFGH-6789";
     await drawn(() => shelf.refresh());
@@ -627,7 +636,8 @@ describe("Settings", () => {
     });
     await drawn(() => control.click());
     await fill("Redemption code", "ABCD-2345-EFGH-6789");
-    await press("Redeem");
+    expect(button("Redeem")?.dataset.story).toBe('spec/app/account/codes.md, "Story: Redeem a code"');
+    await press("Redeem", "redeem");
     await untilProfile(alpha, { plan: { tag: "PlanRead", name: "Plus" } });
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Code redeemed"));
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("Plus"));

@@ -81,7 +81,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
       <ConfirmDialog
         open={recState.showing && reviewing}
         title="Archive kept records?"
-        confirmLabel="Archive and restart"
+        confirmLabel={<span data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"' data-quint="archive">Archive and restart</span>}
         cancelLabel="Close review"
         loading={recState.attempt.outcome === "Sent"}
         onConfirm={() => {

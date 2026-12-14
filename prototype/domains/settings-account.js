@@ -494,8 +494,7 @@ function renderAccountOverview(S) {
           <div class="sys-kv-row"><span class="sys-kv-key">Conversations</span><span class="sys-kv-val">9 threads</span></div>
           <div class="sys-kv-row"><span class="sys-kv-key">Memories & drafts</span><span class="sys-kv-val">5 entries</span></div>
         </div>
-        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn",
-          attrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive" } })}
+        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn" })}
       </div>` : ""}`,
     })}
   </div>`;
@@ -2167,6 +2166,8 @@ P.registerDomain("settings-account", {
         id: "account-archive-records-dialog",
         title: "Archive kept records?",
         description: `Archive the ${count} saved conversations, memories and drafts you reviewed?`,
+        confirmId: "acct-archive-confirm",
+        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive" },
         confirmLabel: "Archive",
         cancelLabel: "Keep",
         danger: true,
