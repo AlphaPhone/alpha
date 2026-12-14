@@ -4791,6 +4791,7 @@ public final class AlphaFloatingOverlayController implements
         sheetHistoryPanel = null;
         sheetHistoryStatus = null;
         sheetHistoryList = null;
+        pendingHistoryPosition = -1;
         sheetHistoryGeneration++;
         sheetSearchQuery = "";
         sheetSearchMatches.clear();
@@ -6429,7 +6430,11 @@ public final class AlphaFloatingOverlayController implements
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (list == sheetHistoryList && pendingHistoryPosition >= 0
-                && !fullyVisibleHistoryRow(list.getChildAt(pendingHistoryPosition))) pendingHistoryPosition = -1;
+                && !fullyVisibleHistoryRow(list.getChildAt(pendingHistoryPosition))) {
+                pendingHistoryPosition = -1;
+                sheetHistoryGeneration++;
+                chatSwitchNotice("Chat moved out of view. Choose again.");
+            }
         });
         scroll.addView(list, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -6450,6 +6455,7 @@ public final class AlphaFloatingOverlayController implements
         if (sheetHistoryPanel == null) return;
         closeAttachMediaSheet();
         closeSheetSearchBar(false);
+        pendingHistoryPosition = -1;
         sheetHistoryPanel.setVisibility(View.VISIBLE);
         if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
         if (sheetHistoryStatus != null) {
@@ -6753,10 +6759,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
-        selectHistoryConversation(summary, () -> true);
+        selectHistoryConversation(summary, -1, () -> true);
     }
 
-    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary, BooleanSupplier current) {
+    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary,
+        int position, BooleanSupplier current) {
         if (summary == null || !canChangeChat()) return;
         ChatOrigin origin = chatOrigin();
         if (origin.binding() == null) {
@@ -6770,10 +6777,12 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         long gen = ++sheetHistoryGeneration;
+        pendingHistoryPosition = position;
         chatSwitchNotice("Opening chat…");
         chatClient.fetchConversationMessages(summary, origin.binding().owner().epoch(),
             messages -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
+                pendingHistoryPosition = -1;
                 if (!current.getAsBoolean() || !origin.equals(chatOrigin())) {
                     chatSwitchNotice("The current chat changed. Choose a chat again.");
                     return;
@@ -6781,7 +6790,9 @@ public final class AlphaFloatingOverlayController implements
                 prepareChatSwitch(summary, messages, origin);
             }),
             error -> mainHandler.post(() -> {
-                if (gen == sheetHistoryGeneration && current.getAsBoolean()) chatSwitchNotice(error);
+                if (gen != sheetHistoryGeneration) return;
+                pendingHistoryPosition = -1;
+                if (current.getAsBoolean()) chatSwitchNotice(error);
             })
         );
     }
@@ -9159,8 +9170,7 @@ public final class AlphaFloatingOverlayController implements
             BooleanSupplier consent = ambientScreenConsent();
             BooleanSupplier current = () -> consent.getAsBoolean() && !composerBusy() && visibleHistoryRow(visit, row.index()) == row;
             if (clearSheetCommand(visit, request) && generation == sheetHistoryGeneration && current.getAsBoolean()) {
-                pendingHistoryPosition = index;
-                selectHistoryConversation(row.chat(), () -> pendingHistoryPosition == row.index() && current.getAsBoolean());
+                selectHistoryConversation(row.chat(), index, current);
             }
             return;
         }
