@@ -112,13 +112,13 @@ export async function openOver(
     : typeof options === "object" && options !== null && "requireNativeSignIn" in options
       ? options.requireNativeSignIn === true
       : false;
-  const alpha = boot(platform, mounts, requireNativeSignIn);
+  const alpha = boot(platform, mounts, { requireNativeSignIn, surface });
   const fixture = { world, mounts, stopping: new AbortController(), waiting: new Set<Promise<void>>() };
   opened.set(alpha, fixture);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await drawn(async () => {
-    root.render(<App alpha={alpha} surface={surface} />);
+    root.render(<App alpha={alpha} />);
     await alpha.runtime.runPromise(Effect.void);
   });
   let open = true;

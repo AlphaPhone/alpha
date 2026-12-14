@@ -38,11 +38,12 @@ import { startupSignIn, StartupSignIn } from "./startup/signIn.vibe";
 import * as Access from "../gen/app__startup__access.effect.vibe";
 import { back, taking } from "./shell/shell.vibe";
 import { ViewLoading } from "./shell/ViewLoading.tsx";
-import { currentSurface } from "./surface.ts";
+import { type AlphaSurface, currentSurface } from "./surface.ts";
 import * as From from "./runtime/senders.auth.vibe";
 
 /** Alpha as `boot` opened it, with what a hot update hands over from it to the Alpha that replaces it. */
 export interface Booted extends Alpha {
+  readonly surface: AlphaSurface;
   /** The screens opened so far, each by its place and its order there. */
   readonly opened: () => ReadonlySet<string>;
   /**
@@ -342,7 +343,9 @@ function crossAreaLayers(getAlpha: () => Alpha) {
  * the idle sweep has read its chunk, so its first opening finds what they read ahead. `previous` is the Alpha this one
  * replaces in a hot update: the screens it opened are opened again, and Home, drawn already, is not waited for again.
  */
-export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] = every, requireNativeSignIn = false, previous?: Booted): Booted {
+export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] = every, {
+  requireNativeSignIn = false, previous, surface = currentSurface(),
+}: { readonly requireNativeSignIn?: boolean; readonly previous?: Booted; readonly surface?: AlphaSurface } = {}): Booted {
   /** Late-bound StartupSignIn forwarded to the resident layer while the root is being built. */
   let builtSignIn: Context.Service.Shape<typeof StartupSignIn> | undefined;
   const signedIn = () => {
@@ -367,7 +370,9 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
   });
   const signIn = Layer.tap(startupSignIn(requireNativeSignIn), (context) => Effect.sync(() => { builtSignIn = Context.get(context, StartupSignIn); }));
   const accountSheet = usesSheetCommerce((place) => mounts.some((mount) => mount.at === place));
-  const startup = Layer.provideMerge(startupAccessLifecycle(requireNativeSignIn), Layer.provideMerge(signIn, Layer.provideMerge(resident(accountSheet), lateSignIn)));
+  // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
+  const showsStartup = requireNativeSignIn && (surface.mode === "launcher" || surface.mode === "monolith");
+  const startup = Layer.provideMerge(startupAccessLifecycle(showsStartup), Layer.provideMerge(signIn, Layer.provideMerge(resident(accountSheet), lateSignIn)));
   const root = rooted(Layer.provideMerge(startup, Layer.merge(platform, crossAreaLayers(() => alpha))));
   const placed = new Map<Place, ReactElement[]>();
   /** The runtimes `over` makes while a screen is being opened. */
@@ -376,6 +381,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
   const openings = new Map<string, Opening>();
   let readied: Promise<void> | undefined;
   const alpha: Booted = {
+    surface,
     runtime: root.runtime,
     over: (layer) => {
       const made = root.over(layer);
@@ -398,7 +404,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
       ...[...(previous?.opened() ?? [])].flatMap((key) => openings.get(key)?.open() ?? []),
     ]).then(() => undefined, () => undefined)),
   };
-  if (requireNativeSignIn) alpha.taking("startup/sign-in", () => root.runtime.runPromise(StartupSignIn.use((signIn) => Effect.gen(function* () {
+  if (showsStartup) alpha.taking("startup/sign-in", () => root.runtime.runPromise(StartupSignIn.use((signIn) => Effect.gen(function* () {
     if (yield* signIn.active()) {
       yield* signIn.back();
       return true;

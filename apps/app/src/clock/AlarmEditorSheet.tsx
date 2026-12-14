@@ -378,7 +378,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const timeUnchanged = existing !== undefined && hour === existing.hour && minute === existing.minute;
   const fieldsUnchanged = existing !== undefined && daysMask === existing.daysMask
     && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar") && snoozeMinutes === existing.snoozeMinutes;
-  const savedEditor = existing !== undefined && savedAlarmReady(existing.phase, existingMeta !== undefined)
+  const settingsLoaded = existingMeta !== undefined && !existingMeta.incomplete;
+  const savedEditor = existing !== undefined && savedAlarmReady(existing.phase, settingsLoaded)
     && !saving && canClose && view.state?.tab === "Alarms"
     && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
     ? shownSavedAlarm(existing) : undefined;
@@ -473,7 +474,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
         data-alpha-clock-sheet=""
-        data-screen-observe-only={existing !== undefined && existingMeta === undefined ? "" : undefined}
+        data-screen-observe-only={existing !== undefined && !settingsLoaded ? "" : undefined}
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
         data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}

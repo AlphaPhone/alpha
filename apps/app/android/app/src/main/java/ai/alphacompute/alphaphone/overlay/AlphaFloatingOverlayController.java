@@ -90,6 +90,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import androidx.annotation.MainThread;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -3025,23 +3026,22 @@ public final class AlphaFloatingOverlayController implements
     }
 
     /** Reconciles the ambient window with the foreground app's signed lifecycle report. */
+    @MainThread
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
-        mainHandler.post(() -> {
-            String nextAppBarPkg = AlphaContextRegistryService.currentForegroundAppBarOwnerPackage();
-            if (!nextAppBarPkg.equals(lastForegroundAppBarPackage)) {
-                lastForegroundAppBarPackage = nextAppBarPkg;
-                appBarStowDeclined = false;
-            }
-            reconcileAssistantSheet();
-            if (rootView == null) ensureWindowAttached(pendingExpand != null);
-            else {
-                updatePillAppearance();
-                updateWindowParamsForCurrentMode(false);
-                applyVisibilityState();
-            }
-            flushPendingExpandIfAttached();
-        });
+        String nextAppBarPkg = AlphaContextRegistryService.currentForegroundAppBarOwnerPackage();
+        if (!nextAppBarPkg.equals(lastForegroundAppBarPackage)) {
+            lastForegroundAppBarPackage = nextAppBarPkg;
+            appBarStowDeclined = false;
+        }
+        reconcileAssistantSheet();
+        if (rootView == null) ensureWindowAttached(pendingExpand != null);
+        else {
+            updatePillAppearance();
+            updateWindowParamsForCurrentMode(false);
+            applyVisibilityState();
+        }
+        flushPendingExpandIfAttached();
     }
 
     @Override public void onControlStep(String packageName, String opType, boolean active) {

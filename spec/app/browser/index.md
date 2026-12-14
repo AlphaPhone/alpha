@@ -95,12 +95,17 @@ pure def openTab(s: Browser, kind: Kind): Browser =
 
 ### Picking another open tab shows it and uncovers the page
 
-From the switcher over a loaded normal tab, Ask Alpha can choose a
-fully visible card for another retained normal page by **Open tab in
-position N**. The number is its position among the open tabs. Browser
-checks the current switcher and the same loaded target page before picking
-the tab. It confirms after the native tab host takes a fresh presentation
-of that same page. The tab offer keeps addresses and titles in Browser.
+In the launcher and the standalone Browser on Android, Ask Alpha can
+choose a fully visible card by **Open tab in position N**. The number
+is its position among all open tabs. Both normal tabs must hold a
+settled blank or a retained secure page. A saved page waiting to load
+can look blank but cannot be picked this way. Private tabs are excluded.
+
+Browser checks the same switcher, order, current tab and target visit
+before picking. For a loaded page the native tab host must freshly
+present that same page. For a blank tab the host must freshly confirm
+that no native page is drawn and the selected tab must show its search
+field. The offer keeps addresses, titles and draft text in Browser.
 
 ```quint
 pure def canPick(s: Browser, tab: int): bool = steady(s) and s.open.contains(tab) and tab != s.selected
@@ -180,6 +185,11 @@ the library or the reading review can cover the page. The menu drops over
 the page, which stays drawn behind it. Any other layer hides the page.
 The find bar, page history and leaving the Browser come after, in
 [Address](./address.md) and the [Shell](../shell/).
+
+While Browser is in front, it tells Android when Back can cancel a
+review, close the current layer or step back on the selected tab.
+Back closes the menu or the tab switcher before leaving the app. A
+background tab or a Browser I have left cannot claim that step.
 
 For a normal Android tab that has committed a secure page, Ask Alpha can
 press Tabs and return with Back to page while the same tab and page visit

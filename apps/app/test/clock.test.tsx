@@ -754,7 +754,7 @@ describe("Clock journeys", () => {
     };
   }
 
-  it('Retires label approval when a saved alarm loses its settings (spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded")', async () => {
+  async function openBlankAlarm() {
     const startMs = new Date(2026, 10, 24, 9).getTime();
     const remote = emptyRemote(startMs);
     const saved: ClockSnapshot["alarms"][number] = { ...wakeAlarm(startMs), label: "", sound: "radar", enabled: false, fireAtMs: null };
@@ -767,21 +767,73 @@ describe("Clock journeys", () => {
     if (!alarm) throw new Error("Missing saved alarm");
     const settings = records.snapshot().alarms.get(alarm.id);
     if (!settings) throw new Error("Missing saved alarm settings");
-    const edit = document.querySelector<HTMLButtonElement>('button[aria-label^="Edit alarm "]');
-    if (!edit) throw new Error("Missing alarm editor button");
-    await drawn(() => edit.click());
-    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "EditAlarm");
+    const edit = async () => {
+      const trigger = document.querySelector<HTMLButtonElement>('button[aria-label^="Edit alarm "]');
+      if (!trigger) throw new Error("Missing alarm editor button");
+      await drawn(() => trigger.click());
+      await waitFor(ClockView.Machine, (s) => s.sheet.tag === "EditAlarm");
+    };
+    await edit();
     const visit = () => screenVisit(screenShown("clock", 1, false, true, false), "Fill Alarm label with Wake");
     const fillLabel: ScreenOperation = { type: "screen_fill", label: "Alarm label", value: "Wake" };
+    return { runtime, remote, saved, records, alarm, settings, fillLabel, visit, waitFor, startMs, edit };
+  }
+
+  it('Retires label, save and discard approvals when a saved alarm loses its settings (spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded")', async () => {
+    const { records, alarm, settings, fillLabel, visit, remote, startMs } = await openBlankAlarm();
+    await pressOnTop("Increase minute");
+    const request = (label: string) => screenVisit(screenShown("clock", 1, false, true, false), `Press ${label}`);
+    const edits = ["Save", "Cancel"].map((label) => ({
+      operation: { type: "screen_press", label } satisfies ScreenOperation,
+      before: request(label),
+    }));
+    for (const { operation, before } of edits) expect(screenRunNow(operation, false, before)).toBe("ControlNeedsReview");
     const original = visit();
     expect(screenRunNow(fillLabel, false, original)).toBe("ControlNeedsReview");
     await drawn(() => records.deleteAlarm(alarm.id));
     expect(screenRunNow(fillLabel, true, original)).toBe("ControlNotRun");
     expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNotRun");
+    await drawn(() => records.setAlarm(alarm.id, { updatedAtMs: startMs }));
+    expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNotRun");
+    for (const partial of [{}, { label: "" }, { sound: "radar" }, { label: "", sound: "missing" }]) {
+      await drawn(() => records.restore(JSON.stringify({ alarms: [[alarm.id, partial]] })));
+      expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNotRun");
+      await drawn(() => records.setAlarm(alarm.id, { updatedAtMs: startMs }));
+      await drawn(() => records.restore(records.serialize()));
+      expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNotRun");
+    }
     await drawn(() => records.setAlarm(alarm.id, settings));
     expect(screenRunNow(fillLabel, true, original)).toBe("ControlNotRun");
     expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNeedsReview");
+    for (const { operation, before } of edits) {
+      expect(screenRunNow(operation, true, before)).toBe("ControlNotRun");
+      expect(screenRunNow(operation, false, request(operation.label))).toBe("ControlNeedsReview");
+    }
     expect(remote.puts).toBe(0);
+  });
+
+  it('Keeps echoed defaults incomplete until the owner saves them (spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded")', async () => {
+    const { runtime, remote, saved, records, alarm, fillLabel, visit, waitFor, edit } = await openBlankAlarm();
+    const updatedAtMs = saved.updatedAtMs + 1;
+    const partial = { label: saved.label, remoteId: saved.id, updatedAtMs };
+    await drawn(() => records.restore(JSON.stringify({
+      version: remote.snapshot.version, dirty: true, alarms: [[alarm.id, partial]],
+    })));
+    const sync = () => drawn(async () => { expect(await runtime.runPromise(syncClockNow())).toBe(true); });
+    await sync();
+    expect(remote.lastPut?.alarms).toEqual([{ ...saved, updatedAtMs }]);
+    expect(remote.snapshot.alarms).toEqual(remote.lastPut?.alarms);
+    expect(records.snapshot().dirty).toBe(false);
+    await sync();
+    expect(records.alarm(alarm.id).incomplete).toBe(true);
+    expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNotRun");
+    await pressOnTop("Save");
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+    await waitFor(Alarms.Machine, (s) => s.items[0]?.revision === saved.revision + 1);
+    expect(records.alarm(alarm.id)).toMatchObject({ label: "", sound: "radar", remoteId: saved.id });
+    expect(records.alarm(alarm.id).incomplete).toBeUndefined();
+    await edit();
+    expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNeedsReview");
   });
 
   it('Rejects invalid alarm snapshots without changing saved times, enabled state or labels (spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases")', async () => {
