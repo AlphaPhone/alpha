@@ -23,9 +23,10 @@ client reads the cloud's refusals.
 
 ### Alpha is the browser page off the phone, the Alpha image where the phone's host says so, and the launcher otherwise
 
-The phone's host says it is an Alpha image by registering eliza's telephony
-plugin, which only an image's build registers. A launcher on stock Android
-never registers it, and a page outside the phone's host registers nothing.
+On Android a registered telephony plugin is usable only when the phone's
+host confirms image provisioning. The standalone communications apps ask
+Core for that same decision. A missing or failed check leaves them
+unavailable. A page outside the phone's host registers nothing.
 
 ```quint
 type Variant = Launcher | Image | Browser

@@ -675,6 +675,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["camera", new Map([
     ["camera-permission", "Allow camera access"],
+    ["camera-access", "Camera off"],
     ["camera-photo", "Camera photo mode"],
     ["camera-video", "Camera video mode"],
   ])],
@@ -691,6 +692,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["contacts", new Map([
     ["contacts-access", "Contacts access"],
+    ["contacts-image-unavailable", "Contacts unavailable on this device"],
     ["contacts-favorites", "Contacts"],
     ["contacts-list", "Contacts"],
     ["contacts-permission", "Contacts off"],
@@ -699,6 +701,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-folder-draft", "New folder"],
     ["files-rename-draft", "Rename"],
     ["files-home", "Files"],
+    ["files-access", "Allow all files access"],
     ["files-info", "File details"],
     ["files-library", "Files"],
     ["files-preview", "File preview"],
@@ -724,6 +727,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["messages", new Map([
     ["messages-list", "Messages"],
+    ["messages-image-unavailable", "Messages unavailable on this device"],
     ["messages-new-conversation", "New conversation"],
     ["messages-search", "Search conversations"],
     ["messages-thread", "Conversation"],
@@ -744,6 +748,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["phone", new Map([
     ["phone-contacts", "Phone contacts"],
+    ["phone-image-unavailable", "Phone unavailable on this device"],
     ["phone-keypad", "Keypad"],
     ["phone-new-contact", "New contact"],
     ["phone-recents", "Recent calls"],
@@ -758,6 +763,7 @@ const nativePanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["photos-album", "Album"],
     ["photos-albums", "Albums"],
     ["photos-all", "Photo library"],
+    ["photos-access", "Photos access needed"],
     ["photos-camera-photo", "Camera photo"],
     ["photos-camera-video", "Camera video"],
     ["photos-info", "Photo info"],
