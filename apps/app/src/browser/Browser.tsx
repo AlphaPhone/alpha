@@ -840,13 +840,20 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       <PrivatePageReview runtime={runtime} reviewed={reviewed} />
       <AgentPageCard runtime={runtime} />
       <BrowserReadingSheet runtime={runtime} />
-      <BrowserReview open={tabs.erasing === "Asked"} screen="asks" title="Clear browsing data?" confirmLabel="Clear data" destructive
-        onConfirm={() => { if (canConfirmErase(tabs)) void browser.send({ type: "confirmErase" }); }}
-        onCancel={() => { if (canCancelErase(tabs)) void browser.send({ type: "cancelErase" }); }}>
-        {native ? "History, cookies, and tabs" : "History and tabs"}
-      </BrowserReview>
+      <EraseReview runtime={runtime} tabs={tabs} native={native} />
     </div>
     </div>
+  );
+}
+
+function EraseReview({ runtime, tabs, native }: Pick<OpenTabProps, "runtime" | "tabs"> & { readonly native: boolean }) {
+  const browser = useMachine(runtime);
+  return (
+    <BrowserReview open={tabs.erasing === "Asked"} screen="asks" title="Clear browsing data?" confirmLabel="Clear data" destructive
+      onConfirm={() => { if (canConfirmErase(tabs)) void browser.send({ type: "confirmErase" }); }}
+      onCancel={() => { if (canCancelErase(tabs)) void browser.send({ type: "cancelErase" }); }}>
+      {native ? "History, cookies, and tabs" : "History and tabs"}
+    </BrowserReview>
   );
 }
 
