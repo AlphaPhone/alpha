@@ -11,17 +11,7 @@ import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
-import {
-  type ClefModelSelector, type CloudflareClefConfig, type DecisionAnswer, type DecisionChoiceQuestion,
-  type DecisionImage, type DecisionImageMediaType, type DecisionJsonValue, type DecisionModelClient,
-  type DecisionNoulQuestion, type DecisionParams, type DecisionProviderName, type DecisionQuestion,
-  type DecisionResult, type DecisionScoreQuestion, type ResolvedDecisionConfig, type TypeSafeJevConfig,
-  DECISION_MODEL_CONFIG_ENV_KEYS, DECISION_MODEL_ENV_KEYS, DECISION_MODEL_SECRET_ENV_KEYS,
-  DECISION_MODEL_TYPE, DECISION_PRICING_USD_PER_1M_INPUT, createCloudflareClefClient,
-  createDecisionModelFromEnv, createTypeSafeJevClient, estimateDecisionCostUsd,
-  formatDecisionModelStatus, pickDecisionModelEnv, registerAlphaDecisionModels,
-  resolveDecisionModelConfig, validateDecisionParams,
-} from "./decision-models.ts";
+import { createDecisionModelFromEnv, type DecisionModelClient, pickDecisionModelEnv, registerAlphaDecisionModels } from "./decision-models.ts";
 import { driveReviewRoute } from "./drive-review.vibe";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
@@ -207,11 +197,10 @@ export function alphaAppsModuleWith(options: {
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
 } = {}): ModuleFactory<never> {
   return (context: ModuleContext) => {
-    const processDecisionEnv = pickDecisionModelEnv(process.env);
-    const launchEnv = context.launch.environment;
-    const environment = Object.keys(processDecisionEnv).length === 0
-      ? launchEnv
-      : { ...processDecisionEnv, ...launchEnv };
+    const environment = context.launch.environment;
+    const decisionClient = Object.keys(pickDecisionModelEnv(environment ?? {})).length === 0
+      ? createDecisionModelFromEnv()
+      : undefined;
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
     const { plugin } = createAlphaAppsPlugin({
       stateDirectory: context.stateDirectory,
@@ -219,10 +208,11 @@ export function alphaAppsModuleWith(options: {
       runtime: context.runtime,
       launchBackend: launch?.model?.backend,
       environment,
+      decisionClient,
       configurePlannerProfile: options.configurePlannerProfile,
       earlierImport: {
-        legacyStoreDir: launchEnv?.ALPHA_LEGACY_STORE_DIR,
-        owner: parseEarlierOwner(launchEnv?.ALPHA_LEGACY_OWNER),
+        legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
+        owner: parseEarlierOwner(environment?.ALPHA_LEGACY_OWNER),
         account: context.launch.account,
         conversationWorldId: context.conversationOwner?.world,
         openLegacyStore: options.openLegacyStore,
@@ -243,17 +233,6 @@ export {
   AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, isBlockedTarget, parseControlOp,
 } from "./control.ts";
 export { AlphaLocalLlmController } from "./local-llm.ts";
-export {
-  type ClefModelSelector, type CloudflareClefConfig, type DecisionAnswer, type DecisionChoiceQuestion,
-  type DecisionImage, type DecisionImageMediaType, type DecisionJsonValue, type DecisionModelClient,
-  type DecisionNoulQuestion, type DecisionParams, type DecisionProviderName, type DecisionQuestion,
-  type DecisionResult, type DecisionScoreQuestion, type ResolvedDecisionConfig, type TypeSafeJevConfig,
-  DECISION_MODEL_CONFIG_ENV_KEYS, DECISION_MODEL_ENV_KEYS, DECISION_MODEL_SECRET_ENV_KEYS,
-  DECISION_MODEL_TYPE, DECISION_PRICING_USD_PER_1M_INPUT, createCloudflareClefClient,
-  createDecisionModelFromEnv, createTypeSafeJevClient, estimateDecisionCostUsd,
-  formatDecisionModelStatus, pickDecisionModelEnv, registerAlphaDecisionModels,
-  resolveDecisionModelConfig, validateDecisionParams,
-};
 export { AlphaLocalPiiController, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, PII_ENTITY_RECOGNIZER_SERVICE_NAME } from "./local-pii.ts";
 export {
   AlphaMemoryGraphCoordinator,

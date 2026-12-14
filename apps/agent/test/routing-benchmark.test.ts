@@ -30,7 +30,7 @@ import { buildGoldenRoutingDataset } from "./routing-benchmark-dataset.ts";
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-describe("decision-models wire contract and Alpha plugin integration", () => {
+describe('decision-models wire contract and Alpha plugin integration (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', () => {
   it("returns undefined config and registers nothing when env credentials are unset", () => {
     expect(resolveDecisionModelConfig({})).toBeUndefined();
     expect(
@@ -397,7 +397,7 @@ describe("decision-models wire contract and Alpha plugin integration", () => {
   });
 });
 
-describe("Tier-1 Alpha routing benchmark", () => {
+describe('Tier-1 Alpha routing benchmark (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', () => {
   it("loads exact 105 policy.json actions in Catalog A, scales Catalog B >= 220 actions, and validates 300+ golden cases", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const policy = JSON.parse(fs.readFileSync(path.resolve(here, "../host/policy.json"), "utf8")) as {

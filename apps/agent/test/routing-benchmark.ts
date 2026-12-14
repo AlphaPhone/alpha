@@ -852,39 +852,38 @@ function scoreToolRuleHints(
   return boost;
 }
 
+function noToolDecision(started: number, confidence: number): RouterDecision {
+  return { tools: [], confidence, promptTokens: 650, decisionInputTokens: 0, imagesSent: 0, latencyMs: performance.now() - started };
+}
+
+function catalogTerms(tool: CatalogToolEntry): string[] {
+  return [
+    ...tokenize(tool.name.replace(/_/g, " "), true).map(stemWord),
+    ...tokenize(tool.description, true).map(stemWord),
+    ...tool.tags.flatMap((tag) => tokenize(tag, true).map(stemWord)),
+  ];
+}
+
+function matchingTerms(tool: CatalogToolEntry, queryTerms: readonly string[]): number {
+  const terms = new Set(catalogTerms(tool));
+  return queryTerms.filter((term) => terms.has(term)).length;
+}
+
 export function runFixedLexicalRouter(
   testCase: RoutingBenchmarkCase,
   catalog: readonly CatalogToolEntry[],
 ): RouterDecision {
   const started = performance.now();
   if (testCase.screenState.sensitive === true) {
-    return {
-      tools: [],
-      confidence: 0.99,
-      promptTokens: 650,
-      decisionInputTokens: 0,
-      imagesSent: 0,
-      latencyMs: performance.now() - started,
-    };
+    return noToolDecision(started, 0.99);
   }
   if (isPureChatOrUnsupported(testCase.prompt) || isUnderspecifiedDeicticPrompt(testCase.prompt)) {
-    return {
-      tools: [],
-      confidence: 0.92,
-      promptTokens: 650,
-      decisionInputTokens: 0,
-      imagesSent: 0,
-      latencyMs: performance.now() - started,
-    };
+    return noToolDecision(started, 0.92);
   }
 
   const negatedDomains = detectNegatedDomains(testCase.prompt);
   const isMulti = /\b(?:and then|and also|,\s*then|also|and\s+(?:text|email|send|create|set|check|post|add|schedule|save|share|put|tell))\b/i.test(testCase.prompt);
-  const docs = catalog.map((tool) => [
-    ...tokenize(tool.name.replace(/_/g, " "), true).map(stemWord),
-    ...tokenize(tool.description, true).map(stemWord),
-    ...tool.tags.flatMap((t) => tokenize(t, true).map(stemWord)),
-  ]);
+  const docs = catalog.map(catalogTerms);
   const idf = computeIdf(docs);
   const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / Math.max(1, docs.length);
   const queryTerms = tokenize(testCase.prompt, true).map(stemWord);
@@ -1147,15 +1146,7 @@ export function createOfflineCalibratedDecisionClient(
             };
             continue;
           }
-          const docTerms = new Set([
-            ...tokenize(tool.name.replace(/_/g, " "), true).map(stemWord),
-            ...tokenize(tool.description, true).map(stemWord),
-            ...tool.tags.flatMap((t) => tokenize(t, true).map(stemWord)),
-          ]);
-          let overlap = 0;
-          for (const qt of queryTerms) {
-            if (docTerms.has(qt)) overlap += 1;
-          }
+          const overlap = matchingTerms(tool, queryTerms);
           const hint = scoreToolRuleHints(prompt, syntheticCase, tool, true, negatedDomains);
           const rawScore = overlap * 1.4 + hint;
           let discrete = 0;
@@ -1204,15 +1195,7 @@ function prefilterCandidatesForDecision(
   const negatedDomains = detectNegatedDomains(testCase.prompt);
   const queryTerms = tokenize(testCase.prompt, true).map(stemWord);
   const ranked = catalog.map((tool) => {
-    const docTerms = new Set([
-      ...tokenize(tool.name.replace(/_/g, " "), true).map(stemWord),
-      ...tokenize(tool.description, true).map(stemWord),
-      ...tool.tags.flatMap((t) => tokenize(t, true).map(stemWord)),
-    ]);
-    let overlap = 0;
-    for (const qt of queryTerms) {
-      if (docTerms.has(qt)) overlap += 1;
-    }
+    const overlap = matchingTerms(tool, queryTerms);
     const hint = scoreToolRuleHints(testCase.prompt, testCase, tool, true, negatedDomains);
     const layerBoost = tool.isLayer0 === true ? 0.5 : 0;
     return { tool, score: overlap * 1.3 + hint + layerBoost };
@@ -1228,14 +1211,7 @@ export async function runDecisionModelRouter(
 ): Promise<RouterDecision> {
   const started = performance.now();
   if (testCase.screenState.sensitive === true) {
-    return {
-      tools: [],
-      confidence: 0.99,
-      promptTokens: 650,
-      decisionInputTokens: 0,
-      imagesSent: 0,
-      latencyMs: performance.now() - started,
-    };
+    return noToolDecision(started, 0.99);
   }
   const negatedDomains = detectNegatedDomains(testCase.prompt);
   const catalogByName = new Map(catalog.map((t) => [t.name, t]));
@@ -1723,7 +1699,4 @@ async function main(): Promise<void> {
   }
 }
 
-const isEntrypoint = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isEntrypoint) {
-  void main();
-}
+if (import.meta.main) await main();

@@ -10,7 +10,7 @@ export type DecisionJsonValue =
   | readonly DecisionJsonValue[]
   | { readonly [key: string]: DecisionJsonValue };
 
-export interface DecisionNoulQuestion {
+interface DecisionNoulQuestion {
   readonly type: "noul";
   readonly instructions: DecisionJsonValue;
   readonly criteria?: {
@@ -19,13 +19,13 @@ export interface DecisionNoulQuestion {
   };
 }
 
-export interface DecisionChoiceQuestion {
+interface DecisionChoiceQuestion {
   readonly type: "choice";
   readonly instructions: DecisionJsonValue;
   readonly criteria: Readonly<Record<string, DecisionJsonValue>>;
 }
 
-export interface DecisionScoreQuestion {
+interface DecisionScoreQuestion {
   readonly type: "score";
   readonly instructions: DecisionJsonValue;
   readonly criteria: readonly DecisionJsonValue[];
@@ -36,7 +36,7 @@ export type DecisionQuestion =
   | DecisionChoiceQuestion
   | DecisionScoreQuestion;
 
-export type DecisionImageMediaType = "image/png" | "image/jpeg" | "image/webp";
+type DecisionImageMediaType = "image/png" | "image/jpeg" | "image/webp";
 
 export interface DecisionImage {
   readonly mediaType: DecisionImageMediaType;
@@ -69,7 +69,7 @@ export type DecisionAnswer =
     readonly confidence: number;
   };
 
-export type DecisionProviderName = "cloudflare-workers-ai" | "typesafe-ai" | "offline-calibrated";
+type DecisionProviderName = "cloudflare-workers-ai" | "typesafe-ai" | "offline-calibrated";
 
 export interface DecisionResult {
   readonly provider: DecisionProviderName;
@@ -88,7 +88,7 @@ export interface DecisionModelClient {
   decide(params: DecisionParams): Promise<DecisionResult>;
 }
 
-export type ClefModelSelector = "clef-2" | "clef-flash" | "clef-omni";
+type ClefModelSelector = "clef-2" | "clef-flash" | "clef-omni";
 
 export const DECISION_PRICING_USD_PER_1M_INPUT: Readonly<Record<string, number>> = {
   "clef-2": 0.24,
@@ -185,39 +185,16 @@ function normalizeAnswer(raw: unknown): DecisionAnswer | null {
   if (raw.type === "noul" && typeof raw.noul === "number" && Number.isFinite(raw.noul)) {
     return { type: "noul", noul: raw.noul };
   }
-  if (
-    raw.type === "choice" &&
-    typeof raw.choice === "string" &&
-    isRecord(raw.probabilities) &&
-    typeof raw.confidence === "number" &&
-    Number.isFinite(raw.confidence)
-  ) {
-    const probabilities: Record<string, number> = {};
-    for (const [key, value] of Object.entries(raw.probabilities)) {
-      if (typeof value === "number" && Number.isFinite(value)) probabilities[key] = value;
-    }
-    return { type: "choice", choice: raw.choice, probabilities, confidence: raw.confidence };
+  if (!isRecord(raw.probabilities) || typeof raw.confidence !== "number" || !Number.isFinite(raw.confidence)) return null;
+  const probabilities = Object.fromEntries(
+    Object.entries(raw.probabilities).filter((pair): pair is [string, number] => typeof pair[1] === "number" && Number.isFinite(pair[1])),
+  );
+  const confidence = raw.confidence;
+  if (raw.type === "choice" && typeof raw.choice === "string") {
+    return { type: "choice", choice: raw.choice, probabilities, confidence };
   }
-  if (
-    raw.type === "score" &&
-    typeof raw.score === "number" &&
-    Number.isFinite(raw.score) &&
-    isRecord(raw.legend) &&
-    isRecord(raw.probabilities) &&
-    typeof raw.confidence === "number" &&
-    Number.isFinite(raw.confidence)
-  ) {
-    const probabilities: Record<string, number> = {};
-    for (const [key, value] of Object.entries(raw.probabilities)) {
-      if (typeof value === "number" && Number.isFinite(value)) probabilities[key] = value;
-    }
-    return {
-      type: "score",
-      score: raw.score,
-      legend: raw.legend as Record<string, DecisionJsonValue>,
-      probabilities,
-      confidence: raw.confidence,
-    };
+  if (raw.type === "score" && typeof raw.score === "number" && Number.isFinite(raw.score) && isRecord(raw.legend)) {
+    return { type: "score", score: raw.score, legend: raw.legend as Record<string, DecisionJsonValue>, probabilities, confidence };
   }
   return null;
 }
@@ -242,12 +219,19 @@ function parseUsage(raw: unknown): { readonly inputTokens: number; readonly outp
   };
 }
 
-function composeAbortSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return external === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, external]);
+function decisionRequest(
+  payload: Record<string, unknown>, headers: Record<string, string>, params: DecisionParams, defaultTimeoutMs: number,
+): RequestInit {
+  const timeout = AbortSignal.timeout(clampTimeoutMs(params.timeoutMs, defaultTimeoutMs));
+  return {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal: params.signal === undefined ? timeout : AbortSignal.any([timeout, params.signal]),
+  };
 }
 
-export interface CloudflareClefConfig {
+interface CloudflareClefConfig {
   readonly accountId: string;
   readonly apiToken: string;
   readonly model?: ClefModelSelector;
@@ -284,16 +268,10 @@ export function createCloudflareClefClient(config: CloudflareClefConfig): Decisi
       };
 
       const started = performance.now();
-      const signal = composeAbortSignal(clampTimeoutMs(params.timeoutMs, defaultTimeoutMs), params.signal);
-      const response = await fetchFn(url, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${config.apiToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal,
-      });
+      const response = await fetchFn(url, decisionRequest(payload, {
+        authorization: `Bearer ${config.apiToken}`,
+        "content-type": "application/json",
+      }, params, defaultTimeoutMs));
       if (!response.ok) {
         throw new Error(`Cloudflare Clef HTTP ${response.status}`);
       }
@@ -314,7 +292,7 @@ export function createCloudflareClefClient(config: CloudflareClefConfig): Decisi
   };
 }
 
-export interface TypeSafeJevConfig {
+interface TypeSafeJevConfig {
   readonly apiKey: string;
   readonly model?: string;
   readonly baseUrl?: string;
@@ -370,13 +348,7 @@ export function createTypeSafeJevClient(config: TypeSafeJevConfig): DecisionMode
       };
 
       const started = performance.now();
-      const signal = composeAbortSignal(clampTimeoutMs(params.timeoutMs, defaultTimeoutMs), params.signal);
-      const response = await fetchFn(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal,
-      });
+      const response = await fetchFn(url, decisionRequest(payload, headers, params, defaultTimeoutMs));
       if (!response.ok) {
         throw new Error(`TypeSafe Jev HTTP ${response.status}`);
       }
@@ -393,7 +365,7 @@ export function createTypeSafeJevClient(config: TypeSafeJevConfig): DecisionMode
   };
 }
 
-export const DECISION_MODEL_SECRET_ENV_KEYS = [
+const DECISION_MODEL_SECRET_ENV_KEYS = [
   "CLOUDFLARE_ACCOUNT_ID",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_AUTH_TOKEN",
@@ -401,7 +373,7 @@ export const DECISION_MODEL_SECRET_ENV_KEYS = [
   "JEV_API_KEY",
 ] as const;
 
-export const DECISION_MODEL_CONFIG_ENV_KEYS = [
+const DECISION_MODEL_CONFIG_ENV_KEYS = [
   "ALPHA_DECISION_PROVIDER",
   "ALPHA_DECISION_MODEL",
   "CLOUDFLARE_CLEF_MODEL",
@@ -444,7 +416,7 @@ export function formatDecisionModelStatus(client: DecisionModelClient | undefine
   return `decisionModel: enabled(${providerLabel}/${client.model})`;
 }
 
-export type ResolvedDecisionConfig =
+type ResolvedDecisionConfig =
   | { readonly kind: "cloudflare-clef"; readonly config: CloudflareClefConfig }
   | { readonly kind: "typesafe-jev"; readonly config: TypeSafeJevConfig };
 
