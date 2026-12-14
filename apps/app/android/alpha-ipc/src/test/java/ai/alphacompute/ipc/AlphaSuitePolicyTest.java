@@ -1117,6 +1117,10 @@ public final class AlphaSuitePolicyTest {
         var clearDraft = ThinNotesObservation.offer(inbox, clear);
         assertNotNull(clearDraft);
         assertEquals(List.of("Back to inbox", "Search mail", "Clear search"), clearDraft.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.refreshesInbox(inbox, clearDraft.layer(), "button", "Clear search"));
+        assertFalse(ThinNotesObservation.refreshesInbox(inbox, "inbox-list", "button", "Clear search"));
+        assertFalse(ThinNotesObservation.refreshesInbox(inbox, clearDraft.layer(), "field", "Clear search"));
+        assertFalse(ThinNotesObservation.refreshesInbox(wrongCarrier, clearDraft.layer(), "button", "Clear search"));
         assertNull(ThinNotesObservation.offer(inbox, clear.replace("inbox-search", "inbox-list")));
         assertNull(ThinNotesObservation.offer(inbox, clear.replace("\"label\":\"Clear search\"", "\"label\":\"Back to inbox\"")));
         assertNull(ThinNotesObservation.offer(inbox, clear.replace("\"label\":\"Clear search\"", "\"label\":\"Clear search\",\"consequence\":\"destructive\"")));
@@ -4441,7 +4445,7 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, checklist.layer(), "field", "New item", "One\tTwo"));
     }
 
-    @Test public void admitsClearFilterOnlyInTheSignedNotesList() {
+    @Test public void admitsClearFilterAndNotePositionsOnlyInTheSignedNotesList() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
@@ -4453,6 +4457,23 @@ public final class AlphaSuitePolicyTest {
         var clear = ThinNotesObservation.offer(notes, offered);
         assertNotNull(clear);
         assertEquals(List.of("Notes options", "Clear filter"), clear.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String position = "Open note in position 2";
+        String row = offered.replace("Clear filter", position);
+        var rows = ThinNotesObservation.offer(notes, row);
+        assertNotNull(rows);
+        assertEquals(List.of("Notes options", position), rows.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.opensNotePosition(notes, rows.layer(), "button", position));
+        for (String invalid : List.of("Open note in position", "Open note in position 0", "Open note in position 02",
+                "Open note in position 2 private", "open note in position 2", " Open note in position 2")) {
+            assertNull(ThinNotesObservation.offer(notes, row.replace(position, invalid)));
+        }
+        assertNull(ThinNotesObservation.offer(wrongCarrier, row));
+        assertNull(ThinNotesObservation.offer(notes, row.replace("notes-list", "notes-editor")));
+        assertNull(ThinNotesObservation.offer(notes, row.replace("\"button\",\"label\":\"Open note", "\"field\",\"label\":\"Open note")));
+        assertNull(ThinNotesObservation.offer(notes, row.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", "")));
+        assertNull(ThinNotesObservation.offer(notes, row.replace(position, position + "\",\"value\":\"Private")));
+        var other = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        assertNull(ThinNotesObservation.offer(other, row.replace("notes", "inbox")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("notes-list", "notes-preview")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("\"role\":\"button\",\"label\":\"Clear filter\"", "\"role\":\"field\",\"label\":\"Clear filter\"")));
