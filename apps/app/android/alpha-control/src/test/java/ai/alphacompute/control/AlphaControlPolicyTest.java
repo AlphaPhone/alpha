@@ -21,6 +21,57 @@ public final class AlphaControlPolicyTest {
         if (!condition) throw new AssertionError(message);
     }
 
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Test
+    public void steppingAsideCannotRetargetInputOrReviveAnInterruptedLaunch() throws Exception {
+        String pkg = "org.mozilla.firefox";
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) -> CompletableFuture.completedFuture(
+            new AlphaUiControlExecutor.TransportResponse(200, "{\"snapshotId\":9}".getBytes(StandardCharsets.UTF_8))));
+        var window = new AtomicInteger(10);
+        Runnable replace = () -> {
+            int id = window.incrementAndGet();
+            var screen = new AlphaAccessibilityService.CapturedObservation(id, pkg, "Browser", null,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, id, List.of());
+            check(executor.postObservation(null, screen, null, AlphaUiControlExecutor.ObservationBody.TARGET,
+                null, () -> true, null) == 9, "the same package returned a new window");
+        };
+        var ended = new AtomicInteger();
+        AlphaUiControlExecutor.setOverlayBridge(new AlphaUiControlExecutor.OverlayBridge() {
+            public void onControlStep(String owner, String type, boolean active) {
+                if (!active) ended.incrementAndGet();
+                else if (!AlphaControlPolicy.requiresSnapshot(type)) executor.onScreenOff();
+            }
+            public boolean coversScreen() {
+                replace.run();
+                return false;
+            }
+            public void onDodgeCoordinates(float x, float y, long durationMs) {
+                throw new AssertionError("cannot prepare input on the replacement");
+            }
+            public java.util.function.BooleanSupplier ambientScreenConsent() { return () -> false; }
+        });
+        try {
+            replace.run();
+            var actions = List.of(
+                new JSONObject().put("type", "ui_click").put("x", 10).put("y", 20),
+                new JSONObject().put("type", "ui_gesture").put("kind", "tap").put("startX", 10).put("startY", 20),
+                new JSONObject().put("type", "ui_scroll").put("direction", "down"),
+                new JSONObject().put("type", "ui_global_action").put("action", "back"),
+                new JSONObject().put("type", "ui_key_event").put("keyCode", "ENTER"),
+                new JSONObject().put("type", "app_launch_package").put("packageName", pkg),
+                new JSONObject().put("type", "app_open_url").put("url", "https://example.org")
+            );
+            for (var op : actions) {
+                var result = executor.executeOperation(op, 9, pkg);
+                check("refused".equals(result.outcome) && "STALE_SNAPSHOT".equals(result.refusalCode),
+                    "retired while stepping aside: " + op.getString("type"));
+            }
+            check(window.get() == 16 && ended.get() == actions.size(), "only UI steps awaited the sheet, all stepped back");
+        } finally {
+            AlphaUiControlExecutor.setOverlayBridge(null);
+        }
+    }
+
     @Test
     public void delayedLockStopsObservationAndControlWhileStillAllowingCleanup() {
         check(!AlphaAccessibilityService.interactiveOwner(null), "missing device state is protected");

@@ -6,6 +6,7 @@ import android.view.MotionEvent;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * Dual-mode execution coordinator managing visible {@link ExecutionMode#FOREGROUND} control sessions
@@ -219,6 +220,13 @@ public final class VirtualDisplaySessionManager {
         int densityDpi,
         boolean allowForegroundFallback
     ) {
+        return startSession(packageName, activityName, requestedMode, width, height, densityDpi, allowForegroundFallback, () -> true);
+    }
+
+    StartResult startSession(
+        String packageName, String activityName, ExecutionMode requestedMode, int width, int height, int densityDpi,
+        boolean allowForegroundFallback, BooleanSupplier authorized
+    ) {
         String pkg = packageName == null ? "" : packageName.trim();
         String act = activityName == null ? "" : activityName.trim();
         if (!AlphaControlPolicy.isValidPackageName(pkg) || AlphaControlPolicy.isBlockedTarget(pkg, act)) {
@@ -231,7 +239,7 @@ public final class VirtualDisplaySessionManager {
 
         SessionSnapshot updated;
         synchronized (lock) {
-            releaseOwnedVirtualDisplayLocked();
+            if (!authorized.getAsBoolean()) return StartResult.refused("SCREEN_CHANGED", current);
             int sessionId = nextSessionId.incrementAndGet();
             if (targetMode == ExecutionMode.VIRTUAL_DISPLAY) {
                 if (bridgeHost != null && bridgeHost.supportsVirtualDisplay()) {
@@ -245,9 +253,14 @@ public final class VirtualDisplaySessionManager {
                             SessionState.RUNNING, TakeoverReason.NONE, "fallback_create_failed", true, false
                         );
                     } else {
-                        boolean launched = bridgeHost.launchPackageOnDisplay(displayId, pkg, act);
+                        boolean launched = false;
+                        try {
+                            if (!authorized.getAsBoolean()) return StartResult.refused("SCREEN_CHANGED", current);
+                            launched = bridgeHost.launchPackageOnDisplay(displayId, pkg, act);
+                        } finally {
+                            if (!launched) bridgeHost.releaseVirtualDisplay(displayId);
+                        }
                         if (!launched) {
-                            bridgeHost.releaseVirtualDisplay(displayId);
                             if (!allowForegroundFallback) {
                                 return StartResult.refused("VIRTUAL_DISPLAY_LAUNCH_FAILED", current);
                             }
@@ -276,6 +289,10 @@ public final class VirtualDisplaySessionManager {
                     SessionState.RUNNING, TakeoverReason.NONE, "", false, false
                 );
             }
+            if (updated.mode == ExecutionMode.FOREGROUND && !authorized.getAsBoolean()) {
+                return StartResult.refused("SCREEN_CHANGED", current);
+            }
+            releaseOwnedVirtualDisplayLocked();
             current = updated;
         }
         notifyListener(updated);
