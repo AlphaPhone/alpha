@@ -116,14 +116,21 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       "Summarize the latest message from Slackbot in one sentence without quoting it.",
       "Summarize the latest message from Slackbot, in one sentence without quoting it.",
       "Summarize the latest message from Slackbot without quoting it, in two short lines.",
-      "Read my latest Slackbot direct message",
+      "Read my latest Slackbot direct message", "Read my latest message from @USLACKBOT",
+      "Show me the latest DM from <@USLACKBOT>", "What did USLACKBOT say on Slack?",
       "Could you read my last Slackbot DM?", "Show me the most recent direct message from @Slackbot",
     ]) {
       const request = ask(text)
       const [direct] = lookup(runtime, request)
       expect(turnNotes.get(read)?.(runtime, request)).toContain("SLACK_READ_MESSAGES")
-      expect(direct?.reads({ person: "Slackbot", limit: 20 })).toBe(true)
-      expect(direct?.reads({ person: "another member", limit: 20 })).toBe(false)
+      for (const person of ["Slackbot", "@Slackbot", "USLACKBOT", "@USLACKBOT", "<@USLACKBOT>", "<@USLACKBOT|slackbot>"]) {
+        expect(direct?.reads({ person, limit: 20 })).toBe(true)
+      }
+      for (const person of ["another member", "Slackbot Support", "USLACK", "USLACKBOT-team", "<@UOTHER|slackbot>", "<@USLACKBOT|other>"]) {
+        expect(direct?.reads({ person, limit: 20 })).toBe(false)
+      }
+      expect(direct?.reads({ person: "@slackbot", thread: "123.456", limit: 20 })).toBe(false)
+      expect(direct?.reads({ person: "USLACKBOT", limit: 51 })).toBe(false)
       expect(direct?.reads({ person: "Slackbot", channel: "#general", limit: 20 })).toBe(false)
       expect(lookup(runtime, { ...request, entityId: stringToUuid("another-owner") })).toEqual([])
     }
@@ -132,9 +139,14 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       "Summarize the latest message from Slackbot in #general, in one sentence without quoting it",
       "Read the last message from Slackbot and check email", "Don't read my latest Slackbot DM",
       "Read the newest message from Slackbot Support", "Write a message to Slackbot",
+      "Show my latest DM from <@USLACKBOT> in #general", "Read the latest DM from <@UOTHER|slackbot>",
     ]) {
       expect(lookup(runtime, ask(text))).toEqual([])
     }
+    expect(named?.reads({ person: "@Slackbot", limit: 20 })).toBe(false)
+    const selected = { person: "@USLACKBOT", limit: 20 }
+    await read.handler(runtime, ask("Read my latest Slackbot DM"), undefined, { parameters: { ...selected, workspace: "Guessed" } })
+    expect(selections.at(-1)).toEqual(selected)
     const polite = ask("Please tell me what Casey Lee said in Slack.")
     expect(lookup(runtime, polite)[0]?.reads({ person: "Casey Lee", limit: 20 })).toBe(true)
     await read.handler(runtime, polite, undefined, { parameters: { person: "Casey Lee", limit: 20, workspace: "Guessed" } })
@@ -202,7 +214,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     }
   })
 
-  it("requires an incoming Slackbot message before accepting a summary of the direct conversation", async () => {
+  it("requires member IDs for the direct peer and the latest incoming Slackbot message", async () => {
     const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
     const owner = stringToUuid("slack-owner")
     const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
@@ -216,16 +228,39 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     if (!check) throw new Error("Missing Slackbot reply check")
     const sent = { ts: "1700000002.000000", user: "Maya", text: "When is the review?", replies: 0 }
     const received = { ts: "1700000001.000000", user: "Slackbot", text: "Review on Friday", replies: 0 }
-    const page = (...messages: (typeof sent)[]) => ({
+    const page = (...messages: (typeof sent & { userId?: string })[]) => ({
       action: read.name, params: { person: "Slackbot", limit: 20 },
       result: { success: true, data: { workspace: "Alpha Team", channel: "D012345", messages } },
     })
     const summary = "Slackbot says the review is Friday."
     expect(check(summary, [page(sent)])?.fixed).toBe("I couldn’t verify a message from Slackbot in that conversation.")
     expect(check(summary, [page({ ...received, user: "Slackbot Support" })])?.fixed).toBeDefined()
-    expect(check(summary, [page(sent, received)])).toBeUndefined()
-    expect(check(summary, [page({ ...received, user: "USLACKBOT" })])).toBeUndefined()
-    expect(check(summary, [page()])?.fixed).toBe("Slack returned no messages in that direct conversation.")
+    expect(check(summary, [page(sent, received)])?.fixed).toBeDefined()
+    expect(check(summary, [page({ ...received, user: "USLACKBOT" })])?.fixed).toBeDefined()
+    const direct = (step: ReturnType<typeof page>, peer = "USLACKBOT", channel = "D012345") => ({
+      ...step, result: { ...step.result, data: { ...step.result.data, peer, channel } },
+    })
+    const incoming = { ...received, user: "Service notices", userId: "USLACKBOT" }
+    const outgoing = { ...sent, userId: "U012345" }
+    const verified = page(outgoing, incoming)
+    expect(check(summary, [verified])?.fixed).toBeDefined()
+    expect(check(summary, [direct(verified, "U012345")])?.fixed).toBeDefined()
+    expect(check(summary, [direct(verified, "USLACKBOT", "C012345")])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page(received))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page({ ...received, userId: "U012345" }))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page({ ...incoming, ts: "unknown" }))])?.fixed).toBeDefined()
+    const blank = { ...incoming, ts: "1700000003.000000", text: " " }
+    expect(check(summary, [direct(page(incoming, blank))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page(blank, incoming))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(verified)])).toBeUndefined()
+    for (const person of ["@slackbot", "USLACKBOT", "<@USLACKBOT|Slackbot>"]) {
+      const asPerson = (step: ReturnType<typeof page>) => ({ ...step, params: { person, limit: 20 } })
+      expect(check(summary, [asPerson(direct(verified))])).toBeUndefined()
+      expect(check(summary, [asPerson(direct(verified, "U012345"))])?.fixed).toBeDefined()
+      expect(check(summary, [asPerson(direct(page(received)))])?.fixed).toBeDefined()
+    }
+    expect(check(summary, [page()])?.fixed).toBe("I couldn’t verify a message from Slackbot in that conversation.")
+    expect(check(summary, [direct(page())])?.fixed).toBe("Slack returned no messages in that direct conversation.")
     const refusal = "You have no direct messages with Slackbot in Alpha Team."
     expect(check(summary, [{ ...page(), result: {
       success: false, verifiedUserFacing: true, userFacingText: refusal, data: { refusal: "no-direct" },
