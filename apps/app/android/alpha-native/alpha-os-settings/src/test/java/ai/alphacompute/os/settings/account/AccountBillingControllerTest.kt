@@ -31,6 +31,7 @@ class AccountBillingControllerTest {
         override val residentSession = MutableStateFlow<ResidentSession?>(session(1))
         override val agentStartReview = MutableStateFlow<String?>(null)
         var beforeLifecycle: () -> Unit = {}
+        var beforeSignIn: suspend () -> Unit = {}
 
         var signInHandler: suspend (String, String) -> String? = { _, _ -> null }
         var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
@@ -110,7 +111,9 @@ class AccountBillingControllerTest {
             return cloudHandler(method, path, queryJson, headersJson, bodyJson)
         }
 
-        override suspend fun signInCall(method: String, argsJson: String): String? {
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? {
+            beforeSignIn()
+            if (current?.invoke() == false) return null
             recordedSignInCalls.add(method to argsJson)
             return signInHandler(method, argsJson)
         }
@@ -3612,6 +3615,69 @@ class AccountBillingControllerTest {
             assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
             controller.close()
         }
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun backingOutWhileCoreConnectsDoesNotOpenGoogle() = runTest {
+        val connected = CompletableDeferred<Unit>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            beforeSignIn = { connected.await() }
+            signInHandler = { _, _ -> """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn { error("Welcome was closed") }
+        runCurrent()
+        assertTrue(controller.state.value.awaitingSignInReturn)
+        controller.closeEmailSignInForm()
+        connected.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), bridge.recordedSignInCalls.map { it.first })
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertNull(controller.state.value.errorMessage)
+
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
+        assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun googleCanStartWhenTheFirstSessionArrivesWhileCoreConnects() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            residentSession.value = null
+            beforeSignIn = { residentSession.value = session(1) }
+            signInHandler = { _, _ -> """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
+        assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun aNewSessionDoesNotInheritAPendingGoogleLaunch() = runTest {
+        val connected = CompletableDeferred<Unit>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            beforeSignIn = { connected.await() }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn()
+        runCurrent()
+        assertTrue(controller.state.value.awaitingSignInReturn)
+        bridge.residentSession.value = bridge.session(2)
+        connected.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), bridge.recordedSignInCalls.map { it.first })
+        assertTrue(controller.state.value.canSkipSignIn)
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertNull(controller.state.value.errorMessage)
+        controller.close()
     }
 
     // spec/app/account/signIn.md, "Story: Change my mind"

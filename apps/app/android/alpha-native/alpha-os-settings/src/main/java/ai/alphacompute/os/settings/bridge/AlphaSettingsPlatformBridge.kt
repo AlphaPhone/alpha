@@ -95,7 +95,7 @@ interface SettingsPlatformBridge {
         timeoutMs: Long = 12_000L,
     ): SettingsBrokerReply
 
-    suspend fun signInCall(method: String, argsJson: String = "{}"): String?
+    suspend fun signInCall(method: String, argsJson: String = "{}", current: (() -> Boolean)? = null): String?
 
     suspend fun corePluginCall(pluginName: String, method: String, argsJson: String = "{}"): CorePluginReply
 
@@ -461,8 +461,9 @@ class AndroidSettingsPlatformBridge(
             )
     }
 
-    override suspend fun signInCall(method: String, argsJson: String): String? = withContext(Dispatchers.IO) {
+    override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? = withContext(Dispatchers.IO) {
         val broker = platform.await(if (method == "startGoogle") 4_000L else 2_000L) ?: return@withContext null
+        if (current != null && !withContext(Dispatchers.Main.immediate) { current() }) return@withContext null
         runCatching { broker.signInCall(method, argsJson) }.getOrNull()
     }
 

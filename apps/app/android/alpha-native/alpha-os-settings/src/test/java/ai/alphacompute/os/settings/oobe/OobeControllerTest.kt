@@ -253,7 +253,7 @@ class OobeControllerTest {
             timeoutMs: Long,
         ) = SettingsBrokerReply(status = 200, body = "{}")
 
-        override suspend fun signInCall(method: String, argsJson: String): String? = signInJson
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? = signInJson
 
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply {
             coreCalls += Triple(pluginName, method, argsJson)
@@ -398,7 +398,7 @@ class OobeControllerTest {
         var browser = CompletableDeferred<String>()
         val calls = mutableListOf<String>()
         val bridge = object : SettingsPlatformBridge by FakeCoreBridge(null, null) {
-            override suspend fun signInCall(method: String, argsJson: String): String? {
+            override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? {
                 calls += method
                 return if (method == "startGoogle") browser.await() else "{}"
             }

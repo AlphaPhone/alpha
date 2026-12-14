@@ -53,7 +53,7 @@ class PasswordVaultControllerTest {
             expectedCredentialId: String?,
             timeoutMs: Long,
         ) = SettingsBrokerReply(status = 404)
-        override suspend fun signInCall(method: String, argsJson: String): String? = null
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? = null
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply =
             pluginHandler(pluginName, method, argsJson)
         override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean = false
