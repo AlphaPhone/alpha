@@ -10,6 +10,7 @@ import type { Resident, Shown } from "../runtime/ui.tsx";
 import { AutomationWords, type TaskFailureReason, editAutomation, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
 import type { Prompt } from "./api.vibe";
 import type { WorkflowRow } from "./list.vibe";
+import { workflowTimeEdit } from "./when.ts";
 
 interface AutomationProps extends Pick<Shown<Resident | Machine | AutomationWords>, "runtime"> {
   readonly row?: WorkflowRow;
@@ -192,10 +193,12 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
                 variant={state.when.days.includes(index) ? "primary" : "secondary"} onClick={() => send(toggleDay)}>{day.slice(0, 3)}</Button>;
             })}
           </div>}
-          <label className="grid gap-1 text-sm">Time in {draft.zone}
-            <Input type="time" value={time} disabled={!canSetCurrentTime} onChange={(event) => {
-              const [hour, minute] = event.currentTarget.value.split(":").map(Number);
-              if (hour !== undefined && minute !== undefined) send({ type: "setTime", hour, minute });
+          <label className="grid gap-1 text-sm">
+            <span data-screen-withheld="">Time in {draft.zone}</span>
+            <Input type="time" aria-label="Time" aria-description={draft.zone} data-screen-value-withheld=""
+              value={time} disabled={!canSetCurrentTime} onChange={(event) => {
+              const edit = workflowTimeEdit(event.currentTarget.value);
+              if (edit) send(edit);
             }} />
           </label>
         </fieldset> : <p className="text-sm text-muted-foreground">{schedule}</p>}
@@ -223,7 +226,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
       )}
       {state.change.attempt.outcome === "Refused" && state.fired === "NotFired" && <Alert variant="warn">Not applied</Alert>}
       {row !== undefined && !reviewEdit && state.review.showing && (
-        <div role="group" aria-label="Review workflow action" className="mt-6 border-t border-border pt-4">
+        <div role="group" aria-label="Review workflow action" data-screen-withheld="" className="mt-6 border-t border-border pt-4">
           <p className="leading-chat font-semibold">{reviewedPower ? `${reviewLabel(state.proposed)} “${reviewedPower.name}”?`
             : state.proposed === "Remove" ? `${menuLabel(row, "Remove")}?` : `${reviewLabel(state.proposed)}?`}</p>
           <div className="mt-6 flex flex-wrap gap-2.5">
