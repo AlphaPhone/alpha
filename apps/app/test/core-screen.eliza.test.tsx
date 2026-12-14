@@ -48,6 +48,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
     { view: "workflows", label: "Date (YYYY-MM-DD)", layer: "workflows-editor", noun: "workflow" },
     { view: "workflows", label: "Time", layer: "workflows-automation-draft", noun: "workflow" },
+    { view: "workflows", label: "Workflow name", layer: "workflows-rename-edited", noun: "workflow" },
     { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
     { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
     { view: "files", label: "Name", layer: "files-rename-draft", noun: "rename" },

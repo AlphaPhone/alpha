@@ -5,6 +5,8 @@ import type { Access, AccessGrant, Alert, Holder, Reading } from "../../gen/app_
 import { storageKnown } from "../../gen/app__settings__facts.effect.vibe"
 import type { Grant } from "../../gen/kit__permission.ts"
 import { appVersion } from "./build.ts"
+import type { Route as HomeRoute } from "../../gen/app__startup__recovery.ts"
+import { openHomeRecovery } from "./homeRecovery.vibe"
 import { calendarAccess } from "./calendar.vibe"
 import { openCarrierSettings } from "./carrier.vibe"
 import { registered } from "./device.vibe"
@@ -173,6 +175,7 @@ export service SystemSettings {
   systemUpdateOffer(): SystemUpdateAction!!
   /** Android's dialog for the Home role; returns when it closes. Whether Alpha holds the role is read again, never taken from the dialog. */
   requestHome(): void!!
+  recoverHome(route: HomeRoute): boolean!!
   /** Android's own page for `target`, for Alpha itself where the page is about Alpha. */
   open(target: Target, channel: string): Opened!!
   /** The problems the phone's log holds, each by its classes and reasons alone, or none where it could not be read. */
@@ -544,6 +547,7 @@ export const phoneSystemSettings = Layer.succeed(SystemSettings, {
     return systemUpdateAction(phone?.fieldUpdaterEligible === true, phone?.systemUpdaterAvailable === true)
   }),
   requestHome: () => ignore(tryPromise(async () => (await systemOf()).requestRole({ role: "home" }))),
+  recoverHome: (route) => promise(() => openHomeRecovery(route)),
   open: opening,
   problems: () => Effect.map(settled(async () => (await systemOf()).crashLog()), Option.map((log) => log.entries.map(problemOf))),
   clearProblems: () => Effect.map(settled(async () => (await systemOf()).clearCrashLog()), Option.isSome),
@@ -562,6 +566,7 @@ export const browserSystemSettings = Layer.succeed(SystemSettings, {
   localeInfo: () => succeed(Option.none<{ readonly locale: string; readonly hour24: boolean }>()),
   systemUpdateOffer: () => succeed<SystemUpdateAction>("NoSystemUpdate"),
   requestHome: () => Effect.void,
+  recoverHome: () => succeed(false),
   open: () => succeed<Opened>("NotAtAll"),
   problems: () => succeed(Option.none<ReadonlyArray<Problem>>()),
   clearProblems: () => succeed(false),

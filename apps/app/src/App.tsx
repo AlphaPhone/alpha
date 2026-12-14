@@ -1,5 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
-import { Alert, AppHeader, EmptyState, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
+import { Alert, AppHeader, EmptyState, SHEET_EASE, StartupMark, cn, pageMark } from "@repo/ui";
 import { Effect, Option, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
@@ -41,7 +41,7 @@ import {
   watchAppSurface,
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
-import { isIOS, native } from "./platform/device.vibe";
+import { native } from "./platform/device.vibe";
 import type { Booted } from "./boot.tsx";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
@@ -59,7 +59,7 @@ import { StandaloneView, type AlphaSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
-import { launcherBeforeMount, openHomeSettings, reloadPage } from "./startup/recovery.vibe";
+import { LaunchFailure } from "./startup/LaunchFailure.tsx";
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
@@ -726,7 +726,6 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const launcher = canvas?.launcher ?? false;
   const coarse = useSyncExternalStore(watchPrimaryPointer, coarsePointer, () => false);
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
-  const [switchFailed, setSwitchFailed] = useState(false);
   const frame = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
@@ -782,19 +781,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   }, [canGoBack, previewed]);
   if (!state) {
     if (updating) return <>{alpha.slot("overlay")}</>;
-    const asHome = launcher || launcherBeforeMount();
     return cause
-      ? <StartupFailureScreen
-          kind="FailedToStart"
-          platform={isIOS() ? "ios" : phone ? "android" : "web"}
-          version={versions().app}
-          asHome={asHome}
-          switchFailed={switchFailed}
-          onReload={reloadPage}
-          onSwitchHome={asHome ? () => {
-            void alpha.runtime.runPromise(openHomeSettings()).then((ok) => { if (!ok) setSwitchFailed(true); }, () => setSwitchFailed(true));
-          } : undefined}
-        />
+      ? <LaunchFailure version={versions().app} />
       : <ShellLayerHost alpha={alpha} portalContainer={portalNode}>{null}{cover}</ShellLayerHost>;
   }
   const inert = shellFailed || (layers !== undefined && layers.pageInert);
@@ -808,7 +796,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
     && adjacentAskSheet(state, canvas?.landscapeInput === true);
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
-  const assistantHidden = signingIn || accessHolding;
+  const assistantCoversAccess = pageReady && accessCoveredAt(state, false, false);
+  const assistantHidden = signingIn || (accessHolding && !assistantCoversAccess);
   const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
@@ -842,7 +831,11 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
           data-screen-lowers={!signingIn && !inert && fullScreen ? "" : undefined}
         >
-          {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
+          {signingIn || accessHolding ? (
+            <div className="contents" data-alpha-first-run={signingIn ? "sign-in" : "access"} data-screen-withheld-view="">
+              {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
+            </div>
+          ) : null}
           {!signingIn && !accessHolding && comms && alpha.slot("phone/stage")}
           {signingIn || accessHolding || page === undefined || !page.editorsMounted ? null : (
             <>
@@ -907,7 +900,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           )}
           inert={assistantHeld}
         >
-          {!signingIn && !accessHolding && alpha.slot("assistant")}
+          {!assistantHidden && alpha.slot("assistant")}
         </AssistantHost>
         <div data-alpha-top-alerts="" className="pointer-events-none fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto flex max-w-103 flex-col gap-2 px-3 pt-2 *:pointer-events-auto">
           {alpha.slot("overlay")}

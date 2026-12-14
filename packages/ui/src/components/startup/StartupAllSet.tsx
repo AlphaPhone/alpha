@@ -31,7 +31,7 @@ export function StartupAllSet({ trouble, notSaved = false, children, onDone }: S
   const { headingRef, content } = useStartupPanel(() => onDone?.());
   return (
     <Dialog open>
-      <DialogContent {...content}>
+      <DialogContent {...content} data-screen-observe-only="">
         <div className="m-auto flex w-full max-w-90 flex-col items-center text-center">
           <span aria-hidden className="relative mb-7 grid size-20 place-items-center rounded-full bg-secondary [@media(max-height:500px)]:mb-4 [@media(max-height:500px)]:size-14">
             <Check className="size-9 [@media(max-height:500px)]:size-7" />

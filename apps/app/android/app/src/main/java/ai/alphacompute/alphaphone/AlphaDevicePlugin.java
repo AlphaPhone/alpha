@@ -5,6 +5,7 @@ import ai.eliza.plugins.system.SystemSettingsPages;
 import ai.eliza.plugins.system.SystemShade;
 import android.Manifest;
 import android.app.NotificationManager;
+import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -291,6 +292,49 @@ public final class AlphaDevicePlugin extends Plugin {
    call.resolve(out);
   });
  }
+ static String homeRecoveryAction(String route) {
+  return switch (route) {
+   case "Chooser" -> Settings.ACTION_HOME_SETTINGS;
+   case "DefaultApps" -> Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS;
+   case "AndroidSettings" -> Settings.ACTION_SETTINGS;
+   default -> null;
+  };
+ }
+
+ static boolean mayRecoverHome(MainActivity home) {
+  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
+  try {
+   RoleManager roles = home.getSystemService(RoleManager.class);
+   return !home.isAssistantSurface() && shareForeground(home) && roles != null
+     && roles.isRoleAvailable(RoleManager.ROLE_HOME) && roles.isRoleHeld(RoleManager.ROLE_HOME);
+  } catch (RuntimeException unavailable) {
+   return false;
+  }
+ }
+
+ static boolean tryHomeRecovery(MainActivity home, String route) {
+  String action = homeRecoveryAction(route);
+  if (action == null || !mayRecoverHome(home)) return false;
+  try {
+   home.startActivity(handOff(new Intent(action).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)));
+   return true;
+  } catch (RuntimeException unavailable) {
+   return false;
+  }
+ }
+
+ @PluginMethod public void openHomeRecovery(PluginCall call) {
+  if (!(getActivity() instanceof MainActivity home)) {
+   call.reject("Home settings unavailable");
+   return;
+  }
+  String route = call.getString("route", "");
+  home.runOnUiThread(() -> {
+   if (tryHomeRecovery(home, route)) call.resolve(new JSObject().put("status", "opened"));
+   else call.reject("Home settings unavailable");
+  });
+ }
+
  @PluginMethod public void openSettings(PluginCall call) {
   String page=call.getString("page","");
   // The explicit Settings-home action is separate from the shared specific-page allowlist.

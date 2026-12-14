@@ -18,6 +18,9 @@ import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.content.Context;
 import android.graphics.Rect;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -46,6 +49,9 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
@@ -1186,6 +1192,132 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         } finally {
             channel.retire(1);
         }
+    }
+
+    @Implements(AudioManager.class)
+    public static class AlarmVolume {
+        int level = 6;
+        int max = 10;
+        int minimum;
+        int writes;
+        int expectedStream = AudioManager.STREAM_ALARM;
+        int ringer = AudioManager.RINGER_MODE_NORMAL;
+        boolean zeroMutes = true;
+
+        @Implementation protected int getStreamMaxVolume(int stream) { return max; }
+        @Implementation protected int getStreamMinVolume(int stream) { return 0; }
+        @Implementation protected int getStreamVolume(int stream) { return level; }
+        @Implementation protected int getRingerMode() { return ringer; }
+        @Implementation protected void setRingerMode(int mode) { ringer = mode; }
+        @Implementation protected boolean isStreamMute(int stream) {
+            return stream == AudioManager.STREAM_RING ? ringer == AudioManager.RINGER_MODE_SILENT : zeroMutes && level == 0;
+        }
+        @Implementation(minSdk = 33)
+        protected List<AudioDeviceInfo> getAudioDevicesForAttributes(AudioAttributes attributes) { return List.of(); }
+        @Implementation protected void adjustStreamVolume(int stream, int adjustment, int flags) {
+            assertEquals(AudioManager.STREAM_ALARM, stream);
+            assertEquals(AudioManager.ADJUST_MUTE, adjustment);
+        }
+        @Implementation protected void setStreamVolume(int stream, int requested, int flags) {
+            assertEquals(expectedStream, stream);
+            writes++;
+            level = Math.max(minimum, requested);
+        }
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void anUnconfirmedMuteKeepsTheLastConfirmedVolumeForRestoration() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        var mute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "mute", null);
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        assertTrue(AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute).muted());
+        audio.level = 4;
+        audio.minimum = 1;
+        var clamped = AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 10, false), clamped);
+        assertEquals(2, audio.writes);
+        audio.minimum = 0;
+        audio.level = 0;
+        var restored = AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 60, false), restored);
+        assertEquals(3, audio.writes);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void volumeStepsAndDefaultRestorationUseTheSelectedStreamsOwnRange() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        audio.level = 0;
+        audio.max = 25;
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        assertEquals(52, AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute).percent());
+        assertEquals(13, audio.level);
+        audio.max = 13;
+        var down = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "down", null);
+        var up = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "up", null);
+        AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, down);
+        assertEquals(12, audio.level);
+        AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, up);
+        assertEquals(13, audio.level);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void zeroAlarmIndexWithoutConfirmedSilenceDoesNotReplaceTheKeptLevel() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        var mute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "mute", null);
+        assertTrue(AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute).muted());
+        audio.level = 4;
+        audio.zeroMutes = false;
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 40, false),
+            AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute));
+        assertEquals(4, audio.level);
+        audio.level = 0;
+        audio.zeroMutes = true;
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        assertEquals(60, AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute).percent());
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void ringerMuteUsesSilentModeAndUnmuteReturnsToNormal() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        audio.expectedStream = AudioManager.STREAM_RING;
+        var mute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("ring", "mute", null);
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("ring", "unmute", null);
+        assertTrue(AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute).muted());
+        assertEquals(AudioManager.RINGER_MODE_SILENT, audio.ringer);
+        assertEquals(0, audio.writes);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "ring", 60, false),
+            AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute));
+        assertEquals(AudioManager.RINGER_MODE_NORMAL, audio.ringer);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void percentageRoundsExactHalfLevelsUp() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        audio.max = 50;
+        var request = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", null, 53);
+        assertEquals(54, AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, request).percent());
+        assertEquals(27, audio.level);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void unmuteLeavesAnAlreadyAudibleVolumeAlone() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        var result = AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 60, false), result);
+        assertEquals(0, audio.writes);
     }
 
     // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"

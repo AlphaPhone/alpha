@@ -48,7 +48,7 @@ export function StartupFailureScreen({ kind, version, platform, withoutWebView =
   const titleId = useId();
   const layerRef = useLayerRef("DialogLayer");
   return (
-    <div ref={layerRef} role="alertdialog" aria-modal="true" aria-labelledby={titleId} className="fixed inset-0 z-alert flex overflow-auto bg-background p-6 text-foreground">
+    <div ref={layerRef} data-screen-observe-only="" role="alertdialog" aria-modal="true" aria-labelledby={titleId} className="fixed inset-0 z-alert flex overflow-auto bg-background p-6 text-foreground">
       <div className="m-auto flex w-full max-w-sm flex-col gap-4">
         <TriangleAlert aria-hidden className="size-10 text-warn" />
         <h1 id={titleId} className="font-display text-3xl font-light">Something went wrong</h1>

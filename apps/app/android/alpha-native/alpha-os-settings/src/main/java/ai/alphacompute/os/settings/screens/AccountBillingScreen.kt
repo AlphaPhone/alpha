@@ -118,9 +118,11 @@ fun AccountBillingScreen(
     onOpenEmailSignIn: () -> Unit,
     onCloseEmailSignIn: () -> Unit,
     onSendEmailCode: (String) -> Unit,
+    onRetrySms: () -> Unit,
     onVerifyEmailCode: (String) -> Unit,
     onSignOut: () -> Unit,
     onChoosePlan: (String) -> Unit,
+    onCheckPayment: () -> Unit,
     onOpenBillingPortal: () -> Unit,
     onOpenInvoice: (String) -> Unit,
     onCancelSubscription: () -> Unit,
@@ -154,12 +156,11 @@ fun AccountBillingScreen(
     var redeemInput by remember(state.signIn) { mutableStateOf("") }
     var referralInput by remember(state.signIn) { mutableStateOf("") }
     var emailInput by remember(state.signIn) { mutableStateOf(state.emailSignIn.email) }
-    var otpInput by remember(state.signIn, state.emailSignIn.attemptId) { mutableStateOf("") }
+    var otpInput by remember(state.signIn, state.emailSignIn.attemptId, state.emailSignIn.secondFactorMethod, state.emailSignIn.awaitingCode) {
+        mutableStateOf("")
+    }
 
-    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.awaitingCode, state.emailSignIn.awaitingSecondFactor) {
-        if (!state.emailSignIn.awaitingCode || state.emailSignIn.awaitingSecondFactor) {
-            otpInput = ""
-        }
+    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.email) {
         if (!state.emailSignIn.active && state.emailSignIn.email.isBlank()) {
             emailInput = ""
         }
@@ -286,8 +287,7 @@ fun AccountBillingScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when {
-                                        state.profile != null -> state.profile.name.ifBlank { state.profile.primaryContact }
-                                        state.isSignedIn -> "Alpha Cloud Account"
+                                        state.isSignedIn -> state.profile?.displayName ?: "Alpha Cloud"
                                         else -> "Sign in to Alpha Cloud"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
@@ -295,18 +295,20 @@ fun AccountBillingScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = when {
-                                        state.profile != null -> state.profile.primaryContact
-                                        state.signIn.userId != null -> "User ${state.signIn.userId}"
-                                        !state.platformConnected -> "Connect to Alpha to sign in and manage billing."
-                                        else -> "Sign in to see your plan and manage your account."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                val detail = when {
+                                    state.isSignedIn -> state.profile?.let { profile -> profile.primaryContact?.takeUnless { it == profile.displayName } }
+                                    !state.platformConnected -> "Connect to Alpha to sign in and manage billing."
+                                    else -> "Sign in to see your plan and manage your account."
+                                }
+                                if (detail != null) {
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             if (state.loading) {
                                 CircularProgressIndicator(
@@ -352,60 +354,64 @@ fun AccountBillingScreen(
                         }
 
                         if (!state.isSignedIn) {
-                            Button(
-                                onClick = onOpenSignIn,
-                                enabled = !anyBusy && state.platformConnected,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Login,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sign in to Alpha Cloud")
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = onStartGoogleSignIn,
-                                    enabled = !anyBusy && state.platformConnected && state.signIn.googleEnabled,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("Google")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (state.emailSignIn.active) {
-                                            onCloseEmailSignIn()
-                                        } else {
-                                            onOpenEmailSignIn()
-                                        }
-                                    },
-                                    enabled = !anyBusy && state.platformConnected && state.signIn.emailEnabled,
-                                    modifier = Modifier.weight(1f),
+                            if (state.emailSignIn.attemptId == null) {
+                                Button(
+                                    onClick = onOpenSignIn,
+                                    enabled = !anyBusy && !state.emailSignIn.busy && state.platformConnected,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Email,
+                                        imageVector = Icons.AutoMirrored.Rounded.Login,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (state.emailSignIn.active) "Hide email" else "Email code")
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Sign in to Alpha Cloud")
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onStartGoogleSignIn,
+                                        enabled = !anyBusy && !state.emailSignIn.busy && state.platformConnected && state.signIn.googleEnabled,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Google")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (state.emailSignIn.active) {
+                                                onCloseEmailSignIn()
+                                            } else {
+                                                onOpenEmailSignIn()
+                                            }
+                                        },
+                                        enabled = !anyBusy && !state.emailSignIn.busy && state.platformConnected && state.signIn.emailEnabled,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Email,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (state.emailSignIn.active) "Hide email" else "Email code")
+                                    }
                                 }
                             }
                             if (state.emailSignIn.active) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = emailInput,
-                                        onValueChange = { emailInput = it },
-                                        label = { Text("Email address") },
-                                        singleLine = true,
-                                        enabled = !state.emailSignIn.busy,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+                                    if (!state.emailSignIn.fromGoogle) {
+                                        OutlinedTextField(
+                                            value = emailInput,
+                                            onValueChange = { emailInput = it },
+                                            label = { Text("Email address") },
+                                            singleLine = true,
+                                            enabled = !state.emailSignIn.busy && state.emailSignIn.attemptId == null,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                     if (state.emailSignIn.awaitingCode) {
                                         OutlinedTextField(
                                             value = otpInput,
@@ -433,22 +439,32 @@ fun AccountBillingScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            if (state.emailSignIn.awaitingCode) {
-                                                onVerifyEmailCode(otpInput)
-                                            } else {
-                                                onSendEmailCode(emailInput)
+                                            when {
+                                                state.emailSignIn.needsSmsDelivery -> onRetrySms()
+                                                state.emailSignIn.awaitingCode -> onVerifyEmailCode(otpInput)
+                                                else -> onSendEmailCode(emailInput)
                                             }
                                         },
-                                        enabled = !state.emailSignIn.busy,
+                                        enabled = !anyBusy && !state.emailSignIn.busy && when {
+                                            state.emailSignIn.needsSmsDelivery -> true
+                                            state.emailSignIn.awaitingCode -> otpInput.isNotBlank()
+                                            else -> state.signIn.emailEnabled && emailInput.isNotBlank()
+                                        },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
                                             when {
+                                                state.emailSignIn.needsSmsDelivery -> "Retry SMS"
                                                 state.emailSignIn.awaitingSecondFactor -> "Confirm second factor"
                                                 state.emailSignIn.awaitingCode -> "Verify code"
                                                 else -> "Send sign-in code"
                                             },
                                         )
+                                    }
+                                    if (state.emailSignIn.attemptId != null) {
+                                        TextButton(onClick = onCloseEmailSignIn, enabled = !state.emailSignIn.busy) {
+                                            Text("Cancel")
+                                        }
                                     }
                                 }
                             }
@@ -539,14 +555,12 @@ fun AccountBillingScreen(
                     )
                 }
                 if (state.isSignedIn) {
-                    val orgName = state.profile?.organizationName?.takeIf { it.isNotBlank() }
-                        ?: state.profile?.organizationId?.takeIf { it.isNotBlank() }
-                        ?: state.signIn.organizationId.orEmpty()
+                    val orgName = state.profile?.organizationLabel.orEmpty()
                     val expiry = formatShortDate(state.signIn.keyExpiresAtMs)
                     if (orgName.isNotBlank() || expiry.isNotBlank()) {
                         item {
                             val detail = buildList {
-                                if (orgName.isNotBlank()) add("Org: $orgName")
+                                if (orgName.isNotBlank()) add(orgName)
                                 if (expiry.isNotBlank()) add("Device key expires $expiry")
                             }.joinToString(" - ")
                             SettingsActionRow(
@@ -713,14 +727,17 @@ fun AccountBillingScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     val subSummary = when {
-                                        plan == null -> "Tap refresh to read live billing limits from Alpha Cloud."
+                                        plan == null -> "Refresh to check your plan."
+                                        state.needsCloudPlan && state.hasPlanChoices -> "Choose a plan or redeem a code to use Alpha Cloud."
+                                        state.needsCloudPlan -> "Redeem a code or refresh to check available plans."
+                                        plan.sponsoredInference && !plan.includedPlanUsage -> "Chat included"
                                         plan.lifetimePro -> "Complimentary lifetime membership"
                                         plan.planSource == "subscription" && plan.cancelAtPeriodEnd && plan.effectiveUntilMs != null ->
                                             "Cancels on ${formatShortDate(plan.effectiveUntilMs)}"
                                         plan.effectiveUntilMs != null ->
                                             "Active through ${formatShortDate(plan.effectiveUntilMs)}"
                                         plan.includedPlanUsage -> "Active membership"
-                                        else -> "Credit balance ${plan.formattedBalance}"
+                                        else -> plan.allowanceLabel ?: "Credit balance"
                                     }
                                     Text(
                                         text = subSummary,
@@ -731,12 +748,13 @@ fun AccountBillingScreen(
                                 StatusPill(
                                     label = when {
                                         plan == null -> "Unavailable"
+                                        state.needsCloudPlan -> "AI off"
                                         plan.includedPlanUsage -> plan.usageLabel
                                         plan.cancelAtPeriodEnd -> "Ending"
                                         else -> plan.formattedBalance
                                     },
                                     tone = when {
-                                        plan == null -> StatusTone.Neutral
+                                        plan == null || state.needsCloudPlan -> StatusTone.Neutral
                                         plan.planSource == "subscription" && plan.cancelAtPeriodEnd -> StatusTone.Warn
                                         else -> StatusTone.Ok
                                     },
@@ -753,6 +771,9 @@ fun AccountBillingScreen(
                             }
 
                             state.checkoutNotice?.let { Text(it) }
+                            if (state.canCheckPayment) {
+                                OutlinedButton(onClick = onCheckPayment) { Text("Check payment status") }
+                            }
                             state.codeNotice?.let { Text(it) }
                             val usagePct = plan?.usagePercent
                             if (usagePct != null) {
@@ -804,7 +825,7 @@ fun AccountBillingScreen(
                         }
                     }
 
-                    if (plan != null && !plan.lifetimePro) state.offers.forEach { offer ->
+                    if (plan != null && state.hasPlanChoices) state.offers.forEach { offer ->
                         val isCurrent = plan.planSource != "free" && plan.subscriptionPlanKey == offer.key
                         val available = state.canChoosePlan(offer)
                         item {

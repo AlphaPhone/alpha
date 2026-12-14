@@ -2918,7 +2918,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly maxTokens?: number;
             readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive" | "calendar" | "browser";
+              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -4074,10 +4074,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["messages", "messages-search", "Search conversations", "Clear search", "Search conversations is open in Messages."],
           ["files", "files-preview-audio", "Audio preview", "Pause audio", "Audio preview is open in Files."],
           ["photos", "photos-camera-video", "Camera video", "Play video", "Camera video is open in Photos."],
+          ["settings", "settings-phone", "Phone", "Back to General", "Phone is open in Settings."],
           ["notes", "notes-link-remove-review", "Remove web source?", "Cancel", "“Remove web source?” is open in Notes."],
           ["workflows", "workflows-add-more", "Add to Workflows", "Clock alarms", "Add to Workflows is open in Workflows."],
           ["workflows", "workflows-automation-draft", "New automation", "Cancel", "New automation is open in Workflows."],
           ["workflows", "workflows-detail", "Workflow details", "Edit steps", "Workflow details is open in Workflows."],
+          ["workflows", "workflows-actions", "Workflow actions", "Change", "Workflow actions is open in Workflows."],
+          ["workflows", "workflows-rename-draft", "Rename workflow", "Cancel", "Rename workflow is open in Workflows."],
+          ["workflows", "workflows-rename-edited", "Rename workflow", "Cancel", "Rename workflow is open in Workflows."],
           ["workflows", "workflows-step-draft", "Workflow steps", "Review workflow", "Workflow steps is open in Workflows."],
         ] as const) {
           const current = { view, displayed: [{ role: "button", label }] } as const;
@@ -4087,6 +4091,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(extra).toHaveProperty("text", expect.stringContaining("The current view is "));
           expect(extra).toMatchObject({ toolCalls: [] });
           expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
+        }
+        for (const [view, layer, text, app] of [
+          ["browser", "browser-loading", "Loading page", "Browser"],
+          ["camera", "camera-recording", "Recording video", "Camera"],
+          ["photos", "photos-viewer-loading", "Loading preview", "Photos"],
+          ["photos", "photos-viewer-failed", "Preview unavailable", "Photos"],
+          ["photos", "photos-viewer-hidden", "Viewer controls hidden", "Photos"],
+        ] as const) {
+          expect(await ask("Which panel is open?", { view, displayed: [], reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open in ${app}.`, toolCalls: [] });
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
         for (const [layer, text] of [
