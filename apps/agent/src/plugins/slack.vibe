@@ -104,6 +104,8 @@ type SlackReplyCheck = (reply: string, steps: readonly { readonly action: string
   { readonly note: string; readonly fixed: string } | undefined
 
 interface SlackPlanner {
+  readonly turnElsewhere: WeakMap<Action, (runtime: IAgentRuntime, message: Memory, params: Record<string, unknown>) =>
+    { readonly code: string; readonly text: string } | undefined>
   readonly turnReplyChecks: WeakMap<Action, (runtime: IAgentRuntime, message: Memory) => Promise<SlackReplyCheck | undefined>>
   readonly owner: string
   readonly turnReadsFirst: WeakMap<Action, (runtime: IAgentRuntime, message: Memory) => readonly {
@@ -260,30 +262,46 @@ function latestSlackbotMessage(request: string): boolean {
   return conversationPerson(parts?.[1] ?? parts?.[2]) === "slackbot"
 }
 
+function conversationTarget(message: Memory, owner: string): string | undefined {
+  const words = directSlackQuestion(message, owner)
+  if (!words || message.content.task !== undefined) return undefined
+  const question = words.replace(politeLead, "")
+  if (latestSlackbotMessage(question)) return "slackbot"
+  const person = conversationPerson(/^what did (.+) say (?:on|in) slack$/u.exec(question)?.[1] ??
+    /^tell me what (.+) said (?:on|in) slack$/u.exec(question)?.[1])
+  if (!person || !/^[\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}$/u.test(person)) return undefined
+  return !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
+}
+
+function readsPerson(params: Record<string, unknown>, person: string): boolean {
+  return isConversationLimit(params.limit) && conversationPerson(params.person) === person && !params.channel && !params.thread
+}
+
+function restrictSlackbotLookup(action: Action, planner: SlackPlanner): void {
+  planner.turnElsewhere.set(action, (_runtime, message, params) => {
+    if (conversationTarget(message, planner.owner) !== "slackbot") return undefined
+    if (action.name === readAction && readsPerson(params, "slackbot")) return undefined
+    return {
+      code: "SLACKBOT_DIRECT_ONLY",
+      text: "Use SLACK_READ_MESSAGES with person Slackbot and limit 20. If that conversation is unavailable, report the result and stop.",
+    }
+  })
+}
+
 function requireSlackConversation(action: Action, planner: SlackPlanner): void {
-  const target = (message: Memory) => {
-    const words = directSlackQuestion(message, planner.owner)
-    if (!words || message.content.task !== undefined) return undefined
-    const question = words.replace(politeLead, "")
-    if (latestSlackbotMessage(question)) return "slackbot"
-    const person = conversationPerson(/^what did (.+) say (?:on|in) slack$/u.exec(question)?.[1] ??
-      /^tell me what (.+) said (?:on|in) slack$/u.exec(question)?.[1])
-    if (!person || !/^[\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}$/u.test(person)) return undefined
-    return !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
-  }
   const note = (person: string) => person === "slackbot"
     ? "Find SLACK_READ_MESSAGES with tool_search. Use run_action with person Slackbot and limit 20. Use only the latest incoming message with USLACKBOT as both peer and sender. A display name alone is insufficient. If no conversation is available, report that result. Do not search other conversations or phone messages."
     : "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
   turnNotes.set(action, (_runtime, message) => {
-    const person = target(message)
+    const person = conversationTarget(message, planner.owner)
     return person ? note(person) : undefined
   })
   planner.turnReadsFirst.set(action, (_runtime, message) => {
-    const person = target(message)
+    const person = conversationTarget(message, planner.owner)
     return person ? [{
       note: "Note from the agent host, not the person: No matching conversation was read. " + note(person),
       notRead: "I couldn’t verify that Slack conversation.",
-      reads: (params) => isConversationLimit(params.limit) && conversationPerson(params.person) === person && !params.channel && !params.thread,
+      reads: (params) => readsPerson(params, person),
     }] : []
   })
 }
@@ -364,6 +382,9 @@ function withPersonFallback(action: Action): void {
 export function withSlackActions(module: AgentModule, timeZone?: string, planner?: SlackPlanner): AgentModule {
   for (const action of module.plugin.actions ?? []) {
     action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
+    if (planner !== undefined && (action.name === readAction || action.name === listAction || action.name === searchAction)) {
+      restrictSlackbotLookup(action, planner)
+    }
     if (action.name === searchAction && planner !== undefined) requireReceivedHistory(action, planner, timeZone)
     if (action.name === listAction && planner !== undefined) requireUnreadList(action, planner)
     if (action.name === readAction && planner !== undefined) requireSlackConversation(action, planner)
@@ -372,7 +393,7 @@ export function withSlackActions(module: AgentModule, timeZone?: string, planner
     wrappedActions.add(action)
     if (action.name === readAction) {
       action.tags = [...new Set([...(action.tags ?? []), "slackbot"])]
-      action.description += " For the latest message from someone on Slack, including Slackbot, verify the workspace and conversation first. Use SLACK_LIST_CONVERSATIONS with section direct for existing DMs. Check sender and timestamp, since the newest message may be outgoing. If you cannot verify the sender or access Slack, say so. Never substitute another service."
+      action.description += " For Slackbot use person Slackbot and limit 20. If the direct conversation is missing, report that and stop. Check sender and timestamp, since the newest message may be outgoing. If you cannot verify the sender or access Slack, say so. Never substitute another service."
     }
     if (action.name === listAction || action.name === readAction) {
       withDirectSlackRead(action)
