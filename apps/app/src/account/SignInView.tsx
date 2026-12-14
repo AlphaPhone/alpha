@@ -27,9 +27,15 @@ const troubleMessages: Partial<Record<Trouble, string>> = {
 /** Interactive email/phone/Google sign-in, OTP verification, 2FA, and Back interruption UI. */
 export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   const signIn = useTimed(runtime, useSignIn);
+  const state = signIn.state;
+  if (!state || state.step === "Closed") return null;
+  return <SignInStep key={`${state.step}:${state.attempt}:${state.spent}`} runtime={runtime} signIn={signIn} />;
+}
+
+function SignInStep({ runtime, signIn }: { readonly runtime: AccountRuntime; readonly signIn: ReturnType<typeof useSignIn> }) {
   const shelf = useAccountShelf(runtime);
-  const [method, setMethod] = useState<Method>("Email");
-  const [address, setAddress] = useState("");
+  const [method, setMethod] = useState<Method>(signIn.state?.prefill && signIn.state.method === "Phone" ? "Phone" : "Email");
+  const [addresses, setAddresses] = useState<Partial<Record<Method, string>>>({});
   const [code, setCode] = useState("");
   const state = signIn.state;
   const resendAt = state?.resendAt ?? 0;
@@ -37,7 +43,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   if (!state || state.step === "Closed") return null;
 
   const online = shelf.online;
-  const displayedAddress = address === "" && state.prefill ? state.address : address;
+  const displayedAddress = addresses[method] ?? (state.prefill && state.method === method ? state.address : "");
   const normalizedPhone = method === "Phone" ? normalizePhoneNumber(displayedAddress) : displayedAddress;
   const troubleText = troubleMessages[state.trouble];
   const smsOffered = offered(state, "Phone");
@@ -106,7 +112,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
                 type={method === "Phone" ? "tel" : "email"}
                 placeholder={method === "Phone" ? "+1 415 555 0100" : "you@example.com"}
                 value={displayedAddress}
-                onChange={(event) => setAddress(event.target.value)}
+                onChange={(event) => setAddresses({ ...addresses, [method]: event.target.value })}
               />
               {method === "Phone" && normalizedPhone !== "" && normalizedPhone !== displayedAddress ? (
                 <p className="text-caption text-muted-foreground">Will send to {normalizedPhone}</p>

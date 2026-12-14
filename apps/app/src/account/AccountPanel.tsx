@@ -179,8 +179,8 @@ export function AccountPanel({
                   <span>{signingOut ? "Signing out…" : "Saving sign-in…"}</span>
                 </div>
               ) : null}
-              {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
-                <p className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
+              {signedIn && profile.tag !== "SignInRequired" && !(profile.tag === "Read" && profile.contact) && shelf.identity ? (
+                <p data-screen-withheld="" className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
               ) : known && !signedIn ? (
                 <p className="text-sm text-muted-foreground">Mail, Calendar and Slack need an account.</p>
               ) : null}

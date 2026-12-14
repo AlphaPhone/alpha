@@ -36,6 +36,8 @@ export interface LauncherScene {
   standalone: boolean;
   /** Each app of its own the page opened. */
   readonly siblings: string[];
+  /** Exact requests reaching Android’s system chat opener, and whether it can open. */
+  overlay?: { opened: boolean; readonly requests: unknown[] };
   refuseNextFinish?: boolean;
   finishedTasks: number;
   shades: number;

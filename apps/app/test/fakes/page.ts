@@ -19,8 +19,8 @@ const targets = "button,input:not([type=hidden]),textarea,select,summary,a[href]
 const fields = "textarea,select,[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton],[role=slider],"
   + "input:not([type=button],[type=submit],[type=reset],[type=image],[type=checkbox],[type=radio])";
 
-function touchTarget(element: HTMLElement): DOMRect | undefined {
-  if (element.closest("[hidden],[inert],[aria-hidden=true],[data-alpha-assistant-host],[data-alpha-top-alerts]")
+function touchTarget(element: HTMLElement, overlay = false): DOMRect | undefined {
+  if (element.closest("[hidden],[inert],[aria-hidden=true]") || (!overlay && element.closest("[data-alpha-assistant-host],[data-alpha-top-alerts]"))
     || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return undefined;
   const box = element.getBoundingClientRect();
   const left = Math.max(0, box.left);
@@ -48,12 +48,24 @@ async function auditControls(): Promise<ControlAudit> {
   const waiting = launcher && !view && visible('[role=status][aria-label="Loading Alpha"]');
   const firstRun = launcher && !view && page?.querySelector("[data-alpha-first-run][data-screen-withheld-view]");
   const assistantOnly = launcher && view === "Home" && visible("[data-alpha-assistant-surface]");
-  const withheld = (): ControlAudit => {
+  const withheld = (check?: (item: HTMLElement) => boolean): ControlAudit => {
     for (const item of document.querySelectorAll<HTMLElement>(targets)) {
-      if (touchTarget(item)) counts[item.closest("[data-screen-observe-only]") ? "ownerOnly" : "protected"]++;
+      if (!touchTarget(item)) continue;
+      if (check && !check(item)) throw new Error("A live control escaped the private sign-in view");
+      counts[item.closest("[data-screen-observe-only]") ? "ownerOnly" : "protected"]++;
     }
-    return { ...result, status: "protected" };
+    return { ...result, status: "protected", ...(waiting && !firstRun ? { startupPrivacy: "loading" as const } : {}) };
   };
+  if (surface === "overlay" && !page && visible('[data-alpha-surface="overlay"]')) {
+    const { isScreenTargetProtected, seeScreen } = await import("../../src/assistant/screen-dom.ts");
+    const buttons = document.querySelectorAll<HTMLElement>('[data-alpha-surface="overlay"] [data-alpha-top-alerts] :is([data-alpha-control-banner],[data-alpha-control-lease-request]) button');
+    if (seeScreen(document) !== undefined || Array.from(buttons).some((button) => !isScreenTargetProtected(button))) {
+      throw new Error("The assistant can see its own control overlay");
+    }
+    if (!buttons.length || Array.from(buttons).some((button) => !touchTarget(button, true))) return { ...result, status: "unavailable" };
+    counts.protected = buttons.length;
+    return { ...result, status: "protected" };
+  }
   if (launcher && !page && (waiting || visible("[data-alpha-other-instance]") || visible("[data-alpha-recovery] [role=alertdialog][data-screen-observe-only]"))) {
     return withheld();
   }
@@ -65,6 +77,21 @@ async function auditControls(): Promise<ControlAudit> {
     const offer = screenShown("home", 1, false, true, false);
     if (firstRun ? offer !== undefined : screenReadCommand("What am I looking at?", offer)?.kind !== "unavailable") {
       throw new Error("A private startup screen exposed a screen offer");
+    }
+    if (firstRun && firstRun.matches('[data-alpha-first-run="sign-in"]')) {
+      if (dom.seeScreen(document) !== undefined || screenReadCommand("What am I looking at?", offer)?.kind !== "unavailable") {
+        throw new Error("The assistant can read sign-in");
+      }
+      for (const [words, action] of [
+        ["Press Send code", { type: "screen_press", label: "Send code" }],
+        ["Fill Code with example", { type: "screen_fill", label: "Code", value: "example" }],
+      ] as const) {
+        const named = screenShown("home", 1, false, true, false, words);
+        if (named !== undefined || screenRunNow(action, false, screenVisit(named, words)) !== "ControlNotRun") {
+          throw new Error("The assistant can act on sign-in");
+        }
+      }
+      return { ...withheld((item) => firstRun.contains(item) && dom.isScreenTargetProtected(item)), startupPrivacy: "sign-in" };
     }
     return withheld();
   }

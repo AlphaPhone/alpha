@@ -109,7 +109,9 @@ pure def notNow(c: Change): Change = { ...c, step: Idle, quote: 0, change: V::di
 
 ### A quote is confirmed once, before it runs out, as it was shown, and is then spent
 
-The attempt's number is the change's idempotency key.
+An approval belongs to the displayed quote and the sign-in that requested
+it. Replacing the review retires its buttons, even for a new quote on
+the same plan. The attempt's number is the change's idempotency key.
 
 ```quint
 pure def canConfirmChange(c: Change, now: int, authorized: bool): bool =
@@ -131,10 +133,18 @@ pure def stepAChangeIsConfirmedOnlyAsQuoted(before: Change, via: str, after: Cha
 
 ### Cancelling is reviewed with the date the plan stays until, and a plan set to end can be kept
 
+Each cancellation shows the end of the reviewed subscription period.
+Opening the question again, including after owner verification, needs a
+new decision. An earlier answer cannot accept or dismiss that question.
+
 ```quint
 pure def canAskCancel(c: Change, member: bool, ending: bool, elsewhere: bool): bool = member and not(ending) and quiet(c) and not(elsewhere)
 
-pure def askCancel(c: Change, member: bool, ending: bool, elsewhere: bool): Change = { ...c, leave: V::present(c.leave), notice: Quiet }
+pure def askCancel(c: Change, member: bool, ending: bool, elsewhere: bool): Change = { ...c, leave: V::present(V::revise(c.leave)), notice: Quiet }
+
+pure def stepEachCancellationAsksAgain(before: Change, via: str, after: Change): bool =
+  via == "askCancel" implies
+    (V::canConfirm(after.leave) and after.leave.shown == before.leave.revision + 1)
 
 pure def canKeepCancelling(c: Change): bool = c.leave.showing
 

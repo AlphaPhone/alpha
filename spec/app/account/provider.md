@@ -388,10 +388,17 @@ command can answer on this phone"), and does not pass through this page.
 
 ### Choosing shows what that provider sends, from Account or from the assistant's card, and only a choice the owner confirmed for the provider as it is now is carried out
 
+In Classic the on-device language model can be active while Account
+remembers the last provider. Returning to that provider from On-Device
+requires a fresh review by the owner. Opening or declining the review
+leaves both the language model and the voice preference alone.
+
 ```quint
 pure def canOffer(s: Provider, what: Offer, origin: O::Origin): bool =
   s.work == Resting and not(s.form) and not(s.choice.showing) and s.report.status == R::Loaded and O::opens(origin)
-    and (if (what == UseCloud) s.mode != CloudAi else if (what == UseText) s.text and s.mode != OwnKey else false)
+    and (if (what == UseCloud) s.mode != CloudAi or origin == O::ByOwner
+         else if (what == UseText) s.text and (s.mode != OwnKey or origin == O::ByOwner)
+         else false)
 
 pure def offer(s: Provider, what: Offer, origin: O::Origin): Provider = { ...s, offer: what, candidate: false, choice: V::present(s.choice), trouble: Fine }
 

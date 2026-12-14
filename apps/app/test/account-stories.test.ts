@@ -23,7 +23,7 @@ import { allowanceOwner, allowanceSpent } from "../src/account/allowance.vibe";
 import { accountMachines, sheetCommerce } from "../src/account/account.vibe";
 import { choosePurchase, storedBilling } from "../src/account/billing.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
-import { beginBillingVerification, chooseChange, confirmReviewedChange, manageSubscription, payInvoice, settleBillingVerification } from "../src/account/change.vibe";
+import { beginBillingVerification, ChangeReviewPort, chooseChange, confirmReviewedChange, dismissReviewedChange, manageSubscription, payInvoice, settleBillingVerification } from "../src/account/change.vibe";
 import { checkCodePlan, readReferral, submitCode, visibleCodes } from "../src/account/codes.vibe";
 import { accountProfile, closeCatalog, openAccount, openCatalog, profileShelf } from "../src/account/profile.vibe";
 import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -335,6 +335,41 @@ describe("Account story specifications", () => {
     expect(scene.openedExternalUrls).toEqual([]);
   });
 
+  it.each(["Upgrade", "Cancel"] as const)('refuses an old decision for another %s review of the same subscription (spec/app/account/change.md, "Story: Change or cancel my plan")', async (choice) => {
+    const scene = accountScene({});
+    const { runtime } = await compactAccount(scene);
+    const subscription = scene.snapshot.subscription;
+    if (!subscription) throw new Error("Expected a paid plan");
+    const machine = await runtime.runPromise(PlanChange.Machine);
+    const ask = async () => {
+      expect(await runtime.runPromise(chooseChange(choice, subscription))).toBe(true);
+      if ((await runtime.runPromise(machine.get())).notice === "ConfirmItIsYou") {
+        expect(await runtime.runPromise(beginBillingVerification())).toMatchObject({ tag: "EnterCode" });
+        expect(await runtime.runPromise(settleBillingVerification(scene.expectedCode))).toEqual({ tag: "Verified" });
+      }
+      const kind = choice === "Upgrade" ? "change" : "leave";
+      const shown = await vi.waitFor(async () => {
+        const review = (await runtime.runPromise(machine.get()))[kind];
+        expect(review.showing).toBe(true);
+        return review.shown;
+      });
+      const view = await runtime.runPromise(ChangeReviewPort.use((port) => port.get()));
+      return { kind, shown, view } as const;
+    };
+    const first = await ask();
+    const delayed = confirmReviewedChange(first);
+    expect(await runtime.runPromise(dismissReviewedChange(first))).toBe(true);
+    const next = await ask();
+    expect(next.shown).toBeGreaterThan(first.shown);
+    expect(await runtime.runPromise(delayed)).toBe(false);
+    expect(await runtime.runPromise(dismissReviewedChange(first))).toBe(false);
+    expect((await runtime.runPromise(machine.get()))[next.kind].showing).toBe(true);
+    expect(scene.changeRequests).toBe(0);
+    expect(await runtime.runPromise(confirmReviewedChange(next))).toBe(true);
+    if (choice === "Upgrade") await vi.waitFor(() => expect(scene.changeRequests).toBe(1));
+    else expect((await runtime.runPromise(machine.get())).notice).toBe("ConfirmItIsYou");
+  });
+
   // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
   it.each(["returned", "waiting", "replaced", "reopened", "unopened", "wrong origin"] as const)("keeps a compact upgrade invoice in its own billing visit (%s)", async (outcome) => {
     const scene = accountScene({ planChangeOutcome: "awaiting_payment", openExternalFails: outcome === "unopened" });
@@ -351,7 +386,9 @@ describe("Account story specifications", () => {
     const gate = deferred();
     scene.holdAccountReply = { target: /^\/api\/v1\/subscriptions\/upgrade\/cmd_[a-f0-9]{32}\/payment$/, wait: gate.promise };
     try {
-      expect(await runtime.runPromise(confirmReviewedChange())).toBe(true);
+      const view = await runtime.runPromise(ChangeReviewPort.use((port) => port.get()));
+      const shown = (await runtime.runPromise(change.get())).change.shown;
+      expect(await runtime.runPromise(confirmReviewedChange({ view, kind: "change", shown }))).toBe(true);
       await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
       expect(await runtime.runPromise(billing.get())).toMatchObject({ goal: "Pay", visit: { open: true }, pending: false });
       const state = await runtime.runPromise(change.get());

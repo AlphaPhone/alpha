@@ -6,9 +6,10 @@ import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
-import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
+import { billingInFront, billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
 import { checkout } from "./billing.vibe"
-import { managePlan } from "./change.vibe"
+import { changeWords, managePlan } from "./change.vibe"
+import { billingSession } from "./change-authority.vibe"
 import { accountAccess, codes, retireCodes } from "./codes.vibe"
 import { accountLayer, accountProfile, accountWrites, closeCatalog, openCatalog, profileLive, profileShelf } from "./profile.vibe"
 import { shownSection } from "./sections.vibe"
@@ -52,7 +53,7 @@ export const accountResident = together(
 )
 
 /** Account's full panel owns the invoice, plan change and referral flows. */
-export const panelCommerce = together(billingMachine, changeMachine, codesMachine)
+export const panelCommerce = together(billingMachine, changeMachine, codesMachine, accountWrites, changeWords, billingSession(billingInFront))
 
 /** The compact Settings sheet checks and confirms purchases against its displayed profile and catalog. */
 export const sheetCommerce = Layer.provide(Layer.unwrap(effect {

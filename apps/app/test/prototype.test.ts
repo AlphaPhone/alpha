@@ -157,6 +157,35 @@ it.each(accountBuilds)('Keeps the current plan on returning from the %s billing 
   expect(await code.inputValue()).toBe("");
 });
 
+it.each(accountBuilds)('Requires the %s owner to verify and confirm changes to the exact plan (spec/app/account/change.md, "Story: Change or cancel my plan")', async (build) => {
+  const { page, phone, action } = await billingPreview(build);
+  const tap = (name: string) => phone.getByRole("button", { name, exact: true }).click();
+  const code = phone.getByLabel("Confirmation code", { exact: true });
+  await phone.getByRole("tab", { name: "Billing" }).click();
+  await action("askCancel").click();
+  await action("cancelPlan").click();
+  await action("askToVerify").click();
+  await code.fill("000000");
+  await tap("Verify code");
+  expect(await action("cancelPlan").count()).toBe(0);
+  await code.fill("123456");
+  await tap("Verify code");
+  await action("cancelPlan").click();
+  expect(await action("reviewChange").count()).toBe(0);
+  await action("keepPlan").click();
+  await action("reviewChange").click();
+  await tap("Not now");
+  await action("reviewChange").click();
+  await page.clock.fastForward(61_000);
+  expect(await action("confirmChange").count()).toBe(0);
+  await action("reviewChange").click();
+  await action("confirmChange").click();
+  const plan = phone.locator('[data-proto-id="billing-standing-card"]');
+  expect(await plan.textContent()).toContain("Alpha Pro");
+  expect(await plan.textContent()).toContain("Changes to Plus at renewal");
+  expect(await action("reviewChange").count()).toBe(0);
+});
+
 it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms it (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (build) => {
   const { phone, page, action, scenario } = await billingPreview(build);
   await scenario("no-plan");
@@ -1741,10 +1770,23 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   await gemma.getByRole("button", { name: "Activate" }).click();
   await card.getByText("Gemma 4 E2B IT (Q4_0) runs on this phone.").waitFor();
   expect(await unload.count()).toBe(1);
-  await card.getByRole("tab", { name: "Alpha Cloud" }).click();
+  const cloud = card.getByRole("tab", { name: "Alpha Cloud" });
+  const review = phone.locator('[data-proto-id="ai-switch-cloud-dialog"]');
+  await cloud.click();
+  await review.getByText("Alpha Cloud receives your message, conversation and the context you allow.").waitFor();
+  await review.getByRole("button", { name: "Cancel" }).click();
+  expect(await unload.count()).toBe(1);
+  await cloud.click();
+  const confirm = review.getByRole("button", { name: "Confirm" });
+  expect(await confirm.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await confirm.getAttribute("data-quint")).toBe("choose");
+  await confirm.click();
   expect(await unload.count()).toBe(0);
   await card.getByRole("tab", { name: "On-Device" }).click();
   await card.getByText("Activate a downloaded chat model to finish setup.").waitFor();
+  await card.getByRole("tab", { name: "Own API Key" }).click();
+  await card.getByText("Activate a downloaded chat model to finish setup.").waitFor();
+  await phone.getByPlaceholder("Paste API key").waitFor();
   await gemma.getByRole("button", { name: "Activate" }).click();
   await unload.click();
   await gemma.getByRole("button", { name: "Activate" }).waitFor();

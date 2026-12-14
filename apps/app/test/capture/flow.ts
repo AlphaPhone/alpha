@@ -17,6 +17,7 @@ export interface ControlAudit {
   readonly view: View | "Home" | null;
   readonly status: "ok" | "protected" | "unavailable";
   readonly takesBack: boolean;
+  readonly startupPrivacy?: "sign-in" | "loading";
   readonly truncated?: boolean;
   readonly namedOnly: number;
   readonly counts: Readonly<Record<"direct" | "answer" | "review" | "absent" | "ambiguous" | "ownerOnly" | "protected" | "selected" | "partial" | "disabled", number>>;
@@ -37,6 +38,14 @@ export function withheldDialog(seen: SeenScreen | undefined, targets: readonly A
   return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
 }
 
+/** An initial loading frame may precede sign-in. At least one frame must prove a live sign-in control was withheld. */
+export function verifiedSignInPrivacy(steps: readonly { readonly controls: ControlAudit | null }[]): boolean {
+  return steps.some(({ controls }) => controls?.startupPrivacy === "sign-in" && controls.counts.protected > 0)
+    && steps.every(({ controls }, index) => controls?.status === "protected" && controls.view === null && !controls.gaps.length
+      && controls.counts.ownerOnly === 0 && (controls.startupPrivacy === "sign-in"
+        || (index === 0 && controls.startupPrivacy === "loading" && controls.counts.protected === 0)));
+}
+
 /** The fake phone's own world, which the page holds: the server's world as `test/fakes/page.ts` extends it. */
 export type PhoneWorld = Scene & { readonly phone: true; readonly image: true };
 
@@ -45,13 +54,15 @@ export interface Flow {
   readonly id: string;
   readonly title: string;
   readonly stories: readonly [Citation, ...Citation[]];
+  /** Why this walk needs the launcher to move between apps. The inventory lists it separately from standalone app coverage. */
+  readonly requiresLauncher?: string;
   readonly device?: Device;
   /** Which page the flow walks: Alpha's own (the default), or its public site at alphaphone.dev (`apps/site`), which needs no world. */
   readonly page?: "app" | "site";
   /** The screen it is walked on, where it is not a phone's 390 by 844. */
   readonly viewport?: { readonly width: number; readonly height: number };
   /** Where the walk begins: Home, past the first launch's walkthrough (the default), the first launch itself, or a blank tab for a page outside Alpha's. */
-  readonly from?: "home" | "launch" | "nowhere";
+  readonly from?: "home" | "launch" | "overlay" | "nowhere";
   /** Shapes the world the agent and the cloud answer from, before the page opens. */
   readonly world?: (world: Scene) => void;
   /** Shapes the fake phone's world in the page before it plugs in; it runs in the page, so it uses nothing from outside its own body. */

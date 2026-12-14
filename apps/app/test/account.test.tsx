@@ -24,6 +24,7 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
+import { planCommandHeld, rememberCommand } from "../src/account/change.vibe";
 import { accountIdNumber } from "../src/account/clock.vibe";
 import { codeReceipt, referralReceipt, storedCodes } from "../src/account/codes.vibe";
 import { openInvoiceLink } from "../src/account/machines.vibe";
@@ -385,9 +386,49 @@ describe("Account", () => {
     // spec/app/account/signIn.md, "A browser visit that does not come back within ten minutes ends, and its return is then refused": the phone answers the start only when the owner finishes in the browser, which may take minutes
     await advance(120_000);
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({ step: "Browser", tab: { open: true }, trouble: "Fine" });
-    scene.emitSignInSettled?.({ request: 99, attempt: 99, verdict: "signed-in-as", credentialId: "cred-google-2", google: "connected" });
+    scene.credentialId = "cred-google-2";
+    scene.emitSignInSettled?.({ request: 99, attempt: 99, verdict: "signed-in-as", credentialId: scene.credentialId, google: "connected" });
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.how === "Google" && s.work === "Resting");
+  });
+
+  it('keeps the entered code only for its own challenge (spec/app/account/signIn.md, "A typed code is secret, and what the page asks of the phone never carries the sign-in back")', async () => {
+    const { alpha, scene, runtime, advance } = await choosingSignIn(
+      { signedIn: false, nextCodeRequiresSecondFactor: "totp" }, (s) => s.sms,
+    );
+    await openAccountSheet(alpha);
+    const field = (name: string) => {
+      const input = document.querySelector<HTMLInputElement>(`#account-signin-${name}`);
+      if (!input) throw new Error(`Missing sign-in field ${name}`);
+      return input;
+    };
+    await drawn(() => typeInto(field("address"), "owner@alpha.test"));
+    await press("Phone");
+    expect(field("address").value).toBe("");
+    await press("Email");
+    expect(field("address").value).toBe("owner@alpha.test");
+    await press("Send code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    await drawn(() => typeInto(field("code"), "111111"));
+    await advance(60_000);
+    scene.signInResendRefusal = "unavailable";
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "NotResent");
+    expect(field("code").value).toBe("111111");
+    scene.signInResendRefusal = undefined;
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "Fine" && s.work === "Resting");
+    expect(field("code").value).toBe("");
+    await submitInput("#account-signin-code", "123456");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second");
+    expect(field("second-code").value).toBe("");
+    expect(button("Confirm second factor")?.disabled).toBe(true);
+    await press("Back");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose");
+    expect(field("address").value).toBe("owner@alpha.test");
+    await drawn(() => typeInto(field("address"), ""));
+    expect(field("address").value).toBe("");
+    expect(button("Send code")?.disabled).toBe(true);
   });
 
   it("keeps stored sign-in intact when Back interrupts a code or second-factor check (spec/app/account/signIn.md, \"Story: Change my mind\")", async () => {
@@ -543,6 +584,140 @@ describe("Account", () => {
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
   });
 
+  const providerMetadata = "alpha/account/provider-meta@1";
+  const localRouting = (raw?: string) => {
+    const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
+    onTestFinished(() => {
+      for (const key of [...modes, providerMetadata, LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY]) localStorage.removeItem(key);
+    });
+    for (const key of modes) localStorage.setItem(key, "local");
+    localStorage.setItem(LLM_MODE_CHOSEN_KEY, "false");
+    if (raw === undefined) localStorage.removeItem(providerMetadata);
+    else localStorage.setItem(providerMetadata, raw);
+    return () => [LLM_MODE_CHOSEN_KEY, ...modes].map((key) => localStorage.getItem(key));
+  };
+
+  const reviewCloud = async () => {
+    const cloud = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-llm-selector] button"))
+      .find((item) => item.textContent === "Alpha Cloud");
+    expect(cloud?.disabled).toBe(false);
+    await drawn(() => cloud?.click());
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Switch to Alpha Cloud?"));
+  };
+
+  it.each(["absent", "prior", "replacement"] as const)('refuses Cloud when the mode write fails with %s metadata (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async (slot) => {
+    const prior = slot === "absent" ? undefined : JSON.stringify({ mode: "OwnKey", text: true, voice: true, revision: 1 });
+    const replacement = JSON.stringify({ mode: "Undecided", text: false, voice: false, revision: 2 });
+    const routing = localRouting(prior);
+    const sent: string[] = [];
+    const { alpha, runtime } = await bootFreeAccount({
+      localLlm: () => ({
+        status: () => Promise.resolve({ models: [] }),
+        setMode: () => { sent.push("native"); return Promise.resolve({ ok: true }); },
+      }),
+      agentRequest: (request) => {
+        if (request.path === "/api/alpha/local-llm/mode") sent.push("agent");
+        return Promise.resolve({ status: 200, data: {} });
+      },
+    });
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await openAccountTab(alpha, "AI");
+    await reviewCloud();
+    const write = localStorage.setItem.bind(localStorage);
+    let refused = false;
+    const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key !== LLM_MODE_KEY || value !== "cloud") return write(key, value);
+      refused = true;
+      if (slot === "replacement") write(providerMetadata, replacement);
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      await pressOnTop("Confirm");
+      await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.trouble === "NotSelected");
+    } finally {
+      blocked.mockRestore();
+    }
+    expect(refused).toBe(true);
+    expect(sent).toEqual([]);
+    expect(routing()).toEqual(["false", "local", "local", "local"]);
+    expect(localStorage.getItem(providerMetadata)).toBe(slot === "replacement" ? replacement : prior ?? null);
+    const shelf = runtime.runSync(AccountShelf).snapshot();
+    expect(shelf).toMatchObject({
+      aiMode: "local", voiceMode: "local", providerMode: "Undecided", hasTextKey: false, hasVoiceKey: false,
+      providerRevision: slot === "replacement" ? 2 : slot === "prior" ? 1 : 0,
+    });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forKey);
+  });
+
+  it('keeps the active model when a reviewed own key is unavailable on the phone (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const previous = JSON.stringify({ mode: "OwnKey", text: true, voice: false, revision: 1 });
+    const routing = localRouting(previous);
+    const { alpha, runtime } = await bootFreeAccount();
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const { state } = await runtime.runPromise(provider.send({ type: "askReport" }));
+    const report = await runtime.runPromise(provider.send({
+      type: "reported", ticket: state.report.ticket, ok: true, mode: "OwnKey", text: true, voice: false, revision: 1,
+    }));
+    expect(Provider.canOffer(report.state, "UseText", "ByAgent")).toBe(false);
+    expect(Provider.canOffer(report.state, "UseText", "ByCard")).toBe(false);
+    await openAccountTab(alpha, "AI");
+    await press("Own API Key");
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Cerebras receives your key"));
+    await pressOnTop("Confirm");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.trouble === "NotSelected");
+    expect(routing()).toEqual(["false", "local", "local", "local"]);
+    expect(localStorage.getItem(providerMetadata)).toBe(previous);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({
+      aiMode: "local", voiceMode: "local", providerMode: "Undecided", hasTextKey: false, providerRevision: 1,
+    });
+  });
+
+  it.each([
+    { mode: "Undecided", changed: false },
+    { mode: "CloudAi", changed: false },
+    { mode: "Undecided", changed: true },
+  ] as const)('reviews Cloud from local before applying it ($mode, changed $changed) (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async ({ mode, changed }) => {
+    const saved = { mode, text: false, voice: false, revision: 1 };
+    const routing = localRouting(JSON.stringify(saved));
+    const { alpha, runtime, scene } = await bootFreeAccount();
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.mode === mode);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await openAccountTab(alpha, "AI");
+    const stops = scene.agentStopCalls;
+    const initial = ["false", "local", "local", "local"];
+    const review = async () => {
+      await reviewCloud();
+      expect(routing()).toEqual(initial);
+      expect(scene.agentStopCalls).toBe(stops);
+    };
+    await review();
+    await pressOnTop("Cancel");
+    await waitFor(runtime, Provider.Machine, (p) => !p.choice.showing);
+    expect(routing()).toEqual(initial);
+    expect(localStorage.getItem(providerMetadata)).toBe(JSON.stringify(saved));
+    await review();
+    const gate = Promise.withResolvers<void>();
+    scene.holdAgentStop = gate.promise;
+    try {
+      await pressOnTop("Confirm");
+      await vi.waitFor(() => expect(scene.holdAgentStop).toBeUndefined());
+      expect(routing()).toEqual(initial);
+      if (changed) localStorage.setItem(providerMetadata, JSON.stringify({ ...saved, revision: 3 }));
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.work === "Resting" && p.revision === (changed ? 3 : 2));
+    const provider = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
+    expect(provider.mode).toBe(changed ? mode : "CloudAi");
+    expect(provider.trouble).toBe(changed ? "NotSelected" : "Fine");
+    expect(Provider.canOffer(provider, "UseCloud", "ByCard")).toBe(changed);
+    expect(routing()).toEqual(changed ? initial : ["true", "cloud", "cloud", "local"]);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forKey);
+  });
+
   it("honors the 7-day offline grace window and ends sign-in on Cloud 401 (spec/app/account/plan.md, \"Story: Know my plan\")", async () => {
     const { scene, runtime, advance } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && Plan.aiOn(p));
@@ -608,6 +783,45 @@ describe("Account", () => {
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     await selectAccountTab(label);
   };
+
+  it('rechecks an open account when due and pauses checks while hidden (spec/app/account/plan.md, "Story: Keep my plan up to date")', async () => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    const read = () => runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    const first = (await read()).check.ticket;
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly" });
+    await advance(Plan.recheckGap);
+    expect((await read()).check.ticket).toBe(first);
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Plan.Machine, (p) => p.tier === "Pro");
+    await advance(Plan.recheckGap - 1);
+    expect((await read()).check.ticket).toBe(first + 1);
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "plus_monthly" });
+    await advance(1);
+    await waitFor(runtime, Plan.Machine, (p) => p.tier === "Plus");
+    await seen(false);
+    await advance(Plan.recheckGap);
+    expect((await read()).check.ticket).toBe(first + 2);
+    await seen(true);
+    await waitFor(runtime, Plan.Machine, (p) => p.check.ticket === first + 3 && p.check.status === "Loaded");
+  });
+
+  it('checks one waiting plan when the connection returns (spec/app/account/plan.md, "Story: Keep my plan up to date")', async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, snapshotStatus: 503 });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unavailable");
+    const read = () => runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    const first = (await read()).check.ticket;
+    scene.snapshotStatus = 200;
+    const online = () => window.dispatchEvent(new Event("online"));
+    await seen(false);
+    await drawn(online);
+    await waitFor(runtime, Plan.Machine, (p) => p.permit);
+    expect((await read()).check.ticket).toBe(first);
+    await seen(true);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await drawn(online);
+    expect(await read()).toMatchObject({ permit: false, check: { ticket: first + 1 } });
+  });
 
   const reviewAndChoosePro = async (runtime: ReturnType<typeof accountRuntime>, signIn: number) => {
     const offersTicket = (await runtime.runPromise(Billing.Machine.use((m) => m.get()))).offers.ticket;
@@ -901,6 +1115,122 @@ describe("Account", () => {
     } finally {
       gate.resolve();
     }
+  });
+
+  const requestProChange = async (alpha: Alpha) => {
+    await openAccountTab(alpha, "Billing");
+    await press("Switch to Pro", "reviewChange");
+    await vi.waitFor(() => expect(button("Email me a code")).toBeDefined());
+  };
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("checks both owner factors before a panel quote and reconfirms a cancellation", async () => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true, nextCodeRequiresSecondFactor: "totp" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    expect(scene.changeReviews).toBe(0);
+    await press("Not now");
+    await press("Cancel plan", "askCancel");
+    await vi.waitFor(() => expect(button("Confirm cancellation")).toBeDefined());
+    await pressOnTop("Confirm cancellation", "cancelPlan");
+    await vi.waitFor(() => expect(button("Email me a code")).toBeDefined());
+    await press("Email me a code", "askToVerify");
+    const field = 'input[aria-label="Confirmation code"]';
+    await submitInput(field, scene.expectedCode);
+    await vi.waitFor(() => expect(button("Verify authenticator code")).toBeDefined());
+    expect(scene.changeRequests).toBe(0);
+    await submitInput(field, scene.expectedSecondCode);
+    await vi.waitFor(() => expect(button("Confirm cancellation")).toBeDefined());
+    expect(scene.changeRequests).toBe(0);
+    await pressOnTop("Keep plan");
+    await press("Switch to Pro");
+    await vi.waitFor(() => expect(button("Confirm change")).toBeDefined());
+    expect(scene.changeReviews).toBe(1);
+    await pressOnTop("Confirm change", "confirmChange");
+    await vi.waitFor(() => expect(scene.changeRequests).toBe(1));
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("requires another code if the native verification settles after the challenge expires", async () => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    const gate = Promise.withResolvers<void>();
+    scene.holdReauthentication = gate.promise;
+    try {
+      await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+      await vi.waitFor(() => expect(scene.holdReauthentication).toBeUndefined());
+      await advance(600_001);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm this account."));
+    expect([scene.changeReviews, scene.changeRequests]).toEqual([0, 0]);
+  });
+
+  // spec/app/account/change.md, "Nothing is asked of Cloud while an outcome is unknown, until the plan has been checked"
+  it.each(["unreadable", "damaged"] as const)("preserves a plan command on retry when the record is %s", async (failure) => {
+    const root = rooted(KeyValueStore.layerMemory);
+    onTestFinished(() => root.dispose());
+    const store = await root.runtime.runPromise(KeyValueStore.KeyValueStore);
+    const key = "alpha/account/plan-command";
+    const command = { owner: "cred-1", commandId: "cmd_" + "a".repeat(32), subscriptionId: "sub-1", expectedRevision: 1, kind: "upgrade" } as const;
+    const original = failure === "damaged" ? "{" : JSON.stringify(command);
+    await root.runtime.runPromise(store.set(key, original));
+    const guarded = failure === "damaged" ? store : {
+      ...store,
+      get: () => Effect.fail(new KeyValueStore.KeyValueStoreError({ key, method: "get", message: "read failed" })),
+    };
+    const retry = { ...command, commandId: "cmd_" + "b".repeat(32) };
+    expect(await root.runtime.runPromise(Effect.provideService(planCommandHeld(command.owner), KeyValueStore.KeyValueStore, guarded))).toBe(true);
+    expect(await root.runtime.runPromise(Effect.provideService(rememberCommand(retry), KeyValueStore.KeyValueStore, guarded))).toBe(false);
+    expect(await root.runtime.runPromise(store.get(key))).toBe(original);
+  });
+
+  it.each(["subscription", "credential"] as const)("refuses an owner code after the reviewed %s was replaced", async (replacement) => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    await vi.waitFor(() => expect(button("Verify code")).toBeDefined());
+    if (replacement === "credential") scene.credentialId = "replacement-with-same-account";
+    else scene.snapshot = makeSnapshot({ nowMs: scene.now, source: "subscription", planKey: "plus_monthly", revision: scene.snapshot.subscription!.revision + 1 });
+    await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm this account."));
+    expect(scene.changeRequests).toBe(0);
+    expect(scene.changeReviews).toBe(0);
+    expect(button("Confirm change")).toBeUndefined();
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("reopens only the reviewed invoice and checks the existing change without resubmitting", async () => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true, planChangeOutcome: "awaiting_payment" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+    await vi.waitFor(() => expect(button("Confirm change")).toBeDefined());
+    await pressOnTop("Confirm change", "confirmChange");
+    const invoice = "https://invoice.stripe.com/i/upgrade";
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual([invoice]));
+    await press("Check status");
+    await vi.waitFor(() => expect(button("Continue to Stripe")?.disabled).toBe(false));
+    expect(button("Switch to Pro")?.disabled).toBe(true);
+    await press("Continue to Stripe", "payInvoice");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual([invoice, invoice]));
+    await press("Check status");
+    await vi.waitFor(() => expect(button("Check plan status")?.disabled).toBe(false));
+    const original = scene.changeCommand!;
+    scene.changeCommand = { ...original, commandId: "cmd_" + "0".repeat(32), status: "rejected" };
+    await press("Check plan status");
+    await vi.waitFor(() => expect(button("Check plan status")?.disabled).toBe(false));
+    expect(button("Switch to Pro")?.disabled).toBe(true);
+    scene.changeCommand = { ...original, status: "rejected" };
+    await press("Check plan status");
+    await vi.waitFor(() => expect(button("Switch to Pro")?.disabled).toBe(false));
+    expect(button("Continue to Stripe")).toBeUndefined();
+    expect(scene.changeRequests).toBe(1);
   });
 
   // spec/app/account/change.md, "Story: Change or cancel my plan"
@@ -2763,6 +3093,46 @@ describe("Account", () => {
       await drawn(() => { appleTab?.click(); });
       expect(document.querySelector('[data-testid="ios-voice-apple-compact-tip"]')).not.toBeNull();
     }, false);
+  });
+
+  // spec/app/account/session.md, "Story: Keep my sign-in across a restart"
+  it("discards a previous owner's profile if the native credential changes during the read", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { runtime, scene } = await bootAccount({ signedIn: true, holdAccountReply: { target: "/api/v1/user", wait: gate.promise } });
+    try {
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      scene.credentialId = "cred-after-switch";
+      scene.userId = "second-owner";
+      scene.email = "second.owner@alpha.test";
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const identity = runtime.runSync(AccountShelf.use((shelf) => Effect.succeed(shelf.snapshot().identity)));
+    expect(identity).toMatchObject({ userId: scene.userId, credentialId: scene.credentialId });
+    expect(identity?.email).not.toBe("owner@alpha.test");
+  });
+
+  // spec/app/account/signIn.md, "Only the return of the visit that is open is used, and using it closes the visit"
+  it.each(["different credential", "reauthentication", "second factor"] as const)("checks a Google receipt for %s", async (outcome) => {
+    const { runtime, scene } = await choosingSignIn({ signedIn: false }, (s) => s.google);
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Browser" && s.tab.open);
+    const receipt = { request: 73, attempt: 47 };
+    if (outcome === "second factor") {
+      scene.emitSignInSettled?.({ ...receipt, verdict: "factor-asked", factors: ["totp"], expiresAt: scene.now + 600_000 });
+      await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second" && s.factor === "Totp");
+      await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: typedCode(scene.expectedSecondCode), now: untimed, online: true })));
+      await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.how === "Google" && s.work === "Resting");
+      return;
+    }
+    scene.signedIn = true;
+    scene.emitSignInSettled?.(outcome === "different credential"
+      ? { ...receipt, verdict: "signed-in-as", credentialId: "stale-credential", google: "connected" }
+      : { ...receipt, verdict: "account-confirmed" });
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSignedIn");
+    expect(await runtime.runPromise(Session.Machine.use((m) => m.get()))).toMatchObject({ account: 0, work: "Resting" });
+    expect(await runtime.runPromise(AccountShelf.use((s) => s.pendingSignIn()))).toBeUndefined();
   });
 
   it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {

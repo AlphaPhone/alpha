@@ -26,7 +26,7 @@ import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import wallet from "../src/wallet/index.tsx";
 import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
-import { withheldDialog } from "./capture/flow.ts";
+import { type ControlAudit, verifiedSignInPrivacy, withheldDialog } from "./capture/flow.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { approveButtons, discardQuestion, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
@@ -115,6 +115,18 @@ describe("screen-dom and screen-control security hardening", () => {
     const portalBtn = portal.querySelector("button");
     if (!portalBtn) throw new Error("expected portal button");
     expect(isScreenTargetProtected(portalBtn)).toBe(true);
+    const generic: ControlAudit = {
+      surface: "monolith", view: null, status: "protected", takesBack: false, namedOnly: 0, gaps: [],
+      counts: { direct: 0, answer: 0, review: 0, absent: 0, ambiguous: 0, ownerOnly: 0, protected: 1, selected: 0, partial: 0, disabled: 0 },
+    };
+    const controls = { ...generic, startupPrivacy: "sign-in" as const };
+    const idle = { ...controls, counts: { ...controls.counts, protected: 0 } };
+    const loading = { controls: { ...idle, startupPrivacy: "loading" as const } };
+    expect(verifiedSignInPrivacy([loading, { controls }, { controls: idle }])).toBe(true);
+    expect(verifiedSignInPrivacy([{ controls: idle }])).toBe(false);
+    for (const invalid of [null, generic, loading.controls, { ...controls, view: "Home" as const }, { ...controls, status: "unavailable" as const }]) {
+      expect(verifiedSignInPrivacy([{ controls }, { controls: invalid }])).toBe(false);
+    }
 
     document.body.innerHTML = "";
     mountPage([

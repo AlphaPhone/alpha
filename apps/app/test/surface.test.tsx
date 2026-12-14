@@ -759,6 +759,10 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
 
       leaseRequest = { packageName: "com.android.chrome", requestedOp: "ui_click", requestedAt: 1_000 };
       await polled((state) => state.shown.asked === "com.android.chrome");
+      const description = document.getElementById(button("Approve")?.getAttribute("aria-describedby") ?? "");
+      expect(description?.textContent).toContain("Allow Alpha in com.android.chrome");
+      expect(description?.textContent).toContain("Up to 40 steps for 5 minutes");
+      expect(description?.closest("[data-screen-withheld]")).toBe(host.querySelector("[data-alpha-control-lease-request]"));
       leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 2_000 };
       await drawn(() => button("Approve")?.click());
       await settled((state) => state.grant.outcome === "Refused" && state.shown.asked === "org.mozilla.firefox");
@@ -779,6 +783,26 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
       await drawn(() => button("Stop")?.click());
       await settled((state) => state.stopping.outcome === "Confirmed");
       expect(host.querySelector("[data-alpha-control-banner]")).toBeNull();
+      expect(stopReasons).toEqual(["kill_switch"]);
+
+      leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 2_500 };
+      await polled((state) => state.shown.askedAt === 2_500);
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.shown.leased && state.grant.outcome === "Confirmed");
+      leaseRequest = { packageName: "com.android.chrome", requestedOp: "ui_click", requestedAt: 3_000 };
+      await polled((state) => !state.shown.acting && state.shown.asked === "com.android.chrome");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in com.android.chrome");
+      expect(host.querySelector("[data-alpha-control-banner]")?.hasAttribute("data-screen-withheld")).toBe(true);
+      expect(button("Stop")?.hasAttribute("data-screen-withheld")).toBe(true);
+      expect(document.getElementById(button("Approve")?.getAttribute("aria-describedby") ?? "")?.textContent)
+        .toContain("Up to 40 steps for 5 minutes");
+      expect(button("Dismiss")).toBeDefined();
+      expect(button("Approve")).toBeDefined();
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.shown.app === "com.android.chrome" && state.grant.outcome === "Confirmed");
+      expect(host.querySelector("[data-alpha-control-lease-request]")).toBeNull();
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in com.android.chrome");
       expect(stopReasons).toEqual(["kill_switch"]);
     } finally {
       await drawn(() => root.unmount());

@@ -69,8 +69,8 @@ const troubleText: Partial<Record<Trouble, string>> = {
 
 function offerDescription(offer: Offer): string {
   const details = shows(offer);
-  if (details.recipient === "AlphaCloud") return "Sends requests to Alpha Cloud.";
-  if (details.recipient === "Cerebras") return "Sends requests directly to Cerebras with your key.";
+  if (details.recipient === "AlphaCloud") return "Alpha Cloud receives your message, conversation and the context you allow.";
+  if (details.recipient === "Cerebras") return "Cerebras receives your key, message, conversation and the context you allow.";
   if (details.recipient === "VoiceProvider") return "Sends voice audio with your voice key.";
   return "No AI provider selected.";
 }
@@ -3180,7 +3180,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         providerError={currentError}
         providerChoiceOpen={state.choice.showing}
         providerOffer={state.offer}
-        canUseCloud={provider.can(useCloudEvent)}
+        canUseCloud={state.mode !== "CloudAi" && provider.can(useCloudEvent)}
         onUseCloud={() => { void provider.send(useCloudEvent); }}
         onConfirmChoice={confirmChoice}
         onDeclineChoice={() => { void provider.send({ type: "decline" }); }}
@@ -3225,7 +3225,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             aria-pressed={aiMode === "local"}
             {...turn.change(
               () => setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); }),
-              selectedNeedsRam || (localLlm.loading && registered("AlphaLocalLlm")),
+              state.work !== "Resting" || state.choice.showing || selectedNeedsRam || (localLlm.loading && registered("AlphaLocalLlm")),
             )}
           >
             On-Device (Gemma 4)
@@ -3234,10 +3234,10 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "cloud" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "cloud"}
-            {...turn.change(() => {
-              void setAccountAiMode(runtime, "cloud").then(() => { localLlm.refresh(); });
-              if (provider.can(useCloudEvent)) void provider.send(useCloudEvent);
-            })}
+            {...turn.change(
+              () => provider.send(useCloudEvent),
+              !provider.can(useCloudEvent) || (aiMode === "cloud" && state.mode === "CloudAi"),
+            )}
           >
             Alpha Cloud
           </Button>
@@ -3245,12 +3245,12 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "own-key" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "own-key"}
-            disabled={state.text && turn.busy}
+            disabled={state.text
+              ? turn.busy || !provider.can(useOwnEvent) || (aiMode === "own-key" && state.mode === "OwnKey")
+              : !provider.can(openTextEvent)}
             onClick={() => {
               if (state.text) {
-                if (turn.replying()) return;
-                void setAccountAiMode(runtime, "own-key").then(() => { localLlm.refresh(); });
-                if (provider.can(useOwnEvent)) void provider.send(useOwnEvent);
+                if (!turn.replying() && provider.can(useOwnEvent)) void provider.send(useOwnEvent);
               } else if (provider.can(openTextEvent)) {
                 setKeyInput("");
                 void provider.send(openTextEvent);

@@ -574,19 +574,19 @@ export effect function setLocalLlmMode(
   mode: AiMode,
   modelId?: string,
 ): boolean!!(KeyValueStore.KeyValueStore | Agent) {
-  const savedMode = try writeStoredAiMode(mode)
+  if (!(try writeStoredAiMode(mode))) return false
   if (modelId !== undefined && modelId.trim() !== "") {
     try ignore(writeStoredLocalModel(modelId.trim()))
   }
   const selectedModel = modelId ?? (try readStoredLocalModel())
   try syncNativeLocalLlmMode(mode, selectedModel)
-  if (!isIOS() && registered("AlphaPreferences") && registered(pluginName)) return savedMode
+  if (!isIOS() && registered("AlphaPreferences") && registered(pluginName)) return true
   const agent = try Agent
   try ignore(timeout(
     tryPromise(() => agent.runtime.request("/api/alpha/local-llm/mode", { mode, modelId: selectedModel })),
     "4 seconds",
   ))
-  return savedMode
+  return true
 }
 
 /** Starts a resumable download for `modelId` through `AlphaLocalLlm`, reporting metered-network refusals cleanly. */

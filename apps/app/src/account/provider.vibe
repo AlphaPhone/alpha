@@ -35,11 +35,11 @@ effect function unusedKey(ticket: number): Provider.Event!!AccountShelf {
 effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected: number): Provider.Event!!AccountShelf {
   const shelf = try AccountShelf
   const current = try shelf.readProviderMeta()
-  if (current.revision !== expected || (mode === "OwnKey" && !current.text)) {
+  if (current.revision !== expected || mode === "Undecided" || (mode === "OwnKey" && !current.text)) {
     return { type: "selected", ticket, ok: false, revision: current.revision }
   }
   const nextRevision = current.revision + 1
-  const ok = try shelf.writeProviderMeta({ ...current, mode, revision: nextRevision })
+  const ok = try shelf.writeProviderMeta({ ...current, mode, revision: nextRevision }, true)
   return { type: "selected", ticket, ok, revision: ok ? nextRevision : current.revision }
 }
 
@@ -53,7 +53,7 @@ effect function removeSavedKey(ticket: number, kind: Provider.Kind, expected: nu
   const next = kind === "TextKey"
     ? { mode: current.mode === "OwnKey" ? ("Undecided" as const) : current.mode, text: false, voice: current.voice, revision: nextRevision }
     : { mode: current.mode, text: current.text, voice: false, revision: nextRevision }
-  const ok = try shelf.writeProviderMeta(next)
+  const ok = try shelf.writeProviderMeta(next, false)
   return { type: "removed", ticket, ok, revision: ok ? nextRevision : current.revision }
 }
 
