@@ -4463,7 +4463,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "571cfb6af9b7",
+        "d0cec36d4975",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -25609,24 +25609,24 @@
         "66a38dc5c3ea"
       ],
       "Story: Change a workflow / A new name is typed in its editor, 1 to 80 characters, and every edit voids the review of it": [
-        "e3b0c44298fc",
-        "088f03747309",
+        "476f8b424a24",
+        "ef51a368bb19",
         "2b8d71120169"
       ],
       "Story: Change a workflow / Turning a schedule on, renaming, removing and restoring are reviewed first": [
-        "0261817e30dd",
-        "bd5e0b0f384a",
+        "c629a96f3a6b",
+        "67e999c1423c",
         "8589deb9ce33"
       ],
       "Story: Change a workflow / Confirming records the change shown, against the version shown, if it still fits": [
-        "92427d60c09c",
-        "d690e2630cab",
+        "6748a595624b",
+        "fef3a2d4c953",
         "715374c38407"
       ],
       "Story: Change a workflow / Turning a workflow off, or one with no schedule on, takes one tap": [
         "e3b0c44298fc",
         "bd2614f5e0c3",
-        "8d3187d552dc"
+        "5b6d24769cca"
       ],
       "Story: Change a workflow / A recorded change is sent to the agent once, naming its number, what it does, the version it was made on and the name reviewed": [
         "e3b0c44298fc",
@@ -25666,7 +25666,7 @@
       "Story: Change a workflow / Only the owner's tap records a change, and all but a plain on or off only after a confirmed review of what it names": [
         "e3b0c44298fc",
         "38eb9fc6b6cb",
-        "216b39a95e3f"
+        "362362e49c95"
       ],
       "Story: Change a workflow / The agent is asked only for the recorded change, once when it is first sent and once per confirmed resend": [
         "b7ebe3928c11",
