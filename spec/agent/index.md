@@ -1302,7 +1302,8 @@ notifications and marks one read. Home and Calendar
 calendar feed and the calendars, create, change, answer and delete
 events, and read and update linked calendar sync control, destinations and
 event links through the calendar plugin. Standalone Calendar reads dated
-reminders for its visible days. Clock reads and replaces its
+reminders for its visible days and can reopen a reviewed one-time reminder
+without an alert. Clock reads and replaces its
 state, creates, changes and deletes alarms and timers, snoozes and
 dismisses alarms, and adds and deletes world clocks. Reminders reads its
 state, creates, changes and deletes lists, and creates, changes, deletes,
@@ -1356,6 +1357,7 @@ The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
 - control lease: 4096
 - control stop: 1024
+- Calendar reminder reopen: 1024
 - maps navigation relay: 8192
 - each local-LLM mode, activate and delete request: 1024
 - each local PII redaction POST: 1024
