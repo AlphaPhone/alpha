@@ -211,7 +211,7 @@ fun SystemUpdatesScreen(
                         ) {
                             Button(
                                 onClick = onCheckForUpdates,
-                                enabled = !anyBusy,
+                                enabled = state.canCheckCore,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = UpdatesPrimaryBlue,
                                     contentColor = Color.White,
@@ -304,7 +304,7 @@ fun SystemUpdatesScreen(
                             }
                             Button(
                                 onClick = onInstallUpdate,
-                                enabled = !anyBusy,
+                                enabled = state.canCheckCore,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = UpdatesPrimaryBlue,
                                     contentColor = Color.White,

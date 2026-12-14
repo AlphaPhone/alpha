@@ -123,6 +123,13 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       expect(turnNotes.get(search)?.(runtime, question)).toContain("to:me on:2026-12-01")
       expect(guard.reads({ query: "on:yesterday to:me" })).toBe(true)
       expect(guard.reads({ query: "to:me on:2026-12-01" })).toBe(true)
+      const today = required(runtime, fromOwner("Any Slack messages today?"))
+      expect(today).toHaveLength(1)
+      expect(today[0]?.reads({ query: "to:me on:today", limit: 20 })).toBe(true)
+      for (const limit of [0, 21, 50, "20", null]) {
+        expect(guard.reads({ query: "to:me on:yesterday", limit })).toBe(false)
+      }
+      expect(await search.handler(runtime, turn, undefined, { parameters: { query: "to:me on:yesterday", limit: 50 } })).toMatchObject({ success: false })
       for (const query of ["from:me on:yesterday", "to:me on:today", "to:me", "to:me on:yesterday is:unread"]) {
         expect(guard.reads({ query })).toBe(false)
       }
