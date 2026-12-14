@@ -46,7 +46,7 @@ effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected
 effect function removeSavedKey(ticket: number, kind: Provider.Kind, expected: number): Provider.Event!!AccountShelf {
   const shelf = try AccountShelf
   const current = try shelf.readProviderMeta()
-  if (current.revision !== expected) {
+  if (current.revision !== expected || !(kind === "TextKey" ? current.text : current.voice)) {
     return { type: "removed", ticket, ok: false, revision: current.revision }
   }
   const nextRevision = current.revision + 1

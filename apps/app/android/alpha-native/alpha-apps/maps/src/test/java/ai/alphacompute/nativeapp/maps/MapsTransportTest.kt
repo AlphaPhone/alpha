@@ -752,6 +752,89 @@ class MapsTransportTest {
         assertEquals(0, fallback.calls)
     }
 
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+    @Test
+    fun cloudWaitsUseTheNamedEndRoundUpAndRejectUnrelatedErrors() {
+        fun wait(status: Int, body: String = "", header: String? = null) =
+            CloudProxyResponse("test", status, body, retryAfter = header).cloudWait(now = 1_000L, elapsed = 200L)
+        val minute = MapsCloudWait(60_200L, "Limit reached · retry in 1m")
+        assertEquals(minute, wait(429))
+        assertEquals(minute, wait(429, "{", "broken"))
+        assertEquals(minute, wait(429, header = "86401"))
+        assertEquals(86_400_200L, wait(429, header = "86400")?.untilElapsedMs)
+        assertEquals(MapsCloudWait(120_200L, "Limit reached · retry in 2m"),
+            wait(429, header = "Thu, 01 Jan 1970 00:02:01 GMT"))
+        assertEquals(MapsCloudWait(61_200L, "Limit reached · retry in 2m"),
+            wait(429, """{"error":"rate_limited","retryAt":61001}""", "180"))
+        assertEquals(MapsCloudWait(86_401_200L, "Maps limit reached · resets in 2d"),
+            wait(402, """{"error":"allowance_exhausted","resetsAt":86401001}"""))
+        assertEquals(34_560_000_200L, wait(402, """{"error":"allowance_exhausted","resetsAt":34560001000}""")?.untilElapsedMs)
+        assertEquals(60_200L, wait(402, """{"error":"allowance_exhausted","resetsAt":34560001001}""")?.untilElapsedMs)
+        assertEquals(MapsCloudWait(60_200L, "Limit reached · retry later"), wait(503, header = "3"))
+        assertNull(wait(503))
+        assertNull(wait(502, header = "3"))
+        assertNull(wait(402, """{"error":"insufficient_credits"}""", "30"))
+        assertNull(wait(200, header = "120"))
+    }
+
+    @Test
+    fun aWaitBlocksCloudAndFallbackUntilElapsedTimeOrAnotherAccount() = runTest {
+        val fallback = Fallback()
+        var elapsed = 0L
+        var calls = 0
+        val service = HybridMapsRemoteService(Probe {
+            calls++
+            CloudProxyResponse(it.callId, 429, "", retryAfter = "120")
+        }, fallback, nowMs = { 1_000L }, elapsedMs = { elapsed })
+        val store = MapsStore(service)
+        assertTrue(store.submitSearch("private").isEmpty())
+        assertFalse(store.uiState.value.isSearching)
+        assertNull(store.uiState.value.statusMessage)
+        assertEquals("Limit reached · retry in 2m", service.cloudWait.value?.notice)
+        service.disconnect()
+        service.connect()
+        elapsed = 119_999L
+        assertTrue(store.submitSearch("again").isEmpty())
+        assertTrue(runCatching { service.readPlace("osm:place") }.exceptionOrNull() is MapsCloudWaiting)
+        assertTrue(runCatching { service.fetchRoute(origin, target, TravelMode.WALK) }.exceptionOrNull() is MapsCloudWaiting)
+        assertEquals(1, calls)
+        elapsed++
+        store.submitSearch("after")
+        assertEquals(2, calls)
+        service.forgetAccount()
+        assertNull(service.cloudWait.value)
+        store.submitSearch("new owner")
+        assertEquals(3, calls)
+        assertEquals(0, fallback.calls)
+    }
+
+    @Test
+    fun laterCloudRepliesCanOnlyExtendTheCurrentOwnersWait() = runTest {
+        for (seconds in listOf("3", "300", "retired")) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val service = HybridMapsRemoteService(Probe {
+                if (it.path == MapsCloudContract.PATH_PLACES_DETAILS) {
+                    started.complete(Unit)
+                    release.await()
+                    CloudProxyResponse(it.callId, 429, "", retryAfter = seconds)
+                } else CloudProxyResponse(it.callId, 429, "", retryAfter = "120")
+            }, Fallback(), nowMs = { 1_000L }, elapsedMs = { 0L })
+            val late = async { runCatching { service.readPlace("osm:place") }.exceptionOrNull() }
+            started.await()
+            MapsStore(service).submitSearch("coffee")
+            if (seconds == "retired") service.forgetAccount()
+            release.complete(Unit)
+            if (seconds == "retired") {
+                assertTrue(late.await() is CancellationException)
+                assertNull(service.cloudWait.value)
+            } else {
+                assertTrue(late.await() is MapsCloudWaiting)
+                assertEquals(if (seconds == "3") 120_000L else 300_000L, service.cloudWait.value?.untilElapsedMs)
+            }
+        }
+    }
+
     @Test
     fun disconnectAndRebindRetirePendingSearchBeforeFallback() = runTest {
         val fallback = Fallback()

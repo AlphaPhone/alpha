@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.MailRevocation
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -163,6 +164,28 @@ class InboxStore(
                 else -> previous.composeSender
             },
         )
+    }
+
+    // spec/app/inbox/index.md, "Story: See my last list when offline"
+    internal fun forget(request: MailRevocation) {
+        val before = _uiState.value
+        val kept = before.accounts.filterNot { request.matches(it.connectionId, it.linkedAt, it.email) }
+        accessRead++
+        if (kept.size == before.accounts.size) {
+            if (before.isLoadingList) _uiState.update { it.copy(isLoadingList = false) }
+            return
+        }
+        val gone = before.accounts.filterNot { it in kept }.mapTo(mutableSetOf()) { it.connectionId }
+        opened.removeAll { it.grantId in gone }
+        doubtfulAtListRead.keys.removeAll { it.grantId in gone }
+        val active = before.activeAccount?.takeIf { it in kept }
+        val senderGone = before.composeSender?.let { request.matches(it.connectionId, it.linkedAt, it.email) } == true
+        if (active == null || senderGone) {
+            switchMailbox(kept, active ?: kept.singleOrNull(),
+                if (kept.isEmpty()) InboxConnectionStatus.UNLINKED else InboxConnectionStatus.OFFLINE_CACHE)
+        } else {
+            _uiState.update { it.copy(accounts = kept, isLoadingList = false) }
+        }
     }
 
     private fun revokeAccess(notify: Boolean = true): Boolean {

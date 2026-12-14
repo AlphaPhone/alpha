@@ -80,6 +80,22 @@ class MapsAccessibilityTest {
         assertEquals(listOf(TravelMode.DRIVE), chosen)
     }
 
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+    @Test
+    fun aCloudWaitAnnouncesOnlyItsGenericNoticeInFront() {
+        val wait = MapsCloudWait(60_000L, "Limit reached · retry later")
+        render({
+            Column {
+                MapsStatusCard(wait.notice, true, false, Color.White, null, null, wait)
+                MapsStatusCard(wait.notice, false, false, Color.White, null, null, wait)
+            }
+        }) { nodes ->
+            val status = nodes.single { it.config.contains(SemanticsProperties.LiveRegion) }
+            assertEquals(LiveRegionMode.Polite, status.config[SemanticsProperties.LiveRegion])
+            assertEquals(listOf(wait.notice), status.labels())
+        }
+    }
+
     // spec/app/maps/index.md, "A fix goes to whoever holds the location"
     @Test
     fun onlyForegroundGenericStatusIsAPoliteLiveRegion() {

@@ -74,6 +74,7 @@ export interface SettingsScene {
   readonly paymentCards: SavedPaymentCardSummary[];
   readonly paymentCardEdits: Array<PasswordEditorInput | undefined>;
   readonly matchedLoginOrigins: string[];
+  beforeLoginMatch?: (origin: string) => Promise<void>;
   mirror: MirrorStatus;
   readonly mirrorChoices: MirrorChoice[];
   readonly mirrorHistory: MirrorHistoryRow[];
@@ -496,9 +497,11 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       scene.paymentCards.splice(idx, 1);
       return { removed: true };
     }),
-    matchingLogin: ({ origin }: { origin: string }) => Promise.resolve({
-      matched: scene.matchedLoginOrigins.includes(origin),
-    }),
+    matchingLogin: async ({ origin }: { origin: string }) => {
+      const matched = scene.matchedLoginOrigins.includes(origin);
+      await scene.beforeLoginMatch?.(origin);
+      return { matched };
+    },
     redactKnownSecrets: ({ text }: { text: string }) => Promise.resolve({
       redacted: text,
       replacementCount: 0,

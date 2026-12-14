@@ -557,16 +557,20 @@ export effect function readLocalLlmCatalog(): LocalLlmCatalogSnapshot!!(KeyValue
   return { status, models }
 }
 
-/** Syncs `mode` and optional `modelId` to the native `AlphaLocalLlm` plugin when registered, without waiting on the resident agent. */
+/** Ask the native engine to select exactly this mode and model. */
 export effect function syncNativeLocalLlmMode(
   mode: AiMode,
   modelId?: string,
-): void!! {
-  if (!registered(pluginName)) return
-  try ignore(timeout(
-    tryPromise(() => localLlmPlugin().setMode({ mode, ...(modelId === undefined ? {} : { modelId }) })),
-    "5 seconds",
-  ))
+): boolean!! {
+  if (!registered(pluginName)) return false
+  return effect {
+    const result = try timeout(
+      tryPromise(() => localLlmPlugin().setMode({ mode, ...(modelId === undefined ? {} : { modelId }) })),
+      "5 seconds",
+    )
+    const receipt = asRecord(result)
+    return receipt?.ok === true && receipt.mode === mode && (modelId === undefined || receipt.activeModelId === modelId)
+  } catch () => false
 }
 
 /** Switches the device AI mode across `AlphaPreferences`, `AlphaLocalLlm`, and the resident agent. */
@@ -574,13 +578,20 @@ export effect function setLocalLlmMode(
   mode: AiMode,
   modelId?: string,
 ): boolean!!(KeyValueStore.KeyValueStore | Agent) {
+  const selectedModel = modelId?.trim() || (try readStoredLocalModel())
+  if (!isIOS() && registered("AlphaPreferences") && registered(pluginName)) {
+    if (!(try syncNativeLocalLlmMode(mode, selectedModel))) return false
+    const store = try KeyValueStore.KeyValueStore
+    return effect {
+      return (try store.get(LLM_MODE_KEY)) === mode && (try store.get(AI_MODE_KEY)) === mode &&
+        (try store.get(LOCAL_MODEL_KEY)) === selectedModel
+    } catch () => false
+  }
   if (!(try writeStoredAiMode(mode))) return false
   if (modelId !== undefined && modelId.trim() !== "") {
-    try ignore(writeStoredLocalModel(modelId.trim()))
+    try ignore(writeStoredLocalModel(selectedModel))
   }
-  const selectedModel = modelId ?? (try readStoredLocalModel())
   try syncNativeLocalLlmMode(mode, selectedModel)
-  if (!isIOS() && registered("AlphaPreferences") && registered(pluginName)) return true
   const agent = try Agent
   try ignore(timeout(
     tryPromise(() => agent.runtime.request("/api/alpha/local-llm/mode", { mode, modelId: selectedModel })),

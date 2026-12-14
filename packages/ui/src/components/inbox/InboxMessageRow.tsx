@@ -40,12 +40,12 @@ const swipeDistance = 72;
  * @model spec/app/inbox/index.md
  */
 export function InboxMessageRow({ sender, initial, subject, snippet, time, unread = false, attachment = false, chosen = false, current = false, selecting = false, onOpen, onChosenChange, onSwipe }: InboxMessageRowProps) {
-  const swipeFromRef = useRef<{ pointer: number; x: number; y: number } | undefined>(undefined);
+  const swipeFromRef = useRef<{ pointer: number; x: number; y: number; canArchive: boolean } | undefined>(undefined);
   const suppressClickRef = useRef(false);
   const start = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!event.isPrimary || event.button !== 0) return;
     suppressClickRef.current = false;
-    if (!onSwipe || selecting || !event.isPrimary || event.button !== 0) return;
-    swipeFromRef.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
+    swipeFromRef.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, canArchive: !selecting && !!onSwipe };
   };
   const end = (event: PointerEvent<HTMLButtonElement>) => {
     const from = swipeFromRef.current;
@@ -54,7 +54,7 @@ export function InboxMessageRow({ sender, initial, subject, snippet, time, unrea
     const left = from.x - event.clientX;
     if (Math.abs(left) >= swipeDistance && Math.abs(left) > Math.abs(from.y - event.clientY)) {
       suppressClickRef.current = true;
-      if (left > 0) onSwipe?.();
+      if (left > 0 && from.canArchive && !selecting) onSwipe?.();
     }
   };
   const activate = (event: MouseEvent<HTMLButtonElement>) => {

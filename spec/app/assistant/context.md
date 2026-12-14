@@ -786,6 +786,11 @@ options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
 button. The offer reports only the menu title. Workspace and conversation
 names, menu items and controls behind the menu stay private.
+From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
+open New message, fill Find a person and close the same sheet. The
+field searches the workspace directory. A fill confirms the local
+edit only. The search text, directory matches and workspace identity
+stay out of the offer. Only the owner can choose a recipient.
 An ordinary loaded Slack thread with an empty reply draft offers Back to
 channel. The same workspace's conversation confirms the return when it is
 drawn again. A thread visit and its reply draft stay on the phone.
@@ -1514,7 +1519,13 @@ cannot send the draft to chat. In the native Browser, a fill addressed to a loca
 field that fails the single-line command format stays on the phone.
 Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
-composer on Android 12 or later. With See screen on, the sheet accepts both
+composer on Android 12 or later. With Accessibility off, a plain Assist
+gesture while that signed sheet owns the dock leaves the owner in the
+existing editor. Core skips a second hidden editor and retires an empty
+one still waiting for its first focus if the signed report arrives late.
+The visit grants no screen access. Leaving the app does not replay the
+gesture.
+With See screen on, the sheet accepts both
 forms of **Fill Message Alpha** from an owner edit in its current unlocked,
 focused composer. A pending approval, open attachment panel or active
 voice session keeps the draft unchanged.

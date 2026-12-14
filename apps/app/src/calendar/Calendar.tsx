@@ -1928,8 +1928,15 @@ function buildCalendarLocalChoice({
 }
 
 // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"; spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
-function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: Editor.Editor | undefined, viewOwner: number) {
-  const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, state?.owner ?? 0, state?.draftId)));
+// spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"
+function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: Editor.Editor | undefined, viewOwner: number, shown: ShownStore) {
+  const [held, setHeld] = useState(() => ({
+    fields: runtime.runSync(kept(day, state?.owner ?? 0, state?.draftId)),
+    revision: state?.revision,
+  }));
+  const updated = state?.form === "EditEvent" && state.owner === viewOwner && state.draft.sync === "Kept"
+    && state.revision !== held.revision ? shown.find(state.target) ?? shown.lastSeen(state.target) : undefined;
+  const fields = updated && updated.revision === state?.revision ? rowFields(updated) : held.fields;
   const formRef = useRef<HTMLDivElement>(null);
   const revisionRef = useRef(0);
   const owner = state?.owner;
@@ -1947,7 +1954,7 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
   }, [runtime, owner, draftId]);
   const replace = (next: Fields) => {
     revisionRef.current += 1;
-    setFields(next);
+    setHeld({ fields: next, revision: state?.revision });
   };
   const onKeep = (choice: "retryKeeping" | "keepMyDraft") => {
     const form = formRef.current;
@@ -1964,7 +1971,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const shown = useShown(runtime);
   const view = useView(runtime);
   const standalone = useStandaloneAppSurface();
-  const { fields, setFields, bindForm, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner);
+  const { fields, setFields, bindForm, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner, shown);
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);

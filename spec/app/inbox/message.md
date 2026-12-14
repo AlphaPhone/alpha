@@ -640,6 +640,14 @@ structured turn context (`metadata.reviewedEmail`) rather than concatenating
 it into the owner's typed request text, and refuses one too long to send in
 full or one that changed since.
 
+Classic reviews the message in the local composer. Native Android Mail
+reviews it in Mail and sends a structured turn through the system overlay.
+The standalone web Inbox has only the system chat opener. It explains
+that it cannot attach this email and offers to open chat without it.
+Cancel opens nothing. Only the owner can confirm. The request contains
+no initial query, email fields or identifiers and starts no voice input.
+If the service cannot open, the owner can retry or cancel.
+
 ```quint
 pure def canAskAlpha(s: MessageView): bool = s.body.status == R::Loaded and s.message != 0
 

@@ -519,6 +519,10 @@ pure def chooseAll(s: Mailbox, shown: Set[int]): Mailbox =
 
 ### A swipe chooses that message alone, to be archived
 
+A horizontal swipe is never a tap. When archive is unavailable, including
+while another change is held for Undo, a swipe neither opens the email
+nor changes its selection. An ordinary tap still works.
+
 ```quint
 pure def canSwipe(s: Mailbox, message: int): bool = canChoose(s, message)
 

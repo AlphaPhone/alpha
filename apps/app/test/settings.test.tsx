@@ -2018,16 +2018,26 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Personal Visa")).toBeDefined());
     expect(world.settings.paymentCardEdits).toEqual([{ entryId: "card-1", expectedRevision: 2 }, undefined]);
 
-    await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    const deleteItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent === "Delete card");
-    await vi.waitFor(() => expect(deleteItem()).toBeDefined());
-    await drawn(() => deleteItem()?.click());
+    const reviewRemoval = async () => {
+      await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+      const deleteItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent === "Delete card");
+      await vi.waitFor(() => expect(deleteItem()).toBeDefined());
+      await drawn(() => deleteItem()?.click());
+      await vi.waitFor(() => expect(button("Delete")).toBeDefined());
+    };
+    await reviewRemoval();
+    await seen(false);
+    await until(alpha, machines, PaymentCards.Machine, (s) => !s.front && !s.unlocked && !s.rows.length && s.remove.tag === "NoCardRemoval");
+    await seen(true);
+    await vi.waitFor(() => expect(titled("Unlock")).toBeDefined());
+    await tap("Unlock");
+    await vi.waitFor(() => expect(titled("Personal Visa")).toBeDefined());
+    expect(button("Delete")).toBeUndefined();
+    await reviewRemoval();
     await press("Cancel");
     expect(world.settings.paymentCards.some(({ id }) => id === "card-new")).toBe(true);
 
-    await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await vi.waitFor(() => expect(deleteItem()).toBeDefined());
-    await drawn(() => deleteItem()?.click());
+    await reviewRemoval();
     await press("Delete");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Payment card deleted"));
     expect(world.settings.paymentCards.some(({ id }) => id === "card-new")).toBe(false);

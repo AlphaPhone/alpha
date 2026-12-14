@@ -1,7 +1,9 @@
 import type { Page } from "playwright";
-import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { textReview } from "../../fakes/text-review.ts";
+import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
+import { askFromHome, proposing } from "./contacts.ts";
 import { onCall, report, respond } from "./phone.ts";
-import { button, keepSecrets, launch } from "../steps.ts";
+import { button, keepSecrets, launch, standalone } from "../steps.ts";
 
 const see = 'spec/app/messages/index.md, "Story: See my conversations"' as const;
 const access = 'spec/app/messages/index.md, "Story: Give Alpha my messages and contacts"' as const;
@@ -60,6 +62,15 @@ function twoSims(world: PhoneWorld) {
   world.telephony.subscriptions = [first, { id: 2, slot: 1, displayName: "Travel", carrierName: "Travel", defaultSms: false, defaultVoice: false }];
 }
 
+async function exposed(control: ReturnType<typeof button>) {
+  await control.waitFor();
+  await control.scrollIntoViewIfNeeded();
+  if (!await control.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })) throw new Error("The draft control is covered");
+}
+
 async function writeTo(capture: Capture, name: string, first: string, text: string) {
   await messagesList(capture);
   await conversation(capture, name);
@@ -67,7 +78,9 @@ async function writeTo(capture: Capture, name: string, first: string, text: stri
 }
 
 async function deleteStillOn(page: Page) {
-  await deleteStillOn(page);
+  await actions(page, "Still on for 3");
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("alertdialog", { name: "Delete message?" }).getByRole("button", { name: "Delete", exact: true }).click();
 }
 
 async function reopened(capture: Capture, name: string) {
@@ -90,6 +103,47 @@ const holdSubmission = (world: PhoneWorld) => {
   world.telephony.holdSmsSubmission = true;
 };
 
+const draftVisit = "The owner reviews an agent draft in the launcher conversation before opening it in Messages.";
+
+function reviewedText(edit: boolean): Flow {
+  const body = "Yes, 3 works. Bring the prototype!";
+  return {
+    id: edit ? "suggest-edit" : "suggest",
+    requiresLauncher: draftVisit,
+    title: edit ? "Edit a draft from Ask Alpha" : "Undo a draft from Ask Alpha",
+    stories: [suggest],
+    world(world) {
+      proposing(world, textReview(world.notes.owner, "suggest-maya", {
+        type: "sms_compose", target: { kind: "contact", query: "Maya" }, draft: true, body,
+      }), ["Review the draft for Maya."]);
+    },
+    async run(capture) {
+      const { page, shot, onPhone } = capture;
+      await askFromHome(capture, "Draft a text for Maya: " + body);
+      await button(page, "Open draft").waitFor();
+      await page.getByText(/Maya Chen.*0132/).waitFor();
+      if (await button(page, "Send this text").count()) throw new Error("Draft review offered to send the text");
+      await shot("The exact recipient and draft, awaiting review");
+      await button(page, "Open draft").click();
+      await button(page, "Back to texting Maya Chen").click();
+      const bubble = page.getByRole("group", { name: /^Message draft to Maya Chen/ });
+      await bubble.getByText(body, { exact: true }).waitFor();
+      await shot("Alpha's draft, marked and not sent");
+      await bubble.getByRole("button", { name: edit ? "Edit" : "Don’t send", exact: true }).click();
+      await bubble.waitFor({ state: "hidden" });
+      const field = page.getByRole("textbox", { name: "Text Maya" });
+      await field.waitFor();
+      if (edit) await field.fill("Yes, 3 works.");
+      await page.waitForFunction((expected) => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea")?.value === expected,
+        edit ? "Yes, 3 works." : "");
+      await onPhone((world) => {
+        if (world.telephony.sent.length !== 0) throw new Error("Reviewing a draft sent a message");
+      });
+      await shot(edit ? "Owner edits the draft without sending" : "Undo emptied the composer");
+    },
+  };
+}
+
 export const messages: AreaFlows = {
   area: "messages",
   flows: [
@@ -107,11 +161,20 @@ export const messages: AreaFlows = {
         await page.getByRole("button", { name: "Priya Nair" }).waitFor();
         await shot("search matching Priya");
         await page.getByRole("searchbox", { name: "Search conversations" }).fill("zebra");
-        await status(page, "No matches");
+        await page.getByText("No matches", { exact: true }).waitFor();
         await shot("search matching nothing");
         await press("back");
         await page.getByRole("list", { name: "Conversations" }).waitFor();
         await shot("Back closed the search, whole list again");
+        if (standalone(page, "Messages")) {
+          await button(page, "Search messages").click();
+          await page.getByRole("searchbox", { name: "Search conversations" }).fill("Jordan");
+          await button(page, "Jordan Park").waitFor();
+          await button(page, "Clear search").click();
+          await button(page, "Maya Chen").waitFor();
+          await shot("Clear search restored all conversations");
+          return;
+        }
         await page.getByRole("textbox", { name: "Search or ask" }).fill("Jordan");
         await shot("bar filtering the list");
         await page.getByRole("textbox", { name: "Search or ask" }).fill("");
@@ -125,6 +188,7 @@ export const messages: AreaFlows = {
     },
     {
       id: "list-one-unread",
+      requiresLauncher: "Opens the one unread conversation from its Home card.",
       title: "One unread conversation, opened from Home",
       stories: [see, read],
       phone: (world) => {
@@ -146,7 +210,7 @@ export const messages: AreaFlows = {
       },
       async run({ page, shot }) {
         await launch(page, "Messages");
-        await status(page, "No conversations");
+        await page.getByText("No conversations", { exact: true }).waitFor();
         await shot("no conversations");
       },
     },
@@ -160,7 +224,7 @@ export const messages: AreaFlows = {
       },
       async run({ page, shot, onPhone }) {
         await launch(page, "Messages");
-        await status(page, "Conversations could not be read");
+        await page.getByRole("note").filter({ hasText: "Couldn’t load conversations" }).waitFor();
         await shot("conversations could not be read, Retry offered");
         await onPhone((world) => {
           for (const one of world.telephony.texts) one.body = one.body.slice(0, 60).trim();
@@ -174,19 +238,21 @@ export const messages: AreaFlows = {
       id: "list-older",
       title: "Older conversations, and one Alpha cannot show",
       stories: [see],
+      phone: (world) => { world.telephony.threadPageLimit = 3; },
       async run(capture) {
         const { page, shot } = capture;
-        await respond(capture, "ElizaTelephony.listThreads", (options, fake) => fake().then((read) => {
-          const { threads } = read as { threads: { id: string; date: number }[] };
-          const [, , third] = threads;
-          if (typeof options.cursor === "string") return { threads: [...threads.slice(3), { id: "thread:77", date: third.date - 86_400_000, incomplete: true, reason: "too-many-addresses" }], next: null };
-          return { threads: threads.slice(0, 3), next: `${String(third.date)}:${third.id}` };
-        }));
+        await respond(capture, "ElizaTelephony.listThreads", async (options, fake) => {
+          const read = await fake() as { threads: { id: string; date: number }[]; next: string | null };
+          if (typeof options.cursor !== "string" || read.next !== null) return read;
+          const oldest = read.threads.at(-1);
+          if (!oldest) throw new Error("Expected a second conversation page");
+          return { ...read, threads: [...read.threads, { id: "thread:77", date: oldest.date - 86_400_000, incomplete: true, reason: "too-many-addresses" }] };
+        });
         await messagesList(capture);
         await button(page, "Older conversations").waitFor();
         await shot("the newest conversations, Older conversations offered");
         await button(page, "Older conversations").click();
-        await page.getByText("Use the system messaging app to view this conversation.").waitFor();
+        await button(page, "Unavailable").getByText("Open in messaging app", { exact: true }).waitFor();
         await page.mouse.move(195, 500);
         await page.mouse.wheel(0, 800);
         await page.waitForTimeout(500);
@@ -203,16 +269,17 @@ export const messages: AreaFlows = {
           if (options.threadId !== "thread:1") return read;
           const { messages } = read as { messages: { id: string; date: number; body: string }[] };
           const marked = messages.map((one) => (one.body === "Design review is at 3" ? { ...one, status: "failed" } : one));
-          if (typeof options.cursor === "string") return { messages: marked.slice(2), next: null };
+          if (typeof options.cursor === "string") return { messages: marked, next: null };
           const [newest, second] = marked;
           const unreadable = { id: "sms:99", kind: "sms", threadId: "thread:1", date: newest.date + 60_000, incomplete: true, reason: "body-too-long" };
           return { messages: [unreadable, newest, second], next: `${String(second.date)}:${second.id}` };
         }));
         await messagesList(capture);
+        await capture.shot("the list before opening the incomplete conversation");
         await conversation(capture, "Maya Chen");
         await button(page, "Older messages").waitFor();
         await shot("the newest messages: a failed one, one Alpha cannot show, Older messages offered");
-        await page.getByRole("button", { name: "Message actions: Use the system messaging app to view this message." }).click();
+        await page.getByRole("button", { name: "Message actions: Open in messaging app" }).click();
         await button(page, "Open in messaging app").waitFor();
         await shot("the message Alpha cannot show: Open in messaging app");
         await button(page, "Open in messaging app").click();
@@ -226,6 +293,7 @@ export const messages: AreaFlows = {
     },
     {
       id: "notification",
+      requiresLauncher: "Returns to Home and checks that the system notification opens the right conversation.",
       title: "A message notification opens its conversation",
       stories: [read],
       async run(capture) {
@@ -245,6 +313,7 @@ export const messages: AreaFlows = {
     },
     {
       id: "stage-return",
+      requiresLauncher: "Opens Phone on the launcher Ask Alpha stage and returns to Messages.",
       title: "Back from Phone to the conversation Ask Alpha held",
       stories: [read],
       async run(capture) {
@@ -334,8 +403,9 @@ export const messages: AreaFlows = {
       },
       async run(capture) {
         await messagesList(capture);
+        await capture.shot("the list before the conversation read fails");
         await button(capture.page, "Sam Okafor").click();
-        await status(capture.page, "The conversation could not be read");
+        await capture.page.getByRole("note").filter({ hasText: "Couldn’t load conversation" }).waitFor();
         await capture.shot("the conversation could not be read");
       },
     },
@@ -376,6 +446,12 @@ export const messages: AreaFlows = {
         await deleteStillOn(page);
         await page.getByRole("log", { name: "Messages" }).getByText("Still on for 3? I can bring the prototype.").waitFor({ state: "detached" });
         await shot("the message deleted");
+        if (standalone(page, "Messages")) {
+          await button(page, "Back").click();
+          await page.getByRole("list", { name: "Conversations" }).waitFor();
+          await shot("Back to the conversation list after deletion");
+          return;
+        }
         await button(page, "Call Maya Chen").click();
         await page.locator("[data-alpha-phone-number]").waitFor();
         await shot("Call opened Phone with Maya's number");
@@ -465,9 +541,31 @@ export const messages: AreaFlows = {
         await page.waitForTimeout(800);
         await shot("words of a message selected: no actions open");
         await page.mouse.click(195, 12);
-        await page.getByRole("link", { name: "https://lumen.example/flows" }).click();
-        await page.waitForTimeout(3000);
-        await shot("the link followed: its page in front, no actions opened");
+        const link = page.getByRole("link", { name: "https://lumen.example/flows" });
+        if (standalone(page, "Messages")) {
+          await onPhone(({ launcher }) => { launcher.standalone = true; });
+          await respond(capture, "AlphaDevice.launchSiblingApp", async (options, fake) => {
+            const expected = { view: "Browser", action: "open_link", url: "https://lumen.example/flows", from: "Messages" };
+            if (options.targetPackage !== "Browser" || options.uri !== "alpha://browser/open"
+              || options.extrasJson !== JSON.stringify(expected) || JSON.stringify(options.extras) !== JSON.stringify(expected)) {
+              throw new Error("Browser did not receive just the selected link");
+            }
+            return fake();
+          });
+          await link.click();
+          await page.waitForFunction(() => (globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.launcher.siblings.length > 0);
+          await onPhone(({ launcher }) => {
+            if (launcher.siblings.length !== 1 || launcher.siblings[0] !== "Browser" || launcher.finishedTasks) {
+              throw new Error("Following one link must open Browser once and keep the Messages task");
+            }
+          });
+          if (await menu.isVisible()) throw new Error("Following a link opened the message menu");
+          await shot("the link handed to Browser with the conversation retained");
+        } else {
+          await link.click();
+          await page.waitForTimeout(3000);
+          await shot("the link followed: its page in front, no actions opened");
+        }
         for (let step = 0; step < 4 && !(await bubble("The new flows").isVisible()); step += 1) {
           await press("back");
           await page.waitForTimeout(1200);
@@ -506,7 +604,7 @@ export const messages: AreaFlows = {
         await actions(page, "Ok. Love you");
         await page.getByRole("menuitem", { name: "Delete" }).click();
         await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
-        await status(page, "The message was not deleted");
+        await status(page, "Not deleted");
         await page.waitForTimeout(1500);
         await shot("the phone refused the deletion");
         await button(page, "Back").click();
@@ -519,7 +617,7 @@ export const messages: AreaFlows = {
         await actions(page, "Ok. Love you");
         await page.getByRole("menuitem", { name: "Delete" }).click();
         await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
-        await status(page, "Alpha cannot tell whether the message was deleted");
+        await status(page, "Delete status unconfirmed");
         await page.waitForTimeout(1500);
         await shot("the deletion's answer was lost");
       },
@@ -532,7 +630,8 @@ export const messages: AreaFlows = {
         const { page, shot } = capture;
         await messagesList(capture);
         await conversation(capture, "Priya Nair");
-        await actions(page, "Picture message");
+        await capture.shot("the conversation before opening picture actions");
+        await actions(page, "Picture$");
         await page.waitForTimeout(500);
         await shot("a picture message's actions: Delete, no Copy");
       },
@@ -549,13 +648,19 @@ export const messages: AreaFlows = {
         }));
         await messagesList(capture);
         await conversation(capture, "Maya Chen");
+        await capture.shot("the conversation before opening the message actions");
         await actions(page, "Still on for 3");
         await page.waitForTimeout(500);
         await shot("a message's actions while another app is the SMS app: Copy, no Delete");
         await button(page, "Back").click();
         await conversation(capture, "Priya Nair");
-        await page.getByRole("button", { name: /^Message actions: Picture message/ }).first().click();
-        await page.waitForTimeout(1200);
+        const picture = page.getByRole("log", { name: "Messages" }).getByText("Picture", { exact: true }).first();
+        await picture.waitFor();
+        if (await picture.evaluate((element) => !!element.closest('[role="button"],[aria-haspopup="menu"],[tabindex="0"]'))) {
+          throw new Error("A picture with no possible action was offered as a control");
+        }
+        await picture.click();
+        if (await page.getByRole("menu", { name: "Message actions" }).isVisible()) throw new Error("An unavailable action menu opened");
         await shot("a picture message tapped while another app is the SMS app: nothing opens");
       },
     },
@@ -574,9 +679,11 @@ export const messages: AreaFlows = {
         await button(page, "Kenji Sato").click();
         await page.getByRole("textbox", { name: "Text Kenji" }).waitFor();
         await shot("addressed to Kenji, text kept");
-        await button(page, "Choose contacts").click();
+        await page.getByRole("list", { name: "Contacts" }).getByRole("button", { name: "Kenji Sato", pressed: true }).waitFor();
         await shot("adding another recipient");
         await press("back");
+        await page.locator('[data-recipient-picker="closed"]').waitFor();
+        await page.getByRole("textbox", { name: "Text Kenji" }).waitFor();
         await shot("Back closed only the picker");
         await press("back");
         await page.getByRole("list", { name: "Conversations" }).waitFor();
@@ -584,13 +691,32 @@ export const messages: AreaFlows = {
         await page.getByRole("textbox", { name: "Text Kenji" }).waitFor();
         await shot("the unsent New draft came back");
         await page.getByRole("textbox", { name: "To" }).fill("+12025550142");
+        await button(page, "Text (202) 555-0142").waitFor();
         await shot("a typed number");
         await page.getByRole("textbox", { name: "To" }).fill("+12065550148, +14155550126");
-        await page.getByRole("textbox", { name: /^Text Kenji Sato, Olivia Brooks/ }).waitFor();
+        await page.getByRole("textbox", { name: "Text Kenji & Olivia", exact: true }).waitFor();
         await shot("two recipients named");
         await button(page, "Send").click();
-        await page.getByRole("list", { name: "Conversations" }).waitFor();
-        await shot("sent, back on the list");
+        await status(page, "Send status unconfirmed");
+        await capture.onPhone(({ telephony }) => {
+          const [request] = telephony.sent;
+          if (telephony.sent.length !== 1 || !request || request.body !== "Are we still on for Saturday?"
+            || request.recipients.length !== 2 || !request.recipients.includes("+12065550148") || !request.recipients.includes("+14155550126")) {
+            throw new Error("The group send did not match the draft");
+          }
+          const record = telephony.journal.get(request.operationId);
+          if (record?.kind !== "mms-send" || record.status !== "submitted") throw new Error("Missing submitted group message");
+          telephony.settle(request.operationId, true);
+        });
+        await page.getByRole("log", { name: "Messages" }).getByText("Are we still on for Saturday?", { exact: true }).waitFor();
+        await page.getByRole("textbox", { name: "Text Kenji & Olivia", exact: true }).waitFor();
+        await shot("sent, the conversation with both recipients open");
+        await press("back");
+        await page.getByRole("list", { name: "Conversations" }).getByRole("button", { name: "Kenji Sato, Olivia Brooks", exact: true }).waitFor();
+        await capture.onPhone(({ telephony }) => {
+          if (telephony.sent.length !== 1 || telephony.mmsAttempts.length !== 1) throw new Error("The group message was attempted again");
+        });
+        await shot("sent once, back on the list");
       },
     },
     {
@@ -607,6 +733,7 @@ export const messages: AreaFlows = {
         await page.getByRole("textbox", { name: "To" }).fill("zzz");
         await shot("no contact matches");
         await page.getByRole("textbox", { name: "To" }).fill("+12025550142");
+        await button(page, "Text (202) 555-0142").click();
         await page.getByRole("textbox", { name: "Text (202) 555-0142" }).waitFor();
         await shot("addressed to a number no contact holds");
       },
@@ -657,6 +784,7 @@ export const messages: AreaFlows = {
         await button(page, "Retry save").waitFor();
         await shot("the draft could not be saved, Retry offered");
         await onPhone((world) => { (world as unknown as { full: boolean }).full = false; });
+        await exposed(button(page, "Retry save"));
         await button(page, "Retry save").click();
         await button(page, "Retry save").waitFor({ state: "detached" });
         await shot("Retry saved it");
@@ -685,51 +813,59 @@ export const messages: AreaFlows = {
           world.secrets.set(key, value);
         });
         await write(page, "Maya", "Third thought");
-        await page.getByText("Another draft was saved for this conversation").waitFor();
+        await page.getByRole("note").filter({ hasText: "Draft conflict" }).waitFor();
         await shot("another draft was saved meanwhile, choose one");
-        await button(page, "Use the saved draft").click();
+        await button(page, "Use saved").click();
+        await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea")?.value === "First thought");
         await shot("the saved draft taken");
       },
     },
+    reviewedText(false),
+    reviewedText(true),
     {
-      id: "suggest",
-      title: "Alpha suggests a reply, undone and edited",
+      id: "suggest-none",
+      requiresLauncher: "Checks an Ask Alpha turn without a draft proposal on the launcher.",
+      title: "An answer without a suggested draft",
       stories: [suggest],
       world(world) {
-        world.telephony.replyDraft = "Yes, 3 works. Bring the prototype!";
+        world.ask.nextReplyChunks = ["I need more context to draft that reply."];
       },
       async run(capture) {
-        const { page, shot } = capture;
+        const { page, shot, press } = capture;
+        await askFromHome(capture, "Suggest a text to Jordan");
+        await page.getByText("I need more context to draft that reply.", { exact: true }).waitFor();
+        if (await button(page, "Open draft").count()) throw new Error("An answer without a proposal offered a draft");
+        await shot("Alpha answered without a draft");
+        await button(page, "Minimize chat").click();
+        await press("home");
         await messagesList(capture);
-        await conversation(capture, "Maya Chen");
-        await button(page, "Message attachments").click();
-        await page.getByRole("menu").waitFor();
-        await shot("the composer's menu");
-        await page.getByRole("menuitem", { name: "Let Alpha suggest a reply" }).click();
-        await page.getByRole("group", { name: /^Message draft to Maya Chen/ }).waitFor();
-        await shot("Alpha's draft, marked and not sent");
-        await button(page, "Don’t send").click();
-        await shot("Don't send left the composer empty");
-        await attachments(page, "Let Alpha suggest a reply");
-        await page.getByRole("group", { name: /^Message draft to Maya Chen/ }).waitFor();
-        await button(page, "Edit").click();
-        await shot("editing Alpha's draft");
+        await conversation(capture, "Jordan Park");
+        const field = page.getByRole("textbox", { name: "Text Jordan" });
+        await field.waitFor();
+        if (await field.inputValue() !== "" || await page.locator("[data-alpha-draft-bubble]").count()) throw new Error("An ordinary answer changed Jordan's draft");
+        await shot("Jordan's composer remains empty");
       },
     },
     {
-      id: "suggest-none",
-      title: "Alpha has no suggestion",
-      stories: [suggest],
-      world(world) {
-        world.telephony.replyDraft = null;
-      },
+      id: "private-attachments",
+      title: "Opening attachments does not request a reply from the agent",
+      stories: [suggest, send],
       async run(capture) {
         const { page, shot } = capture;
+        let requested = false;
+        page.on("request", (request) => { if (new URL(request.url()).pathname.endsWith("/api/messages/reply-draft")) requested = true; });
         await messagesList(capture);
-        await conversation(capture, "Jordan Park");
-        await attachments(page, "Let Alpha suggest a reply");
-        await page.waitForTimeout(1500);
-        await shot("no suggestion came back");
+        await conversation(capture, "Maya Chen");
+        await capture.shot("the ordinary conversation before attachments");
+        await button(page, "Message attachments").click();
+        const menu = page.locator('[data-alpha-attach-sheet="messages"]');
+        await menu.getByRole("menuitem", { name: "Add media", exact: true }).waitFor();
+        await menu.getByRole("menuitem", { name: "Camera", exact: true }).waitFor();
+        if (await menu.getByRole("menuitem").count() !== 2) throw new Error("Unexpected action in Message attachments");
+        await shot("Only media and camera, no conversation sent for a suggestion");
+        await button(page, "Close message attachments").click();
+        await menu.waitFor({ state: "hidden" });
+        if (requested) throw new Error("Attachments requested an unsolicited draft");
       },
     },
     {
@@ -829,19 +965,27 @@ export const messages: AreaFlows = {
         await report(capture, [onCall], null);
         await page.getByRole("button", { name: /^Return to call/ }).waitFor();
         await page.waitForTimeout(800);
+        if (await page.locator("[data-alpha-bar-send]:enabled,[data-alpha-draft-send]:enabled").count()) {
+          throw new Error("Send is enabled during a possible emergency call");
+        }
         await shot("a possible emergency call: Send held back");
         await actions(page, "Still on for 3");
         await shot("a message's actions during the call");
-        const remove = page.getByRole("menuitem", { name: "Delete" });
-        if ((await remove.count()) > 0) {
-          await remove.click();
-          await page.waitForTimeout(800);
-          const held = await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).isDisabled();
-          await shot(held ? "Delete asked during the call: the confirming Delete held back" : "Delete asked during the call: the confirming Delete still offered");
-          await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click({ force: true });
-          await page.waitForTimeout(2000);
-          await shot("Delete tapped during the call: the question stays, nothing deleted");
-        }
+        await page.getByRole("menuitem", { name: "Delete" }).click();
+        const dialog = page.getByRole("alertdialog");
+        const confirm = dialog.getByRole("button", { name: "Delete", exact: true });
+        await confirm.waitFor();
+        if (!await confirm.isDisabled()) throw new Error("Delete is enabled during a possible emergency call");
+        await shot("Delete is disabled while the call may be an emergency");
+        await report(capture, []);
+        await dialog.locator("button:enabled").nth(1).waitFor();
+        if (!await confirm.isEnabled()) throw new Error("Delete did not recover after the call ended");
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await capture.onPhone(({ telephony }) => {
+          if (telephony.sent.length || telephony.deletionAttempts.length) throw new Error("The call or its dismissal sent or deleted a message");
+        });
+        await shot("after the call, Delete cancelled and the original message retained");
       },
     },
     {
@@ -870,7 +1014,7 @@ export const messages: AreaFlows = {
         await respond(capture, "ElizaTelephony.sendSms", () => Promise.reject(Object.assign(new Error("Reply lost before dispatch"), { code: "reply-lost" })));
         await writeTo(capture, "Dad", "Dad", "Coming up Saturday");
         await button(page, "Send").click();
-        await status(page, "Alpha is still waiting for the send result");
+        await status(page, "Send status unconfirmed");
         await shot("the answer was lost: Check send status");
         await button(page, "Check send status").click();
         await page.waitForTimeout(2500);
@@ -889,7 +1033,7 @@ export const messages: AreaFlows = {
         const { page, shot, onPhone } = capture;
         await writeTo(capture, "Dad", "Dad", "Coming up Saturday");
         await button(page, "Send").click();
-        await status(page, "Alpha is still waiting for the send result");
+        await status(page, "Send status unconfirmed");
         await shot("the answer was lost: Check send status");
         await onPhone((world) => { world.telephony.loseSmsReply = false; });
         await carrier(capture, false);
@@ -1014,7 +1158,7 @@ export const messages: AreaFlows = {
           sessionStorage.setItem("alpha-capture-send", JSON.stringify({ journal: [...world.telephony.journal], texts: world.telephony.texts, secrets: [...world.secrets] }));
         });
         await reopened(capture, "Dad");
-        await status(page, "Alpha is still waiting for the send result");
+        await status(page, "Send status unconfirmed");
         await page.waitForTimeout(800);
         await shot("after a restart: the outcome unknown, only Check send status");
         await carrier(capture, true);
@@ -1024,6 +1168,7 @@ export const messages: AreaFlows = {
         await status(page, /^Sent to Dad/);
         await page.waitForTimeout(800);
         const again = await page.evaluate(() => (globalThis as unknown as { alphaCapture: { world: { telephony: { sent: unknown[] } } } }).alphaCapture.world.telephony.sent.length);
+        if (again !== 0) throw new Error("Restart submitted the same message again");
         await shot(`read back from its receipt as sent: sent ${String(again)} more times since the restart`);
       },
     },
@@ -1045,6 +1190,7 @@ export const messages: AreaFlows = {
         await shot("the earlier Alpha's send still unknown: no composer, nothing sent again");
         const open = button(page, "Open saved draft");
         if (await open.isVisible()) {
+          await exposed(open);
           await open.click();
           await page.waitForTimeout(3500);
           await shot("Open saved draft read the journal back: still no record of it");
@@ -1083,7 +1229,7 @@ export const messages: AreaFlows = {
           world.telephony.subscriptions = [{ ...second, id: 9 }, first];
         });
         await button(page, "Send").click();
-        await status(page, "The phone did not send the message");
+        await status(page, "Not sent");
         await shot("the phone did not send it, draft kept");
         await button(page, "Travel").click();
         await button(page, "Send").click();
@@ -1133,11 +1279,14 @@ export const messages: AreaFlows = {
         await onPhone((world) => { world.telephony.loseSmsReply = true; });
         await write(page, "Maya", "Parking now");
         await button(page, "Send").click();
-        await status(page, "Alpha is still waiting for the send result");
+        await status(page, "Send status unconfirmed");
         await shot("the answer was lost, Check send status offered");
         await onPhone((world) => { world.telephony.loseSmsReply = false; });
         await button(page, "Check send status").click();
         await status(page, /^Sent to Maya/);
+        await onPhone((world) => {
+          if (world.telephony.sent.length !== 2) throw new Error("Expected one operation for each message");
+        });
         await shot("the journal said it was sent, nothing sent twice");
       },
     },

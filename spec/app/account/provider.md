@@ -183,10 +183,12 @@ pure def lawNoPlanStillAnswersWithTheOwnKey(saved: bool): bool =
 ### The phone says which provider is selected and which keys are saved; only the newest asking is answered, and an answer that contradicts itself is taken as failed
 
 A choice under review when the phone reports another revision is no
-longer the one shown.
+longer the one shown. The owner can confirm a change or remove a key
+only after the status arrives. Once confirmed, the change keeps the
+reviewed revision until it ends. Status reads wait until then.
 
 ```quint
-pure def canAskReport(s: Provider): bool = s.report.status != R::Loading
+pure def canAskReport(s: Provider): bool = s.work == Resting and s.report.status != R::Loading
 
 pure def askReport(s: Provider): Moved =
   { state: { ...s, report: R::ask(s.report) }, out: List(ReadProvider({ check: s.report.ticket + 1 })) }
@@ -250,6 +252,7 @@ pure def stepEveryRequestTakesTheNextNumber(before: Provider, after: Provider, o
 
 ```quint
 pure def alwaysTheRequestFitsItsForm(s: Provider): bool = and {
+  (s.work == Waiting or s.work == Using or s.work == Selecting or s.work == Removing) implies s.report.status == R::Loaded,
   s.work == CheckingKey implies s.form,
   s.form implies not(s.choice.showing),
   s.choice.showing implies s.work == Resting,
@@ -413,7 +416,8 @@ pure def decline(s: Provider): Provider = { ...s, choice: V::dismiss(s.choice), 
 pure def affectsAgent(offer: Offer): bool = offer == UseText or offer == UseCloud
 
 pure def canChoose(s: Provider, busy: bool, origin: O::Origin, now: int): bool =
-  V::canConfirm(s.choice) and s.work == Resting and O::acts(origin) and not(busy and affectsAgent(s.offer))
+  V::canConfirm(s.choice) and s.work == Resting and s.report.status == R::Loaded
+    and O::acts(origin) and not(busy and affectsAgent(s.offer))
 
 pure def choose(s: Provider, busy: bool, origin: O::Origin, now: int): Moved =
   val kind = if (s.offer == UseVoice) VoiceKey else TextKey
@@ -422,7 +426,8 @@ pure def choose(s: Provider, busy: bool, origin: O::Origin, now: int): Moved =
     out: List(UseKey({ ticket: s.ticket + 1, kind: kind, select: false, expected: s.revision })) }
 
 pure def lawAChangeWaitsForAReplyInFlight(offer: Offer): bool =
-  val reviewing = { ...initial, offer: offer, choice: { showing: true, revision: 0, shown: 0 } }
+  val reviewing = { ...initial, report: R::answer(R::ask(initial.report), true),
+    offer: offer, choice: { showing: true, revision: 0, shown: 0 } }
   (canChoose(reviewing, true, O::ByOwner, 0) iff not(affectsAgent(offer))) and not(canChoose(reviewing, false, O::ByCard, 0))
 
 pure def stepSavingAKeyNotInUseNeverHoldsTheAgent(before: Provider, via: str, after: Provider, out: List[Effect]): bool =
@@ -464,7 +469,7 @@ pure def stepAChangeToWhatTheAgentRunsOnWaitsForIt(before: Provider, via: str, a
 ### The phone's answer ends the change and lets the agent go; a refusal, or a selection of a key no longer saved, has the status read again
 
 ```quint
-pure def letGo(s: Provider): List[Effect] = if (s.holding) List(ReleaseAgent) else List()
+pure def letGo(s: Provider): List[Effect] = if (s.holding or s.work == Waiting) List(ReleaseAgent) else List()
 
 pure def canUsed(s: Provider, ticket: int): bool = s.work == Using and ticket == s.ticket
 
@@ -482,7 +487,8 @@ pure def selected(s: Provider, ticket: int, ok: bool, revision: int): Moved =
   else reread(letGo(s), { ...done, trouble: NotSelected })
 
 pure def stepTheAgentIsLetGoWhenTheChangeEnds(before: Provider, via: str, after: Provider, out: List[Effect]): bool =
-  (before.holding and not(after.holding) and via != "restart" and via != "erase") implies out.some(e => match e { | ReleaseAgent => true | _ => false })
+  ((before.holding or (before.work == Waiting and after.work != Waiting)) and not(after.holding)
+    and via != "restart" and via != "erase") implies out.some(e => match e { | ReleaseAgent => true | _ => false })
 
 pure def stepTheAgentIsHeldOnlyOnItsWord(before: Provider, via: str, after: Provider): bool =
   (after.holding and not(before.holding)) implies via == "agentHeld"
@@ -496,7 +502,8 @@ pure def saved(s: Provider, kind: Kind): bool = if (kind == TextKey) s.text else
 pure def inUse(s: Provider, kind: Kind): bool = kind == TextKey and s.mode == OwnKey
 
 pure def canRemoveKey(s: Provider, kind: Kind, busy: bool, origin: O::Origin, now: int): bool =
-  saved(s, kind) and s.work == Resting and not(s.form) and not(s.choice.showing) and O::acts(origin) and not(busy and inUse(s, kind))
+  saved(s, kind) and s.work == Resting and s.report.status == R::Loaded
+    and not(s.form) and not(s.choice.showing) and O::acts(origin) and not(busy and inUse(s, kind))
 
 pure def removeKey(s: Provider, kind: Kind, busy: bool, origin: O::Origin, now: int): Moved =
   if (inUse(s, kind)) { state: { ...s, work: Waiting, removing: true, kind: TextKey, trouble: Fine, since: now }, out: List(HoldAgent) }
@@ -518,7 +525,9 @@ pure def stepRemovingTheKeyNeverSwitchesToCloud(before: Provider, via: str, afte
 
 ### A change the agent or the phone never answers is given up after two minutes: the agent is let go and the status read again
 
-A clock that went back gives it up too.
+A clock that went back gives it up too. The agent records a hold as
+soon as it starts stopping. Even if it never confirms the stop, giving
+up releases that hold before asking for the current status.
 
 ```quint
 pure val holdLimit = 120000

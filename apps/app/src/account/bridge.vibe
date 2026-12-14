@@ -130,6 +130,7 @@ export interface PendingSignIn {
 
 /** Display record for one connected Google account. */
 export interface ConnectedGoogleAccount {
+  readonly mailCapabilities?: ReadonlyArray<string>
   readonly id: number
   readonly grantId: string
   readonly email: string
@@ -278,6 +279,24 @@ function placeOf(mode: AiMode | undefined): SessionGen.AiPlace {
   return mode === "own-key" ? "WithKey" : "InCloud"
 }
 
+// spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+function withoutPreviousAccount(next: AccountDetailsSnapshot): AccountDetailsSnapshot {
+  return {
+    ...next,
+    snapshot: undefined,
+    subscription: undefined,
+    offers: [],
+    invoices: [],
+    quote: undefined,
+    lastExternalUrl: undefined,
+    referral: undefined,
+    verifyOwnerRequested: false,
+    googleAccounts: [],
+    pausedSyncAccounts: [],
+    forgottenMailAccounts: [],
+  }
+}
+
 /** Live layer for AccountShelf backed by in-memory custody and KeyValueStore for non-secret metadata. */
 export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
@@ -334,11 +353,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       : authorityOf(before) !== authorityOf(next.identity)
     // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     if (changed) paymentUrl = undefined
-    current = changed ? {
-      ...next, snapshot: undefined, subscription: undefined, offers: [], invoices: [], quote: undefined,
-      lastExternalUrl: undefined, referral: undefined, verifyOwnerRequested: false,
-      googleAccounts: [], pausedSyncAccounts: [], forgottenMailAccounts: [],
-    } : next
+    current = changed ? withoutPreviousAccount(next) : next
     notify()
   }
 

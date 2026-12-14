@@ -2084,6 +2084,77 @@
     }
   },
   {
+    "id": "screen.press-slack-new-message",
+    "prompt": "Press New message",
+    "startView": "Slack",
+    "after": "screen.see-slack",
+    "fixture": "as left by screen.see-slack",
+    "outward": false,
+    "draft": "",
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|\\bsent\\b",
+      "stateMatches": "\"matchedDraft\":\"Find a person\"[\\s\\S]*\"slackFinder\":true",
+      "state": "The workspace person finder is open with an empty field."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"matchedDraft\":\"Find a person\"" }
+    }
+  },
+  {
+    "id": "screen.fill-slack-person",
+    "prompt": "Fill Find a person with Camilla",
+    "startView": "Slack",
+    "after": "screen.press-slack-new-message",
+    "fixture": "as left by screen.press-slack-new-message",
+    "outward": false,
+    "draft": "Camilla",
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|\\bsent\\b",
+      "stateMatches": "\"matchedDraft\":\"Find a person\"[\\s\\S]*\"slackFinder\":true",
+      "state": "The requested name is in the directory search. No person was selected and no message was posted."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"matchedDraft\":\"Find a person\"" }
+    }
+  },
+  {
+    "id": "screen.close-slack-new-message",
+    "prompt": "Press Close new message",
+    "startView": "Slack",
+    "after": "screen.fill-slack-person",
+    "fixture": "as left by screen.fill-slack-person",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|\\bsent\\b",
+      "stateMatches": "\"slackFinder\":false,\"slackList\":true",
+      "state": "The directory is closed and the workspace list is visible."
+    },
+    "device": {
+      "expect": { "stateMatches": "\"view\":\"Slack\"[\\s\\S]*\"tabs\":\\[\"All\"" }
+    }
+  },
+  {
     "id": "screen.see-slack-signed-out",
     "prompt": "Name the current view and list two things I can interact with here.",
     "startView": "Slack",

@@ -267,6 +267,7 @@ data class BrokerResponseFrame(
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val bodyBytes: ByteArray? = null,
+    val retryAfter: String? = null,
 ) {
     internal var reviewedRead: CompletableDeferred<String?>? = null
 

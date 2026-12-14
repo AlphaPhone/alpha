@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.ipc.MailRevocation
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.ContentValues
 import android.content.Context
@@ -120,12 +121,26 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
     }
 }
 
-class AlphaInboxCacheDatabase(context: Context, session: ResidentSession) : SQLiteOpenHelper(
-    context.applicationContext,
-    "${session.ownerScope}_${InboxCacheSchema.DB_NAME}",
-    null,
-    InboxCacheSchema.DB_VERSION,
+class AlphaInboxCacheDatabase private constructor(context: Context, name: String) : SQLiteOpenHelper(
+    context.applicationContext, name, null, InboxCacheSchema.DB_VERSION,
 ) {
+    constructor(context: Context, session: ResidentSession) : this(context, "${session.ownerScope}_${InboxCacheSchema.DB_NAME}")
+
+    companion object {
+        internal fun forget(context: Context, request: MailRevocation) {
+            val name = "${request.owner}_${InboxCacheSchema.DB_NAME}"
+            if (!context.getDatabasePath(name).exists()) return
+            AlphaInboxCacheDatabase(context, name).use { helper ->
+                val store = SqliteInboxCachePersistence(helper)
+                helper.writableDatabase.transaction {
+                    val before = store.loadAccounts()
+                    val kept = before.filterNot { request.matches(it.connectionId, it.linkedAt, it.email) }
+                    if (kept.size != before.size) store.saveAccounts(kept)
+                }
+            }
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(InboxCacheSchema.CREATE_ACCOUNTS_SQL)
         db.execSQL(InboxCacheSchema.CREATE_MESSAGES_SQL)

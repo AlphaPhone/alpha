@@ -28,6 +28,8 @@ const notices = {
   copyNotDeleted: { variant: "warn", text: "Gmail's copy was not deleted" },
   checkingGmailCopy: { variant: "info", text: "Checking Gmail's copy…" },
   gmailCopyUnknown: { variant: "warn", text: "Alpha cannot confirm what happened to Gmail's copy", action: "Check Gmail copy" },
+  previousSend: { variant: "warn", text: "A previous email may have been sent. Dismiss this notice before sending again." },
+  previousCopy: { variant: "warn", text: "Gmail did not confirm a draft change. Dismiss this notice before sending." },
   fileTooBig: { variant: "warn", text: "That file is too large" },
   fileUnreadable: { variant: "warn", text: "That file cannot be read" },
   noRoom: { variant: "warn", text: "No room for that file" },

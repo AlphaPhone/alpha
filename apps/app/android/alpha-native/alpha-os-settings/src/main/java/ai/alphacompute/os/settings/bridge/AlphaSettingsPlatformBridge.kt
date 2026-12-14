@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.MailRevocation
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.os.settings.account.AccountBillingController
@@ -17,6 +18,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import androidx.core.net.toUri
@@ -25,6 +27,7 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -104,6 +107,10 @@ interface SettingsPlatformBridge {
     suspend fun setAgentGoogleConsentForAccount(
         expectedCredentialId: String, gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean,
     ): Boolean = false
+
+    suspend fun reconcileMail(owner: String, readable: Set<String>, current: suspend () -> Boolean) {}
+    suspend fun calendarPause(owner: String): String? = null
+    suspend fun keepCalendarPause(owner: String, receipt: String?) {}
 
     suspend fun diagnosticsFactsJson(): String?
 
@@ -512,6 +519,46 @@ class AndroidSettingsPlatformBridge(
         runCatching {
             broker.setAgentGoogleConsentForAccount(expectedCredentialId, gmailChanges, calendarEdits, driveChanges)
         }.getOrDefault(false)
+    }
+
+    // spec/app/account/google.md, "A readback replaces the accounts, says when one allows less than before, and forgets the mail of every account no longer listed or no longer readable"
+    private val mailGrants by lazy { appContext.getSharedPreferences("google_mail_links", Context.MODE_PRIVATE) }
+
+    override suspend fun reconcileMail(owner: String, readable: Set<String>, current: suspend () -> Boolean) {
+        val prior = withContext(Dispatchers.IO) {
+            runCatching { mailGrants.getStringSet(owner, null).orEmpty().toSet() }.getOrNull()
+        } ?: return
+        if (prior == readable || !current()) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val retired = prior - readable
+                if (retired.isNotEmpty()) {
+                    val pm = appContext.packageManager
+                    val provider = pm.resolveContentProvider(MailRevocation.AUTHORITY, 0)
+                    if (provider?.packageName != MailRevocation.INBOX ||
+                        pm.checkSignatures(appContext.packageName, MailRevocation.INBOX) != PackageManager.SIGNATURE_MATCH
+                    ) return@runCatching
+                    for (batch in retired.chunked(MailRevocation.LIMIT)) {
+                        val input = batch.joinToString(":", prefix = "$owner:")
+                        val result = appContext.contentResolver.call(MailRevocation.AUTHORITY, MailRevocation.METHOD, input, null)
+                        if (result?.getBoolean(MailRevocation.RECEIPT) != true) return@runCatching
+                    }
+                }
+                mailGrants.edit().putStringSet(owner, readable).commit()
+            }
+        }
+    }
+
+    private val calendarPauses by lazy { appContext.getSharedPreferences("calendar_disconnects", Context.MODE_PRIVATE) }
+
+    override suspend fun calendarPause(owner: String): String? = withContext(Dispatchers.IO) {
+        runCatching { calendarPauses.getString(owner, null) }.getOrNull()
+    }
+
+    override suspend fun keepCalendarPause(owner: String, receipt: String?) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            runCatching { calendarPauses.edit().putString(owner, receipt).commit() }
+        }
     }
 
     override suspend fun diagnosticsFactsJson(): String? = withContext(Dispatchers.IO) {

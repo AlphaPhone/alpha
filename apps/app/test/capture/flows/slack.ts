@@ -157,6 +157,13 @@ export const slack: AreaFlows = {
         const channel = page.getByRole("button", { name: /^#general/ });
         await channel.waitFor();
         await shot("the connected workspace and its channels");
+        await page.getByRole("button", { name: "New message", exact: true }).click();
+        const finder = page.getByRole("dialog", { name: "New message", exact: true });
+        await finder.getByRole("searchbox", { name: "Find a person" }).fill("ana");
+        await finder.getByRole("button", { name: /Ana Lima/ }).waitFor();
+        await shot("the workspace directory with no recipient chosen");
+        await finder.getByRole("button", { name: "Close new message" }).click();
+        await finder.waitFor({ state: "hidden" });
         await page.getByRole("searchbox", { name: "Search Slack" }).fill("layout");
         await page.getByText(/reviewing the layout/).waitFor();
         await shot("a workspace search found a message");

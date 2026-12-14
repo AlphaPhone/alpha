@@ -314,7 +314,7 @@ const MAPS_PLACES = [
 const MAPS_KINDS = [
   { label: "Coffee", query: "coffee", icon: "sun" },
   { label: "Food", query: "food", icon: "star" },
-  { label: "Gas", query: "gas", icon: "zap" },
+  { label: "Gas", query: "gas station", icon: "zap" },
   { label: "Pharmacy", query: "pharmacy", icon: "plus" },
   { label: "Groceries", query: "groceries", icon: "list" },
   { label: "Gym", query: "gym", icon: "gauge" },

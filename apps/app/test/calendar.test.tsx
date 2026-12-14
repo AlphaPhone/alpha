@@ -3026,15 +3026,27 @@ describe("in a browser", () => {
   it('Reloads saved fields when choosing Use the saved event on an edit conflict (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     const { world, alpha, runtime } = await openBrowserCalendar();
     await openStandupEditor(alpha, runtime);
-    await fill("Title", "Standup draft");
-    await until(alpha, runtime, Editor, (e) => e.draft.edits === 1 && e.kept);
     const serverStandup = world.calendar.events.find((event) => event.id === "ev-standup");
     if (!serverStandup) throw new Error("no Standup event");
-    serverStandup.title = "Standup renamed";
+    // spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"
+    const original = await runtime.runPromise(Editor.use((e) => e.get()));
+    serverStandup.title = "Standup moved";
+    serverStandup.location = "Room 2";
     serverStandup.updatedAt = new Date(Date.parse(serverStandup.updatedAt) + 60_000).toISOString();
     serverStandup.metadata = { ...serverStandup.metadata, etag: "2" };
     await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
+    await until(alpha, runtime, Editor, (e) => e.revision > original.revision && e.draft.sync === "Kept");
+    const title = () => document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value;
+    expect(title()).toBe("Standup moved");
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Location']")?.value).toBe("Room 2");
+    await fill("Title", "Standup draft");
+    await until(alpha, runtime, Editor, (e) => e.draft.edits === 1 && e.kept);
+    serverStandup.title = "Standup renamed";
+    serverStandup.updatedAt = new Date(Date.parse(serverStandup.updatedAt) + 60_000).toISOString();
+    serverStandup.metadata = { ...serverStandup.metadata, etag: "3" };
+    await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Conflicted");
+    expect(title()).toBe("Standup draft");
     await press("Use the saved event");
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Kept");
     const titleInput = document.querySelector<HTMLInputElement>("input[aria-label='Title']");
