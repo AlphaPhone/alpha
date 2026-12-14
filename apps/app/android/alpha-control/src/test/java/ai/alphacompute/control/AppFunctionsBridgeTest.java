@@ -213,6 +213,45 @@ public final class AppFunctionsBridgeTest {
         check(backend.lastExecutedPackage == null, "no dispatch without fresh confirmation");
     }
 
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Test
+    public void appFunctionNeedsTheOriginalSnapshotAfterEnabledConfirmation() throws Exception {
+        String pkg = "org.mozilla.firefox";
+        var changes = new java.util.ArrayDeque<Runnable>();
+        FakeBackend backend = new FakeBackend() {
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String target, String id) {
+                changes.remove().run();
+                return CompletableFuture.completedFuture(true);
+            }
+        };
+        var bridge = new AppFunctionsBridge(backend, 250L);
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) -> CompletableFuture.completedFuture(
+            new AlphaUiControlExecutor.TransportResponse(200, "{\"snapshotId\":9}".getBytes(StandardCharsets.UTF_8))
+        ), null, null, () -> true, 0L, bridge, null, null);
+        var screen = new AlphaAccessibilityService.CapturedObservation(7, pkg, "Browser", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 4, List.of());
+        Runnable observe = () -> check(executor.postObservation(null, screen, null,
+            AlphaUiControlExecutor.ObservationBody.TARGET, null, () -> true, null) == 9, "target acknowledged");
+        var op = new JSONObject().put("type", "app_function_execute").put("expectedPackage", pkg)
+            .put("snapshotId", 9).put("functionId", "browser.openTab");
+        changes.add(() -> executor.onPhysicalPreemption(pkg));
+        changes.add(executor::onScreenOff);
+        changes.add(() -> executor.onServiceStateChanged(false));
+        changes.add(observe);
+        for (int i = 0; i < 4; i++) {
+            observe.run();
+            var outcome = executor.executeOperation(op, 9, pkg);
+            check("refused".equals(outcome.outcome) && "STALE_SNAPSHOT".equals(outcome.refusalCode),
+                "revocation or replacement during confirmation retires the operation");
+            check(backend.lastExecutedPackage == null, "a late enabled reply cannot dispatch");
+        }
+        check(changes.isEmpty(), "each interruption occurred during the enabled check");
+        changes.add(() -> {});
+        check(bridge.execute(pkg, "browser.openTab", new JSONObject(), changes::isEmpty).ok
+            && pkg.equals(backend.lastExecutedPackage), "a still-current action dispatches after confirmation");
+    }
+
     @Test
     public void timedOutOrInterruptedChecksNeverDispatchOnLateConfirmation() {
         CompletableFuture<Boolean> late = new CompletableFuture<>();
@@ -451,6 +490,56 @@ public final class AppFunctionsBridgeTest {
         public AppFunctionsBridge.DocumentView[] documentArray(String prop) {
             Object val = props.get(prop);
             return val instanceof AppFunctionsBridge.DocumentView[] arr ? arr : null;
+        }
+    }
+
+    // spec/app/control/index.md, "Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix"
+    @Test
+    public void appFunctionReadbackBoundsPrimitiveAndDocumentArraysBeforeCopying() throws Exception {
+        long[] ids = new long[4096];
+        double[] scores = new double[65];
+        boolean[] flags = new boolean[65];
+        ids[63] = Long.MAX_VALUE;
+        scores[63] = -0.25;
+        scores[64] = Double.NaN;
+        flags[63] = true;
+        var sample = new MapDocumentView("sample", Map.of("ids", ids, "scores", scores, "flags", flags));
+        var doc = new MapDocumentView("response", Map.of(
+            "nested", new AppFunctionsBridge.DocumentView[] { sample },
+            "id", new long[] { 12 }, "score", new double[] { 0.5 }, "flag", new boolean[] { false }
+        ));
+        JSONObject out = AppFunctionsBridge.documentViewToJson(doc, 0);
+        check(out.getLong("id") == 12L && out.getDouble("score") == 0.5 && !out.getBoolean("flag"),
+            "one value remains a scalar");
+        JSONObject nested = out.getJSONObject("nested");
+        for (String field : List.of("ids", "scores", "flags")) {
+            check(nested.getJSONArray(field).length() == 64, "only the first 64 entries of " + field + " travel");
+        }
+        check(nested.getJSONArray("ids").getLong(63) == Long.MAX_VALUE
+                && nested.getJSONArray("scores").getDouble(63) == -0.25 && nested.getJSONArray("flags").getBoolean(63),
+            "preserve the last retained element and ignore the tail");
+
+        var children = new String[65];
+        java.util.Arrays.fill(children, "child");
+        var wrapped = new AtomicInteger();
+        var views = AppFunctionsBridge.wrapDocuments(children, id -> {
+            wrapped.incrementAndGet();
+            return new MapDocumentView(id, Map.of());
+        });
+        check(views.length == 64 && wrapped.get() == 64, "no wrapper allocated for a discarded child");
+    }
+
+    // spec/app/control/index.md, "Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix"
+    @Test
+    public void appFunctionReadbackRejectsNonfiniteScalarsAndRetainedArrayItems() {
+        for (double bad : new double[] { Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY }) {
+            double[] scores = new double[65];
+            scores[63] = bad;
+            for (double[] values : List.of(new double[] { bad }, scores)) {
+                var inner = new MapDocumentView("item", Map.of("values", values));
+                var doc = new MapDocumentView("reply", Map.of("items", new AppFunctionsBridge.DocumentView[] { inner }));
+                org.junit.Assert.assertThrows(org.json.JSONException.class, () -> AppFunctionsBridge.documentViewToJson(doc, 0));
+            }
         }
     }
 

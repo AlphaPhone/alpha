@@ -489,10 +489,11 @@ private fun ProfilePresetRow(
     isActive: Boolean,
     onPreview: () -> Unit,
     onApply: () -> Unit,
+    modifier: Modifier = Modifier,
     previewModifier: Modifier,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -562,9 +562,9 @@ object AssistantScreenshotCodec {
 @Composable
 internal fun AssistantScreenshotStrip(
     attachments: List<AssistantScreenshotAttachment>,
+    modifier: Modifier = Modifier,
     onRemove: ((String) -> Unit)? = null,
     thumbnailSize: Dp = 64.dp,
-    modifier: Modifier = Modifier,
 ) {
     if (attachments.isEmpty()) return
 
