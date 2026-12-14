@@ -1344,8 +1344,12 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const minimize = ui.button("Minimize chat");
       if (!text || !minimize) return undefined;
       const expected = reply.test(text);
-      const expired = text === "I couldn’t start that action because the screen changed or expired.";
-      if (!expected && (!ownerText || (!expired && !unavailableReply.test(text)))) return undefined;
+      const refusal = text === "I couldn’t start that action because the screen changed or expired."
+        ? "Core refused the action because the screen changed or expired."
+        : text === "That control isn’t available to Ask Alpha on this screen."
+          ? "Core could not use the requested control on this screen."
+          : unavailableReply.test(text) ? "Core could not see the active app screen." : undefined;
+      if (!expected && (!ownerText || !refusal)) return undefined;
       if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
         clipped = !privateDraft && phase !== "required" && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
         return undefined;
@@ -1353,9 +1357,7 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       previous = text;
       if (!expected) {
         if (last !== text) return undefined;
-        throw new Error(expired
-          ? "Core refused the action because the screen changed or expired. No retry was submitted."
-          : "Core could not see the active app screen. No retry was submitted.");
+        throw new Error(refusal + " No retry was submitted.");
       }
       if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       return last === text ? minimize : undefined;
@@ -1844,6 +1846,8 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Add to Workflows", reply: /^Done\.$/u,
         after: ({ has, fields }) => !fields.length && ["Back", "Add to Workflows", "Automation", "Scheduled digest", "More options"].every(has) },
       { prompt: "Press Automation", reply: /^Done\.$/u, after: workflowSchedule() },
+      { prompt: "What controls are available", after: workflowSchedule(),
+        reply: /^New workflow\s+Visible controls include Close editor, Cancel, Daily \(selected\), Weekdays, Weekends, Mondays, One-time, Name, Instructions, Time \(e\.g\. 09:00 or 8:30 AM\)\.$/u },
       { prompt: "Press One-time", shownPrompt: "Press One-time", reply: /^Done\.$/u, after: workflowSchedule(""),
         review: { title: "Press “One-time”", detail: "Workflows\n\nThis changes the schedule to “One-time” in the new draft. It won’t save, schedule or run it." } },
       { prompt: "What controls are visible", after: workflowSchedule(""),
