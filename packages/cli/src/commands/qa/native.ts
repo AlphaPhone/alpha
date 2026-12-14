@@ -1060,14 +1060,16 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     const matches = controls.filter((node) => node.label === label || node.description === label);
     return !!bar && matches.length === 1 && matches.every((node) => node.bottom <= bar.top);
   };
-  const rowAboveDock = (label: string, value: string) => {
+  const rowAboveDock = (label: string, value: string | RegExp) => {
     const matches = controls.filter((node) => node.description === label || node.text === label);
     const description = matches.find((node) => node.description === label && !node.text);
     if (!bar || !description || matches.length !== 2) return false;
     const row = controls.find((node) => node.index === description.parentIndex);
     if (!row || row.bottom > bar.top || !row.attrs.includes('enabled="true"') || !row.attrs.includes('clickable="true"')) return false;
     const captions = controls.filter((node) => node.parentIndex === row.index && node.text);
-    return captions.length === 2 && captions[0]?.text === label && captions[1]?.text === value
+    const detail = captions[1]?.text;
+    return captions.length === 2 && captions[0]?.text === label && detail !== undefined
+      && (typeof value === "string" ? detail === value : value.test(detail))
       && [description, ...captions].every((node) => node.top >= row.top && node.bottom <= row.bottom && node.attrs.includes('clickable="false"'));
   };
   const forms = pkg === nativePackage("Contacts") ? controls.filter(({ attrs }) =>
@@ -1155,9 +1157,10 @@ const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
   && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
 const samplePdf = "AlphaPages5594.pdf";
 const sampleImage = "BetaIcon5594.png";
-const previewFolder: Matches = ({ has, fields, labels }) => !fields.length
+const previewFolder: Matches = ({ has, fields, labels, rowAboveDock }) => !fields.length
   && ["AlphaPreviews5594", "Parent folder", "Files options", "Internal storage", samplePdf, sampleImage].every(has)
-  && labels.indexOf(samplePdf) < labels.indexOf(sampleImage) && labels.filter((label) => label === "File details").length === 2
+  && labels.indexOf(samplePdf) < labels.indexOf(sampleImage)
+  && [samplePdf, sampleImage].every((file) => rowAboveDock(file, /^\d+(?:[.,]\d+)? K?B · .+$/u))
   && !has("Close preview") && !has("Close filter");
 const previewPage = (page: 1 | 2): Matches => ({ has, fields }) => !fields.length && has(samplePdf) && !has(sampleImage)
   && has("Close preview") && has("File actions") && has("Page " + page + " of 2") && !has("Page " + (3 - page) + " of 2")

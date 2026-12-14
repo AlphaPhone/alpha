@@ -1709,6 +1709,17 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   }
   const root = liveStep("files-breadcrumbs");
   const preview = liveStep("files-preview", 0);
+  const sampleRow = (name: string, y: number) => `<node bounds="[0,${y}][540,${y + 90}]" enabled="true" clickable="true">`
+    + `<node bounds="[20,${y}][80,${y + 60}]" content-desc="${name}" clickable="false"/>`
+    + `<node bounds="[100,${y}][500,${y + 30}]" text="${name}" clickable="false"/>`
+    + `<node bounds="[100,${y + 30}][500,${y + 60}]" text="868 B · Dec 7, 2026" clickable="false"/></node>`;
+  const samples = (first: string, second: string, top: number) => liveUi(pkg,
+    ["Parent folder", "Files options", "AlphaPreviews5594", "Internal storage"].map((name) => liveNode(name)).join("")
+      + sampleRow(first, 280) + sampleRow(second, 370), undefined,
+    { window: { top, bottom: top + 100, left: 0, right: 540 }, density: 1.375 });
+  expect(preview.after(samples("AlphaPages5594.pdf", "BetaIcon5594.png", 500))).toBe(true);
+  expect(preview.after(samples("BetaIcon5594.png", "AlphaPages5594.pdf", 500))).toBe(false);
+  expect(preview.after(samples("AlphaPages5594.pdf", "BetaIcon5594.png", 395))).toBe(false);
   const previewList = "Files\nVisible controls include Files options, Parent folder, Internal storage, Open PDF in position 1, Open image in position 2.";
   expect(preview.reply.test(previewList)).toBe(true);
   expect(preview.reply.test(previewList.replace("PDF", "AlphaPages5594.pdf"))).toBe(false);
