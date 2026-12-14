@@ -1,23 +1,27 @@
 import type { Page, Route } from "playwright";
 import type { Scene } from "../../fakes/scene.ts";
-import { tap } from "../steps.ts";
+import { launch, standalone, tap } from "../steps.ts";
+import { addToHome } from "./clock.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 
 const friend = "0x8617E340B3D01FA5F11F306F4090FD50E238070D";
 const payee = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
 
-/** Wallet opened from Apps, as it has no tile on Home, once it has read the agent's wallet. */
-async function openWallet({ open, page }: Capture) {
-  await open("Apps");
-  await page.getByRole("dialog", { name: "Apps" }).getByText("Wallet", { exact: true }).click();
+/** Wallet opened from its own app or added to Home and opened from its tile. */
+async function openWallet({ page }: Capture) {
+  await addToHome(page, ["Wallet"]);
+  await launch(page, "Wallet");
   await page.getByRole("region", { name: "Wallet" }).waitFor();
   await page.getByText(/Reading/).first().waitFor({ state: "detached" }).catch(() => undefined);
 }
 
-/** Out to Home and back into Wallet, which reads the agent's wallet again. */
+/** Reopen Wallet so it reads the agent's wallet again. */
 async function again(capture: Capture) {
-  await capture.press("home");
-  await capture.page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
+  if (standalone(capture.page, "Wallet")) await capture.page.reload({ waitUntil: "domcontentloaded" });
+  else {
+    await capture.press("home");
+    await capture.home();
+  }
   await openWallet(capture);
 }
 
@@ -72,10 +76,10 @@ export const wallet: AreaFlows = {
       title: "Making the wallet: reading, busy, refused, and an answer that never came",
       stories: ['spec/app/wallet/index.md, "Story: Make my wallet"'],
       async run(capture) {
-        const { page, shot, open } = capture;
+        const { page, shot } = capture;
         const reading = await hold(page, "GET");
-        await open("Apps");
-        await page.getByRole("dialog", { name: "Apps" }).getByText("Wallet", { exact: true }).click();
+        await addToHome(page, ["Wallet"]);
+        await launch(page, "Wallet");
         await page.getByRole("region", { name: "Wallet" }).waitFor();
         await shot("reading the wallet");
         await reading();
