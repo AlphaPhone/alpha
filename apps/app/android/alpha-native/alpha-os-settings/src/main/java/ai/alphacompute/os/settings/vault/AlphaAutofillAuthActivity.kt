@@ -100,7 +100,7 @@ class AlphaAutofillAuthActivity : Activity() {
                 mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                        AlphaAutofillSession.markUnlocked()
+                        if (signal.isCanceled || isFinishing || isDestroyed) return
                         AlphaAutofillAuthRunner.execute(
                             executor = worker,
                             work = {
@@ -110,13 +110,13 @@ class AlphaAutofillAuthActivity : Activity() {
                                     usernameId = usernameId,
                                     passwordId = passwordId,
                                     confirmPasswordId = confirmPasswordId,
-                                    allowUnlockPrompt = false,
+                                    authenticatedForFill = true,
                                 )
                             },
                             onCompleteOnUi = { response ->
                                 runOnUiThread {
                                     if (!isFinishing && !isDestroyed) {
-                                        if (response != null) {
+                                        if (response != null && !signal.isCanceled && AlphaAutofillService.isDeviceSecure(applicationContext)) {
                                             val reply = Intent().putExtra(
                                                 AutofillManager.EXTRA_AUTHENTICATION_RESULT,
                                                 response,

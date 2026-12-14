@@ -3,6 +3,7 @@ package ai.alphacompute.os.settings.vault
 import android.os.SystemClock
 import android.text.InputType
 import android.view.View
+import java.net.URI
 import java.util.Locale
 
 enum class AutofillFieldKind {
@@ -236,13 +237,8 @@ object AlphaAutofillEngine {
         "promo",
     )
 
-    private val PASSWORD_TOKENS = listOf(
-        "password",
-        "passwd",
-        "passcode",
-        "passphrase",
-        "pwd",
-    )
+    private val BLOCKED_HTML_TYPES = setOf("hidden", "submit", "button", "checkbox", "radio", "file", "search", "date", "number", "tel")
+    private val BLOCKED_HINTS = setOf("one-time-code", "off", "cc-number", "cc-csc", "cc-exp", "postal-code", "street-address")
 
     private val NEW_PASSWORD_TOKENS = listOf(
         "new_password",
@@ -320,16 +316,52 @@ object AlphaAutofillEngine {
         return value
     }
 
-    fun extractAndroidAppPackage(rawWebsite: String): String? {
-        val trimmed = rawWebsite.trim().lowercase(Locale.ROOT)
-        if (trimmed.startsWith(ANDROID_APP_SCHEME)) {
-            return trimmed.removePrefix(ANDROID_APP_SCHEME)
-                .substringBefore('/')
-                .trim()
-                .takeIf { it.isNotEmpty() }
-        }
-        return null
+    private val appId = Regex("""[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+""")
+
+    fun extractAndroidAppPackage(rawWebsite: String): String? =
+        rawWebsite.takeIf { it.startsWith(ANDROID_APP_SCHEME) }
+            ?.removePrefix(ANDROID_APP_SCHEME)?.takeIf(appId::matches)
+
+    private data class Site(val scheme: String, val authority: String) {
+        // The vault has historically stored HTTPS as a bare host.
+        val website: String get() = if (scheme == "https") authority else "http://$authority"
     }
+
+    // Only stored records default to HTTPS. Framework fields must supply a scheme.
+    // Keep www, subdomains, and non-default ports. Registrable domains are for labels only.
+    private fun site(raw: String, scheme: String? = null, stored: Boolean = false): Site? {
+        val value = raw.trim()
+        val declared = scheme?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val address = when {
+            "://" in value -> value
+            declared == "https" || declared == "http" -> "$declared://$value"
+            stored -> "https://$value"
+            else -> return null
+        }
+        val uri = runCatching { URI(address) }.getOrNull() ?: return null
+        val protocol = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (protocol != "https" && protocol != "http") return null
+        if (declared.isNotEmpty() && protocol != declared) return null
+        if (!stored && (uri.rawQuery != null || uri.rawFragment != null || !uri.rawPath.isNullOrEmpty() && uri.rawPath != "/")) return null
+        if (uri.rawUserInfo != null || uri.rawAuthority?.endsWith(":") == true || uri.port !in -1..65535) return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.removeSuffix(".")?.takeIf { it.isNotEmpty() } ?: return null
+        val defaultPort = if (protocol == "https") 443 else 80
+        return Site(protocol, if (uri.port == -1 || uri.port == defaultPort) host else "$host:${uri.port}")
+    }
+
+    private fun target(form: ParsedAutofillForm): String? {
+        val pkg = form.packageName
+        if (!appId.matches(pkg) || pkg.equals(SELF_PACKAGE, ignoreCase = true)) return null
+        if (form.webDomain != null || form.webScheme != null) {
+            if (pkg !in KNOWN_BROWSER_PACKAGES) return null
+            return site(form.webDomain ?: return null, form.webScheme)?.website
+        }
+        return if (isBrowserPackage(pkg)) null else "$ANDROID_APP_SCHEME$pkg"
+    }
+
+    private fun matchesTarget(website: String, target: String): Boolean =
+        if (target.startsWith(ANDROID_APP_SCHEME)) website == target
+        else site(website, stored = true)?.website == target
 
     fun registrableDomain(host: String): String {
         val normalized = normalizeHost(host)
@@ -356,19 +388,17 @@ object AlphaAutofillEngine {
                 addAll(autoComplete.split(Regex("""\s+""")))
             }
         }
+        val htmlType = node.htmlAttrs["type"].orEmpty().trim().lowercase(Locale.ROOT)
+        if (htmlType in BLOCKED_HTML_TYPES || combinedHints.any { it in BLOCKED_HINTS }) {
+            return null
+        }
         for (h in combinedHints) {
             when (h) {
                 "new-password", "newpassword" -> return AutofillFieldKind.NEW_PASSWORD
                 "password", "current-password" -> return AutofillFieldKind.PASSWORD
                 "email", "emailaddress", "email-address", "email_address" -> return AutofillFieldKind.EMAIL
                 "username", "new-username", "user-name" -> return AutofillFieldKind.USERNAME
-                "one-time-code", "off", "cc-number", "cc-csc", "cc-exp", "postal-code", "street-address" -> return null
             }
-        }
-
-        val htmlType = node.htmlAttrs["type"].orEmpty().trim().lowercase(Locale.ROOT)
-        if (htmlType in setOf("hidden", "submit", "button", "checkbox", "radio", "file", "search", "date", "number", "tel")) {
-            return null
         }
 
         val metadata = listOf(
@@ -403,12 +433,7 @@ object AlphaAutofillEngine {
             return null
         }
 
-        if (NEW_PASSWORD_TOKENS.any { metadata.contains(it) }) {
-            return AutofillFieldKind.NEW_PASSWORD
-        }
-        if (PASSWORD_TOKENS.any { matchesToken(metadata, it) }) {
-            return AutofillFieldKind.PASSWORD
-        }
+        // A free-form label cannot turn an ordinary text field into a password destination.
         if (EMAIL_TOKENS.any { matchesToken(metadata, it) }) {
             return AutofillFieldKind.EMAIL
         }
@@ -421,40 +446,20 @@ object AlphaAutofillEngine {
     fun parseForm(
         packageName: String,
         nodes: List<AutofillNodeSnapshot>,
+        forSave: Boolean = false,
     ): ParsedAutofillForm {
         val cleanPkg = packageName.trim()
-        if (cleanPkg.equals(SELF_PACKAGE, ignoreCase = true)) {
-            return ParsedAutofillForm(
-                packageName = cleanPkg,
-                webDomain = null,
-                webScheme = null,
-                usernameNodeId = null,
-                passwordNodeId = null,
-                confirmPasswordNodeId = null,
-                usernameValue = "",
-                passwordValue = "",
-                isSignUpForm = false,
-            )
-        }
-
-        var webDomain: String? = null
-        var webScheme: String? = null
+        fun refused() = ParsedAutofillForm(cleanPkg, null, null, null, null, null, "", "", false)
+        if (!appId.matches(cleanPkg) || cleanPkg == SELF_PACKAGE) return refused()
+        var page: Site? = null
         for (node in nodes) {
-            if (webDomain == null && node.webDomain.isNotBlank()) {
-                val normalized = normalizeHost(node.webDomain)
-                if (normalized.isNotEmpty()) {
-                    webDomain = normalized
-                    val rawDomainLower = node.webDomain.trim().lowercase(Locale.ROOT)
-                    webScheme = node.webScheme.trim().lowercase(Locale.ROOT).ifEmpty {
-                        when {
-                            rawDomainLower.startsWith("http://") -> "http"
-                            rawDomainLower.startsWith("https://") -> "https"
-                            else -> "https"
-                        }
-                    }
-                }
-            }
+            if (node.webDomain.isBlank() && node.webScheme.isBlank()) continue
+            if (cleanPkg !in KNOWN_BROWSER_PACKAGES) return refused()
+            val reported = site(node.webDomain, node.webScheme) ?: return refused()
+            if (page != null && page != reported) return refused()
+            page = reported
         }
+        if (isBrowserPackage(cleanPkg) && page == null) return refused()
 
         data class Candidate(
             val index: Int,
@@ -465,7 +470,10 @@ object AlphaAutofillEngine {
 
         val candidates = mutableListOf<Candidate>()
         nodes.forEachIndexed { idx, node ->
+            if (!forSave && !node.isVisible) return@forEachIndexed
             val kind = classifyNode(node) ?: return@forEachIndexed
+            if (page != null && node.webDomain.isBlank()) return refused()
+            if (page == null && node.htmlTag.isNotBlank()) return refused()
             val explicit = node.autofillHints.isNotEmpty() || !node.htmlAttrs["autocomplete"].isNullOrBlank()
             candidates.add(Candidate(idx, node, kind, explicit))
         }
@@ -505,8 +513,8 @@ object AlphaAutofillEngine {
 
         return ParsedAutofillForm(
             packageName = cleanPkg,
-            webDomain = webDomain,
-            webScheme = webScheme,
+            webDomain = page?.authority,
+            webScheme = page?.scheme,
             usernameNodeId = primaryUser?.node?.nodeId,
             passwordNodeId = primaryPassword?.node?.nodeId,
             confirmPasswordNodeId = confirmPassword?.node?.nodeId,
@@ -516,85 +524,25 @@ object AlphaAutofillEngine {
         )
     }
 
+    // Null means ask the owner. Even the absence of matches is private until this fill is approved.
+    internal fun matchesForFill(
+        form: ParsedAutofillForm,
+        authenticatedForFill: Boolean,
+        loadExisting: () -> List<VaultCredentialRecord>,
+    ): List<AutofillMatch>? =
+        if (authenticatedForFill) matchCredentials(form, loadExisting()) else null
+
     fun matchCredentials(
         form: ParsedAutofillForm,
         records: List<VaultCredentialRecord>,
     ): List<AutofillMatch> {
         if (!form.hasCredentialFields || records.isEmpty()) return emptyList()
-        if (form.packageName.equals(SELF_PACKAGE, ignoreCase = true)) return emptyList()
-
-        val targetWebHost = form.webDomain?.let(::normalizeHost)?.takeIf { it.isNotEmpty() }
-        val targetPackage = form.packageName.trim().lowercase(Locale.ROOT)
-        val isBrowser = isBrowserPackage(targetPackage)
-
-        if (isBrowser && targetWebHost == null) {
-            return emptyList()
+        val binding = target(form) ?: return emptyList()
+        val web = form.webDomain != null
+        val matches = records.mapNotNull { record ->
+            if (record.password.isEmpty() || !matchesTarget(record.website, binding)) return@mapNotNull null
+            AutofillMatch(record, if (web) 100 else 95, form.webDomain ?: form.packageName)
         }
-
-        val targetRegistrable = targetWebHost?.let(::registrableDomain).orEmpty()
-        val reversedPackageHosts = if (!isBrowser && targetPackage.isNotEmpty()) {
-            deriveCandidateHostsFromPackage(targetPackage)
-        } else {
-            emptySet()
-        }
-        val meaningfulPackageTokens = if (!isBrowser && targetPackage.isNotEmpty()) {
-            extractPackageTokens(targetPackage)
-        } else {
-            emptySet()
-        }
-
-        val matches = mutableListOf<AutofillMatch>()
-        for (record in records) {
-            if (record.password.isEmpty()) continue
-            val recordAppPkg = extractAndroidAppPackage(record.website)
-            val recordHost = normalizeHost(record.website)
-            val recordRegistrable = registrableDomain(recordHost)
-
-            var bestScore = 0
-            var matchedTarget = ""
-
-            if (targetWebHost != null && recordHost.isNotEmpty() && isWebSchemeAllowed(form.webScheme, record.website)) {
-                when {
-                    recordHost == targetWebHost -> {
-                        bestScore = 100
-                        matchedTarget = targetWebHost
-                    }
-                    targetRegistrable.isNotEmpty() && recordRegistrable == targetRegistrable -> {
-                        bestScore = 85
-                        matchedTarget = targetRegistrable
-                    }
-                }
-            }
-
-            if (bestScore == 0 && !isBrowser && targetPackage.isNotEmpty()) {
-                when {
-                    recordAppPkg != null && recordAppPkg == targetPackage -> {
-                        bestScore = 95
-                        matchedTarget = targetPackage
-                    }
-                    recordHost.isNotEmpty() && recordHost == targetPackage -> {
-                        bestScore = 95
-                        matchedTarget = targetPackage
-                    }
-                    recordRegistrable.isNotEmpty() && recordRegistrable in reversedPackageHosts -> {
-                        bestScore = 75
-                        matchedTarget = recordRegistrable
-                    }
-                    else -> {
-                        val normalizedLabel = normalizeLabelToken(record.label)
-                        if (normalizedLabel.length >= 3 && normalizedLabel in meaningfulPackageTokens) {
-                            bestScore = 60
-                            matchedTarget = targetPackage
-                        }
-                    }
-                }
-            }
-
-            if (bestScore > 0) {
-                matches.add(AutofillMatch(record = record, score = bestScore, matchedTarget = matchedTarget))
-            }
-        }
-
         return matches.sortedWith(
             compareByDescending<AutofillMatch> { it.score }
                 .thenByDescending { it.record.updatedAtMs }
@@ -603,40 +551,17 @@ object AlphaAutofillEngine {
         )
     }
 
-    internal fun isWebSchemeAllowed(formScheme: String?, recordWebsite: String): Boolean {
-        val targetScheme = formScheme?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if (targetScheme.isEmpty() || targetScheme == "https") return true
-        if (targetScheme == "http") {
-            return recordWebsite.trim().lowercase(Locale.ROOT).startsWith("http://")
-        }
-        return false
-    }
-
     fun mergeSaveContexts(forms: List<ParsedAutofillForm>): ParsedAutofillForm? {
         val latest = forms.lastOrNull() ?: return null
         if (latest.usernameValue.isNotBlank() || forms.size < 2) {
             return latest
         }
-        val latestPkg = latest.packageName.trim().lowercase(Locale.ROOT)
-        val latestHost = latest.webDomain?.let(::normalizeHost)?.takeIf { it.isNotEmpty() }
-        val latestRegistrable = latestHost?.let(::registrableDomain).orEmpty()
-        val latestIsBrowser = isBrowserPackage(latestPkg)
-        if (latestIsBrowser && latestHost == null) {
-            return latest
-        }
-
+        val binding = target(latest) ?: return latest
         for (idx in forms.lastIndex - 1 downTo 0) {
             val earlier = forms[idx]
+            if (earlier.packageName != latest.packageName || target(earlier) != binding) break
             val candidateUser = earlier.usernameValue.trim()
             if (candidateUser.isEmpty()) continue
-            if (!earlier.packageName.trim().equals(latestPkg, ignoreCase = true)) continue
-            if (latestHost != null) {
-                val earlierHost = earlier.webDomain?.let(::normalizeHost)?.takeIf { it.isNotEmpty() }
-                if (earlierHost == null) continue
-                val sameDomain = earlierHost == latestHost ||
-                    (latestRegistrable.isNotEmpty() && registrableDomain(earlierHost) == latestRegistrable)
-                if (!sameDomain) continue
-            }
             return latest.copy(
                 usernameNodeId = latest.usernameNodeId ?: earlier.usernameNodeId,
                 usernameValue = candidateUser,
@@ -655,7 +580,7 @@ object AlphaAutofillEngine {
             return AutofillSaveOutcome.Failed("Set a screen lock before saving passwords to Alpha Password Vault.")
         }
         val form = mergeSaveContexts(forms) ?: return AutofillSaveOutcome.Skipped
-        if (form.passwordValue.isEmpty()) {
+        if (form.passwordValue.isEmpty() || target(form) == null) {
             return AutofillSaveOutcome.Skipped
         }
         val existing = try {
@@ -686,29 +611,10 @@ object AlphaAutofillEngine {
         if (cleanPassword.isEmpty()) {
             return AutofillSaveDecision.Skip
         }
-        val targetWebHost = form.webDomain?.let(::normalizeHost)?.takeIf { it.isNotEmpty() }
-        val targetPkg = form.packageName.trim().lowercase(Locale.ROOT)
-        if (isBrowserPackage(targetPkg) && targetWebHost == null) {
-            return AutofillSaveDecision.Skip
-        }
-        val canonicalWebsite = when {
-            targetWebHost != null && form.webScheme?.trim().equals("http", ignoreCase = true) -> "http://$targetWebHost"
-            targetWebHost != null -> targetWebHost
-            targetPkg.isNotEmpty() -> "$ANDROID_APP_SCHEME$targetPkg"
-            else -> return AutofillSaveDecision.Skip
-        }
+        val canonicalWebsite = target(form) ?: return AutofillSaveDecision.Skip
         val cleanUser = form.usernameValue.trim()
-        val targetRegistrable = targetWebHost?.let(::registrableDomain).orEmpty()
-
         val existing = existingRecords.firstOrNull { rec ->
-            val sameSite = if (targetWebHost != null) {
-                val recHost = normalizeHost(rec.website)
-                recHost == targetWebHost ||
-                    (targetRegistrable.isNotEmpty() && registrableDomain(recHost) == targetRegistrable)
-            } else {
-                val recPkg = extractAndroidAppPackage(rec.website)
-                recPkg == targetPkg || rec.website.trim().equals(targetPkg, ignoreCase = true)
-            }
+            val sameSite = matchesTarget(rec.website, canonicalWebsite)
             if (!sameSite) {
                 false
             } else if (cleanUser.isNotEmpty()) {
@@ -737,8 +643,8 @@ object AlphaAutofillEngine {
         }
 
         val resolvedLabel = deriveDisplayLabel(
-            webHost = targetWebHost,
-            packageName = targetPkg,
+            webHost = form.webDomain,
+            packageName = form.packageName,
             appDisplayName = appDisplayName,
         )
         return AutofillSaveDecision.Upsert(
@@ -812,18 +718,6 @@ object AlphaAutofillEngine {
         val afterIdx = idx + token.length
         val afterOk = afterIdx >= haystack.length || !haystack[afterIdx].isLetter()
         return beforeOk && afterOk
-    }
-
-    private fun deriveCandidateHostsFromPackage(packageName: String): Set<String> {
-        val segments = packageName.split('.').map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
-        if (segments.size < 2) return emptySet()
-        val out = LinkedHashSet<String>()
-        out.add("${segments[1]}.${segments[0]}")
-        if (segments.size >= 3) {
-            out.add("${segments[2]}.${segments[1]}")
-            out.add(registrableDomain("${segments[2]}.${segments[1]}.${segments[0]}"))
-        }
-        return out
     }
 
     private fun extractPackageTokens(packageName: String): Set<String> =
