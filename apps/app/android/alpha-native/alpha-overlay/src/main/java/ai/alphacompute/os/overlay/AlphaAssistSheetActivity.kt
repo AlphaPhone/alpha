@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay
 
 import ai.alphacompute.ipc.AlphaAppAsk
+import ai.alphacompute.ipc.AlphaClipboard
 import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmailTurn
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
@@ -9,8 +10,6 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import android.os.SystemClock
 import android.Manifest
 import android.app.assist.AssistContent
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -330,6 +329,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 }
                 val canReconnect by agentClient.canReconnect.collectAsState()
                 val editorOwner = owner
+                val selectedMessage = sheetState.selectedActionMessageKey
+                val shownTurns = sheetState.turns
                 val voiceVisit = SheetVoiceVisit(editorOwner, sheetState, voiceController.captureVisit ?: playback.current)
                 fun currentVoice() = resumed && topResumed && !isFinishing && !isDestroyed &&
                     owner === agentClient.ownerSession.value &&
@@ -421,7 +422,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         sheetState = AssistSheetReducer.toggleMessageActions(sheetState, key)
                     },
                     onDismissMessageActions = {
-                        sheetState = AssistSheetReducer.dismissMessageActions(sheetState)
+                        if (owner === editorOwner && sheetState.selectedActionMessageKey == selectedMessage) {
+                            sheetState = AssistSheetReducer.dismissMessageActions(sheetState)
+                        }
                     },
                     onQuoteMessage = { text ->
                         sheetState = AssistSheetReducer.quoteMessage(sheetState, text)
@@ -430,8 +433,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         sheetState = AssistSheetReducer.clearReplyQuote(sheetState)
                     },
                     onCopyMessage = { text ->
-                        copyTextToClipboard(text)
-                        sheetState = AssistSheetReducer.dismissMessageActions(sheetState)
+                        owner === editorOwner && editorOwner === agentClient.ownerSession.value && !isFinishing && !isDestroyed &&
+                            sheetState.selectedActionMessageKey == selectedMessage && sheetState.turns === shownTurns &&
+                            AlphaClipboard.copy(this@AlphaAssistSheetActivity, text)
                     },
                     onEditMessage = { turnId ->
                         sheetState = AssistSheetReducer.startEditingTurn(sheetState, turnId)
@@ -877,14 +881,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             if (encoded != null) {
                 sheetState = AssistSheetReducer.attachScreenshots(sheetState, listOf(encoded))
             }
-        }
-    }
-
-    private fun copyTextToClipboard(text: String) {
-        if (text.isBlank()) return
-        runCatching {
-            val manager = getSystemService(ClipboardManager::class.java) ?: return
-            manager.setPrimaryClip(ClipData.newPlainText("Ask Alpha", text))
         }
     }
 

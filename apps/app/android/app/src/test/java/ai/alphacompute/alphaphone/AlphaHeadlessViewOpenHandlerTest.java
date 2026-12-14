@@ -386,6 +386,26 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals(2, executor.collapseCalls);
     }
 
+    @Test public void missingUpdateDestinationCannotBeReportedAsACheck() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor executor = new RecordingExecutor(Set.of(
+            "ai.alphacompute.os.settings", "ai.alphacompute.settings"
+        ));
+        executor.allowSettingsRoute = false;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "updates", "check", false, null));
+        assertTrue(executor.launchedPackages.isEmpty());
+        assertTrue(executor.agentOpenPackages.isEmpty());
+        assertEquals(0, executor.collapseCalls);
+        RecordingExecutor thinOnly = new RecordingExecutor(Set.of("ai.alphacompute.settings"));
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, thinOnly, "check for updates", "check", false, null));
+        assertTrue(thinOnly.agentOpenPackages.isEmpty());
+        assertTrue(thinOnly.launchedPackages.isEmpty());
+        executor.allowSettingsRoute = true;
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "updates", "check", false, null));
+        assertEquals(List.of("ai.alphacompute.os.settings:updates"), executor.settingsRoutes);
+        assertEquals(1, executor.collapseCalls);
+    }
+
     @Test public void executesSettingsRouteHomeSavedNoteAndPackageFallback() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         RecordingExecutor executor = new RecordingExecutor(Set.of(

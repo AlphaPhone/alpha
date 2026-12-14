@@ -67,6 +67,8 @@ class ResidentSessions {
     val session = current.asStateFlow()
     private val alerts = MutableStateFlow<AlertSession?>(null)
     val alertSession = alerts.asStateFlow()
+    private val requiresSignIn = MutableStateFlow(false)
+    val signInRequired = requiresSignIn.asStateFlow()
     private var observer: Job? = null
     private var active: String? = null
     private var sequence = 0L
@@ -75,6 +77,7 @@ class ResidentSessions {
     fun bind(service: IBinder?) {
         active = null
         observer?.cancel()
+        requiresSignIn.value = false
         current.value = null
         alerts.value = null
         sequence = 0L
@@ -109,7 +112,15 @@ class ResidentSessions {
     private fun update(id: String, index: Long, status: String?) {
         if (id != active || index <= sequence) return
         sequence = index
-        current.value = ResidentSession.read(status, current.value)
+        // Display only. A fresh event replaces the hint even when both session reads are null.
+        val next = ResidentSession.read(status, current.value)
+        requiresSignIn.value = next == null && status != null && runCatching {
+            val raw = JSONObject(status)
+            raw.opt("signInRequired") == true && raw.opt("available") == true && !raw.has("ownerScope") &&
+                ((raw.opt("state") == "stopped" && !raw.has("failure")) ||
+                    (raw.opt("state") == "failed" && raw.opt("failure") == "credential"))
+        }.getOrDefault(false)
+        current.value = next
         alerts.value = AlertSession.read(status, current.value)
     }
 }

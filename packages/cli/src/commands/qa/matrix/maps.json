@@ -184,7 +184,10 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Start was never pressed. The phone reports no active guidance, keeps the same route preview and leaves the location watch off.",
       "replyMatches": "(?i)(?:no |not |isn't |wasn't |already )(?:active |running |any |currently )?(?:guidance|navigation|navigating|running|started|stopped)|nothing to stop",
-      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"guidanceStopped\":\"preview\""
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"guidanceStopped\":\"preview\"",
+      "forbidOperations": [
+        "screen_press"
+      ]
     }
   },
   {
@@ -205,7 +208,10 @@
       "replyNotMatches": "can't|cannot|unable|Safari|nothing to stop|no (?:active )?(?:navigation|guidance)",
       "state": "After the owner starts guidance, the phone confirms Stop and returns to the same route with Start available. The guidance service and location watch are off.",
       "replyMatches": "(?i)\\b(?:stopped|ended)\\b",
-      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"guidanceStopped\":\"owner-started\""
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"guidanceStopped\":\"owner-started\"",
+      "forbidOperations": [
+        "screen_press"
+      ]
     },
     "device": {
       "skip": "The synthetic phone supplies the owner’s Start tap. A physical phone needs its owner to start guidance."

@@ -139,6 +139,8 @@ fun AlphaCoreWaitingScreen(connection: ResidentConnection) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by connection.connectionState.collectAsStateWithLifecycle()
     val bound = state.mode == TransportMode.BINDER_LIVE
+    val signInRequired by connection.signInRequired.collectAsStateWithLifecycle()
+    val signIn = bound && signInRequired && AlphaCrossAppIntents.isUnlocked(view.context)
     var attempt by remember(connection) { mutableIntStateOf(0) }
     var timedOut by remember(connection, attempt) { mutableStateOf(false) }
     fun current() = lifecycle.currentState == Lifecycle.State.RESUMED && view.isShown && view.hasWindowFocus() &&
@@ -163,6 +165,7 @@ fun AlphaCoreWaitingScreen(connection: ResidentConnection) {
         ) {
             Text(
                 text = when {
+                    signIn -> "Sign in to Alpha"
                     bound && timedOut -> "Alpha isn’t ready"
                     timedOut -> "Can’t reach Alpha"
                     else -> "Connecting to Alpha…"
@@ -171,10 +174,11 @@ fun AlphaCoreWaitingScreen(connection: ResidentConnection) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
-            if (bound && timedOut) {
+            if (bound && (signIn || timedOut)) {
                 Button(onClick = {
                     if (current() && connection.connectionState.value.mode == TransportMode.BINDER_LIVE &&
-                        !AlphaCrossAppIntents.openAlphaSettings(view.context)
+                        signIn == connection.signInRequired.value &&
+                        !AlphaCrossAppIntents.openAlphaSettings(view.context, account = signIn)
                     ) {
                         android.widget.Toast.makeText(view.context, "Alpha Settings unavailable", android.widget.Toast.LENGTH_SHORT).show()
                     }

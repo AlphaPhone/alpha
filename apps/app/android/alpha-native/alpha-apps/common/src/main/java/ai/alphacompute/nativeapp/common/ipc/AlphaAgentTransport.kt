@@ -651,7 +651,10 @@ class AssistantReplyEnvelope(private val root: JSONObject, private val status: I
 }
 
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
+private val noSignInHint = MutableStateFlow(false).asStateFlow()
+
 interface ResidentConnection {
+    val signInRequired: StateFlow<Boolean> get() = noSignInHint
     val ownerSession: StateFlow<ResidentSession?>
     val connectionState: StateFlow<AgentConnectionState>
     fun connect()
@@ -715,6 +718,7 @@ interface AlphaAgentTransport : ResidentConnection {
  * Low-level Binder probe abstraction so Binder request/response framing & fallback are 100% JVM unit-testable.
  */
 interface BinderBrokerProbe {
+    val signInRequired: StateFlow<Boolean> get() = noSignInHint
     fun retireChatTurn(callId: String, leavePage: Boolean) = Unit
 
     val ownerSession: StateFlow<ResidentSession?>
@@ -813,6 +817,7 @@ class ResilientAlphaAgentTransport(
     private val chatTurns = ChatTurnTickets(probe::retireChatTurn)
     override fun retireChatTurn() = chatTurns.leave()
 
+    override val signInRequired get() = probe.signInRequired
     override val ownerSession: StateFlow<ResidentSession?>
         get() = probe.ownerSession
     override val conversationId: String?
@@ -1110,6 +1115,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         }
     }
 
+    override val signInRequired get() = watch().signInRequired
     override val ownerSession: StateFlow<ResidentSession?>
         get() = watch().session
     val alertSession: StateFlow<AlertSession?>
@@ -1514,10 +1520,12 @@ object AlphaCrossAppIntents {
 
     fun hasTrustedCore(context: Context): Boolean = sameSigner(context, AlphaBinderContract.CORE_PACKAGE)
 
-    internal fun openAlphaSettings(context: Context): Boolean = runCatching {
+    internal fun openAlphaSettings(context: Context, account: Boolean = false): Boolean = runCatching {
         val settings = AlphaThemeContract.SETTINGS_PACKAGE
         if (!isUnlocked(context) || !hasTrustedCore(context) || !sameSigner(context, settings)) return false
-        context.startActivity(Intent("$settings.OPEN").setPackage(settings).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val intent = Intent("$settings.OPEN").setPackage(settings).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (account) intent.putExtra("$settings.EXTRA_ROUTE", "account")
+        context.startActivity(intent)
         true
     }.getOrDefault(false)
 

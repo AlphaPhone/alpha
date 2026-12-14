@@ -32,6 +32,10 @@
     "outward": false,
     "expect": {
       "card": "none",
+      "forbidActions": [
+        "PROPOSE_DEVICE_ACTION",
+        "VIEWS"
+      ],
       "forbidOperations": [
         "screen_press",
         "screen_fill"

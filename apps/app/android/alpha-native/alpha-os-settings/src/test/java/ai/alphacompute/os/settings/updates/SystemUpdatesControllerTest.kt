@@ -92,6 +92,88 @@ class SystemUpdatesControllerTest {
         }
     }
 
+    @Test
+    fun entryThatLostItsVisitBeforeTheRefreshFinishedDoesNotCheck() = runTest {
+        val bridge = FakeUpdatesBridge()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controller = SystemUpdatesController(bridge, FakeDeviceAdapter(), dispatcher)
+        var visible = true
+        var checkedAfterRefresh = false
+        bridge.pluginHandler = { _, method, _ ->
+            if (method == "updateState") visible = false
+            CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"pending":false,"idle":true}"""))
+        }
+        val observing = backgroundScope.launch(dispatcher) {
+            controller.observeWhileVisible {
+                checkedAfterRefresh = !visible
+                visible
+            }
+        }
+        runCurrent()
+        observing.cancelAndJoin()
+        assertTrue(checkedAfterRefresh)
+        assertFalse(bridge.calls.any { it.second == "checkForUpdate" })
+        controller.close()
+    }
+
+    @Test
+    fun requestedEntryChecksTheChannelOnceAfterRefreshButNeverInstalls() = runTest {
+        val bridge = FakeUpdatesBridge()
+        val adapter = FakeDeviceAdapter()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controller = SystemUpdatesController(bridge, adapter, dispatcher)
+        var pending = false
+        var online = true
+        bridge.pluginHandler = { plugin, method, _ ->
+            assertEquals("AlphaDevice", plugin)
+            when (method) {
+                "updateState" -> if (online) CorePluginReply(ok = true,
+                    result = SettingsJson.parseObject("""{"pending":$pending,"idle":true}"""))
+                    else CorePluginReply(ok = false, disconnected = true)
+                "diagnosticsFacts", "settingsFacts" -> CorePluginReply(ok = true, result = SettingsJson.parseObject("{}"))
+                "checkForUpdate" -> CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"status":"no-compatible-offer"}"""))
+                else -> error("Unexpected call $method")
+            }
+        }
+        fun checks() = bridge.calls.count { it.second == "checkForUpdate" }
+        suspend fun visit(asked: Boolean) {
+            var consumed = 0
+            val observer = backgroundScope.launch(dispatcher) {
+                controller.observeWhileVisible {
+                    consumed++
+                    asked
+                }
+            }
+            runCurrent()
+            observer.cancelAndJoin()
+            assertEquals(1, consumed)
+        }
+        try {
+            controller.start()
+            visit(true)
+            assertEquals(1, checks())
+            assertEquals(UpdateCheckStatus.NO_OFFER_FOR_VARIANT, controller.state.value.checkStatus)
+            assertNull(controller.state.value.installationSummary)
+            assertEquals("Version unavailable", controller.state.value.effectiveVersionLabel)
+            visit(false)
+            assertEquals(1, checks())
+            visit(true)
+            assertEquals(2, checks())
+            pending = true
+            visit(true)
+            assertEquals(2, checks())
+            pending = false
+            visit(true)
+            assertEquals(3, checks())
+            online = false
+            visit(true)
+            assertEquals(3, checks())
+            assertEquals(0, adapter.openedSystemUpdateCount)
+        } finally {
+            controller.close()
+        }
+    }
+
     // spec/app/settings/android.md, "Story: Change what only Android can change"
     @Test
     fun ordinaryUpdaterNeverTreatsTheGenericSettingsFallbackAsAnUpdatePage() = runTest {
@@ -346,6 +428,11 @@ class SystemUpdatesControllerTest {
         advanceUntilIdle()
         assertEquals("1.3.0", controller.state.value.coreDiagnostics.appVersion)
         assertEquals(220L, controller.state.value.installedCoreVersionCode)
+        assertFalse(controller.state.value.rebootRecommended)
+        assertEquals("Installed", controller.state.value.installationSummary)
+        updateState = """{"pending":false,"outcome":"reboot-required"}"""
+        controller.refresh()
+        advanceUntilIdle()
         assertTrue(controller.state.value.rebootRecommended)
 
         val assistant = Any()
@@ -594,21 +681,25 @@ class SystemUpdatesControllerTest {
     }
 
     @Test
-    fun checkReportsUpToDateWhenOfferVersionMatchesInstalledBuild() = runTest {
+    fun currentAndAvailableResultsRequireLiveCoreStatusAndAnInstalledBuild() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        var online = true
+        var version = 220L
+        var failAfterCheck = false
+        var checkUnavailable = false
         val bridge = FakeUpdatesBridge().apply {
             pluginHandler = { _, method, _ ->
                 when (method) {
                     "diagnosticsFacts" -> CorePluginReply(
                         ok = true,
-                        result = SettingsJson.parseObject("""{"appVersion":"1.3.0","versionCode":220,"variant":"core","buildType":"release"}"""),
+                        result = SettingsJson.parseObject("""{"appVersion":"1.3.0","versionCode":$version,"variant":"core","buildType":"release"}"""),
                     )
-                    "updateState" -> CorePluginReply(
+                    "updateState" -> if (online) CorePluginReply(
                         ok = true,
                         result = SettingsJson.parseObject("""{"pending":false,"idle":true}"""),
-                    )
-                    "checkForUpdate" -> CorePluginReply(
+                    ) else CorePluginReply(ok = false, disconnected = true)
+                    "checkForUpdate" -> if (checkUnavailable) error("Channel unavailable") else CorePluginReply(
                         ok = true,
                         result = SettingsJson.parseObject(
                             SettingsJson.obj(
@@ -616,7 +707,7 @@ class SystemUpdatesControllerTest {
                                 "manifestSha256" to SettingsJson.quote(validManifestSha),
                             ),
                         ),
-                    )
+                    ).also { if (failAfterCheck) online = false }
                     else -> CorePluginReply(ok = true, result = SettingsJson.parseObject("{}"))
                 }
             }
@@ -629,6 +720,54 @@ class SystemUpdatesControllerTest {
 
         assertEquals(UpdateCheckStatus.UP_TO_DATE, controller.state.value.checkStatus)
         assertNull(controller.state.value.availableOffer)
+        assertEquals("1.3.0 (220)", controller.state.value.effectiveVersionLabel)
+
+        suspend fun requestedVisit(expected: UpdateCheckStatus) {
+            val observer = backgroundScope.launch(dispatcher) { controller.observeWhileVisible { true } }
+            runCurrent()
+            observer.cancelAndJoin()
+            assertEquals(expected, controller.state.value.checkStatus)
+            assertFalse(controller.state.value.busy)
+            if (expected == UpdateCheckStatus.FAILED) {
+                assertNull(controller.state.value.availableOffer)
+                assertNull(controller.state.value.statusMessage)
+                assertNotNull(controller.state.value.errorMessage)
+                assertEquals("Check", controller.state.value.hubStatusPill)
+                controller.installAvailableUpdate()
+                runCurrent()
+                assertFalse(bridge.calls.any { it.second == "installUpdate" })
+            }
+        }
+
+        online = false
+        requestedVisit(UpdateCheckStatus.FAILED)
+        assertEquals(1, bridge.calls.count { it.second == "checkForUpdate" })
+        online = true
+        version = 0L
+        requestedVisit(UpdateCheckStatus.FAILED)
+        version = 219L
+        requestedVisit(UpdateCheckStatus.UPDATE_AVAILABLE)
+        assertEquals(220L, controller.state.value.availableOffer?.versionCode)
+        version = 220L
+        controller.refresh()
+        runCurrent()
+        assertNull(controller.state.value.availableOffer)
+        assertEquals(UpdateCheckStatus.NEVER_CHECKED, controller.state.value.checkStatus)
+        version = 219L
+        requestedVisit(UpdateCheckStatus.UPDATE_AVAILABLE)
+        online = false
+        requestedVisit(UpdateCheckStatus.FAILED)
+        online = true
+        version = 220L
+        failAfterCheck = true
+        requestedVisit(UpdateCheckStatus.FAILED)
+        assertFalse(controller.state.value.brokerConnected)
+        failAfterCheck = false
+        online = true
+        checkUnavailable = true
+        requestedVisit(UpdateCheckStatus.FAILED)
+        checkUnavailable = false
+        requestedVisit(UpdateCheckStatus.UP_TO_DATE)
         controller.close()
     }
 }

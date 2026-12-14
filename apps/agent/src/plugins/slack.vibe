@@ -1,7 +1,7 @@
 // spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
 import { deviceOperationTypes } from "@elizaos/agent"
-import { type AgentModule, deviceTurnFor } from "@elizaos/agent-host"
-import type { Action, ActionResult, IAgentRuntime } from "@elizaos/core"
+import { deviceTurnFor, readTurnContext, turnNotes, type AgentModule } from "@elizaos/agent-host"
+import { ChannelType, type Action, type ActionResult, type IAgentRuntime, type Memory } from "@elizaos/core"
 import { Option, Schema } from "effect"
 import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
 import { PROPOSE_DEVICE_ACTION } from "./local-compactor.ts"
@@ -20,10 +20,16 @@ const alphaRuntimes = new WeakSet<IAgentRuntime>()
 const textReads = new Set<unknown>(deviceOperationTypes.filter((type) =>
   type === "messages_read_recent" || type === "sms_latest_sender" || type === "messages_read_selected"))
 const slackSource = /\bslack(?:bot)?\b/i
+const slackMember = /(?<![\p{L}\p{N}_.-])USLACK(?:BOT)?(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}])/iu
 const politeLead = /^(?:(?:hey|ok(?:ay)?|so|and|also|alpha|now)[\s,]+)*(?:(?:(?:can|could|would|will)\s+you|please)\s+(?:please\s+)?)?/i
 const readCommand = /^(?:check|read|show|list|summari[sz]e|recap)\s+/i
 const phoneSource = /^(?:(?:sms|mms)(?: messages?)?|texts|text messages)$/i
-const namedInbox = /^(?:slack(?:bot)?|telegram|e-?mails?|mail|gmail|inbox|discord|whatsapp|signal|dms?|channels?)(?: messages?| dms?)?$/i
+const namedInbox = /^(?:slack(?:bot)?|uslack(?:bot)?|telegram|e-?mails?|mail|gmail|inbox|discord|whatsapp|signal|dms?|channels?)(?: messages?| dms?)?$/i
+
+function namesSlack(request: string): boolean {
+  const words = request.normalize("NFKC")
+  return slackSource.test(words) || slackMember.test(words)
+}
 
 function requestsPhoneTextsAlongsideSlack(request: string): boolean {
   const words = request.trim().replace(/\s+/g, " ").replace(politeLead, "").replace(/[.!?]+$/, "")
@@ -46,7 +52,7 @@ export function guardSlackHistory(runtime: IAgentRuntime): void {
   action.handler = async (agent, message, state, options, callback, responses) => {
     const operation = asRecord(asRecord(options?.parameters).operation)
     const request = alphaRuntimes.has(agent) && textReads.has(operation.type) ? deviceTurnFor(agent, message)?.ownerText : undefined
-    if (request !== undefined && slackSource.test(request) && !requestsPhoneTextsAlongsideSlack(request)) {
+    if (request !== undefined && namesSlack(request) && !requestsPhoneTextsAlongsideSlack(request)) {
       return {
         success: false, transcriptVisibility: "internal",
         text: "The owner asked about Slack. Use Slack or explain why you cannot read it. Never substitute phone texts.",
@@ -76,6 +82,59 @@ function refusalOf(result: ActionResult | void): string | undefined {
   return Option.getOrUndefined(refusalData(result.data))?.refusal
 }
 
+interface SlackPlanner {
+  readonly owner: string
+  readonly turnReadsFirst: WeakMap<Action, (runtime: IAgentRuntime, message: Memory) => readonly {
+    readonly note: string
+    readonly notRead: string
+    readonly reads: (params: Record<string, unknown>) => boolean
+  }[]>
+}
+
+const asksSender = /^(?:who|(?:did|has) (?:anyone|anybody|someone|somebody)) (?:messaged? me|dm(?:ed)? me|(?:write|wrote) to me|(?:send|sent) me (?:a |any )?(?:direct )?(?:messages?|dms?))$/u
+const asksReceived = /^(?:(?:did i (?:get|receive)|have i received|do i have) (?:a |any )?(?:direct )?(?:messages?|dms?)|what (?:messages|dms) did i (?:get|receive)|(?:are there )?any (?:direct messages|dms))$/u
+
+/** Match only a whole question about incoming Slack messages on one local day. */
+function receivedDay(message: Memory, owner: string, timeZone?: string) {
+  const { source, channelType, text, inReplyTo, attachments } = message.content
+  if (!text || text.length > 256 || /[\r\n]/u.test(text) || message.entityId !== owner || source !== "device" ||
+    (channelType !== undefined && channelType !== ChannelType.DM && channelType !== ChannelType.VOICE_DM) ||
+    inReplyTo || attachments?.length || readTurnContext(message).observation?.sensitive) return undefined
+  const words = text.trim().toLowerCase().replace(/\s+/gu, " ").replace(/[?.!]+$/u, "")
+  const day = /\b(today|yesterday)\b/u.exec(words)?.[1]
+  const scoped = words.replace(/\b(?:on|in|via) slack\b|\bslack(?= (?:direct )?(?:messages?|dms?)\b)/u, "")
+  if (!day || scoped === words) return undefined
+  const question = scoped.replace(/\b(?:today|yesterday)\b,?/u, "").replace(/ +/gu, " ").trim()
+  if (!asksSender.test(question) && !asksReceived.test(question)) return undefined
+  const today = turnDay(message, message.createdAt ?? Date.now(), timeZone)
+  const date = day === "today" ? today.date : turnDay(message, today.startMs - 1, timeZone).date
+  return { day, date }
+}
+
+function requireReceivedHistory(action: Action, planner: SlackPlanner, timeZone?: string): void {
+  const history = (message: Memory) => {
+    const asked = receivedDay(message, planner.owner, timeZone)
+    if (!asked) return undefined
+    const { day, date } = asked
+    const note = "Search Slack now with SLACK_SEARCH_MESSAGES via tool_search and run_action. " +
+      "Use query \"to:me on:" + date + "\" and limit 20. Include read messages. Use only this turn’s Slack results or refusal, never badges, earlier replies or phone texts. If disconnected, explain how to sign in."
+    return {
+      note,
+      notRead: "I couldn’t verify your Slack messages for that day.",
+      reads: (params: Record<string, unknown>) => {
+        if ("startAt" in params || "endAt" in params || typeof params.query !== "string") return false
+        const parts = params.query.trim().toLowerCase().split(/\s+/u)
+        return parts.length === 2 && parts.includes("to:me") && (parts.includes("on:" + date) || parts.includes("on:" + day))
+      },
+    }
+  }
+  turnNotes.set(action, (_runtime, message) => history(message)?.note)
+  planner.turnReadsFirst.set(action, (_runtime, message) => {
+    const read = history(message)
+    return read === undefined ? [] : [{ ...read, note: "Note from the agent host, not the person: No matching search ran. " + read.note }]
+  })
+}
+
 function withLocalSearchDates(action: Action, timeZone?: string): void {
   const original = action.handler
   action.handler = async (runtime, message, state, options, callback, responses) => {
@@ -90,7 +149,7 @@ function withLocalSearchDates(action: Action, timeZone?: string): void {
     const normalized = query.replace(relativeDateToken, (match, prefix: string | undefined, operator: string | undefined, word: string | undefined) => {
       if (operator === undefined || word === undefined) return match
       if (hasWindow) return ""
-      today ??= turnDay(message, Date.now(), timeZone)
+      today ??= turnDay(message, message.createdAt ?? Date.now(), timeZone)
       const day = word.toLowerCase() === "today" ? today : turnDay(message, today.startMs - 1, timeZone)
       return `${prefix ?? ""}${operator.toLowerCase()}:${day.date}`
     })
@@ -120,9 +179,10 @@ function withPersonFallback(action: Action): void {
  * Configure Slack actions for Alpha's phone: general context, guidance, local-day date normalization, and DM person fallback.
  * @public
  */
-export function withSlackActions(module: AgentModule, timeZone?: string): AgentModule {
+export function withSlackActions(module: AgentModule, timeZone?: string, planner?: SlackPlanner): AgentModule {
   for (const action of module.plugin.actions ?? []) {
     action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
+    if (action.name === searchAction && planner !== undefined) requireReceivedHistory(action, planner, timeZone)
     if (wrappedActions.has(action)) continue
     wrappedActions.add(action)
     if (action.name === readAction) {

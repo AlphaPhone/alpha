@@ -195,16 +195,25 @@ data class SystemUpdatesUiState(
                 "${coreDiagnostics.appVersion} (${coreDiagnostics.versionCode})"
             coreDiagnostics.appVersion.isNotBlank() ->
                 coreDiagnostics.appVersion
-            else ->
-                "${localBuild.settingsVersionName} (${localBuild.settingsVersionCode})"
+            coreDiagnostics.versionCode > 0L ->
+                "Build ${coreDiagnostics.versionCode}"
+            else -> "Version unavailable"
         }
 
     val confirmationId: String?
         get() = coordinatorState.confirmationId.takeIf { brokerConnected && !loading && confirmingActivation == null }
 
     val rebootRecommended: Boolean
-        get() = coordinatorState.outcome.equals("installed", ignoreCase = true) ||
-            coordinatorState.outcome.equals("reboot-required", ignoreCase = true)
+        get() = brokerConnected && coordinatorState.outcome.equals("reboot-required", ignoreCase = true)
+
+    val installationSummary: String?
+        get() = when {
+            !brokerConnected -> null
+            coordinatorState.pending -> "Update in progress (${coordinatorState.phase.ifBlank { "preparing" }})"
+            coordinatorState.outcome == "installed" -> "Installed"
+            coordinatorState.outcome == "canceled" -> "Canceled"
+            else -> null
+        }
 
     val hubStatusPill: String
         get() = when {
@@ -222,9 +231,9 @@ data class SystemUpdatesUiState(
             coordinatorState.pending ->
                 "Update ${coordinatorState.phase.ifBlank { "in progress" }}"
             coreDiagnostics.appVersion.isNotBlank() ->
-                "Alpha ${coreDiagnostics.appVersion} - Android ${localBuild.androidRelease.ifBlank { coreDiagnostics.androidRelease }}"
+                "Alpha Core ${coreDiagnostics.appVersion} - Android ${localBuild.androidRelease.ifBlank { coreDiagnostics.androidRelease }}"
             else ->
-                "Alpha OS and Android system updates"
+                "Alpha Core and Android system updates"
         }
 }
 
@@ -310,13 +319,15 @@ class SystemUpdatesController(
 
     private suspend fun readCoordinator(): HeadlessUpdateState? {
         val reply = callUpdate("updateState") ?: return null
-        return reply.result?.takeIf { reply.ok && it.bool("pending") != null }?.let { parseHeadlessUpdateState(it) }
+        return reply.result?.takeIf { reply.ok && !reply.disconnected && it.bool("pending") != null }?.let { parseHeadlessUpdateState(it) }
     }
 
-    suspend fun observeWhileVisible() {
+    suspend fun observeWhileVisible(checkOnEntry: () -> Boolean = { false }) {
+        val alreadyRunning = actionJob?.isActive == true
         actionJob?.join()
         refresh()
         refreshJob?.join()
+        if (checkOnEntry() && !alreadyRunning && state.value.brokerConnected) checkForUpdates()
         state.map { it.coordinatorState.pending || it.installing }.distinctUntilChanged().collectLatest { active ->
             if (active) while (true) {
                 delay(1_000)
@@ -325,8 +336,7 @@ class SystemUpdatesController(
                 val coord = readCoordinator()
                 if (actionJob?.isActive == true || refreshJob?.isActive == true || state.value !== previous) continue
                 _state.update { current ->
-                    if (coord != null) current.observed(coord)
-                    else current.copy(brokerConnected = false, errorMessage = UPDATE_READ_FAILED)
+                    if (coord != null) current.observed(coord) else current.readFailed()
                 }
             }
         }
@@ -378,6 +388,12 @@ class SystemUpdatesController(
         }
     }
 
+    private fun SystemUpdatesUiState.readFailed(): SystemUpdatesUiState {
+        val offline = copy(loading = false, brokerConnected = false, errorMessage = UPDATE_READ_FAILED)
+        if (installing || coordinatorState.pending) return offline
+        return offline.copy(checkStatus = UpdateCheckStatus.FAILED, availableOffer = null, statusMessage = null)
+    }
+
     fun refresh(): Deferred<SystemUpdatesUiState?>? {
         if (!scope.isActive || refreshJob?.isCompleted == false || actionJob?.isActive == true) return null
         _state.update { it.copy(loading = true, errorMessage = null) }
@@ -386,7 +402,7 @@ class SystemUpdatesController(
             request.invokeOnCompletion {
                 _state.update { current ->
                     if (refreshJob !== request || !current.loading) current
-                    else current.copy(loading = false, brokerConnected = false, errorMessage = UPDATE_READ_FAILED)
+                    else current.readFailed()
                 }
             }
         }
@@ -400,7 +416,8 @@ class SystemUpdatesController(
             val settingsFacts = bridge.corePluginCall("AlphaDevice", "settingsFacts", "{}")
             val coordState = readCoordinator()
 
-            val diagObj = diagPlugin.result ?: SettingsJson.parseObject(diagRaw)
+            val diagObj = diagPlugin.result?.takeIf { diagPlugin.ok && !diagPlugin.disconnected }
+                ?: SettingsJson.parseObject(diagRaw)
             val factsObj = settingsFacts.result?.takeIf { settingsFacts.ok && !settingsFacts.disconnected }
 
             val diagnostics = CoreDiagnosticsInfo(
@@ -425,7 +442,17 @@ class SystemUpdatesController(
                     localBuild = localBuild,
                     coreDiagnostics = diagnostics,
                 ).let { refreshed ->
-                    if (coordState == null) refreshed.copy(errorMessage = UPDATE_READ_FAILED) else refreshed.observed(coordState)
+                    when {
+                        coordState == null -> refreshed.readFailed()
+                        !coordState.pending && current.installedCoreVersionCode != diagnostics.versionCode ->
+                            refreshed.copy(
+                                checkStatus = UpdateCheckStatus.NEVER_CHECKED,
+                                availableOffer = null,
+                                statusMessage = null,
+                                lastCheckedAtMs = null,
+                            ).observed(coordState)
+                        else -> refreshed.observed(coordState)
+                    }
                 }
             }.takeIf { it.brokerConnected }
         } catch (cancelled: CancellationException) {
@@ -444,22 +471,22 @@ class SystemUpdatesController(
             )
         }
         actionJob = scope.launch {
-            val checkReply = bridge.corePluginCall("AlphaDevice", "checkForUpdate", "{}")
-            val updatedCoord = readCoordinator() ?: _state.value.coordinatorState
+            val checkReply = callUpdate("checkForUpdate")
+            val updatedCoord = readCoordinator()
             val now = clockMs()
 
-            if (!checkReply.ok) {
+            if (checkReply?.ok != true || checkReply.disconnected || updatedCoord == null) {
                 _state.update { current ->
                     current.copy(
-                        brokerConnected = !checkReply.disconnected,
-                        coordinatorState = updatedCoord,
+                        brokerConnected = updatedCoord != null && checkReply?.disconnected != true,
+                        coordinatorState = updatedCoord ?: current.coordinatorState,
                         checkStatus = UpdateCheckStatus.FAILED,
                         availableOffer = null,
                         lastCheckedAtMs = now,
-                        errorMessage = if (checkReply.disconnected) {
-                            "Alpha Core is disconnected. Start Alpha Core to check the signed OTA manifest."
-                        } else {
-                            checkReply.errorMessage ?: "Could not reach the Alpha update channel."
+                        errorMessage = when {
+                            checkReply?.disconnected == true -> "Alpha Core is disconnected. Start Alpha Core to check for updates."
+                            updatedCoord == null -> UPDATE_READ_FAILED
+                            else -> checkReply?.errorMessage ?: "Could not reach the Alpha update channel."
                         },
                     )
                 }
@@ -486,7 +513,8 @@ class SystemUpdatesController(
             }
 
             val offer = UpdateManifestParser.parseCoreOffer(selectedOffer, manifestSha256)
-            if (offer == null) {
+            val installedCode = state.value.installedCoreVersionCode
+            if (offer == null || installedCode <= 0L) {
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
@@ -494,14 +522,14 @@ class SystemUpdatesController(
                         checkStatus = UpdateCheckStatus.FAILED,
                         availableOffer = null,
                         lastCheckedAtMs = now,
-                        errorMessage = "Update manifest failed schema or HTTPS/SHA-256 verification.",
+                        errorMessage = if (offer == null) "Update manifest failed schema or HTTPS/SHA-256 verification."
+                            else "Could not read the installed Alpha Core build. Refresh and try again.",
                     )
                 }
                 return@launch
             }
 
-            val installedCode = _state.value.installedCoreVersionCode
-            if (installedCode > 0L && offer.versionCode <= installedCode) {
+            if (offer.versionCode <= installedCode) {
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
@@ -520,7 +548,7 @@ class SystemUpdatesController(
                         checkStatus = UpdateCheckStatus.UPDATE_AVAILABLE,
                         availableOffer = offer,
                         lastCheckedAtMs = now,
-                        statusMessage = "Verified update ${offer.versionName.ifBlank { offer.versionCode.toString() }} is available.",
+                        statusMessage = "Update ${offer.versionName.ifBlank { offer.versionCode.toString() }} is available.",
                     )
                 }
             }

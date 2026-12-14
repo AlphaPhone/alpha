@@ -188,6 +188,7 @@ class BinderResidentAgentClient(
             detail = "Waiting for Alpha Core",
         ),
     )
+    override val signInRequired get() = probe.signInRequired
     override val ownerSession = probe.ownerSession
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
 

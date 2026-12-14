@@ -4639,6 +4639,7 @@ public final class AlphaHeadlessDeviceActionClient {
                         launcher.collapseOverlay();
                         return true;
                     }
+                    if ("updates".equals(target.settingsRoute())) return false;
                 }
                 return launchSignedAlphaUri(appContext, target.appKey(), target.buildAlphaUri(), "") != null;
             }
