@@ -9653,7 +9653,7 @@ describe("Browser hit-test", () => {
       await expect.element(blankEdit).toBeEnabled();
       await expect.poll(() => world.browser.calls, { timeout: 4_000 }).toContain("browsingState");
       await expect.poll(() => thinOffer()?.layer).toBe("browser-blank");
-      expect(thinOffer()?.controls.some(({ label }) => label === "Edit address")).not.toBe(true);
+      expect(thinOffer()?.controls.some(({ label }) => label === "Edit address" || label === "Menu")).not.toBe(true);
     } finally {
       restoration.resolve();
       delete world.browser.holdRestore;
@@ -9683,8 +9683,43 @@ describe("Browser hit-test", () => {
     expect(addressTab()).toBe(originalBlankTab);
     await actThin("Cancel editing");
     await expect.element(field).toHaveValue("private local draft");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit address", "Tabs, 1 open", "Search Google or type a URL"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit address", "Tabs, 1 open", "Menu", "Search Google or type a URL"]);
     expect(JSON.stringify(thinOffer())).not.toContain("private local draft");
+    const libraryLabel = "Library, bookmarks and history";
+    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    const menuPanel = page.getByRole("dialog", { name: "Browser menu", exact: true });
+    const backToPage = page.getByRole("button", { name: "Back to page", exact: true });
+    await actThin("Menu");
+    const blankMenu = thinOffer();
+    expect(blankMenu?.controls.map(({ label }) => label)).toEqual(["Close menu", "New tab", libraryLabel]);
+    const earlierLibrary = blankMenu?.controls.find(({ label }) => label === libraryLabel)?.id;
+    expect(earlierLibrary).toBeTypeOf("string");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menuPanel).not.toBeInTheDocument();
+    await menu.click();
+    await expect.element(menuPanel).toBeVisible();
+    expect(thinBridge()?.perform(earlierLibrary ?? "")).toBe("refused");
+    await actThin("Close menu");
+    await expect.element(field).toHaveValue("private local draft");
+    await actThin("Menu");
+    await actThin(libraryLabel);
+    await actThin("History");
+    expect(JSON.stringify(thinOffer())).not.toContain("private local draft");
+    await actThin("Bookmarks");
+    expect(JSON.stringify(thinOffer())).not.toContain(bookmark.title);
+    await actThin("Back to page");
+    await expect.element(field).toHaveValue("private local draft");
+    await actThin("Menu");
+    await actThin("New tab");
+    await expect.element(address).toHaveValue("");
+    expect(addressTab()).not.toBe(originalBlankTab);
+    await actThin("Cancel editing");
+    await actThin("Tabs, 2 open");
+    await page.getByRole("button", { name: "Close current tab", exact: true }).click();
+    await backToPage.click();
+    await actThin("Edit address");
+    expect(addressTab()).toBe(originalBlankTab);
+    await actThin("Cancel editing");
     expect([...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([]);
     await actThin("Tabs, 1 open");
     expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to page", "New tab"]);
@@ -9801,8 +9836,6 @@ describe("Browser hit-test", () => {
         expect(wire).not.toContain(secret);
       }
     };
-    const menu = page.getByRole("button", { name: "Menu", exact: true });
-    const menuPanel = page.getByRole("dialog", { name: "Browser menu", exact: true });
     const closeMenu = page.getByRole("button", { name: "Close menu", exact: true });
     const closeMenuAsOwner = async () => {
       const backdrop = closeMenu.element();
@@ -9818,7 +9851,6 @@ describe("Browser hit-test", () => {
       if (!control) throw new Error("The switcher's New tab button is missing");
       return page.elementLocator(control);
     };
-    const backToPage = page.getByRole("button", { name: "Back to page", exact: true });
     const returnToLoaded = async () => {
       await cancelAddress.click();
       await expect.element(tabsButton).toHaveAttribute("aria-label", "Tabs, 3 open");
@@ -9830,7 +9862,6 @@ describe("Browser hit-test", () => {
       await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
       expect(visits()).toEqual(before);
     };
-    const libraryLabel = "Library, bookmarks and history";
     await expect.element(menu).toBeVisible();
     loadedControls("browser-page", "Tabs");
     await actThin("Tabs");
@@ -10130,6 +10161,14 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "New private tab", exact: true }).click();
     await expect.element(address).toBeVisible();
     expect(thinOffer()).toBeUndefined();
+    await cancelAddress.click();
+    await menu.click();
+    await expect.element(menuPanel).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await closeMenuAsOwner();
+    await page.getByRole("button", { name: /^Edit address .*Private tab/u }).click();
+    await expect.element(address).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
     // spec/app/browser/address.md, "Story: Go where I typed"
     const failedUrl = "https://down.example/today";
     const failedAddress = page.getByRole("button", { name: /^Edit address .*down\.example/u });
@@ -10268,7 +10307,7 @@ describe("Browser hit-test", () => {
     await expect.element(backToPage).toBeVisible();
     await expect.element(newTab()).toBeEnabled();
     expect(thinOffer()).toBeUndefined();
-  }, 30_000);
+  }, 60_000);
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {

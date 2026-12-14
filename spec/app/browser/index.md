@@ -175,11 +175,11 @@ pure def popup(s: Browser, opener: int): Step =
 
 ### One layer at a time covers the page, and Back uncovers it
 
-The address being edited with its suggestions, the tab switcher, the menu
-the library or the reading review. The menu drops over the page, which stays
-drawn behind it; any other layer hides the page. The find bar, page history
-and leaving the Browser come after, in [Address](./address.md) and the
-[Shell](../shell/).
+The address being edited with its suggestions, the tab switcher, the menu,
+the library or the reading review can cover the page. The menu drops over
+the page, which stays drawn behind it. Any other layer hides the page.
+The find bar, page history and leaving the Browser come after, in
+[Address](./address.md) and the [Shell](../shell/).
 
 For a normal Android tab that has committed a secure page, Ask Alpha can
 press Tabs and return with Back to page while the same tab and page visit
@@ -189,8 +189,12 @@ It opens the new tab's blank address editor and keeps the existing
 tabs and their pages. Those controls have fixed labels. The offer
 withholds the tab count, card titles, addresses and page content.
 
-On the same secure loaded page the Browser menu offers its Close menu
-button. It dismisses the menu and returns to the current page visit.
+In standalone Browser, Ask Alpha can open Menu on that secure page or
+on a normal blank tab once restoration has finished and no page load is
+pending. Close menu and Back to page from the [Library](./library.md)
+return to that same tab and visit, preserving an unfinished search.
+On the blank tab, New tab follows the same opening rule from either
+the menu or the switcher. The offer keeps the search text private.
 
 On that same loaded tab the standalone Browser offers Edit address. The
 owner's address editor offers Address, Clear address and Cancel editing for

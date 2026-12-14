@@ -1039,11 +1039,13 @@ tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
 the same tab and page, if any. The screen offer withholds original and draft
 addresses, suggestions and page contents. The owner submits the address.
-The loaded tab's menu and switcher can each open a new normal tab at
-its blank Address editor, with the previous tabs and their pages kept.
-The loaded Browser menu offers Close menu, which returns to the same page.
-It also offers Find in page, whose search field and Close find in page
-stay bound to that page. When the signed Browser offers both Previous match
+In standalone Browser, a normal tab offers Menu once it has settled
+blank or committed a secure page. Both the menu and the switcher can open a
+new normal tab at its blank Address editor, keeping the previous tabs and
+their pages. Close menu and Back to page from the Library return to the
+same tab and visit. Only the loaded page offers Find in page, whose
+search field and Close find in page stay bound to that page.
+When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
 The signed native Browser offers its mounted address editor, menu, tabs,

@@ -21,8 +21,8 @@ export type BrowserMenuProps = {
   items: BrowserMenuItem[];
   /** Closes the menu: a press beside it. */
   onClose: () => void;
-  /** Binds the actual dismissal button for a loaded standalone Browser visit. */
-  thinClose?: RefCallback<HTMLButtonElement>;
+  /** Binds dismissal to the tab beneath the menu. */
+  thinClose?: { readonly returnTo: "browser-blank" | "browser-page"; readonly ref: RefCallback<HTMLButtonElement> };
 };
 
 /**
@@ -44,8 +44,8 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
   return (
     <div className="pointer-events-none absolute inset-0"
       data-alpha-thin-layer={thinClose !== undefined || items.some(({ thin }) => thin !== undefined) ? "browser-menu" : undefined}>
-      <button ref={thinClose} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
-        data-alpha-thin-control={thinClose === undefined ? undefined : "browser-page"}
+      <button ref={thinClose?.ref} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
+        data-alpha-thin-control={thinClose?.returnTo}
         className="pointer-events-auto absolute inset-x-0 top-0 bottom-[max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))] z-dialog bg-transparent" />
       <div
         ref={panelRef}

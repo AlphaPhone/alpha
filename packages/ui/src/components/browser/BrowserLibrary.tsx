@@ -33,7 +33,13 @@ export interface BrowserLibraryProps {
   failed: boolean;
   onBack: () => void;
   /** The current Browser visit and the read drawn in its active library panel. */
-  thin?: { readonly visit: string; readonly read?: string; readonly retry?: LibraryRetry };
+  thin?: {
+    readonly returnTo: "browser-blank" | "browser-page";
+    readonly backRef: Ref<HTMLButtonElement>;
+    readonly visit: string;
+    readonly read?: string;
+    readonly retry?: LibraryRetry;
+  };
   onDownloads: () => void;
   onOpen: (url: string) => void;
   onRemoveBookmark?: (entry: BrowserLibraryEntry) => void;
@@ -69,7 +75,7 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
     <Tabs value={section} onValueChange={(value) => { onSection?.(value as BrowserLibrarySection); setClearOpen(false); }} className="absolute inset-0 z-50 min-h-0 gap-0 bg-background motion-safe:animate-rise">
       <header data-host-chrome="" className="flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-2 in-data-[alpha-launcher]:pr-3">
         <h1 className="sr-only">Browser library</h1>
-        <Button variant="ghost" size="icon" aria-label="Back to page" data-alpha-thin-control={thinNavigation ? "browser-page" : undefined}
+        <Button variant="ghost" size="icon" aria-label="Back to page" ref={thinNavigation?.backRef} data-alpha-thin-control={thinNavigation?.returnTo}
           data-alpha-thin-ready={thinNavigation?.visit} className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
         <TabsList aria-label="Browser library" className="gap-0.5 p-0.75">
           {sections.map((one) => <TabsTrigger key={one} value={one} data-alpha-thin-control={thinNavigation ? "" : undefined}
