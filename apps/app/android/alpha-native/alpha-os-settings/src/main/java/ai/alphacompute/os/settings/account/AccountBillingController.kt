@@ -1019,56 +1019,10 @@ class AccountBillingController(
                         }
                     }
 
-                    val googleReply = bridge.cloudRequest(
-                        method = "GET",
-                        path = PATH_GOOGLE_ACCOUNTS,
-                        expectedCredentialId = null,
-                    )
-                    val accountsFromList = if (googleReply.isSuccess) {
-                        parseGoogleAccounts(googleReply.body)
-                    } else {
-                        emptyList()
-                    }
-                    googleAccounts = when {
-                        accountsFromList.isNotEmpty() -> {
-                            refreshedGoogleAccounts = true
-                            accountsFromList
-                        }
-                        isMailLeaseRefusal(googleReply) -> {
-                            leaseUpgradeNeeded = true
-                            emptyList()
-                        }
-                        else -> {
-                            val statusReply = bridge.cloudRequest(
-                                method = "GET",
-                                path = PATH_GOOGLE_STATUS,
-                                expectedCredentialId = null,
-                            )
-                            val accountsFromStatus = if (statusReply.isSuccess) {
-                                parseGoogleAccounts(statusReply.body).ifEmpty {
-                                    parseGoogleSingleStatus(statusReply.body)
-                                }
-                            } else {
-                                emptyList()
-                            }
-                            when {
-                                accountsFromStatus.isNotEmpty() -> {
-                                    refreshedGoogleAccounts = true
-                                    accountsFromStatus
-                                }
-                                googleReply.isSuccess || statusReply.isSuccess -> {
-                                    refreshedGoogleAccounts = true
-                                    emptyList()
-                                }
-                                else -> {
-                                    if (isMailLeaseRefusal(statusReply)) {
-                                        leaseUpgradeNeeded = true
-                                    }
-                                    emptyList()
-                                }
-                            }
-                        }
-                    }
+                    val listing = readGoogleAccounts()
+                    googleAccounts = listing.links.orEmpty()
+                    refreshedGoogleAccounts = listing.links != null
+                    leaseUpgradeNeeded = listing.leaseNeeded
                 }
             }
 
@@ -2219,45 +2173,84 @@ class AccountBillingController(
         }
     }
 
-    fun disconnectGoogleAccount(grantId: String) {
-        val reviewed = _state.value
-        if (reviewed.loading || !reviewed.signIn.signedIn || reviewed.signIn.credentialId.isNullOrBlank() ||
-            !grantId.matches(Regex("[A-Za-z0-9_-]{1,256}"))
+    private data class GoogleListing(
+        val links: List<GoogleAccountLink>? = null,
+        val complete: Boolean = false,
+        val leaseNeeded: Boolean = false,
+    )
+
+    private suspend fun readGoogleAccounts(): GoogleListing {
+        val reply = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_ACCOUNTS)
+        if (isMailLeaseRefusal(reply)) return GoogleListing(leaseNeeded = true)
+        val links = if (reply.isSuccess) googleList(reply.body) else null
+        if (!links.isNullOrEmpty()) return GoogleListing(links, complete = true)
+        if (links == null && reply.status != 404) return GoogleListing()
+        val fallback = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_STATUS)
+        val single = if (fallback.isSuccess) parseGoogleSingleStatus(fallback.body) else emptyList()
+        if (single.isNotEmpty()) return GoogleListing(single)
+        if (links != null) return GoogleListing(links, complete = true)
+        val status = SettingsJson.parseObject(fallback.body)
+        if (fallback.isSuccess && status != null && !status.hasFailure() &&
+            (status.obj("data") ?: status).bool("connected") == false
+        ) return GoogleListing(emptyList())
+        return GoogleListing(leaseNeeded = isMailLeaseRefusal(fallback))
+    }
+
+    // spec/app/account/google.md, "Story: Disconnect a Google account"
+    fun disconnectGoogleAccount(
+        grantId: String,
+        reviewed: AccountBillingUiState = _state.value,
+        current: () -> Boolean = { true },
+    ) {
+        val shown = _state.value
+        if (!current() || !shown.canConnectGoogle || reviewed.signIn != shown.signIn ||
+            reviewed.googleAccounts !== shown.googleAccounts
         ) return
-        val selected = reviewed.googleAccounts.singleOrNull { it.grantId == grantId } ?: return
-        suspend fun current(): Boolean {
-            if (!matchesReviewedAccount(reviewed.signIn)) return false
-            val now = _state.value
-            return !now.loading && now.signIn == reviewed.signIn &&
-                now.googleAccounts.singleOrNull { it.grantId == grantId } == selected
-        }
+        val selected = shown.googleAccounts.singleOrNull { it.grantId == grantId } ?: return
+        if (!selected.canDisconnect) return
+        val visit = billingVisit
         launchAction("disconnect-google") {
-            if (!current()) {
-                refresh(force = true)
+            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+            val before = readGoogleAccounts()
+            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+            if (before.links != reviewed.googleAccounts) {
+                _state.update {
+                    it.copy(
+                        googleAccounts = before.links ?: it.googleAccounts,
+                        googleAccountsKnown = before.links != null,
+                        googleLeaseUpgradeNeeded = before.leaseNeeded,
+                        errorMessage = "Check your Google accounts before disconnecting.",
+                    )
+                }
                 return@launchAction
             }
-            val body = SettingsJson.obj("grantId" to SettingsJson.quote(grantId))
             val reply = bridge.cloudRequest(
                 method = "POST",
                 path = PATH_GOOGLE_DISCONNECT,
-                bodyJson = body,
-                expectedCredentialId = null,
+                bodyJson = SettingsJson.obj("grantId" to SettingsJson.quote(grantId)),
+                expectedCredentialId = reviewed.signIn.credentialId,
             )
-            if (!current()) {
-                refresh(force = true)
-                return@launchAction
-            }
-            if (!reply.isSuccess) {
-                _state.update { it.copy(googleError = googleFailure(GoogleStep.DISCONNECT, reply, grantId)) }
-                return@launchAction
-            }
-            _state.update { current ->
-                current.copy(
-                    googleAccounts = current.googleAccounts.filterNot { it.grantId == grantId },
-                    statusMessage = "Google account disconnected.",
+            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+            val after = readGoogleAccounts()
+            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+            val stillConnected = after.links?.any { it.grantId == grantId } == true
+            val disconnected = after.complete && !stillConnected
+            _state.update {
+                it.copy(
+                    googleAccounts = after.links ?: it.googleAccounts,
+                    googleAccountsKnown = after.links != null,
+                    googleLeaseUpgradeNeeded = after.leaseNeeded,
+                    statusMessage = if (disconnected) "Google account disconnected." else null,
+                    googleError = when {
+                        disconnected -> null
+                        stillConnected -> GoogleActionError(GoogleStep.DISCONNECT, "This Google account is still connected.", grantId)
+                        else -> googleFailure(GoogleStep.DISCONNECT, reply, grantId)
+                    },
+                    errorMessage = if (!disconnected && after.links?.isEmpty() == true) {
+                        "Couldn’t confirm disconnection. Refresh your accounts."
+                    } else null,
                 )
             }
-            refresh(force = true)
         }
     }
 
@@ -2942,27 +2935,30 @@ class AccountBillingController(
                 code.contains("step_up")
         }
 
-        fun parseGoogleAccounts(raw: String?): List<GoogleAccountLink> {
-            val parsed = SettingsJson.parse(raw) ?: return emptyList()
-            val array = when (parsed) {
+        fun parseGoogleAccounts(raw: String?): List<GoogleAccountLink> = googleList(raw).orEmpty()
+
+        private fun googleList(raw: String?): List<GoogleAccountLink>? {
+            val parsed = SettingsJson.parse(raw) ?: return null
+            val rows = when (parsed) {
                 is SettingsJsonValue.Arr -> parsed
-                is SettingsJsonValue.Obj -> parsed.arr("accounts")
-                    ?: parsed.arr("connections")
-                    ?: parsed.arr("data")
-                    ?: parsed.obj("data")?.arr("accounts")
-                    ?: parsed.obj("data")?.arr("connections")
-                else -> null
-            }
-            if (array != null) {
-                val seen = LinkedHashSet<String>()
-                return array.objects().mapNotNull { obj ->
-                    val entry = parseGoogleEntry(obj) ?: return@mapNotNull null
-                    val dedupeKey = entry.grantId.ifBlank { entry.email.lowercase(Locale.ROOT) }
-                    if (seen.add(dedupeKey)) entry else null
+                is SettingsJsonValue.Obj -> {
+                    if (parsed.hasFailure() || parsed.bool("ok") == false) return null
+                    val nested = parsed.obj("data") ?: parsed
+                    if (nested.hasFailure() || nested.bool("ok") == false) return null
+                    nested.arr("accounts") ?: nested.arr("connections") ?: parsed.arr("data")
                 }
+                else -> null
+            } ?: return null
+            val seen = HashSet<String>()
+            return rows.items.mapNotNull { value ->
+                val obj = value as? SettingsJsonValue.Obj ?: return null
+                val id = obj.str("connectionId") ?: obj.str("grantId") ?: obj.str("id") ?: return null
+                if (!id.matches(Regex("[A-Za-z0-9_-]{1,256}")) || !seen.add(id) || obj.hasFailure() ||
+                    ("connected" in obj.entries && obj.bool("connected") == null)
+                ) return null
+                if (obj.bool("connected") == false) return@mapNotNull null
+                parseGoogleEntry(obj) ?: return null
             }
-            val singleObj = parsed as? SettingsJsonValue.Obj ?: return emptyList()
-            return listOfNotNull(parseGoogleEntry(singleObj.obj("data") ?: singleObj))
         }
 
         fun parseGoogleSingleStatus(raw: String?): List<GoogleAccountLink> {
