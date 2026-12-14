@@ -145,7 +145,7 @@ async function reopenCalendarDraft(title: ReturnType<typeof page.getByRole>, dra
   title.element().scrollIntoView({ block: "center" });
   await actThin("Back to calendar");
   await expect.element(draft).not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
+  await actThin("Resume event draft");
 }
 
 function calendarProviderActivity(world: Scene) {
@@ -6474,6 +6474,7 @@ describe("Browser hit-test", () => {
     await contactView.close();
   }, 30_000);
 
+  // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
   it('Resets Calendar search (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -6492,6 +6493,27 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain("Draft from search");
     await actThin("Back to calendar");
     await expect.element(page.getByRole("button", { name: "Resume event draft", exact: true })).toBeEnabled();
+    const day = thinOffer();
+    expect(day?.layer).toBe("calendar-day");
+    const resume = day?.controls.find(({ label }) => label === "Resume event draft");
+    expect(resume).toEqual({ role: "button", label: "Resume event draft", id: expect.any(String) as unknown });
+    await page.getByRole("button", { name: "Search events", exact: true }).click();
+    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(resume?.id ?? "")).toBe("refused");
+    await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
+    const search = thinOffer();
+    expect(JSON.stringify(search)).not.toMatch(/Draft from search|zzzz/);
+    const held = search?.controls.find(({ label }) => label === "Resume event draft")?.id;
+    const slot = Object.keys(localStorage).find((key) => key.startsWith("alpha.calendar.form."));
+    const original = slot && localStorage.getItem(slot);
+    if (!held || !slot || !original?.includes("Draft from search")) throw new Error("No offered Calendar draft");
+    localStorage.setItem(slot, original.replace("Draft from search", "Edited elsewhere"));
+    expect(thinBridge()?.perform(held)).toBe("refused");
+    localStorage.setItem(slot, original);
+    await actThin("Resume event draft");
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Draft from search");
+    expect(thinOffer()?.layer).toBe("calendar-new-event");
+    await actThin("Back to calendar");
     expect(thinOffer()?.layer).toBe("calendar-day");
     expect([calendar.calendar.phoneSaves, calendar.calendar.writes]).toEqual([0, []]);
     await actThin("Search events");
@@ -8990,6 +9012,7 @@ describe("Browser hit-test", () => {
     expect(world.calendar.writes).toEqual([]);
   }, 30_000);
 
+  // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
   it('Works Calendars from the Launcher date chooser (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 900);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -9040,6 +9063,17 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).toBeVisible();
     await visit("portrait");
+    await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await page.getByRole("button", { name: "New event", exact: true }).click();
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill("Held launcher event");
+    await page.getByRole("button", { name: "Back to calendar", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Resume event draft", exact: true })).toBeEnabled();
+    await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await ask("launcher-calendar-resume", "Resume event draft");
+    await expect.element(title).toHaveValue("Held launcher event");
+    expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain("Held launcher event");
+    expect([world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.approvals]).toEqual([0, 0, []]);
     expect(world.calendar.writes).toEqual([]);
   }, 30_000);
 
@@ -9495,7 +9529,7 @@ describe("Browser hit-test", () => {
     await actThin("Back to calendar");
     await expect.element(draft).not.toBeInTheDocument();
     expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-day" });
-    await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
+    await actThin("Resume event draft");
     await expect.element(title).toHaveValue("Private calendar fixture");
     await expect.element(startTime).toHaveValue("10:45");
     await expect.element(endTime).toHaveValue("10:46");

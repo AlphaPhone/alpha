@@ -3375,6 +3375,44 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }
 
+    // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+    @Test public void resumesCalendarEventDraftsOnlyFromSignedDayAndSearchOffers() {
+        var policy = AlphaSuitePolicy.defaults();
+        var app = policy.ruleForView("Calendar");
+        var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example.calendar",
+            app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+        var label = "Resume event draft";
+        var id = "57f55984-b267-4e53-8215-030dc886d830";
+        var displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-day","revision":3,
+             "controls":[{"role":"button","label":"%s","id":"%s"}]}
+            """.formatted(label, id);
+        for (String layer : List.of("calendar-day", "calendar-search")) {
+            var offer = ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", layer));
+            assertNotNull(offer);
+            assertEquals(List.of(new ThinNotesObservation.Control(id, "button", label, null, false)), offer.controls());
+            var resume = offer.controls().getFirst();
+            assertTrue(ThinNotesObservation.resumesCalendarEventDraft(calendar, offer.layer(), resume.role(), resume.label()));
+        }
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), displayed));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(otherPackage, ThinNotesObservation.APP_ACTION), displayed));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION),
+            displayed.replace("\"calendar\"", "\"browser\"").replace("calendar-day", "browser-page")));
+        for (String layer : List.of("calendar-event-detail", "calendar-new-event", "calendar-edit-event")) {
+            assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", layer)));
+        }
+        for (String malformed : List.of(" resume event draft", "Resume event draft ", "Resume event draft for Private title")) {
+            assertNull(ThinNotesObservation.offer(calendar, displayed.replace(label, malformed)));
+        }
+        for (String metadata : List.of("\"disabled\":false", "\"value\":\"private title\"", "\"consequence\":\"outward\"", "\"draftId\":1")) {
+            assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"" + id + "\"}", "\"" + id + "\"," + metadata + "}")));
+        }
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(id, "123")));
+    }
+
     @Test public void admitsPrivateCalendarEventPositionsOnlyOnTheSignedDay() {
         var policy = AlphaSuitePolicy.defaults();
         var app = policy.ruleForView("Calendar");

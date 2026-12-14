@@ -88,6 +88,7 @@ public final class ThinNotesObservation {
     private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
     private static final String CALENDAR_EVENT_POSITION = "Open event in position";
     private static final Pattern CALENDAR_EVENT_POSITION_LABEL = Pattern.compile(CALENDAR_EVENT_POSITION + " [1-9][0-9]{0,8}");
+    private static final String RESUME_EVENT_DRAFT = "Resume event draft";
     private static final Pattern CLIP_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final String VIDEO_POSITION = "Video position";
     private static final String MUTE_AUDIO = "Mute audio";
@@ -470,6 +471,16 @@ public final class ThinNotesObservation {
     public static boolean retriesCalendarDay(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "calendar".equals(profile.app().id())
             && "calendar-day".equals(layer) && "button".equals(role) && "Retry".equals(label);
+    }
+
+    private static boolean signedCalendarApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "calendar".equals(profile.app().id()) && "ai.alphacompute.calendar".equals(profile.app().applicationId());
+    }
+
+    public static boolean resumesCalendarEventDraft(Profile profile, String layer, String role, String label) {
+        return signedCalendarApp(profile) && ("calendar-day".equals(layer) || "calendar-search".equals(layer))
+            && "button".equals(role) && RESUME_EVENT_DRAFT.equals(label);
     }
 
     public static boolean readsContactsList(Profile profile, String layer, String role, String label) {
@@ -1046,9 +1057,10 @@ public final class ThinNotesObservation {
                 if (browserPositionLabel && (!opensBrowserTabPosition(profile, layer, role, label)
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
                 if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
-                    && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
-                        || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer)
+                    && (!signedCalendarApp(profile) || !"calendar-day".equals(layer)
                         || !isCalendarEventPosition(role, label) || control.length() != 3 || id == null)) return null;
+                if (label.stripLeading().regionMatches(true, 0, RESUME_EVENT_DRAFT, 0, RESUME_EVENT_DRAFT.length())
+                    && (!resumesCalendarEventDraft(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
                 if (label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
                     && (!reminderPosition || control.length() != 3 || id == null)) return null;
