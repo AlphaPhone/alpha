@@ -2312,13 +2312,16 @@ describe("Browser hit-test", () => {
     // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
     const discardDraft = page.getByRole("button", { name: "Discard draft", exact: true });
     const confirmDiscard = page.getByRole("button", { name: "Confirm discard", exact: true });
+    const addStepAndStartCompose = async () => {
+      add.element().scrollIntoView({ block: "center" });
+      await actThin("Add step");
+      step.element().scrollIntoView({ block: "center" });
+      await actThin("Step", "Compose text");
+      await actThin("Prefix", prefixText);
+    };
     await actThin("Name", "Temporary draft");
     await actThin("Text", "First step");
-    add.element().scrollIntoView({ block: "center" });
-    await actThin("Add step");
-    step.element().scrollIntoView({ block: "center" });
-    await actThin("Step", "Compose text");
-    await actThin("Prefix", prefixText);
+    await addStepAndStartCompose();
     await actThin("Suffix", suffixText);
     custom.element().scrollIntoView({ block: "center" });
     await actThin("Custom");
@@ -2340,11 +2343,7 @@ describe("Browser hit-test", () => {
     name.element().scrollIntoView({ block: "center" });
     await actThin("Name", "No steps yet");
     await actThin("Text", "Not yet added");
-    add.element().scrollIntoView({ block: "center" });
-    await actThin("Add step");
-    step.element().scrollIntoView({ block: "center" });
-    await actThin("Step", "Compose text");
-    await actThin("Prefix", prefixText);
+    await addStepAndStartCompose();
     await page.getByRole("button", { name: "Remove last step", exact: true }).click();
     await expect.element(input).toHaveValue("");
     input.element().scrollIntoView({ block: "center" });
