@@ -1274,7 +1274,8 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   const offersSearch = standalone && loaded && account !== undefined && screen.workspace > 0 && !shown.joining
     && shown.trouble === undefined && !switching && !writing && leaving === undefined;
   const { changeSearch, bindSearch, bindClear } = useSlackSearchBindings({ runtime, desk, screen, account, query, offersSearch, setDraftQuery });
-  const options = offersSearch && thinList !== undefined && query === "" && !shown.drafts.some((draft) => awaitingReview(draft, dismissed))
+  const offersListControls = offersSearch && thinList !== undefined && query === "" && !shown.drafts.some((draft) => awaitingReview(draft, dismissed));
+  const options = offersListControls
     ? thinScreenMenu({
       layer: "slack-options",
       source: thinList,
@@ -1369,7 +1370,8 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
               <TabsTrigger
                 key={tab.value}
                 value={tab.value}
-                data-alpha-thin-control={tab.counted ? undefined : ""}
+                data-screen-label={tab.label}
+                data-alpha-thin-control={!tab.counted || offersListControls ? "" : undefined}
                 className="flex-none shrink-0 px-2.5 whitespace-nowrap"
                 onClick={(event) => {
                   event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });

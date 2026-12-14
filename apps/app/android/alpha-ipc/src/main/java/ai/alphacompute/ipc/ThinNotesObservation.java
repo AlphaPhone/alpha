@@ -146,6 +146,7 @@ public final class ThinNotesObservation {
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final String CONTACT_POSITION_PREFIX = "Open contact in position";
     private static final Pattern CONTACT_POSITION_LABEL = Pattern.compile(CONTACT_POSITION_PREFIX + " [1-9][0-9]{0,8}");
+    private static final Set<String> SLACK_LIST_FILTERS = Set.of("All", "Unread", "Mentions", "Channels", "DMs");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
@@ -920,7 +921,7 @@ public final class ThinNotesObservation {
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
-            if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
+            if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > SLACK_LIST_FILTERS.size() + 2)) return null;
             if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 3)) return null;
@@ -1236,8 +1237,7 @@ public final class ThinNotesObservation {
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
                 boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
                 boolean slackSearch = id != null && !disabled && consequence == null && readsSlackSearch(profile, layer, role, label);
-                boolean slackSection = "tab".equals(role) && !disabled && consequence == null
-                    && ("All".equals(label) || "Channels".equals(label) || "DMs".equals(label));
+                boolean slackSection = "tab".equals(role) && !disabled && consequence == null && SLACK_LIST_FILTERS.contains(label);
                 boolean telegramListRead = id != null && !disabled && consequence == null && readsTelegramList(profile, layer, role, label);
                 boolean telegramListFilter = "tab".equals(role) && !disabled && consequence == null && TELEGRAM_LIST_FILTERS.contains(label);
                 boolean opensTelegramChat = telegram && telegramList && id != null && !disabled && consequence == null
@@ -1518,7 +1518,8 @@ public final class ThinNotesObservation {
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
-            if (slackSections && labels.contains("press Slack options") && labels.contains("press Clear search")) return null;
+            if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
+                || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             if (workflowsReview && allowed.stream().noneMatch(control -> "Cancel".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);

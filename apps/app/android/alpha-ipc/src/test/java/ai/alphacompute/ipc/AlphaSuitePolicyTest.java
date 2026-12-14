@@ -4817,6 +4817,20 @@ public final class AlphaSuitePolicyTest {
         assertTrue(ThinNotesObservation.readsSlackSearch(slack, allowed.layer(), "button", "Clear search"));
         String options = offer.replace("Clear search", "Slack options");
         assertNotNull(ThinNotesObservation.offer(slack, options));
+        String sections = options.replace("{\"role\":\"tab\",\"label\":\"All\"}", """
+            {"role":"tab","label":"All"},
+            {"role":"tab","label":"Unread","id":"e5ff1a23-dad5-488f-ade3-ea1ced8ff959"},
+            {"role":"tab","label":"Mentions","id":"c3a6bf61-0a00-4ac5-a81a-c190bc21788f"}
+            """);
+        var filters = ThinNotesObservation.offer(slack, sections);
+        assertNotNull(filters);
+        assertEquals(List.of("Search Slack", "Slack options", "All", "Unread", "Mentions", "Channels", "DMs"),
+            filters.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(slack, sections.replace("Unread", "Unread 1")));
+        assertNull(ThinNotesObservation.offer(slack, sections.replace("\"Mentions\"", "\"Mentions\",\"value\":\"1\"")));
+        assertNull(ThinNotesObservation.offer(slack, sections.replace("\"tab\",\"label\":\"Unread\"", "\"button\",\"label\":\"Unread\"")));
+        assertNull(ThinNotesObservation.offer(slack, sections.replace("Slack options", "Clear search")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), sections));
         assertNull(ThinNotesObservation.offer(slack, options.replace("button", "field")));
         assertNull(ThinNotesObservation.offer(slack, options.replace("Slack options", "Conversation options")));
         assertNull(ThinNotesObservation.offer(slack, options.replace(",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24285\"", "")));

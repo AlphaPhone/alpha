@@ -213,6 +213,12 @@ confirmed when its accepted results or the empty state are visible. Changing
 the query, section or workspace retires the previous action. The offer
 contains the fixed control labels and leaves the query and results private.
 
+In the launcher and standalone Slack, Ask Alpha knows the **Unread** and
+**Mentions** tabs by name. The owner sees their counts, which stay out of
+the screen report. Standalone Slack offers these tabs on the loaded
+workspace list while the search is empty and no draft awaits review.
+A press succeeds when the requested tab is selected.
+
 ```quint
 import read as R from "../../kit/read"
 

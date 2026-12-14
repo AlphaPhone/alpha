@@ -8715,8 +8715,23 @@ describe("Browser hit-test", () => {
       expect(thinBridge()?.perform(opener)).toBe("refused");
     };
     await inspectSlackMenu("Slack options", "slack-options", `Sign out ${workspace}`);
+    const unreadSection = page.getByRole("tab", { name: /^Unread\s*1$/u });
+    const mentionsSection = page.getByRole("tab", { name: /^Mentions\s*1$/u });
+    await expect.element(unreadSection).toBeVisible();
+    await expect.element(mentionsSection).toBeVisible();
+    expect(seeScreen(document)?.controls.filter(({ control }) => control.role === "tab").map(({ control }) => control.label))
+      .toEqual(["All", "Unread", "Mentions", "Channels", "DMs"]);
+    await actThin("Unread");
+    await expect.element(unreadSection).toHaveAttribute("aria-selected", "true");
+    await expect.element(channel).toBeVisible();
+    await actThin("Mentions");
+    await expect.element(mentionsSection).toHaveAttribute("aria-selected", "true");
+    await expect.element(channel).toBeVisible();
+    await actThin("All");
+    await expect.element(page.getByRole("tab", { name: "All", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => thinOffer()?.controls.some(({ label }) => label === "Slack options")).toBe(true);
     const slackSearchOffer = thinOffer();
-    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Slack options", "Search Slack", "All", "Channels", "DMs"]);
+    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Slack options", "Search Slack", "All", "Unread", "Mentions", "Channels", "DMs"]);
     const searchId = slackSearchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
     const heldSearch = Promise.withResolvers<void>();
     slack.slack.holdConversations = new Map([[slackAccount, heldSearch.promise]]);
@@ -8741,6 +8756,7 @@ describe("Browser hit-test", () => {
     const retiredClear = onSearch?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
     expect(retiredClear).not.toBe("");
     expect(onSearch?.controls.some(({ label }) => label === "Slack options")).toBe(false);
+    expect(onSearch?.controls.some(({ label }) => label === "Unread" || label === "Mentions")).toBe(false);
     expect(JSON.stringify(onSearch)).not.toMatch(/Slack history|fixture-confidential-channel|T724311|U724392/u);
     await slackSearch.fill("No matching confidential results");
     await expect.poll(async () => {
