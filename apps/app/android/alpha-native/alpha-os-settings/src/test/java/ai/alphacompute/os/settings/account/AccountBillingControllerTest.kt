@@ -222,6 +222,22 @@ class AccountBillingControllerTest {
         }
     }
 
+    // spec/app/account/session.md, "Story: Hold the account signed in"
+    @Test
+    fun accountLabelsWaitForContactDetailsInsteadOfUsingInternalIds() {
+        val profile = CloudUserProfile("user-id", "", "", "", "org-id", "")
+        assertNull(profile.primaryContact)
+        assertNull(profile.organizationLabel)
+        assertNull(profile.copy(name = profile.id, organizationName = profile.organizationId).displayName)
+        assertNull(profile.copy(organizationName = profile.organizationId).organizationLabel)
+        assertEquals("Test Owner", profile.copy(name = "Test Owner").primaryContact)
+        assertEquals("owner@alpha.test", profile.copy(email = "owner@alpha.test", name = "Test Owner").primaryContact)
+        assertEquals("Example", profile.copy(organizationName = "Example").organizationLabel)
+        val state = AccountBillingUiState(signIn = SignInAccountInfo(signedIn = true, userId = profile.id), profile = profile)
+        assertFalse(state.hubSummaryLine.contains(profile.id))
+        assertFalse(state.hubSummaryLine.contains("null"))
+    }
+
     @Test
     fun refreshLoadsProfileBillingPlansInvoicesReferralsGoogleAndResidentOwner() = runTest {
         val bridge = populatedAccountBridge()
