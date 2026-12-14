@@ -3445,6 +3445,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(driveHome).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(driveHome)).toMatch(/current view is Drive.*section is Home.*Starred.*Shared/u);
         expect(JSON.stringify(driveHome)).not.toContain("Search in Drive");
+        const slackList = {
+          view: "slack", reading: { tab: "All", text: "Channels" },
+          displayed: [{ role: "button", label: "Back" }, { role: "button", label: "New message" },
+            { role: "tab", label: "All", value: "selected" }],
+          hostScreen: 'view: slack\n- button "Back"\n- button "New message"\n- tab "All"',
+        } as const;
+        const slackRead = await ask(availableQuestion, { ...slackList, hosted: true, renderer: true });
+        expect(slackRead).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(slackRead)).toMatch(/current view is Slack.*All.*Back.*New message/u);
         expect(JSON.stringify(await ask("What controls are visible?", homeWithSheet))).toMatch(/Phone, 4 waiting.*disabled/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
@@ -4085,6 +4094,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(selections).toHaveLength(2);
+        selection = () => ({ text: "2,3" });
+        expect(await ask(availableQuestion, slackList)).toMatchObject({
+          text: "[answer] The current view is Slack with the “All” tab selected. Button “Back”. Button “New message”.", toolCalls: [],
+        });
         selection = () => ({ text: "3,4" });
         expect(await ask("Which fields and buttons are visible?", clockDraft)).toMatchObject({
           text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
