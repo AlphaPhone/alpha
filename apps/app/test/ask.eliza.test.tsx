@@ -160,6 +160,8 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
 it(`Ask Alpha which account is signed in, how much battery is left, which version is installed and what notifications it collects (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects"; spec/app/update/index.md, "Each turn tells the agent the installed build and what the last check found: an update that installs here, nothing newer, a newer build signed with another key, a check that failed, or an install under way")`, async () => {
   const mine = owner();
   const { world } = enrolledPhone();
+  world.voice.userId = mine.key.accountId;
+  world.voice.organizationId = mine.key.organizationId;
   world.settings.facts = { ...world.settings.facts, batteryPercent: 43, charging: false, plugged: true };
   const { alpha } = await openOver(fakeWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token),
