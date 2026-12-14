@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { generateAndroidHost, stageRuntimePayload } from "@elizaos/os";
@@ -24,6 +24,7 @@ const android = join(app, androidPaths.project);
 const artifacts = join(app, "artifacts");
 const agentPack = join(root, "apps/agent");
 const DEFAULT_FLAVOR = "launcher";
+const speechTools = "cmake/3.22.1/bin";
 const VALID_FLAVORS = new Set(["launcher", "core"]);
 const abis = ["arm64-v8a", "x86_64"] as const;
 const voiceAssets = "assets/paradee-voice/v1/";
@@ -100,6 +101,9 @@ export function environment(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
     env.ELIZAOS_VERSION_CODE = base.ALPHA_VERSION_CODE?.trim();
   }
   env.ANDROID_HOME = base.ANDROID_HOME ?? base.ANDROID_SDK_ROOT ?? join(process.env.HOME ?? "", "Android/Sdk");
+  const bin = join(env.ANDROID_HOME, speechTools);
+  const search = base.PATH ? base.PATH.split(delimiter) : [];
+  env.PATH = [bin, ...search.filter((entry) => entry !== bin)].join(delimiter);
   env.JAVA_HOME = base.JAVA_HOME ?? defaultJavaHome();
   env.ANDROID_USER_HOME = join(android, ".android-user");
   return env;
@@ -198,8 +202,8 @@ export function inputProblems(env: NodeJS.ProcessEnv = environment(), telegramRe
   if (!existsSync(join(env.JAVA_HOME ?? "", "bin/java"))) problems.push({ input: "JDK 21", problem: `no java under JAVA_HOME ${env.JAVA_HOME}`, fix: "Set JAVA_HOME to a JDK 21" });
   for (const tool of ["build-tools/36.0.0/apksigner", "build-tools/36.0.0/aapt", "build-tools/36.0.0/zipalign", "platforms/android-36/android.jar"])
     if (!existsSync(join(sdk, tool))) problems.push({ input: "Android SDK", problem: `${tool} is missing under ${sdk}`, fix: "sdkmanager 'build-tools;36.0.0' 'platforms;android-36'" });
-  if (!existsSync(join(sdk, "ndk/28.2.13676358/source.properties")) || !existsSync(join(sdk, "cmake/3.22.1/bin/cmake")))
-    problems.push({ input: "Local speech toolchain", problem: "the pinned NDK or CMake is missing", fix: "sdkmanager 'ndk;28.2.13676358' 'cmake;3.22.1'" });
+  if (!existsSync(join(sdk, "ndk/28.2.13676358/source.properties")) || ["cmake", "ninja"].some((tool) => !existsSync(join(sdk, speechTools, tool))))
+    problems.push({ input: "Local speech toolchain", problem: "the pinned NDK, CMake or Ninja is missing", fix: "sdkmanager 'ndk;28.2.13676358' 'cmake;3.22.1'" });
   if (env.ELIZA_INFERENCE_ENGINE_DIR && !existsSync(join(env.ELIZA_INFERENCE_ENGINE_DIR, "tools/omnivoice/CMakeLists.txt")))
     problems.push({ input: "Local speech engine", problem: "the supplied engine checkout does not exist", fix: "Unset ELIZA_INFERENCE_ENGINE_DIR or point it at the engine in .eliza/packages/os/android/local-inference/engine.lock.json" });
   const set = signingNames.filter((name) => (env[name] ?? "").trim() !== "");

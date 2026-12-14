@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
@@ -19,6 +19,18 @@ function manifestPlaceholderRefs(file: string): string[] {
 }
 
 describe("Android host profile manifest placeholders and flavors (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
+  it("uses the SDK's pinned CMake and Ninja for native speech without relying on a shell profile", () => {
+    const sdk = join(tmpdir(), "SDK with spaces");
+    const bin = join(sdk, "cmake", "3.22.1", "bin");
+    const inherited = ["node-bin", "system-bin"].join(delimiter);
+    const base = { ANDROID_SDK_ROOT: sdk, PATH: inherited };
+    const build = environment(base);
+    expect(build.PATH?.split(delimiter)).toEqual([bin, "node-bin", "system-bin"]);
+    expect(environment(build).PATH).toBe(build.PATH);
+    expect(environment({ ...base, PATH: "" }).PATH).toBe(bin);
+    expect(base.PATH).toBe(inherited);
+  });
+
   it("keeps the last usable Android runtime until its replacement is complete", () => {
     const dir = mkdtempSync(join(tmpdir(), "alpha-runtime-"));
     try {
