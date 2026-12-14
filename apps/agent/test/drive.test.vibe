@@ -562,6 +562,65 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
     })
   }), 300_000)
 
+  it.live('checks permission update receipts and the reviewed recipient against Drive (spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds")', () => scoped(effect {
+    const env = try acquireDriveCloud()
+    const link = new LiveCloudLinkService(env.cloud.local, env.sessionToken, true)
+    const runtime = try buildDriveRuntime("alpha-drive-update", link)
+    const owner = makeMessage("alpha-drive-update")
+    const action = "DRIVE_UPDATE_PERMISSION"
+    const wrapped = try Effect.try(() => withDriveReviews(drivePlugin))
+    const update = wrapped.actions?.find((entry) => entry.name === action)
+    if (!update) throw new MissingDriveAction({ name: action })
+    try tryPromise(async () => {
+      const route = driveReviewRoute(runtime)
+      const forward = link.request.bind(link)
+      const target = { fileId: "qa-shared-roadmap", permissionId: "perm-writer-me" }
+      const path = `/api/v1/eliza/google/drive/files/${target.fileId}/permissions`
+      for (const [mismatch, role] of [["id", "commenter"], ["role", "reader"], ["recipient", "writer"], ["none", "commenter"]] as const) {
+        let writes = 0
+        let altered = false
+        link.request = async (request) => {
+          const reply = await forward(request)
+          if (reply.kind !== "answered") return reply
+          if (request.method === "PATCH" && request.path === `${path}/${target.permissionId}`) {
+            writes++
+            if (mismatch === "id" || mismatch === "role") {
+              const { permission } = reply.body as { permission: Record<string, unknown> }
+              altered = true
+              return { ...reply, body: { permission: { ...permission, [mismatch]: mismatch === "id" ? "different-id" : "writer" } } }
+            }
+          }
+          if (writes && mismatch === "recipient" && request.method === "GET" && request.path.startsWith(`${path}?`)) {
+            const page = reply.body as { permissions: Record<string, unknown>[] }
+            const permissions = page.permissions.map((row) => {
+              if (row.id !== target.permissionId) return row
+              altered = true
+              return { ...row, emailAddress: "different@example.test" }
+            })
+            return { ...reply, body: { ...page, permissions } }
+          }
+          return reply
+        }
+        const turn = newReviewTurn()
+        const scope = { action, room: owner.roomId, turn }
+        const signal = reviewDeadline()
+        const phone = (body: object) => route.handler({ body: { ...scope, ...body }, parameters: new Map(), query: new Map(), headers: new Map(), signal })
+        const message = { ...owner, content: { ...owner.content, metadata: { driveReviewTurn: turn } } }
+        const pending = update.handler(runtime, message, undefined, { parameters: { ...target, role }, abortSignal: signal })
+        const prepared = await phone({ phase: "prepare" })
+        expect(prepared.status).toBe(200)
+        const { card, digest } = prepared.body as { card: string; digest: string }
+        expect(JSON.parse(card)).toMatchObject({ ...scope, account: ownerEmail, parameters: { ...target, role, targetLabel: ownerEmail } })
+        expect(await phone({ phase: "decide", digest, approved: true })).toMatchObject({ status: 200, body: { settled: true } })
+        const result = await pending
+        expect(writes).toBe(1)
+        expect(altered).toBe(mismatch !== "none")
+        if (mismatch === "none") expect(result.success).toBe(true)
+        else expect(result).toMatchObject({ success: false, data: { refusal: "in-doubt" } })
+      }
+    })
+  }), 300_000)
+
   it.live('reviews the current permission role and refuses stale revocations (spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds")', () => scoped(effect {
     const env = try acquireDriveCloud()
     const link = new LiveCloudLinkService(env.cloud.local, env.sessionToken, true)

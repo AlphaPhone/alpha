@@ -155,13 +155,20 @@ module node {
     }
     if (operation === "SHARE_FILE" || operation === "UPDATE_PERMISSION" || operation === "REVOKE_PERMISSION") {
       const page = await Effect.runPromise(client.listPermissions(fileId, { pageSize: DRIVE_MAX_LIST_ITEMS }, scope), { signal })
-      const id = operation === "SHARE_FILE" ? readString(asRecord(data.permission), "id") : readString(params, "permissionId")
+      const permission = asRecord(data.permission)
+      const id = operation === "SHARE_FILE" ? readString(permission, "id") : readString(params, "permissionId")
       if (!id) return false
       const found = page.permissions.find((permission) => permission.id === id && !permission.deleted)
       if (operation === "REVOKE_PERMISSION") return data.revoked === true && data.permissionId === id && !page.nextPageToken && !found
-      if (!found || found.role !== params.role) return false
-      return operation === "UPDATE_PERMISSION" || (found.type === params.permType
-        && (found.type === "anyone" || (found.type === "domain" ? found.domain === params.domain : found.emailAddress === params.emailAddress)))
+      if (!found || permission.id !== id || permission.deleted === true || permission.type !== found.type
+        || permission.role !== params.role || found.role !== params.role) return false
+      if (operation === "UPDATE_PERMISSION") {
+        if (found.type === "anyone") return params.publicBadge === true
+        const recipient = found.type === "domain" ? found.domain : found.emailAddress
+        return params.publicBadge !== true && !!recipient && recipient === params.targetLabel
+      }
+      return found.type === params.permType
+        && (found.type === "anyone" || (found.type === "domain" ? found.domain === params.domain : found.emailAddress === params.emailAddress))
     }
     if (operation === "EDIT_DOC" || operation === "EDIT_SLIDE") {
       const revision = operation === "EDIT_DOC"
@@ -329,7 +336,7 @@ module node {
           if (receipt.data?.failure === "revision-conflict") return refused("The file changed. Refresh it in Drive before editing.", "revision-conflict")
           return refused(uncertain, "in-doubt")
         }
-        if (!makes.has(operation) && (!await verifiedChange(client, account.connectionId, operation, params, receipt, signal)
+        if (!makes.has(operation) && (!await verifiedChange(client, account.connectionId, operation, parameters, receipt, signal)
           || !(await same()))) return refused(uncertain, "in-doubt")
         return { success: true, text: wrapUntrustedDriveData(operation, receipt.text ?? "").text }
       } catch {
