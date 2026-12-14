@@ -237,7 +237,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onPreviousStep = viewModel::previousOobeStep,
                     onGoToStep = viewModel::goToOobeStep,
                     onSkipSignIn = viewModel::skipOobeSignIn,
-                    onStartGoogleSignIn = viewModel::startGoogleSignIn,
+                    onStartGoogleSignIn = viewModel::startWelcomeGoogleSignIn,
                     onSendEmailCode = viewModel::sendEmailSignInCode,
                     onRetrySms = viewModel::retrySmsCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,

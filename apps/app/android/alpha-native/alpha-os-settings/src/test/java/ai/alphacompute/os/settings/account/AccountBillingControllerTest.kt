@@ -3568,6 +3568,28 @@ class AccountBillingControllerTest {
         }
     }
 
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun theGoogleReturnNamesWelcomeOnlyWhenWelcomeStartedTheVisit() = runTest {
+        for (fromWelcome in listOf(false, true)) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    if (method == "startGoogle") """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" else null
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            var returns = 0
+            if (fromWelcome) controller.startGoogleSignIn { returns++ } else controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertEquals(if (fromWelcome) 1 else 0, returns)
+            val request = requireNotNull(SettingsJson.parseObject(bridge.recordedSignInCalls.single { it.first == "startGoogle" }.second))
+            assertEquals("production", request.str("environment"))
+            assertEquals(fromWelcome, request.bool("ai.alphacompute.os.settings.EXTRA_RESUME_RETURN") == true)
+            assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+            controller.close()
+        }
+    }
+
     // spec/app/account/signIn.md, "Story: Change my mind"
     @Test
     fun leavingGoogleBeforeTheBrowserRepliesNeverRequestsAFactorCode() = runTest {
@@ -3576,7 +3598,8 @@ class AccountBillingControllerTest {
             signInHandler = { operation, _ -> if (operation == "startGoogle") result.await() else "{}" }
         }
         val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
-        controller.startGoogleSignIn()
+        var returned = false
+        controller.startGoogleSignIn { returned = true }
         runCurrent()
         assertTrue(controller.state.value.awaitingSignInReturn)
         assertFalse(controller.state.value.canSkipSignIn)
@@ -3593,6 +3616,7 @@ class AccountBillingControllerTest {
         assertEquals(1, bridge.recordedSignInCalls.count { it.first.startsWith("start") })
         result.complete("""{"attempt":73,"verdict":"factor-asked","factors":["sms"]}""")
         advanceUntilIdle()
+        assertFalse(returned)
         assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
         assertEquals(73, SettingsJson.parseObject(bridge.recordedSignInCalls.single { it.first == "cancel" }.second)?.int("attempt"))
         assertFalse(controller.state.value.emailSignIn.active)

@@ -7,6 +7,7 @@ import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import java.net.URI
 import java.security.MessageDigest
 import java.text.DateFormat
@@ -1177,7 +1178,7 @@ class AccountBillingController(
     private fun SettingsJsonValue.Obj.failedGoogleSignIn(): Boolean =
         hasFailure() || ("ok" in entries && bool("ok") != true)
 
-    fun startGoogleSignIn() {
+    fun startGoogleSignIn(resumeWelcome: (() -> Unit)? = null) {
         val shown = _state.value
         if (shown.isSignedIn || !shown.signIn.googleEnabled || shown.emailSignIn.busy || shown.emailSignIn.attemptId != null) return
         val session = bridge.residentSession.value
@@ -1185,7 +1186,10 @@ class AccountBillingController(
         launchAction("google-sign-in") {
             if (visit !== signInVisit) return@launchAction
             _state.update { it.copy(awaitingSignInReturn = true) }
-            val reply = invokeSignInMethod("startGoogle", PRODUCTION_ENV_JSON) {
+            val args = if (resumeWelcome != null) {
+                SettingsJson.obj("environment" to SettingsJson.quote("production"), AlphaOobeContract.EXTRA_RESUME_RETURN to "true")
+            } else PRODUCTION_ENV_JSON
+            val reply = invokeSignInMethod("startGoogle", args) {
                 signInVisit === visit && !state.value.isSignedIn && bridge.residentSession.value === session
             }
             val err = reply?.str("error")
@@ -1217,8 +1221,10 @@ class AccountBillingController(
                     }
                     emailSession = session
                     requestSecondFactor(EmailSignInFlowState(active = true, fromGoogle = true, attemptId = attempt), attempt, reply)
+                    resumeWelcome?.invoke()
                 }
                 verdict == "ended" -> {
+                    resumeWelcome?.invoke()
                     val problem = reply.str("problem")
                     _state.update {
                         it.copy(
@@ -1228,6 +1234,7 @@ class AccountBillingController(
                     }
                 }
                 verdict == "signed-in-as" || verdict == "account-confirmed" -> {
+                    resumeWelcome?.invoke()
                     _state.update {
                         it.copy(
                             awaitingSignInReturn = false,

@@ -384,6 +384,16 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun startGoogleSignIn() = accountController.startGoogleSignIn()
 
+    fun startWelcomeGoogleSignIn() {
+        if (!oobePreferences.isOobeCompleted()) {
+            startGoogleSignIn()
+            return
+        }
+        accountController.startGoogleSignIn {
+            if (oobeState.value.step == OobeStep.SIGN_IN) showWelcome(resume = true)
+        }
+    }
+
     fun openEmailSignInForm() = accountController.openEmailSignInForm()
 
     fun closeEmailSignInForm() = accountController.closeEmailSignInForm()
@@ -640,10 +650,16 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         oobeSystemAdapter.disableFirstBootReceiver()
     }
 
-    fun openWelcomeSetup() {
+    fun openWelcomeSetup() = showWelcome(resume = false)
+
+    private fun showWelcome(resume: Boolean) {
         val intent = Intent(AlphaOobeContract.ACTION_WELCOME_SETUP)
             .setClass(appContext, AlphaWelcomeActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (resume) {
+            intent.putExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
         runCatching { appContext.startActivity(intent) }
     }
 

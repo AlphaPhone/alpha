@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.concurrent.CompletableFuture;
+
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Application;
 import android.content.ContentProvider;
@@ -265,7 +267,10 @@ public final class AlphaReturnRoutingTest {
         assertTrue(AlphaBillingReturnActivity.isNativeOobeIncomplete(app));
 
         AlphaCoreSignInHost host = new AlphaCoreSignInHost(app);
-        host.restoreCallerPackage(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE);
+        var settings = AlphaCoreSignInHost.browserReturnPackage(
+            AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, "startGoogle", null);
+        var receipt = new org.json.JSONObject(java.util.Map.of("verdict", "factor-asked", "attempt", 1));
+        host.resolvePending(settings, new CompletableFuture<>()).accept(receipt);
         Intent startedOobe = Shadows.shadowOf(app).getNextStartedActivity();
         assertNotNull(startedOobe);
         assertEquals(AlphaBillingReturnActivity.ACTION_WELCOME_SETUP, startedOobe.getAction());
@@ -276,11 +281,43 @@ public final class AlphaReturnRoutingTest {
         completed[0] = true;
         assertFalse(AlphaBillingReturnActivity.isNativeOobeIncomplete(app));
 
-        host.restoreCallerPackage(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE);
+        host.resolvePending(settings, new CompletableFuture<>()).accept(receipt);
         Intent startedHub = Shadows.shadowOf(app).getNextStartedActivity();
         assertNotNull(startedHub);
         assertEquals(Intent.ACTION_MAIN, startedHub.getAction());
         assertEquals(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, startedHub.getPackage());
+
+        var replay = new org.json.JSONObject(java.util.Map.of(AlphaBillingReturnActivity.EXTRA_RESUME_RETURN, true));
+        var welcome = AlphaCoreSignInHost.browserReturnPackage(
+            AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, "startGoogle", replay);
+        assertNull(welcome);
+        var first = new CompletableFuture<String>();
+        var finishHub = host.resolvePending(settings, first);
+        var rejected = new CompletableFuture<String>();
+        var finishWelcome = host.resolvePending(welcome, rejected);
+        rejected.complete("busy");
+        finishWelcome.accept(receipt);
+        host.resolvePending(welcome, new CompletableFuture<>()).accept(receipt);
+        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+
+        finishHub.accept(receipt);
+        Intent resumed = Shadows.shadowOf(app).getNextStartedActivity();
+        assertNotNull(resumed);
+        assertEquals(Intent.ACTION_MAIN, resumed.getAction());
+        assertEquals(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, resumed.getPackage());
+        finishHub.accept(receipt);
+        var timeout = new CompletableFuture<String>();
+        var expired = host.resolvePending(settings, timeout);
+        timeout.cancel(false);
+        expired.accept(receipt);
+        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+
+        assertEquals(AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE, AlphaCoreSignInHost.browserReturnPackage(
+            AlphaBillingReturnActivity.NATIVE_INBOX_PACKAGE, "startGoogle", replay));
+        assertEquals(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, AlphaCoreSignInHost.browserReturnPackage(
+            AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, "upgradeMailLease", replay));
+        assertNull(AlphaCoreSignInHost.browserReturnPackage(
+            AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, "verify", replay));
     }
 
     private void installSignedPackage(String packageName, Signature signature) {
