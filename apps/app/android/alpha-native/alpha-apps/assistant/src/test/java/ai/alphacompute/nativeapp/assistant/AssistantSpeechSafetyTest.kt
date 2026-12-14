@@ -1,6 +1,7 @@
 // spec/app/voice/index.md, "Story: Go where the conversation takes me"
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AndroidTextToSpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.NativeVoiceAccess
 import android.app.KeyguardManager
 import android.content.Intent
@@ -28,7 +29,7 @@ class AssistantSpeechSafetyTest {
     @Test
     fun theEngineStillReceivesStopAfterTheCompletionCallbackReleasedItsTicket() {
         val main = shadowOf(Looper.getMainLooper())
-        val output = AndroidTextToSpeechOutput(RuntimeEnvironment.getApplication()) { true }
+        val output = AndroidTextToSpeechOutput(RuntimeEnvironment.getApplication(), { true })
         val engine = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
         try {
             var finished = 0

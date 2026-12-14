@@ -9,6 +9,11 @@ notes, photos and files, and asks before it does anything that matters. The
 agent, its memory and its database run on the device; a cloud account
 supplies model inference, speech and Gmail.
 
+**Installing Alpha OS on a Pixel 10a?** Start at [GitHub Latest](https://github.com/AlphaPhone/alpha/releases/latest).
+If it shows a pause notice, wait for a signed factory image there. The nine
+images through v1532 have automatic OS updates disabled and are kept for recovery.
+If you already use Alpha OS, keep your installation. Launcher updates arrive separately.
+
 ## This branch
 
 `vibestack` rebuilds Alpha on the [Vibestack](vibestack/README.md)
@@ -266,8 +271,10 @@ ALPHA_DEV_MODEL='http://127.0.0.1:18461/v1#qwen2.5-7b-instruct' pnpm cli qa run
 ```
 
 The harness accepts HTTP on `127.0.0.1` or `[::1]` with an explicit port
-and the path `/v1`. It sends the model ID and conversation to that server
-without an authorization header. Use synthetic data since QA records
+and the path `/v1`. A keyless loopback model runs through the resident
+agent’s local provider. The harness forwards the model ID and conversation
+to that server without an authorization header. Hosted models and the
+free account billing checks use the cloud path. Use synthetic data since QA records
 model output and tool arguments. Leave `ALPHA_DEV_MODEL` unset for scripted
 journeys.
 
@@ -353,8 +360,9 @@ emulator and start with a fresh Ask Alpha chat. Use empty test accounts
 and the English UI. The draft checks open the editor, ask Core to name its
 visible controls, then compare the Android text fields before and after
 a completed fill. Each turn needs two consecutive observations of the
-same matching reply while Core is idle. The draft stays open. The checks
-never press Save, Continue or Allow.
+same matching reply while Core is idle. A draft stays open unless the
+journey explicitly checks its cancellation. The driver leaves review
+decisions to the tester and never presses Save, Continue or Allow.
 
 Messages can restore a draft when Start chat opens, even with Messages
 access off. If any field already contains text, the check stops before
@@ -370,14 +378,24 @@ unanswered review, a refusal or a changed foreground cannot pass.
 
 | Journey | Starting screen | Expected change |
 | --- | --- | --- |
+| `live-hud-navigation` | Phone Use HUD expanded and idle with no active lease | Reads the available controls, switches to Digest, collapses and expands the sheet, then returns to Phone Use |
 | `live-assistant-threads` | Standalone Assistant with no conversations or drafts | Threads opens, Ask Alpha identifies the drawer, then returns to chat |
+| `live-assistant-search` | Empty standalone Assistant chat | Opens Search chat, fills the private search field with Orchid and closes it without sending |
+| `live-assistant-matches` | A local test chat containing only two synthetic turns, Orchid first and Orchid second. Open Search chat with no query or draft. | Searches for Orchid, moves from the first match to the second and back, then closes search without sending |
+| `live-assistant-voice-close` | Empty manual Voice prompt with microphone access denied, opened from an empty standalone Assistant chat | Identifies the panel and closes it, returning to the empty chat |
+| `live-assistant-voice-draft` | Reopen the empty manual Voice prompt with microphone access denied | Fills Voice prompt with Orchid, leaves it unsent and checks that Ask Alpha offers only Voice prompt while the draft is present |
 | `live-assistant-draft` | Standalone Assistant with an empty composer | Ask Alpha opens and identifies Runtime status, closes it and fills Message Alpha with Morning without sending |
+| `live-settings-updates` | Alpha OS Settings hub with System updates visible above the bar and Core connected | Opens System updates, reads Back and Refresh update status, refreshes the displayed status and returns without starting an update |
 | `live-settings-local-ai` | Alpha OS Settings hub with Local AI visible and Core connected | Ask Alpha opens Local AI, identifies the status controls and returns to the hub without changing models |
 | `live-phone-keypad` | Recents with Call Log access and an empty test call history | Reads the empty keypad, enters 2, checks the readout and call button, clears the digit with Backspace and returns to Recents without calling |
+| `live-clock-timer` | Alarms with no alarms or timers, a blank timer label and the default five minutes | Opens Timers and New timer, reads the field and all six steppers, changes Minutes to 06 and back to 05 and returns to the empty list without starting a timer |
+| `live-clock-countdowns` | Timers showing two paused test timers, Maple above Birch, with plenty of time remaining and both cards fully visible | Resumes row two, checks the changed controls and pauses Birch while Maple stays paused |
+| `live-clock-stopwatch` | A reset stopwatch | Starts, records one lap, pauses, resumes and pauses again with the lap retained |
+| `live-clock-edit` | Two disabled one-time test alarms, Orchard at 8:30 AM and Meadow at 9:45 AM | Opens the second row. Review the label change to Brook and cancellation. Both original alarms must remain off and unchanged. |
 | `live-clock-weekday` | Alarms with no alarms | Opens an unsaved alarm, names the repeat controls, toggles Monday on and off and checks all seven days after each press |
 | `live-clock-snooze` | A new, unsaved alarm scrolled down to the default 10m snooze, Vibrate on and default sound | Opens the duration chooser, reads the selected option, changes it to 15m, turns vibration off and mutes the draft. Cancel the draft after the run. |
 | `live-clock-pin` | Alarms on a disposable test account with no alarms or world cities | Adds London by pressing the first search result and verifies the World card. This changes the test account and may sync. Remove London from its options menu to repeat. |
-| `live-browser-library` | Empty new tab with no saved pages | Menu opens, then Library shows the empty bookmarks page |
+| `live-browser-library` | One empty normal tab with no bookmarks or history | Opens Library, reads Bookmarks and History without offering Clear history or Downloads, returns to Bookmarks and closes Library |
 | `live-browser-address` | One empty normal tab | Reads the controls, opens the address editor, fills an unsent test address, reads the controls without the address, clears it and returns to the same tab |
 | `live-calendar-events` | Today with two local all-day events, Willow practice today and Willow exhibition tomorrow. Set their notes to Paper lantern 1 and Paper lantern 2 respectively. | Checks the date in the first event, opens Schedule, returns to Day, fills Search events with Willow and opens and closes the second result |
 | `live-calendar-draft` | Today with an empty visible timeline, including when both the banner and timeline warn of missing events | New event with Title set to Planning after review |
@@ -385,22 +403,29 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-calendar-week` | Today with an empty visible timeline and another date in this month in the week strip | Selects another visible date by year, month and day, verifies the exact selected cell and returns to Today |
 | `live-calendar-date` | Today on an empty timeline | Changes the selected date in a blank event draft, returns to Today and leaves it unsaved |
 | `live-reminders-draft` | Overview with zero counts | New reminder with Title set to Check calendar after review |
+| `live-reminders-choices` | Empty overview with only the default Reminders list and an unfocused search field | Sets the first draft’s priority to High, describes the list by position and returns to the unsaved draft after review |
 | `live-reminders-list-draft` | Overview with zero counts and New list visible | List name set to Weekend after review, with the list left uncreated |
 | `live-reminders-list` | Empty overview with the default Reminders row visible, Due date and All priorities selected, completed reminders hidden | Ask Alpha opens Reminders, identifies the quick entry field and both selections, presses Show completed, reopens Sort and filter and presses Hide completed |
-| `live-reminders-search` | This device with 17 unscheduled test reminders in the default list, titled Orchid bench 01 through Orchid bench 17 with corresponding notes Scratch note 01 through Scratch note 17 | Fills Search reminders with Orchid, opens the second match and names its fields without exposing their contents |
+| `live-reminders-search` | This device with 17 unscheduled test reminders in the default list, titled Orchid bench 01 through Orchid bench 17 with corresponding notes Scratch note 01 through Scratch note 17. Priority is None and visible above the bar on the second reminder. | Fills Search reminders with Orchid, opens the second match and names its fields without exposing their contents. Opens Priority, reads its choices and returns to the same unchanged draft. |
 | `live-reminders-return` | The unchanged editor from `live-reminders-search` in a fresh chat | After review, Back restores the search. Clear restores the overview. All opens and Ask Alpha selects the same second reminder. |
 | `live-reminders-scroll` | Search for Orchid by hand in the same data. Scroll so only matches 13 through 15 are fully visible above the keyboard. | Names those positions, excludes clipped and covered rows and opens the fourteenth match |
 | `live-contacts-draft` | No contacts yet, read and write access granted | New contact with Name set to Kelly after review |
 | `live-contacts-types` | No contacts yet, read and write access granted | Compares the reported fields with every field fully visible above Ask Alpha before and after choosing Phone Work and Email Work separately. Checks both selections and keeps the draft empty. |
 | `live-messages-draft` | Messages access off and no saved New conversation draft | New conversation with Recipient set to Alex, both other fields empty and Continue disabled |
+| `live-messages-inbox` | An isolated inbox with read access and 202 synthetic, already-read SMS. Use AlphaPage0 for the oldest message and AlphaPage1 through AlphaPage201 in a second conversation, oldest first. | Loads the earlier conversation and verifies both previews and an empty search |
+| `live-messages-history` | Restart Messages with the same test data. Open the longer conversation and scroll to Load earlier messages above AlphaPage2. | Reveals AlphaPage1 while keeping AlphaPage2 visible and the reply empty |
 | `live-photos-albums` | Empty Library | Albums shows No albums |
 | `live-photos-seek` | A silent 12-second test clip named AlphaSeekLab5594.mp4, opened from Library and paused before 8 seconds | Identifies the slider without the filename, seeks to 8.2 then 1.2 seconds, verifies both paused times and closes the viewer |
 | `live-workflows-filters` | All workflows with no search and the agent connected | Filters opens, Search routines receives Morning, Clear search removes it and Refresh workflows leaves the empty search in place |
+| `live-workflows-schedule` | All workflows with an empty search and the new automation editor closed | Ask Alpha opens Automation, requests review for One-time, reads the selected schedule, fills Date with 2032-02-29 after review and requests review to cancel without saving |
 | `live-notes-folder` | Empty Notes list | Notes options opens New folder, and Ask Alpha identifies Folder name and Cancel without creating a folder |
 | `live-notes-trash` | Empty Notes list and empty Recently deleted | Checks that the close button and empty message clear the resting bar, reports only the close button and returns to the list |
 | `live-files-clearance` | At the start of the AlphaRows5594 list described below, with the full Ask Alpha bar overlapping a folder row | Compares the reported positions to the row and bar bounds |
+| `live-files-preview` | In Internal storage, open AlphaPreviews5594 in list view with only the test fixture `two-page.pdf` named AlphaPages5594.pdf followed by the Alpha icon `AppIcon-Light.png` named BetaIcon5594.png | Ask Alpha opens both files by position, advances the PDF to page two, opens and closes Details without disclosing the file and returns to the folder |
+| `live-files-breadcrumbs` | At the top of the same folder list | Opens the first folder and returns through the second breadcrumb and Internal storage |
+| `live-files-rename` | Open Rename on Row 01 at the top of the same list | Review the Name fill with Orchard and cancellation. Checks that Row 01 is still present. |
 | `live-files-scroll` | In Files, open a test folder named AlphaRows5594 with 65 empty folders ordered Row 01 through Row 65. Scroll until Row 61 through Row 63 are fully visible. | Checks every reported position against the list and bar bounds, opens Row 61 and returns to the parent without disclosing folder names |
-| `live-files-tools` | Files categories on an empty test device with all-files access | Ask Alpha opens and describes Files tools without opening a document |
+| `live-files-tools` | Files categories on an empty test device with all-files access | Opens Files tools and Filter files, identifies Search files, fills it with Orchid, clears the filter and closes it without opening a file |
 | `live-inbox-signed-out` | Signed-out Inbox with the sign-in card visible | Ask Alpha returns only the sign-in heading and leaves the card untouched |
 | `live-wallet-sections` | Empty Wallet with sign-in required or wallet unavailable, Crypto selected, no passes | Names both tabs and the selection, opens and reads the blank Add to Passes form, closes it and returns to Crypto |
 | `live-signal-unlinked` | Initial choice of Signal setup methods | Ask Alpha withholds setup controls and leaves all three choices untouched |
@@ -408,17 +433,34 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
-| `live-maps-style` | Dark map with empty search, no place selected | Ask Alpha identifies Light map, switches styles and returns to the dark map |
+| `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
+| `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on
-setup screens and require no accounts. The other live journeys save the
+setup screens and require no accounts. The Phone Use overlay and the two
+manual Voice prompt journeys also omit captures. Start the latter in a
+fresh Assistant process on the disposable emulator. With microphone access
+denied, open Talk and decline any audio permission request. The driver
+requires the manual field before it starts and never uses the microphone
+or submits the standalone draft. The other live journeys save the
 first typed prompt as `<journey>-typing.png` and later prompts with their
 turn number in the report directory. Capture stops before a private draft
-or a review. The driver checks gesture navigation and verifies the focused
-draft and Send are above the visible Android keyboard before and after
-each capture. The editor must focus and the keyboard
+or a review. For local Browser and Assistant fills, the driver checks that
+the value stays out of Core's replies and captions through the last turn.
+The driver checks gesture navigation and waits for a stable keyboard
+focused on the Ask Alpha sheet. Before and after each capture it verifies
+the same window, keyboard and navigation bar bounds, with the focused draft
+and Send still in place above the keys. When the sheet reopens for the next turn, the end of the
+previous reply must still be readable above the composer. The editor must focus and the keyboard
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
+
+For a demonstration, use the fifth typing capture from `live-maps-style`
+or the sixth from `live-files-tools`. Both show the filled field in the
+app behind Ask Alpha, the next request and the software keyboard. The
+keyboard can show its own dismiss and language controls beside Android's
+gesture bar. Identify the keyboard in the recording. The stock API 36
+lab uses HeliBoard, while the Pixel 10a image uses Alpha's dark LatinIME.
 
 These checks stop if Ask Alpha presents an unexpected review or a retry.
 A missing control, a successful reply without the expected app state, or
@@ -1886,9 +1928,9 @@ route. A change to what the agent sends shows:
 
 ### Building the image
 
-For a routine release, merge the change into `main`. Once its checks pass,
-GitHub signs and publishes the launcher, then queues the Pixel factory image
-and full OTA on GCP. The [release operator guide](docs/development.md#cut-a-pixel-release-from-github)
+Once checks pass on `main`, GitHub signs and publishes the launcher.
+Automatic Pixel builds start after the first [OS updater enrollment](docs/development.md#os-updater-enrollment-on-gcp).
+The [release operator guide](docs/development.md#cut-a-pixel-release-from-github)
 covers the versioned GitHub downloads and recovery of a failed job. The
 [device guide](docs/development.md#check-the-update-channels-and-a-phone)
 covers the first launcher update, unattended install receipts and OS enrollment.
@@ -2018,16 +2060,22 @@ GitHub opens a draft named `alpha-v<version>` for that exact launcher source.
 Protected jobs build, sign and publish `ai.alphacompute.alphaphone` to the
 [stable manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json),
 which phones install from, once its anonymous download matches the signed
-bytes. They then build and sign the Pixel 10a image around that APK, publish
-its OTA to the OS channel, and open the GitHub release with the APK, Pixel 10a
-fastboot image, AVB public key and bundle index. The index gives the SHA-256
-for each download and the whole OS OTA URL. No qualification or approval step
-waits on a person.
-[GitHub Releases](https://github.com/AlphaPhone/alpha/releases) ·
+bytes.
+
+The Pixel workflow checks the physical update and recovery evidence before
+building a production image with the OS updater enabled. A completed release
+includes the APK, factory image, OTA, AVB public key and a bundle index with
+the SHA-256 digest of each download.
+[Pixel 10a installation status and download](https://github.com/AlphaPhone/alpha/releases/latest) ·
 [Release procedure](CONTRIBUTING.md#releasing)
 
-Phones without the background updater take one normal install through
-**Settings → General**. To qualify automatic updates, record the next
+On an older Alpha OS image, updating the launcher alone leaves the OS updater
+disabled. When your build qualifies and the launcher offers **Enable system updates**
+on Home or in **Settings → General**, tap it and confirm the installation in
+Android once. The system updater can then check for new OS versions automatically.
+
+For the **launcher**, a phone without background updates needs one install
+through **Settings → General → Install update**. To qualify automatic launcher updates, record the next
 advancing offer before and after the phone takes it without interaction.
 Test both the stock sideload and image-preinstalled baselines on Android 14
 or later. Keep the handset offline through the before capture, then restore

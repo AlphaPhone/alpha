@@ -173,6 +173,19 @@ class VerifiedAgentOpen(
 ) {
     private val replied = AtomicBoolean(false)
     internal var admission: ResidentSession? = null
+    internal var retained: AlphaNativeAgentOpenActivity.Companion.PendingEntry? = null
+
+    val expectsReceipt: Boolean get() = replySink != null && !claimId.isNullOrBlank() && !nonce.isNullOrBlank()
+
+    fun admissionCurrent(maxAgeMs: Long = Long.MAX_VALUE): Boolean =
+        (retained?.remainingMs(maxAgeMs, SystemClock.elapsedRealtime()) ?: 0L) > 0L
+
+    suspend fun awaitAdmissionLost(maxAgeMs: Long = Long.MAX_VALUE) {
+        val entry = retained ?: return
+        val original = admission ?: return
+        val remaining = entry.remainingMs(maxAgeMs, SystemClock.elapsedRealtime())
+        withTimeoutOrNull(remaining) { entry.probe?.ownerSession?.first { it !== original } }
+    }
 
     fun matchesSession(current: ResidentSession?): Boolean =
         current != null && admission?.ownerScope == current.ownerScope && admission?.epoch == current.epoch
@@ -181,9 +194,12 @@ class VerifiedAgentOpen(
 
     fun reply(switched: Boolean, resultJson: String? = null, errorCode: String? = null): Boolean {
         if (!replied.compareAndSet(false, true)) return false
+        val valid = !switched || retained == null || admissionCurrent()
+        retained?.release()
         val sink = replySink ?: return false
         runCatching {
-            sink.onResult(claimId.orEmpty(), switched, resultJson, errorCode)
+            if (valid) sink.onResult(claimId.orEmpty(), switched, resultJson, errorCode)
+            else sink.onResult(claimId.orEmpty(), false, null, "Unconfirmed")
         }
         return true
     }
@@ -274,6 +290,7 @@ class AlphaNativeAgentOpenActivity : Activity() {
         val screenOff = AlphaCrossAppIntents.onScreenOff(applicationContext) {
             interrupted = true
             pending?.let(::rejectHandoff)
+            request.retained?.release()
         }
         try {
             if (!probe.tryBind({}, {})) return
@@ -325,13 +342,26 @@ class AlphaNativeAgentOpenActivity : Activity() {
         private const val HANDOFF_TTL_MS: Long = 30_000L
         private const val MAX_PENDING_HANDOFFS: Int = 16
 
-        private data class PendingEntry(
+        internal class PendingEntry(
             val verified: VerifiedAgentOpen,
             val createdAtMs: Long,
             val probe: BinderBrokerProbe?,
             val screenOff: AutoCloseable?,
         ) {
+            private val released = AtomicBoolean(false)
+
+            fun remainingMs(maxAgeMs: Long, nowMs: Long): Long {
+                val binding = probe ?: return 0L
+                if (released.get() || !binding.isConnected || verified.admission == null ||
+                    verified.admission !== binding.ownerSession.value || createdAtMs !in 0L..nowMs
+                ) return 0L
+                val age = nowMs - createdAtMs
+                val limit = minOf(maxAgeMs, HANDOFF_TTL_MS)
+                return if (age < limit) limit - age else 0L
+            }
+
             fun release() {
+                if (!released.compareAndSet(false, true)) return
                 screenOff?.close()
                 probe?.unbind()
             }
@@ -367,17 +397,21 @@ class AlphaNativeAgentOpenActivity : Activity() {
             return token
         }
 
-        internal fun consumeHandoffToken(token: String?, nowMs: Long = SystemClock.elapsedRealtime()): VerifiedAgentOpen? {
+        internal fun consumeHandoffToken(
+            token: String?,
+            nowMs: Long = SystemClock.elapsedRealtime(),
+            retain: Boolean = false,
+        ): VerifiedAgentOpen? {
             if (token.isNullOrEmpty()) return null
             val entry = pendingHandoffs.remove(token) ?: return null
-            if (!fresh(entry.createdAtMs, nowMs) ||
+            if (!fresh(entry.createdAtMs, nowMs) || (retain && entry.remainingMs(HANDOFF_TTL_MS, nowMs) == 0L) ||
                 (entry.probe != null && (entry.verified.admission == null ||
                     entry.verified.admission !== entry.probe.ownerSession.value))
             ) {
                 entry.reject()
                 return null
             }
-            entry.release()
+            if (retain) entry.verified.retained = entry else entry.release()
             return entry.verified
         }
 
@@ -418,13 +452,17 @@ class AlphaNativeAgentOpenActivity : Activity() {
             return null
         }
 
-        fun consumeHandoff(intent: Intent?): VerifiedAgentOpen? {
+        fun consumeHandoff(intent: Intent?): VerifiedAgentOpen? = consume(intent, retain = false)
+
+        fun consumeLiveHandoff(intent: Intent?): VerifiedAgentOpen? = consume(intent, retain = true)
+
+        private fun consume(intent: Intent?, retain: Boolean): VerifiedAgentOpen? {
             if (intent == null || intent.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
                 return null
             }
             val token = intent.getStringExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF)
             intent.removeExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF)
-            return consumeHandoffToken(token)
+            return consumeHandoffToken(token, retain = retain)
         }
 
         private fun extractCallbackSink(extras: Bundle?): AgentOpenReplySink? {

@@ -76,6 +76,23 @@ A route found replaces the one shown and guidance on it starts at its
 first turn, and it starts where the phone was when it was asked from My
 location or as a reroute; a failed request keeps the route already shown.
 
+Standalone Android Maps checks the requested travel mode, route geometry,
+totals and every turn before accepting directions. Cloud must echo both
+endpoints as sent to six decimal places. Each OSRM turn must name the
+requested travel mode. A mismatch or malformed turn fails the answer as a
+whole. An empty turn list, an offline distance estimate or
+a route without its required map can supply a preview only. None starts
+guidance, replaces usable directions or promises a Start button to the
+assistant. Places requiring a missing Google map or awaiting provider
+verification stay on the place card without sending their coordinates for
+directions. For a signed handoff with a Cloud place id, standalone Maps
+asks Cloud for that id alone. Only the current visit's still open card can
+use the reply. The provider and the place must both identify the same
+supported OpenStreetMap source, matching any specific source named by the
+handoff. The place id and coordinates must match exactly before the phone
+asks for a route. A saved place identified only by the old generic
+eliza-cloud label remains unverified and can still be removed.
+
 ```quint
 pure def canAnswerRoute(t: Trip, ticket: int, ok: bool, turns: int): bool =
   R::canAnswer(t.plan, ticket) and (not(ok) or turns > 0)

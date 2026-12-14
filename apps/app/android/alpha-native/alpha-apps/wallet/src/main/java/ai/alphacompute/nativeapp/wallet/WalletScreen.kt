@@ -3,9 +3,11 @@ package ai.alphacompute.nativeapp.wallet
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsGroup
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -339,6 +341,8 @@ internal fun WalletScreen(
         WalletSheet.NONE -> Unit
         WalletSheet.RECEIVE -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
                 contentColor = palette.fg,
@@ -348,8 +352,9 @@ internal fun WalletScreen(
                     placements = placements,
                     onClose = onCloseSheet,
                     accounts = uiState.accounts,
-                    selectedFamily = uiState.selectedReceiveFamily,
-                    copiedAddress = uiState.copiedAddress,
+                    activeAccount = uiState.receiveAccount,
+                    copyStatus = uiState.copyStatus,
+                    canCopy = uiState.canReceive,
                     palette = palette,
                     onSelectFamily = onSelectReceiveFamily,
                     onCopyAddress = onCopyAddress,
@@ -358,6 +363,8 @@ internal fun WalletScreen(
         }
         WalletSheet.SEND -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 properties = ModalBottomSheetProperties(
                     securePolicy = if (uiState.requiresSecureWindow) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
                 ),
@@ -381,6 +388,8 @@ internal fun WalletScreen(
         }
         WalletSheet.REVIEW_TRANSFER -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
@@ -400,6 +409,8 @@ internal fun WalletScreen(
         }
         WalletSheet.ADD_PASS -> {
             ModalBottomSheet(
+                contentWindowInsets = { alphaSheetInsets() },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 onDismissRequest = onCloseSheet,
                 containerColor = palette.sheetBg,
                 contentColor = palette.fg,
@@ -426,6 +437,8 @@ internal fun WalletScreen(
             val selected = uiState.selectedPass
             if (selected != null) {
                 ModalBottomSheet(
+                    contentWindowInsets = { alphaSheetInsets() },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     onDismissRequest = onCloseSheet,
                     containerColor = palette.sheetBg,
                     contentColor = palette.fg,
@@ -438,7 +451,7 @@ internal fun WalletScreen(
                         onCoverChanged = onCoverChanged,
                         errorMessage = uiState.passErrorMessage,
                         brightnessBoosted = uiState.passBrightnessBoosted,
-                        copiedCode = uiState.copiedPassCode,
+                        copyStatus = uiState.copyStatus,
                         palette = palette,
                         onToggleBrightness = onTogglePassBrightness,
                         onCopyCode = onCopyPassCode,
@@ -1213,14 +1226,13 @@ private fun ReceiveSheetContent(
     placements: ScreenPlacements<WalletSheet>,
     onClose: () -> Unit,
     accounts: List<WalletAccount>,
-    selectedFamily: WalletFamily,
-    copiedAddress: String?,
+    activeAccount: WalletAccount?,
+    copyStatus: WalletCopy,
+    canCopy: Boolean,
     palette: WalletOgPalette,
     onSelectFamily: (WalletFamily) -> Unit,
     onCopyAddress: (String) -> Unit,
 ) {
-    val activeAccount = accounts.firstOrNull { it.family == selectedFamily } ?: accounts.firstOrNull()
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1311,9 +1323,10 @@ private fun ReceiveSheetContent(
                 }
             }
 
-            val isCopied = copiedAddress == activeAccount.address
+            val isCopied = copyStatus == WalletCopy.COPIED
             Button(
                 onClick = { onCopyAddress(activeAccount.address) },
+                enabled = canCopy,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = WalletAlphaBlue,
@@ -1330,7 +1343,11 @@ private fun ReceiveSheetContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isCopied) "Address copied" else "Copy address",
+                    text = when (copyStatus) {
+                        WalletCopy.READY -> "Copy address"
+                        WalletCopy.COPIED -> "Address copied"
+                        WalletCopy.FAILED -> "Couldn’t copy. Retry"
+                    },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1366,6 +1383,14 @@ private fun QrCodeVectorCanvas(
     }
 }
 
+internal fun walletSendSheetContentModifier(scrollState: ScrollState): Modifier =
+    Modifier
+        .fillMaxWidth()
+        .verticalScroll(scrollState)
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp)
+        .padding(bottom = 28.dp)
+
 @Composable
 private fun SendSheetContent(
     placements: ScreenPlacements<WalletSheet>,
@@ -1383,12 +1408,7 @@ private fun SendSheetContent(
     val draft = uiState.sendDraft
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
+        modifier = walletSendSheetContentModifier(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         WalletSheetHeading("Send", WalletSheet.SEND, CLOSE_TRANSFER, placements, palette, onClose, !draft.isSubmitting)

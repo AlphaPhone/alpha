@@ -208,6 +208,10 @@ pure def stepResumeBringsBackWhatIsStored(before: Scan, via: str, after: Scan): 
 
 ### The owner adds the page the capture dialog gave, or puts it in place of the page taken again, while the scan holds fewer than twenty
 
+When Files opens standalone Camera, each page uses the phone's orientation
+at its own shutter press. One scan can include both portrait and landscape
+pages.
+
 ```quint
 pure def canAdd(s: Scan, frame: int, replacing: int, camera: bool, by: Actor): bool =
   by == Phone and s.origin != SelectedImage and editable(s) and frame > 0

@@ -336,7 +336,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             val observed = agentClient.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaCommsTheme {
-                    AlphaCoreWaitingScreen(onRetry = agentClient::connect)
+                    AlphaCoreWaitingScreen(agentClient)
                 }
                 return@setContent
             }
@@ -450,6 +450,9 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     contactPhotoLoader = contactPhotoLoader,
                     onRetryStatus = { submit { refreshStatusAndData() } },
                     onSyncFromPhone = { submit { syncFromPhone() } },
+                    onMarkListedRead = {
+                        if (sessions.ownsScreen(store, uiState)) submit { markListedRead(uiState) }
+                    },
                     onSelectOnboardingChoice = store::selectOnboardingChoice,
                     onDeviceNameChange = store::updateDeviceName,
                     onStartLink = { submit { startDeviceLinking() } },

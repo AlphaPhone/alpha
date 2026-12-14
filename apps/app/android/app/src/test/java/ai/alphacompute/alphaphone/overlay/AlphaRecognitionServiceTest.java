@@ -21,13 +21,17 @@ public final class AlphaRecognitionServiceTest {
         int closed;
         int cancelled;
         Runnable duringDecode = () -> {};
+        Runnable onClose = () -> {};
         @Override public String decode(float[] pcm, boolean last) {
             lengths.add(pcm.length);
             blocks.add(pcm);
             duringDecode.run();
             return last ? "final" : "preview";
         }
-        @Override public void close() { closed++; }
+        @Override public void close() {
+            closed++;
+            onClose.run();
+        }
         @Override public void cancel() { cancelled++; }
     }
 
@@ -91,6 +95,70 @@ public final class AlphaRecognitionServiceTest {
                 assertEquals(0.4f, audio[0], 0f);
             }
             assertEquals(unsupported ? 0 : 1, decoder.closed);
+        }
+    }
+
+    @Test public void closeReturnsImmediatelyWhilePartialWorkerIsBlockedAndClosesDecoderOnceOnFinish() throws Exception {
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var enteredFactory = new CountDownLatch(1);
+        var releaseFactory = new CountDownLatch(1);
+        var decoderClosed = new CountDownLatch(1);
+        var decoder = new Decode();
+        decoder.onClose = decoderClosed::countDown;
+        try {
+            var stream = new AssistantPartials(
+                worker,
+                () -> {
+                    enteredFactory.countDown();
+                    releaseFactory.await(5, TimeUnit.SECONDS);
+                    return decoder;
+                },
+                () -> true,
+                ignored -> { throw new AssertionError("Closed stream must not publish"); }
+            );
+            var audio = new float[12_000];
+            stream.offer(audio, audio.length);
+            assertTrue(enteredFactory.await(5, TimeUnit.SECONDS));
+
+            stream.close();
+            assertEquals(0, decoder.closed);
+
+            releaseFactory.countDown();
+            assertTrue(decoderClosed.await(5, TimeUnit.SECONDS));
+            assertEquals(1, decoder.cancelled);
+            assertEquals(1, decoder.closed);
+            assertTrue(decoder.lengths.isEmpty());
+        } finally {
+            releaseFactory.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @Test public void failedFieldIsVolatileAndStopsSubsequentOffersAcrossThreads() throws Exception {
+        var failedField = AssistantPartials.class.getDeclaredField("failed");
+        assertTrue(java.lang.reflect.Modifier.isVolatile(failedField.getModifiers()));
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var calls = new AtomicInteger();
+        var firstFailed = new CountDownLatch(1);
+        try (var stream = new AssistantPartials(
+            worker,
+            () -> {
+                calls.incrementAndGet();
+                firstFailed.countDown();
+                throw new IOException("Streaming unsupported");
+            },
+            () -> true,
+            ignored -> {}
+        )) {
+            var audio = new float[24_000];
+            stream.offer(audio, 12_000);
+            assertTrue(firstFailed.await(5, TimeUnit.SECONDS));
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            stream.offer(audio, 24_000);
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(1, calls.get());
+        } finally {
+            worker.shutdownNow();
         }
     }
 

@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 object WorkflowsCacheSchema {
     const val DB_NAME = "alpha_workflows_cache.db"
@@ -107,8 +108,7 @@ class SqliteWorkflowsCachePersistence(
 
     override fun saveRoutines(items: List<RoutineItem>) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.delete(WorkflowsCacheSchema.TABLE_ROUTINES, null, null)
             for (item in items) {
                 val cv = ContentValues().apply {
@@ -130,9 +130,6 @@ class SqliteWorkflowsCachePersistence(
                 }
                 db.insertWithOnConflict(WorkflowsCacheSchema.TABLE_ROUTINES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 }

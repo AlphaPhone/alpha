@@ -9,7 +9,7 @@ import { Engagements } from "../update/activity.vibe"
 import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
 import { checkout } from "./billing.vibe"
 import { managePlan } from "./change.vibe"
-import { accountAccess, codes } from "./codes.vibe"
+import { accountAccess, codes, retireCodes } from "./codes.vibe"
 import { accountLayer, accountProfile, accountWrites, closeCatalog, openCatalog, profileLive, profileShelf } from "./profile.vibe"
 import { shownSection } from "./sections.vibe"
 import { accountShelfLive } from "./bridge.vibe"
@@ -58,7 +58,7 @@ export const panelCommerce = together(billingMachine, changeMachine, codesMachin
 export const sheetCommerce = Layer.provide(Layer.unwrap(effect {
   const shelf = try profileShelf
   return Layer.provideMerge(
-    profileLive(shelf, { checkPurchase: accountAccess, open: openCatalog(), retire: closeCatalog(shelf.publishCatalog) }),
+    profileLive(shelf, { checkPurchase: accountAccess, open: openCatalog(), retire: closeCatalog(shelf.publishCatalog), retireCodes: retireCodes() }),
     together(accountWrites, managePlan(shelf.refresh), Layer.provideMerge(codes(shelf.refresh), checkout(shelf))),
   )
 }), accountProfile)

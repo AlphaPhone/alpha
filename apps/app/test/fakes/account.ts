@@ -33,6 +33,8 @@ export interface AccountScene {
   signInResendRefusal?: "unavailable" | "expired";
   signInCancelReturnsFalse?: boolean;
   signOutCalls: number;
+  holdSignOut?: Promise<void>;
+  signOutCredential?: unknown;
   sentPhones: string[];
   sentEmails: string[];
   openedExternalUrls: string[];
@@ -59,8 +61,9 @@ export interface AccountScene {
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
   redeemOutcome: "ok" | "invalid" | "unavailable";
-  applyReferralStatus: number;
+  applyReferralFailure?: { readonly status: number; readonly error: string };
   codeCredentials: Array<string | undefined>;
+  expectedSubmittedCode?: string;
   googleAccounts: FakeGoogleEntry[];
   googleManagementUnavailable?: boolean;
   googleConnectAuthUrl: string;
@@ -77,10 +80,15 @@ export interface AccountScene {
   agentConsentCalls: Array<{ readonly expectedCredentialId?: string; readonly gmailChanges: boolean; readonly calendarEdits: boolean; readonly driveChanges: boolean }>;
   agentConsentRefused: boolean;
   agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
-  agentFailure: "storage" | "credential" | undefined;
+  agentFailure: "storage" | "credential" | "config" | "payload" | undefined;
+  immediateAgentFailure?: "credential" | "config" | "payload";
   agentStartFailuresLeft: number;
   requireCredentialForAgent?: boolean;
   agentStartCalls: number;
+  /** The owner's Stop survives a new Classic runtime and temporary holds. */
+  agentOwnerStopped: boolean;
+  /** Explicit flag actually received on each resident start, excluding transport starts. */
+  agentResidentStarts: (boolean | undefined)[];
   agentStopCalls: number;
   agentStopRefused: boolean;
   holdAgentStop?: Promise<void>;
@@ -201,7 +209,6 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     changeRequests: 0,
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
     redeemOutcome: "ok",
-    applyReferralStatus: 200,
     codeCredentials: [],
     googleAccounts: [
       {
@@ -228,6 +235,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     agentFailure: undefined,
     agentStartFailuresLeft: 0,
     agentStartCalls: 0,
+    agentOwnerStopped: false,
+    agentResidentStarts: [],
     agentStopCalls: 0,
     agentStopRefused: false,
     retainedRecords: 0,
@@ -401,7 +410,8 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/referrals" ? Response.json(scene.referral) : undefined),
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/referrals/apply") return undefined;
-      if (scene.applyReferralStatus !== 200) return Response.json({ error: { code: "referral_error" } }, { status: scene.applyReferralStatus });
+      const failure = scene.applyReferralFailure;
+      if (failure) return Response.json({ error: failure.error }, { status: failure.status });
       return Response.json({ success: true });
     },
     (req, url) => {
@@ -543,10 +553,16 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         activeAttempts.delete(Number(attempt));
         return Promise.resolve({ cancelled: scene.signInCancelReturnsFalse !== true });
       },
-      signOut: () => {
+      signOut: async (options) => {
         scene.signOutCalls += 1;
+        const expected = "expectedCredentialId" in options ? options.expectedCredentialId : undefined;
+        scene.signOutCredential = expected;
+        const held = scene.holdSignOut;
+        scene.holdSignOut = undefined;
+        await held;
+        if (expected !== undefined && expected !== scene.credentialId) throw rejection("wrong-account");
         scene.signedIn = false;
-        return Promise.resolve({ account: { signedIn: false } });
+        return { account: { signedIn: false } };
       },
       status: async ({ environment }) => {
         const held = scene.holdSignInStatus;
@@ -576,6 +592,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       if (target === "/api/v1/subscription/redeem" || target === "/api/v1/referrals/apply") {
         scene.codeCredentials.push(expectedCredentialId);
         if (expectedCredentialId !== scene.credentialId) throw rejection("sign-in-required");
+        if (scene.expectedSubmittedCode !== undefined) {
+          const sent = await readJsonBody(new Request(new URL(target, "http://cloud.phone"), { method, body }));
+          if (sent.code !== scene.expectedSubmittedCode) throw rejection("invalid-request");
+        }
       }
       if (target.startsWith("/api/v1/api-keys/")) throw rejection("not-listed");
       if (!scene.signedIn) throw rejection("sign-in-required");
@@ -616,7 +636,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
     scene.emitAgentStatus = (status) => emit("status", status);
-    let epoch = 1;
+    let epoch = scene.immediateAgentFailure === "config" || scene.immediateAgentFailure === "credential" ? 0 : 1;
     const currentStatus = (): AgentStatus => {
       const base = { available: scene.agentState !== "unavailable", epoch, requestBodyLimit: 1_048_576 } as const;
       if (scene.agentState === "failed") {
@@ -637,10 +657,22 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     };
     return {
       getStatus: () => Promise.resolve(currentStatus()),
-      start: () => {
+      start: (options?: { readonly resident?: boolean; readonly explicit?: boolean }) => {
         scene.agentStartCalls += 1;
         const answered = currentStatus();
+        if (options?.resident === true) scene.agentResidentStarts.push(options.explicit);
+        if (options?.resident === true && options.explicit === true) scene.agentOwnerStopped = false;
+        if (scene.agentOwnerStopped) {
+          return Promise.resolve({ available: false, state: "unavailable", epoch: 0, requestBodyLimit: answered.requestBodyLimit } as const);
+        }
         if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(answered);
+        if (scene.immediateAgentFailure !== undefined) {
+          scene.agentState = "failed";
+          scene.agentFailure = scene.immediateAgentFailure;
+          epoch = scene.immediateAgentFailure === "payload" ? epoch + 1 : 0;
+          delete scene.immediateAgentFailure;
+          return Promise.resolve(currentStatus());
+        }
         const missingCredential = scene.requireCredentialForAgent === true && !scene.signedIn;
         const fails = missingCredential || scene.agentStartFailuresLeft > 0;
         if (!missingCredential && scene.agentStartFailuresLeft > 0) scene.agentStartFailuresLeft -= 1;
@@ -650,10 +682,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         void launch(fails, missingCredential ? "credential" : undefined);
         return Promise.resolve(answered);
       },
-      stop: () => {
+      stop: (options?: { readonly temporary?: boolean }) => {
         scene.agentStopCalls += 1;
         const answered = currentStatus();
         if (scene.agentStopRefused) return Promise.resolve(answered);
+        if (options?.temporary !== true) scene.agentOwnerStopped = true;
         const held = scene.holdAgentStop;
         scene.holdAgentStop = undefined;
         if (held !== undefined) {
@@ -668,7 +701,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         return Promise.resolve(answered);
       },
       restart: () => {
-        scene.agentState = "running";
+        if (!scene.agentOwnerStopped) scene.agentState = "running";
         return Promise.resolve(currentStatus());
       },
       request: () => Promise.resolve({ status: 200, data: { ready: scene.agentState === "running" } }),

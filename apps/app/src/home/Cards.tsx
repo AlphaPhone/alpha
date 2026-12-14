@@ -37,7 +37,7 @@ function shown(item: Cards.Item, now: number, titles: Titles): HomeAgendaItem {
   const end = sameDay(item.begin, item.end) ? clock(item.end) : `${day(item.end)}, ${clock(item.end)}`;
   return {
     title: titleOf(item, titles),
-    when: item.overdue ? `Due ${whenLabel(item.begin, now)}` : item.allDay ? "All day" : item.end > item.begin ? `${start} – ${end}` : start,
+    when: item.overdue ? `Due ${item.allDay ? day(item.begin) : whenLabel(item.begin, now)}` : item.allDay ? "All day" : item.end > item.begin ? `${start} – ${end}` : start,
   };
 }
 
@@ -110,7 +110,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
   return useMemo(() => {
     if (!state || !shell || now === undefined) return { cards: [], settled: false };
     const answered = state.calendar.source !== "Unanswered" && state.agent.source !== "Unanswered";
-    const told = others(given, shell.image, messaging.cards.Telegram, messaging.cards.Slack, messaging.cards.Signal);
+    const told = others(given, shell.image, now, messaging.cards.Telegram, messaging.cards.Slack, messaging.cards.Signal);
     const latest = now;
     const open = (kind: Cards.Kind) => {
       if (kind === "MailCard" || beside) {

@@ -9,7 +9,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
+import { DevTrajectoryStore } from "../src/dev-trajectories.ts";
+import { alone, checkout, checkoutSource, installPinned, pinBranchMembership, prepared } from "../src/checkout.ts";
 import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry, workflowWorkers } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
@@ -288,12 +289,18 @@ describe("the eliza harness", () => {
       for (const invalid of ["http://example.org:8080/v1", "http://owner@127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1?key=value"]) {
         expect(() => realModel(`${invalid}#${model}`)).toThrow();
       }
-      const local = await startProvider(key, realModel(`${upstream.baseUrl}#${model}`), undefined, undefined);
+      const trajectories = new DevTrajectoryStore();
+      const local = await startProvider(key, realModel(`${upstream.baseUrl}#${model}`), undefined, undefined, undefined, trajectories);
       try {
         const url = `${local.origin}/v1/chat/completions`;
         const request = question("caller-alias", [strictTool], true, "calculate");
         expect((await ask(url, "wrong", request)).status).toBe(401);
         expect((await ask(`${local.origin}/operator/model`, key, {})).status).toBe(403);
+        const resident = await fetch(`${local.localInference}/v1/chat/completions`, { method: "POST", body: JSON.stringify(request) });
+        expect(await resident.text()).toContain(called.function.name);
+        expect(upstream.heard.at(-1)).toEqual({ authorization: undefined, body: { ...request, model } });
+        expect((await ask(`${local.origin}/local/other/v1/chat/completions`, key, request)).status).toBe(404);
+        expect((await ask(`${local.localInference}/operator/asked`, key, {})).status).toBe(404);
         expect((await ask(url, key, request)).text).toContain(called.function.name);
         expect(upstream.heard.at(-1)).toEqual({ authorization: undefined, body: { ...request, model } });
 
@@ -316,6 +323,9 @@ describe("the eliza harness", () => {
           content: { type: "string", description: "Note body Maximum length: 20241 characters." },
           note: { anyOf: [{ ...note, description: "Maximum length: 20000 characters." }, { type: "null" }] },
         })] });
+        expect(trajectories.current()?.calls.at(-1)).toMatchObject({
+          model, toolsSha256: createHash("sha256").update(JSON.stringify(upstream.heard.at(-1)?.body.tools)).digest("hex"),
+        });
       } finally {
         await local.stop();
       }
@@ -333,6 +343,7 @@ describe("the eliza harness", () => {
     const before = process.env.ALPHA_MODEL_TIMING_LOG;
     process.env.ALPHA_MODEL_TIMING_LOG = log;
     try {
+      expect(provider.localInference).toBeUndefined();
       const url = `${provider.origin}/v1/chat/completions`;
       const asked = (stream: boolean, said: string, leaves = false) => ask(url, key, question("qwen-3.8-27b", [strictTool], stream, said), leaves);
       const whole = [(await asked(false, "what's 17 times 24")).status, (await asked(true, "what's 17 times 24")).status];
@@ -498,6 +509,33 @@ describe("the eliza harness", () => {
       expect(() => workers.read()).toThrow("manifest differs");
     } finally {
       fs.rmSync(root, { force: true, recursive: true });
+    }
+  }, 60_000);
+
+  it('requires current generated modules after a best-effort install in each cold checkout (spec/agent/index.md, "Story: Build the pack only from the pinned eliza")', async () => {
+    const root = scratch();
+    try {
+      const scripts = {
+        prepare: "node -e \"if (!process.env.VIBESTACK_SKIP_PREPARE) fs.copyFileSync('model', 'input')\"",
+        gen: "node -e \"fs.writeFileSync('adapter.cjs', 'module.exports = ' + JSON.parse(fs.readFileSync('input', 'utf8')))\"",
+      };
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "pinned-generation", private: true, scripts }));
+      fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n");
+      const model = path.join(root, "model");
+      const value = () => Number(execFileSync(process.execPath, ["-p", "require('./adapter.cjs')"], { cwd: root, encoding: "utf8" }));
+      fs.writeFileSync(model, "1");
+      await installPinned(root, "shared");
+      expect(value()).toBe(1);
+      fs.writeFileSync(model, "2");
+      await installPinned(root, "pack");
+      expect(value()).toBe(2);
+      fs.writeFileSync(model, "invalid");
+      await expect(installPinned(root, "pack")).rejects.toThrow("pnpm gen failed");
+      fs.rmSync(model);
+      await installPinned(root, "seeded-pack");
+      expect(value()).toBe(2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
 

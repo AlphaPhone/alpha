@@ -18,6 +18,17 @@ const makeTempDir = temps.makeTempDir;
 
 afterAll(() => temps.cleanup());
 
+/** A stand-in for a tool: a Node script, started through a shell launcher where `sh` runs it and a `.cmd` on Windows. */
+function fakeTool(dir: string, name: string, script: string): void {
+  const main = path.join(dir, `${name}.mjs`);
+  fs.writeFileSync(main, `const args = process.argv.slice(2);\n${script}\n`, "utf8");
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(dir, name.endsWith(".bat") ? name : `${name}.cmd`), `@"${process.execPath}" "${main}" %*\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nexec "${process.execPath}" "${main}" "$@"\n`, { mode: 0o755 });
+  }
+}
+
 const COUNTER_SPEC_MD = `# Counter
 
 ## Types
@@ -418,11 +429,11 @@ pure def alwaysValid(s: State): bool = s.level >= 0
       // Executable ./gradlew wrapper in ownerDir
       fs.writeFileSync(path.join(ownerDir, "build.gradle.kts"), "plugins { kotlin(\"jvm\") }\n", "utf8");
       const gradleLog = path.join(root, "gradlew-args.txt");
-      fs.writeFileSync(
-        path.join(ownerDir, "gradlew"),
-        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Gradle 8.10"; exit 0; fi\necho "$*" >> "${gradleLog}"\nexit 0\n`,
-        { mode: 0o755 },
-      );
+      fakeTool(ownerDir, process.platform === "win32" ? "gradlew.bat" : "gradlew", [
+        'import fs from "node:fs";',
+        'if (args[0] === "--version") { console.log("Gradle 8.10"); process.exit(0); }',
+        `fs.appendFileSync(${JSON.stringify(gradleLog)}, args.join(" ") + "\\n");`,
+      ].join("\n"));
 
       const mem = makeTestMemory(root);
       const gradleTc = await kotlinTarget.typecheck({
@@ -459,24 +470,19 @@ pure def alwaysValid(s: State): bool = s.level >= 0
       const fakeBin = path.join(root, "fake-kt");
       fs.mkdirSync(fakeBin, { recursive: true });
       const compiledMainCopy = path.join(root, "compiled-replay-main.kt");
-      fs.writeFileSync(
-        path.join(fakeBin, "kotlinc"),
-        `#!/bin/sh\nif [ "$1" = "-version" ]; then echo "kotlinc-jvm 2.1.0"; exit 0; fi\nfor arg in "$@"; do case "$arg" in *ReplayMain.kt) cp "$arg" "${compiledMainCopy}" ;; esac; done\nexit 0\n`,
-        { mode: 0o755 },
-      );
-      fs.writeFileSync(
-        path.join(fakeBin, "java"),
-        [
-          "#!/bin/sh",
-          'if [ "$1" = "-version" ]; then echo "openjdk 21"; exit 0; fi',
-          `grep -q '_parseJson(line)' "${compiledMainCopy}" || { echo "missing _parseJson" >&2; exit 1; }`,
-          `grep -q 'CounterSpec.step(' "${compiledMainCopy}" || { echo "missing step()" >&2; exit 1; }`,
-          'if grep -q \'"count":99\' "$VIBESTACK_REPLAY_TRACES"; then echo "step 1: state mismatch Kotlin=State(mode=Ready, count=3) vs Quint=State(mode=Ready, count=99)" >&2; exit 1; fi',
-          "exit 0",
-          "",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
+      fakeTool(fakeBin, "kotlinc", [
+        'import fs from "node:fs";',
+        'if (args[0] === "-version") { console.log("kotlinc-jvm 2.1.0"); process.exit(0); }',
+        `for (const arg of args) if (arg.endsWith("ReplayMain.kt")) fs.copyFileSync(arg, ${JSON.stringify(compiledMainCopy)});`,
+      ].join("\n"));
+      fakeTool(fakeBin, "java", [
+        'import fs from "node:fs";',
+        'if (args[0] === "-version") { console.log("openjdk 21"); process.exit(0); }',
+        `const main = fs.readFileSync(${JSON.stringify(compiledMainCopy)}, "utf8");`,
+        'if (!main.includes("_parseJson(line)")) { console.error("missing _parseJson"); process.exit(1); }',
+        'if (!main.includes("CounterSpec.step(")) { console.error("missing step()"); process.exit(1); }',
+        'if (fs.readFileSync(process.env.VIBESTACK_REPLAY_TRACES, "utf8").includes(\'"count":99\')) { console.error("step 1: state mismatch Kotlin=State(mode=Ready, count=3) vs Quint=State(mode=Ready, count=99)"); process.exit(1); }',
+      ].join("\n"));
       process.env.PATH = `${fakeBin}${path.delimiter}${prevPath}`;
 
       const runKtReplay = (expectedCount: number) => {
@@ -509,11 +515,11 @@ pure def alwaysValid(s: State): bool = s.level >= 0
       fs.mkdirSync(path.join(standaloneDir, "src"), { recursive: true });
       fs.writeFileSync(path.join(standaloneDir, "src", "User.kt"), "fun hello(): Int = 1\n", "utf8");
       const kotlincLog = path.join(root, "kotlinc-user-args.txt");
-      fs.writeFileSync(
-        path.join(fakeBin, "kotlinc"),
-        `#!/bin/sh\nif [ "$1" = "-version" ]; then echo "kotlinc-jvm 2.1.0"; exit 0; fi\nprintf '%s' "$*" > "${kotlincLog}"\nexit 0\n`,
-        { mode: 0o755 },
-      );
+      fakeTool(fakeBin, "kotlinc", [
+        'import fs from "node:fs";',
+        'if (args[0] === "-version") { console.log("kotlinc-jvm 2.1.0"); process.exit(0); }',
+        `fs.writeFileSync(${JSON.stringify(kotlincLog)}, args.join(" "));`,
+      ].join("\n"));
       const userKtTc = await kotlinTarget.typecheck({
         root,
         ownerDir: standaloneDir,

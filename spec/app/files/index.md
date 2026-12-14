@@ -250,6 +250,15 @@ pure def stepTheAgentIsAnswered(before: Files, after: Files, out: List[Effect]):
 
 ### Arriving at a place reads it afresh with nothing selected, and the filter on is asked again there, only while Files is open and allowed
 
+When the phone turns during ordinary browsing, the same unlocked task
+keeps its place, filter, sort, layout and any unfinished folder name in
+memory. Files checks the storage root and access again before showing
+them. A changed root or changed access drops the old place and drafts.
+With access limited to selected photos or videos, Files cannot confirm
+that the selection is unchanged. It starts fresh on each access check.
+The new screen reads the rows again and issues fresh controls. No file
+selection, pending confirmation or preview travels with the place.
+
 ```quint
 pure def entered(trail: List[int], inCategory: bool, category: F::Kind, s: Files): Moved =
   val listing = R::ask(s.listing)
@@ -386,8 +395,10 @@ Confirmation waits for that child's mounted listing, including an empty
 folder.
 
 In the native Files app this includes the filtered storage listing and
-both grid and list layouts. Only fully visible child folders are eligible,
-at any settled scroll position. A cached row outside the visible list
+both grid and list layouts. Only fully visible child folders and
+[PDF and image previews](./preview.md) are eligible, at any settled
+scroll position. The row number counts every entry, including types
+that cannot open in the built-in viewer. A cached row outside the visible list
 cannot be named or pressed, even when the app retains its last drawing.
 The offer carries at most 16 controls, keeping
 the visible toolbar and filter controls first. Names and paths stay private.
@@ -938,6 +949,12 @@ The same folder opens at its full path, when it would disturb no selection
 or other work. A reviewed path can open outside the folder showing. If it
 has changed or the phone no longer admits Files, it does not open.
 
+For a PDF or image listed by Android's media index, Files keeps the local
+file revision from the listing. It checks the indexed row and the same
+local revision before approval, before opening and after drawing the
+preview. A missing, changed or unverified match cannot confirm an open.
+The row, path and revision stay inside Files.
+
 ```quint
 pure def canOpenReviewed(s: Files, request: int, file: F::Item, openedTrail: List[int], previewing: bool, guarded: bool, by: Actor): bool =
   by == Phone and request > 0
@@ -1031,6 +1048,22 @@ After review Ask Alpha can fill the visible Folder name field with a valid
 name, clear it or press Cancel on that same draft. Changing the draft,
 closing the dialog or leaving the listing invalidates the offer. Neither the draft
 nor its path is shared. Only the owner can press Create in this dialog.
+
+In native Files, Rename opened from the listing or its drawn local PDF or
+image offers **Name** and **Cancel** for review. Ask Alpha can open Rename
+from File actions or Details after review, then set or clear the draft
+name. It confirms the edit when the same dialog draws the requested value.
+A change of file identity, listing, preview page or draft retires the offer.
+The item, path and draft stay private. Cancel returns to the same listing
+or preview page without changing storage. Only the owner can confirm Rename.
+A preview without a verified local entry offers no draft controls, even if
+that preview closes.
+
+In native Files, I can scroll to read a long filename and the deletion
+warning before I decide. Delete, Rename and New folder keep both choices
+readable and reachable at twice the usual text size, including in landscape
+and right-to-left layouts. Long button labels wrap onto separate lines
+without shrinking the touch targets. Scrolling never confirms a change.
 
 ### A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows
 

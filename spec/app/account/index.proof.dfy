@@ -62,7 +62,7 @@ lemma retry_ensures(s: Resident, now: int)
 {
   if inv(s) && canRetry(s, now) {
     var after := retry(s, now);
-    assert after.out == [Launch(s.launch + 1, false)];
+    assert after.out == [Launch(s.launch + 1, false, false)];
     LaunchTakesTheNextNumber(s, after.state, after.out);
   }
 }
@@ -95,7 +95,7 @@ lemma cleared_ensures(s: Resident)
   if inv(s) && canCleared(s) {
     var after := cleared(s);
     if !held(s) {
-      assert after.out == [Launch(s.launch + 1, false)];
+      assert after.out == [Launch(s.launch + 1, false, false)];
       LaunchTakesTheNextNumber(s, after.state, after.out);
     }
   }
@@ -264,6 +264,7 @@ lemma boot_ensures(s: Resident, found: bool)
     var after := boot(s, found);
     var e := after.out[0];
     assert after.out == [e] && e in after.out && e.Launch?;
+    assert e.explicit == false;
   }
 }
 
@@ -296,6 +297,7 @@ lemma start_ensures(s: Resident, found: bool, origin: app__account__outside_Orig
     var after := start(s, found, origin);
     var e := after.out[0];
     assert after.out == [e] && e in after.out && e.Launch?;
+    assert e.explicit == true;
   }
 }
 
@@ -328,6 +330,7 @@ lemma halted_ensures(s: Resident, ticket: int, confirmed: bool, now: int)
     var after := halted(s, ticket, confirmed, now);
     var e := after.out[0];
     assert after.out == [e] && e in after.out && e.Launch?;
+    assert e.explicit == false;
   }
 }
 
@@ -361,11 +364,12 @@ lemma release_ensures(s: Resident, by_: Changer)
     var after := release(s, by_);
     var e := after.out[0];
     assert after.out == [e] && e in after.out && e.Launch?;
+    assert e.explicit == false;
   }
 }
 
 lemma LaunchTakesTheNextNumber(s: Resident, after: Resident, out: seq<Effect>)
-  requires out == [Launch(s.launch + 1, false)] && after.launch == s.launch + 1 && after.phase.Starting? && !held(after)
+  requires out == [Launch(s.launch + 1, false, false)] && after.launch == s.launch + 1 && after.phase.Starting? && !held(after)
   ensures stepEveryStartTakesTheNextNumber(s, after, out)
 {
   assert out[0] in out;
@@ -400,5 +404,39 @@ lemma cancelStart_ensures(s: Resident, ticket: int)
     var after := cancelStart(s, ticket);
     var e := after.out[0];
     assert e in after.out && e.Halt?;
+  }
+}
+
+lemma retryStop_ensures(s: Resident)
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysADownAgentWaitsForSomething(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysALaunchIsOwnedOnlyWhileStarting(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysAutomaticStartsAreBounded(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysTheAgentIsCheckedOnlyWhileUp(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysNothingRunsWhileHeld(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysErasingStopsTheAgent(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> alwaysEachPhaseHasItsReason(retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepAnAgentWaitingForTheOwnerIsStartedOnlyByThem(s, "retryStop", retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepARefusedStartAsksTheOwner(s, "retryStop", retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepACancelledStartStopsOnlyItsOwnLaunch(s, "retryStop", retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepOnlyAConfirmedStopEndsStopping(s, "retryStop", retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepEveryStartTakesTheNextNumber(s, retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepAStopNamesItsStart(s, retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepOnlyAnAutomaticStartIsCounted(s, "retryStop", retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepLivenessChecksAreTenSecondsApart(s, "retryStop", retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepAnAgentThatLeavesUpIsUnbound(s, retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepJoiningARunningAgentStartsNothing(s, "retryStop", retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepReviewEndsOnlyWhenTheRecordsAreArchivedOrErased(s, "retryStop", retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepEveryReviewIsOpened(s, retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepAHolderIsToldOnlyOnceTheAgentIsDown(s, retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepAChangeEndsWithTheAgentStarted(s, "retryStop", retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepNothingStartsAfterErasing(s, retryStop(s).state, retryStop(s).out))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "retryStop", retryStop(s).state))
+{
+  if inv(s) && canRetryStop(s) {
+    var after := retryStop(s);
+    var e := after.out[0];
+    assert e in after.out && e.Halt?;
+    assert e.start == s.launch && e.ticket == s.halt + 1;
+    assert e.temporary == (after.state.why.ForChange? && !after.state.erasing);
   }
 }

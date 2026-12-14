@@ -1,6 +1,7 @@
 // spec/app/inbox/notices.md, "Story: Open my message from a notice"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
 import ai.eliza.plugins.notifications.MailBackgroundDelivery;
 import ai.eliza.plugins.notifications.MailHistoryReconciliation;
 import ai.eliza.plugins.notifications.MailNoticePoster;
@@ -63,6 +64,7 @@ public final class InboxNoticeDelivery {
    R.drawable.notification_icon, context.getString(R.string.alpha_gmail_title), context.getString(R.string.alpha_gmail_text),
    context.getString(R.string.alpha_gmail_public_title), context.getString(R.string.alpha_gmail_public_text),
    context.getString(R.string.alpha_gmail_ask), tapActivityClass()));
+  AlphaNotificationChannels.groupExisting(context, CHANNEL);
   delivery = MailBackgroundDelivery.withLease(new MailBackgroundDelivery.LocalState() {
    public Object lock() { return custody.mailCommitLock(); }
    public String readState() throws Exception { return slots.read(SLOT); }
@@ -177,6 +179,10 @@ public final class InboxNoticeDelivery {
  public static void disconnectSucceeded(Context context, String expected, byte[] request, byte[] reply) throws Exception {
   if (expected == null) throw new SecurityException("Missing Google account");
   String grant = disconnectedGrant(request, reply);
+  if (BuildConfig.ALPHA_CORE_HEADLESS) {
+   disconnectCredential(context, expected);
+   AlphaHeadlessWidgetSync.shared(context).mailDisconnected(grant);
+  }
   get(context).withdraw(grant, () -> disconnectCredential(context, expected));
  }
 

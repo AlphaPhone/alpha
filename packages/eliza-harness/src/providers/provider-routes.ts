@@ -1,10 +1,13 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import { pipeline } from "node:stream";
 import { Effect } from "effect";
 import { PayloadTooLargeError } from "vibestack/emulate";
+import { type DevTrajectoryStore, handleTrajectoryRoute } from "../dev-trajectories.ts";
 import type { googleGmailFake } from "./google-gmail.ts";
 import type { googleMapsFake } from "./google-maps.ts";
 
@@ -132,7 +135,13 @@ function answeredBefore(messages: unknown): string[] {
 const carries = (part: Delta | undefined) =>
   part !== undefined && ([part.content, part.reasoning, part.reasoning_content].some((one) => typeof one === "string" && one !== "") || (part.tool_calls?.length ?? 0) > 0);
 
-function noted(log: string, input: Record<string, unknown>, startedAt: number, upstream: ClientRequest) {
+function noted(
+  log: string,
+  input: Record<string, unknown>,
+  startedAt: number,
+  upstream: ClientRequest,
+  trajectories?: DevTrajectoryStore,
+) {
   const called = new Set<string>();
   const args = new Map<number, string>();
   let answer: IncomingMessage | undefined;
@@ -169,7 +178,22 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, u
     const messages = Array.isArray(input.messages) ? input.messages.length : 0;
     const tools = Array.isArray(input.tools) ? input.tools.length : 0;
     const row: CallTiming = { kind: "model", startedAt, headersMs, firstMs, ms: Date.now() - startedAt, status: answer?.statusCode, complete: answer?.complete ?? false, messages, tools, required: input.tool_choice === "required", called: [...called], answered: answeredBefore(input.messages), said: said.slice(0, 600), args: [...args.values()], usage };
-    fs.appendFileSync(log, `${JSON.stringify(row)}\n`);
+    if (log !== os.devNull) fs.appendFileSync(log, `${JSON.stringify(row)}\n`);
+    if (trajectories !== undefined) {
+      const inputMessages = Array.isArray(input.messages) ? (input.messages as Message[]) : [];
+      const sysMsg = inputMessages.find((m) => m.role === "system")?.content;
+      const inputTools = Array.isArray(input.tools) ? (input.tools as Tool[]) : [];
+      trajectories.recordModelCall({
+        model: typeof input.model === "string" ? input.model : scriptedModel,
+        startedAt,
+        executionTimeMs: row.ms,
+        systemPrompt: typeof sysMsg === "string" ? sysMsg : "",
+        messages: inputMessages,
+        tools: inputTools,
+        called: [...called],
+        usage,
+      });
+    }
   };
   upstream.on("close", () => {
     if (answer === undefined) write();
@@ -186,7 +210,7 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, u
   };
 }
 
-function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse, attempt = 0) {
+function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse, attempt = 0, trajectories?: DevTrajectoryStore) {
   const startedAt = Date.now();
   const tools = input.tools as readonly Tool[] | undefined;
   const url = new URL(`${real.baseUrl}/chat/completions`);
@@ -203,23 +227,26 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
       answer.resume();
       const seconds = Number(wait);
       void Effect.runPromise(Effect.sleep(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000))).then(() => {
-        if (!outgoing.destroyed) forwarded(real, input, outgoing, attempt + 1);
+        if (!outgoing.destroyed) forwarded(real, input, outgoing, attempt + 1, trajectories);
       });
       return;
     }
     outgoing.writeHead(answer.statusCode ?? 502, { "content-type": answer.headers["content-type"] ?? "application/json", "cache-control": "no-store", ...(wait === undefined ? {} : { "retry-after": wait }) }).flushHeaders();
     pipeline(answer, outgoing, () => undefined);
   });
+  const declared = tools === undefined ? undefined : uniformTools(tools);
+  const payload = { ...input, model: real.model, tools: local && real.key === null ? declared?.map(loopbackTool) : declared };
   const timing = process.env.ALPHA_MODEL_TIMING_LOG;
-  const heard = timing ? noted(timing, input, startedAt, upstream) : undefined;
+  const heard = timing || trajectories
+    ? noted(timing || os.devNull, payload, startedAt, upstream, trajectories)
+    : undefined;
   upstream.on("error", (cause) => {
     if (outgoing.destroyed) return;
     if (outgoing.headersSent) return void outgoing.destroy();
     outgoing.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "upstream_unreachable", message: cause.message } }));
   });
   outgoing.on("close", () => upstream.destroy());
-  const declared = tools === undefined ? undefined : uniformTools(tools);
-  upstream.end(JSON.stringify({ ...input, model: real.model, tools: local && real.key === null ? declared?.map(loopbackTool) : declared }));
+  upstream.end(JSON.stringify(payload));
 }
 
 function stripeProduct(plan: (typeof plans)[keyof typeof plans]) {
@@ -344,6 +371,7 @@ export async function startProvider(
   maps: ReturnType<typeof googleMapsFake> | undefined,
   gmail: ReturnType<typeof googleGmailFake> | undefined,
   maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
+  trajectories?: DevTrajectoryStore,
 ) {
   const replies = new Map<string, { readonly prompt?: string; readonly reply: Reply }[]>();
   const asked = new Map<string, Message[][]>();
@@ -377,10 +405,11 @@ export async function startProvider(
     }
   };
   function completed(input: Record<string, unknown>, outgoing: ServerResponse) {
+    const startedAt = Date.now();
     const messages = (input.messages ?? []) as Message[];
     const character = messages.find((message) => message.role === "system")?.content;
     const system = typeof character === "string" ? character : "";
-    if (real !== undefined) return forwarded(real, input, outgoing);
+    if (real !== undefined) return forwarded(real, input, outgoing, 0, trajectories);
     if (!asked.has(system) && asked.size >= MAX_ASKED_SYSTEMS) {
       const oldest = asked.keys().next().value;
       if (oldest !== undefined) asked.delete(oldest);
@@ -417,8 +446,22 @@ export async function startProvider(
       : undefined;
     const reason = tool === undefined ? "stop" : "tool_calls";
     const named = { id: "chatcmpl-local", created: CATALOG_CREATED_AT, model: typeof input.model === "string" ? input.model : scriptedModel };
+    const computedUsage = usage(messages, text);
+    if (trajectories !== undefined) {
+      const inputTools = Array.isArray(input.tools) ? (input.tools as Tool[]) : [];
+      trajectories.recordModelCall({
+        model: named.model,
+        startedAt,
+        executionTimeMs: Date.now() - startedAt,
+        systemPrompt: system,
+        messages,
+        tools: inputTools,
+        called: tool === undefined ? [] : [tool.function.name],
+        usage: computedUsage,
+      });
+    }
     if (input.stream !== true) {
-      return json(outgoing, 200, { ...named, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: tool === undefined ? text : null, ...(tool === undefined ? {} : { tool_calls: [tool] }) }, finish_reason: reason }], usage: usage(messages, text) });
+      return json(outgoing, 200, { ...named, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: tool === undefined ? text : null, ...(tool === undefined ? {} : { tool_calls: [tool] }) }, finish_reason: reason }], usage: computedUsage });
     }
     const piece = (delta: object, finish: string | null) => frame({ ...named, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] });
     outgoing.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" }).flushHeaders();
@@ -427,9 +470,12 @@ export async function startProvider(
     if (reply.kind === "stall") return;
     if (tool !== undefined) outgoing.write(piece({ tool_calls: [{ index: 0, ...tool }] }, null));
     outgoing.write(piece({}, reason));
-    outgoing.write(frame({ ...named, object: "chat.completion.chunk", choices: [], usage: usage(messages, text) }));
+    outgoing.write(frame({ ...named, object: "chat.completion.chunk", choices: [], usage: computedUsage }));
     outgoing.end(frame("[DONE]"));
   }
+  const endpoint = real?.key === null ? new URL(real.baseUrl) : undefined;
+  const localPath = endpoint?.protocol === "http:" && isLoopbackHost(endpoint.hostname) && !endpoint.username && !endpoint.password
+    ? "/local/" + randomBytes(24).toString("base64url") : undefined;
   const server = http.createServer((incoming, outgoing) => void (async () => {
     const method = (incoming.method ?? "GET").toUpperCase();
     const url = new URL(incoming.url ?? "/", "http://provider");
@@ -444,6 +490,12 @@ export async function startProvider(
       const answer = gmail(method, new URL(url.pathname.slice("/google".length) + url.search, url), incoming.headers, text);
       if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
       return void outgoing.writeHead(answer.status, { "content-type": answer.type, ...(answer.location === undefined ? {} : { location: answer.location }) }).end(answer.body);
+    }
+    if (trajectories !== undefined && (url.pathname === "/api/trajectories" || url.pathname.startsWith("/api/trajectories/"))) {
+      if (!key || incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: "unauthorized" });
+      const body = method === "POST" ? await readJson(incoming) : undefined;
+      const trajAnswer = handleTrajectoryRoute(method, url.pathname, trajectories, body);
+      if (trajAnswer !== undefined) return json(outgoing, trajAnswer.status, trajAnswer.body, { "cache-control": "no-store" });
     }
     if (url.pathname === "/operator/model") {
       if (method !== "POST") return json(outgoing, 405, { error: { type: "invalid_request_error", message: "method_not_allowed" } }, { allow: "POST" });
@@ -466,6 +518,9 @@ export async function startProvider(
       if (incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: { type: "authentication_error", message: "bad key" } });
       return json(outgoing, 200, modelsList(real?.model ?? scriptedModel));
     }
+    if (localPath && url.pathname === localPath + "/v1/chat/completions" && method === "POST") {
+      return completed(await readJson(incoming), outgoing);
+    }
     if (url.pathname === "/v1/chat/completions") {
       if (method !== "POST") return json(outgoing, 405, { error: { type: "invalid_request_error", message: "method_not_allowed" } }, { allow: "POST" });
       if (incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: { type: "authentication_error", message: "bad key" } });
@@ -485,5 +540,9 @@ export async function startProvider(
   }));
   const port = await new Promise<number>((done) => server.listen(0, "127.0.0.1", () => done((server.address() as AddressInfo).port)));
   const origin = `http://127.0.0.1:${port}`;
-  return { origin, stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
+  return {
+    origin,
+    localInference: localPath && origin + localPath,
+    stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }),
+  };
 }

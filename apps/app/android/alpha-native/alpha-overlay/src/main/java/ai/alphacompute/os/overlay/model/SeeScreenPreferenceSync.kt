@@ -7,6 +7,7 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.core.net.toUri
 import java.util.Locale
 
 /**
@@ -19,7 +20,7 @@ object SeeScreenPreferenceSync {
     const val DEFAULT_ENABLED: Boolean = false
 
     val CONTENT_URI: Uri?
-        get() = runCatching { Uri.parse(URI_STRING) }.getOrNull()
+        get() = runCatching { URI_STRING.toUri() }.getOrNull()
 
     fun parseSeeScreenEnabled(
         rawValue: Any?,

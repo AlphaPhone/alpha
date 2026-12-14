@@ -79,6 +79,19 @@
       "notes": "Loopback Cloudflare API v4 fake for Worker/Hyperdrive/DNS tests. Unverified against live Cloudflare API to keep local verification strictly read-only and isolated from production zones."
     },
     {
+      "service": "cloudflare-ai",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "CLOUDFLARE_AI_BASE_URL",
+      "docsUrl": "https://developers.cloudflare.com/workers-ai/models/clef-2/",
+      "files": [
+        "apps/agent/test/fakes/decision-providers.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "b83b653eb9867122105351215adf86a8902ac2d68c8f3ba7a48e1e29af8c3427",
+      "notes": "Loopback Workers AI Clef decisions at /client/v4/accounts/:id/ai/run/@cf/cloudflare/:model. Tests cover bearer authentication, image payloads and the result envelope. No live capture."
+    },
+    {
       "service": "github",
       "kind": "http",
       "provider": "vibestack-custom",
@@ -137,6 +150,19 @@
       "status": "unverified",
       "contractHash": "1d3f97754b4e4033dad5f6c4d97b35a139b0c0b08a9ecbb83cd811314f5bff3c",
       "notes": "Hugging Face Hub GGUF model artifact download URLs referenced by the local-llm plugin. Unverified live to avoid multi-GB model downloads during offline tests."
+    },
+    {
+      "service": "jev",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "TYPESAFE_BASE_URL",
+      "docsUrl": "https://api.typesafe.ai/redoc",
+      "files": [
+        "apps/agent/test/fakes/decision-providers.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "b83b653eb9867122105351215adf86a8902ac2d68c8f3ba7a48e1e29af8c3427",
+      "notes": "JEV_API_KEY and TYPESAFE_BASE_URL are aliases for the same TypeSafe System One requests. The shared loopback emulator exercises the alias pair without live credentials."
     },
     {
       "service": "met",
@@ -274,6 +300,19 @@
       ],
       "capturesDir": "emulators/captures/stripe",
       "notes": "Read-only Stripe billing catalog emulator (/v1/products, /v1/prices, /v1/products/:id, /v1/prices/:id) verified against committed live Stripe test-mode captures via verifyEmulatorParity."
+    },
+    {
+      "service": "typesafe",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "TYPESAFE_API_BASE_URL",
+      "docsUrl": "https://api.typesafe.ai/redoc",
+      "files": [
+        "apps/agent/test/fakes/decision-providers.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "b83b653eb9867122105351215adf86a8902ac2d68c8f3ba7a48e1e29af8c3427",
+      "notes": "Loopback TypeSafe Jev decisions at POST /v1/systemone. Tests cover bearer authentication, beta image opt-in, asset references and a one-shot rate limit. No live capture."
     }
   ],
   "ignoreHosts": [

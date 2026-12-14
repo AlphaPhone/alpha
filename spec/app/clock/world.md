@@ -101,6 +101,14 @@ pure def stepMovePreservesSet(before: WorldClock, via: str, after: WorldClock): 
 
 ### Syncing from the resident agent admits only valid, unique, bounded city lists
 
+Unrelated changes leave the resident city list alone. When replacing
+the list the phone supplies the snapshot version it read. If another
+write has changed that version, the agent refuses the whole update.
+The phone keeps its edits for reconciliation with a fresh snapshot.
+A city outside the renderer’s catalog stays with the agent. Sharing a
+time zone does not make it the same city. A removal on either side
+must survive an unrelated addition on the other.
+
 ```quint
 pure def canApplySync(s: WorldClock, synced: List[int]): bool =
   synced.length() <= maxCities and synced.every(c => c > 0) and uniqueCities(synced)

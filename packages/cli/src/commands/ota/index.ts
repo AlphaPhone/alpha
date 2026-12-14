@@ -109,8 +109,9 @@ export const otaCommand = defineCommand({
       }
       case "device": {
         const report = await runOtaDevice({ rootDir: ctx.rootDir, serial: flags.serial });
+        const variant = report.launcher.installed.variant;
         const lines = [
-          `[${report.launcher.standing.toUpperCase()}] launcher: ${report.launcher.summary}`,
+          `[${report.launcher.standing.toUpperCase()}] ${variant === "unknown" ? "app" : variant}: ${report.launcher.summary}`,
           `[${report.os.standing.toUpperCase()}] os: ${report.os.summary}`,
         ];
         if (!report.ok) {

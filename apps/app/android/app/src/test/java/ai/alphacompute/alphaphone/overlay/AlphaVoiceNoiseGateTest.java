@@ -104,6 +104,7 @@ public final class AlphaVoiceNoiseGateTest {
         assertTrue(bargedIn);
     }
 
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
     @Test
     public void levelGuardPreventsLoudRoomMidSentenceCutoffWhilePreservingDeliberateBargeIn() throws JSONException {
         List<String> calls = new ArrayList<>();
@@ -113,8 +114,12 @@ public final class AlphaVoiceNoiseGateTest {
             try {
                 if ("synthesizeLocal".equals(method)) {
                     resolve.accept(new JSONObject().put("playbackId", "play-loud-room"));
+                } else if ("stopPlayback".equals(method)) {
+                    resolve.accept(new JSONObject());
                 } else if ("startRecording".equals(method)) {
-                    resolve.accept(new JSONObject().put("recordingId", "rec-barge"));
+                    resolve.accept(new JSONObject().put("recordingId", "rec-barge").put("status", "recording"));
+                } else if ("stopPlayback".equals(method) || "cancelRecording".equals(method)) {
+                    resolve.accept(new JSONObject());
                 }
             } catch (JSONException impossible) {
                 throw new AssertionError(impossible);
@@ -123,6 +128,8 @@ public final class AlphaVoiceNoiseGateTest {
         });
 
         try {
+            client.toggleVoiceInput();
+            assertTrue(client.recorderStarted());
             client.speakText("Here is the full weather breakdown for the week.");
             assertTrue(client.isVoiceActivityActive());
             assertFalse(calls.contains("stopPlayback"));
@@ -148,7 +155,15 @@ public final class AlphaVoiceNoiseGateTest {
                 client.handleSpeechEvent("level", new JSONObject().put("level", 0.92), speechStart + i * 90L);
             }
             assertTrue(calls.contains("stopPlayback"));
-            assertTrue(calls.contains("startRecording"));
+            assertEquals(1, java.util.Collections.frequency(calls, "startRecording"));
+            assertTrue(client.recorderStarted());
+            client.stopActiveVoiceSession();
+            client.speakText("A separate reply");
+            for (int i = 0; i < 16; i++) {
+                client.handleSpeechEvent("level", new JSONObject().put("level", 0.92), speechStart + 1000L + i * 90L);
+            }
+            assertTrue(client.isVoicePlaybackActive());
+            assertEquals(1, java.util.Collections.frequency(calls, "startRecording"));
         } finally {
             client.close();
         }

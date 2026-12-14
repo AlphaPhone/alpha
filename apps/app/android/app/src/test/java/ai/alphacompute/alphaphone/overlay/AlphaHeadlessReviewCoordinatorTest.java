@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.eliza.os.agent.AgentChannel;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -79,6 +80,11 @@ public final class AlphaHeadlessReviewCoordinatorTest {
     private static final class RecordingPresenter implements AlphaHeadlessReviewCoordinator.ReviewPresenter {
         final List<PresentedCard> shown = new ArrayList<>();
         final List<String> dismissed = new ArrayList<>();
+        boolean current = true;
+
+        @Override public boolean isCurrent() {
+            return current;
+        }
 
         @Override public void showReview(
             String reviewId,
@@ -459,6 +465,114 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         long postCount = rpc.calls.stream().filter(c -> "POST".equals(c.method())).count();
         assertEquals(0L, postCount);
         assertTrue(coordinator.captureSnapshot(false).isEmpty());
+        coordinator.close();
+    }
+
+    private static final class Chat {
+        final RecordingPresenter cards = new RecordingPresenter();
+        final AlphaBrokerTurnBridge bridge = new AlphaBrokerTurnBridge(null, null, cards, metadata -> false);
+        final AlphaBrokerTurnBridge.TurnScope scope = new AlphaBrokerTurnBridge.TurnScope(
+            "assistant", new AlphaAgentService.Session(1L, "owner"));
+
+        AlphaHeadlessReviewCoordinator.ReviewPresenter send(String call) {
+            var turn = bridge.beginChatTurn(scope, "POST",
+                "/api/conversations/11111111-2222-4333-8444-555555555555/messages", call);
+            return AlphaBrokerTurnBridge.scopedReviewPresenter(cards, turn.samePage(), 0L, turn.current());
+        }
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void aLateDecisionCannotTakeAnExistingCardAwayFromTheNextTurnInTheSameChat() {
+        var chat = new Chat();
+        var opened = new ArrayList<String>();
+        var coordinator = new AlphaHeadlessReviewCoordinator(true, null,
+            (to, cc, subject, body) -> opened.addAll(to), directExecutor());
+        try {
+            var draft = new AlphaHeadlessReviewCoordinator.EmailDraft(
+                "draft-1", List.of("alex@example.com"), List.of(), "Status", "Checking in");
+            assertTrue(coordinator.presentEmailDraft(draft, chat.send("first")));
+            var deciding = chat.send("second");
+            var before = coordinator.captureSnapshot(false);
+            String id = chat.cards.shown.get(0).reviewId();
+            var decision = new AlphaHeadlessReviewCoordinator.PendingReviewDecision(id, "approve");
+            var latest = chat.send("retry");
+            assertTrue(deciding.isCurrent());
+            assertTrue(coordinator.applyDecisions(before, List.of(decision), deciding).isEmpty());
+            assertTrue(opened.isEmpty());
+            assertTrue(chat.cards.dismissed.isEmpty());
+            assertEquals(before.bindings(), coordinator.captureSnapshot(false).bindings());
+            assertEquals(Set.of(id), coordinator.applyDecisions(before, List.of(decision), latest));
+            assertEquals(List.of("alex@example.com"), opened);
+            assertEquals(List.of(id), chat.cards.dismissed);
+        } finally {
+            coordinator.close();
+        }
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void aSupersededPollCannotReplaceANewerCardOrPreventItsLaterTap() throws Exception {
+        var chat = new Chat();
+        var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        try {
+            var rpc = new FakeRpc();
+            String route = AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS;
+            var draft = new JSONObject().put("id", 42L).put("chat", "chat-42").put("text", "Latest").put("revision", 2);
+            rpc.onGet(route, 200, new JSONObject().put("pending", draft).toString());
+            var oldDraft = draft.put("text", "Delayed").put("revision", 1);
+            var old = new FakeRpc();
+            old.onGet(route, 200, new JSONObject().put("pending", oldDraft).toString());
+            var first = chat.send("first");
+            AlphaHeadlessReviewCoordinator.Rpc delayed = (method, path, body) -> {
+                var answer = old.request(method, path, body);
+                if (route.equals(path)) {
+                    assertEquals(1, coordinator.pollAndReviewPending(rpc, chat.send("second"), Set.of(), FIXED_NOW));
+                }
+                return answer;
+            };
+            assertEquals(0, coordinator.pollAndReviewPending(delayed, first, Set.of(), FIXED_NOW));
+            assertTrue(old.calls.stream().noneMatch(c -> c.path().equals(AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS)));
+            assertEquals(1, chat.cards.shown.size());
+            assertTrue(chat.cards.dismissed.isEmpty());
+            chat.send("third");
+            assertEquals("Latest", coordinator.captureSnapshot(false).summaries().get(0).detail());
+            chat.cards.shown.get(0).choose().accept(true);
+            var sent = rpc.calls.stream().filter(c -> "POST".equals(c.method())).toList();
+            assertEquals(1, sent.size());
+            assertEquals(2, new JSONObject(sent.get(0).body()).getInt("revision"));
+        } finally {
+            coordinator.close();
+        }
+    }
+
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void aRetiredPresenterCannotResolveOrReplaceTheNextOwnersReview() throws Exception {
+        var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, directExecutor());
+        var oldOwner = new RecordingPresenter();
+        var nextOwner = new RecordingPresenter();
+        var rpc = new FakeRpc();
+        var proposal = new JSONObject().put("id", 77).put("chat", "chat-77").put("title", "Dana")
+            .put("text", "Hello").put("revision", 1);
+        var pending = new JSONObject().put("pending", proposal);
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS, 200, pending.toString());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, oldOwner, Set.of(), FIXED_NOW));
+        var before = coordinator.captureSnapshot(false);
+        String id = oldOwner.shown.get(0).reviewId();
+        var decision = new AlphaHeadlessReviewCoordinator.PendingReviewDecision(id, "approve");
+        oldOwner.current = false;
+        assertTrue(coordinator.applyDecisions(before, List.of(decision), nextOwner).isEmpty());
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, nextOwner, Set.of(), FIXED_NOW));
+        var after = coordinator.captureSnapshot(false);
+        proposal.put("text", "Late").put("revision", 2);
+        rpc.onGet(AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS, 200, pending.toString());
+        assertEquals(0, coordinator.pollAndReviewPending(rpc, oldOwner, Set.of(), FIXED_NOW));
+        oldOwner.shown.get(0).choose().accept(true);
+        assertTrue(coordinator.applyDecisions(after, List.of(decision), oldOwner).isEmpty());
+        assertTrue(rpc.calls.stream().noneMatch(call -> "POST".equals(call.method())));
+        assertEquals(Set.of(id), coordinator.applyDecisions(after, List.of(decision), nextOwner));
+        assertEquals(1L, rpc.calls.stream().filter(call -> "POST".equals(call.method())).count());
         coordinator.close();
     }
 

@@ -19,6 +19,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,7 +77,7 @@ public final class AlphaAgentBrokerMapsRelayTest {
                                 return new ByteArrayInputStream(new byte[0]);
                             }
                             String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n"
-                                + new JSONObject().put("id", id).put("stream", "end") + "\n";
+                                + new JSONObject().put("id", id).put("stream", "complete") + "\n";
                             return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8));
                         }
                         JSONObject result = new JSONObject()
@@ -165,6 +166,7 @@ public final class AlphaAgentBrokerMapsRelayTest {
             assertEquals(1, closeCount.get());
             assertFalse(sessionStates.get(0).get());
 
+            var streamEvents = new CopyOnWriteArrayList<List<?>>();
             CountDownLatch streamDone = new CountDownLatch(1);
             service.executeStreamForTest(
                 "ipc-test-1",
@@ -174,14 +176,20 @@ public final class AlphaAgentBrokerMapsRelayTest {
                 "{\"text\":\"Stop navigation\"}".getBytes(StandardCharsets.UTF_8),
                 "{}",
                 new IAlphaStreamCallback.Stub() {
-                    @Override public void onHead(String callId, long index, int status, String headersJson) {}
-                    @Override public void onChunk(String callId, long index, byte[] data) {}
+                    @Override public void onHead(String callId, long index, int status, String headersJson) {
+                        streamEvents.add(List.of(callId, index, status));
+                    }
+                    @Override public void onChunk(String callId, long index, byte[] data) {
+                        streamEvents.add(List.of(callId, index, data.length));
+                    }
                     @Override public void onEnd(String callId, String kind, String code) {
+                        streamEvents.add(List.of(callId, kind, code));
                         streamDone.countDown();
                     }
                 }
             );
             assertTrue(streamDone.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(List.of("call-stream-turn", 1L, 200), List.of("call-stream-turn", "end", "")), streamEvents);
             assertEquals(2, openedConvs.size());
             assertEquals(2, closeCount.get());
             assertFalse(sessionStates.get(1).get());

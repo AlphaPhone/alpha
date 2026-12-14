@@ -725,6 +725,7 @@ object AlphaAutofillEngine {
             return AutofillSaveDecision.Upsert(
                 draft = VaultCredentialDraft(
                     editingId = existing.id,
+                    editingRevision = existing.revision,
                     label = existing.label,
                     username = existing.username.ifBlank { cleanUser },
                     password = cleanPassword,

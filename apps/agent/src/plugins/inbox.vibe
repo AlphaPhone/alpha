@@ -33,9 +33,12 @@ export function withInboxReads(plugin: AgentPlugin): AgentPlugin {
     const day = input.purpose === "today" ? turnDay(message, Date.now()) : undefined
     const query = day === undefined ? inboxReplyCandidatesQuery : `${inboxIncomingQuery} after:${day.startMs / 1000} before:${day.endMs / 1000}`
     const answer = await read(runtime, message, state, { ...options, parameters: { ...input, query } }, callback, responses)
-    if (!answer.success) return answer
+    if (!answer.success || answer.turnComplete) return answer
     const scope = day === undefined ? "important Inbox reply candidates" : `incoming mail for ${day.date} (${day.zone})`
-    return { ...answer, text: `Up to ${input.limit} results for ${scope}.\n${answer.text ?? ""}` }
+    const evidence = input.purpose === "reply-needed" && Array.isArray(answer.data?.messages) && answer.data.messages.length > 0
+      ? " Begin your answer with “From the Gmail previews” and summarize the sender, subject, request and deadline. Do not infer that a reply is required. This search did not check Sent or open the full emails."
+      : ""
+    return { ...answer, text: `Up to ${input.limit} results for ${scope}.${evidence}\n${answer.text ?? ""}` }
   }
   return plugin
 }

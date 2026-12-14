@@ -749,6 +749,30 @@
 
 .mw-maps-sheet-body::-webkit-scrollbar { display: none; }
 
+.mw-place-list .list-heading {
+  padding-inline: 0.25rem;
+  color: var(--foreground);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.mw-place-list .list-row {
+  min-height: 4rem;
+  padding-inline: 0.25rem;
+}
+
+.mw-place-list .list-row-leading {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  background: var(--secondary);
+}
+
+.mw-place-list .list-row-title {
+  font-weight: var(--weight-medium);
+  -webkit-line-clamp: 1;
+}
+
 .mw-maps-guidance-footer {
   position: absolute;
   inset-inline: 0;

@@ -6,14 +6,35 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-/** The visible Android IME on the default display, in the same screen coordinates as a physical tap. */
-export function visibleKeyboardFrame(displays: string): readonly [number, number, number, number] | undefined {
-  const display = displays.split(/(?=^\s*Display: mDisplayId=)/m).find((block) => /^\s*Display: mDisplayId=0\b/.test(block));
+function defaultDisplay(displays: string) {
+  return displays.split(/(?=^\s*Display: mDisplayId=)/m).find((block) => /^\s*Display: mDisplayId=0\b/.test(block));
+}
+
+function visibleInset(display: string | undefined, type: "ime" | "navigationBars") {
   const state = display?.split("WindowInsetsStateController")[1]?.split("Control map:")[0];
-  const match = /^\s*InsetsSource\s+id=\S+\s+type=ime\s+frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\][^\n]*?\bvisible=true\b/m.exec(state ?? "");
+  const sources = /^\s*InsetsSource\s+id=\S+\s+type=(ime|navigationBars)\s+frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\][^\n]*?\bvisible=true\b/gm;
+  const match = [...(state ?? "").matchAll(sources)].find((source) => source[1] === type);
   if (!match) return undefined;
-  const frame: readonly [number, number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  const frame: readonly [number, number, number, number] = [Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5])];
   return frame[2] > frame[0] && frame[3] > frame[1] ? frame : undefined;
+}
+
+/** The visible Android IME on the default display, in the same screen coordinates as a physical tap. */
+export function visibleKeyboardFrame(displays: string) {
+  return visibleInset(defaultDisplay(displays), "ime");
+}
+
+/** A docked keyboard and its focused owner, observed together on the default display. */
+export function focusedKeyboard(displays: string, title: string) {
+  const display = defaultDisplay(displays);
+  const focus = display?.match(/^[ \t]*mCurrentFocus=.*$/gm);
+  if (focus?.length !== 1) return undefined;
+  const owner = /^mCurrentFocus=Window\{([0-9a-f]+) u0 ([^}]+)\}$/.exec(focus[0].trim());
+  if (owner?.[2] !== title) return undefined;
+  const ime = visibleInset(display, "ime");
+  const navigation = visibleInset(display, "navigationBars");
+  if (!ime || !navigation || ime[1] >= navigation[1] || ime[3] < navigation[1]) return undefined;
+  return { token: owner[1], ime, navigation };
 }
 
 /** The process, resident and capture are separate lifetimes. A recording may move between surfaces. */

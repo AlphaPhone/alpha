@@ -76,6 +76,14 @@ public final class AlphaControlRuntimeBridge {
         AlphaAccessibilityService.updateAssistWebUri(packageName, webUri == null ? null : webUri.toString());
     }
 
+    static void withdrawScreenContent() {
+        AlphaUiControlExecutor active;
+        synchronized (LOCK) {
+            active = executor;
+        }
+        if (active != null) active.withdrawScreenContent();
+    }
+
     static CompletableFuture<Integer> publishNamedObservation(AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current) {
         AlphaUiControlExecutor active;
         synchronized (LOCK) {

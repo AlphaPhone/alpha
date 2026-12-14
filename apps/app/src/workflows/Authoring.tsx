@@ -1,5 +1,5 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
-import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
+import { Alert, Button, Checkbox, ChoiceSelect, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
 import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
@@ -35,11 +35,13 @@ const presets: readonly { key: Preset; label: string }[] = [
   { key: "Manual", label: "Manual" }, { key: "Daily", label: "Every day" }, { key: "Weekdays", label: "Weekdays" },
   { key: "Weekends", label: "Weekends" }, { key: "Custom", label: "Custom" },
 ];
+const dateRanges = [{ value: "fixed", label: "Fixed dates" }, { value: "relative", label: "From the run day" }] as const;
 const builderLayer = "workflows-step-draft";
 const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
 const saveReviewLayer = "workflows-save-review";
 const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
+const launcherOperations = new Set<DraftOperation>([...defaultOperations, "calendar_range"]);
 
 const draftScope = (state: Builder) => [state.owner, state.workflow, state.version, state.offer.ticket].join("/");
 const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}/${state.draft.edits}`;
@@ -82,7 +84,8 @@ interface StepPicker {
   readonly held: PickerChoice | undefined;
 }
 
-function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
+function StepInput({ standalone, options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
+  standalone: boolean;
   options: readonly DraftOperation[];
   prior: readonly { id: number }[];
   notes: readonly { id: string; title: string }[] | undefined;
@@ -99,6 +102,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
 }) {
   const [operation, setOperation] = useState<DraftOperation>("supplied_text");
   const [source, setSource] = useState(0);
+  const [lastInput, setLastInput] = useState(0);
   const [text, setText] = useState("");
   const [suffix, setSuffix] = useState("");
   const [choices, setChoices] = useState<readonly string[]>([]);
@@ -114,6 +118,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   if (selected === undefined) return null;
   const from = prior.find((step) => step.id === source) ?? prior.at(-1);
   const first = selected === "supplied_text" || selected === "selected_notes" || selected === "selected_reminders" || selected === "calendar_range";
+  const inputId = first ? 0 : from?.id ?? 0;
   const asksForNoText = selected === "selected_reminders" || selected === "read_aloud";
   const resources = selected === "selected_notes" || selected === "calendar_range";
   const calendar = selected === "calendar_range";
@@ -123,7 +128,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const missing = resources ? choices.length === 0 || (calendar && (useRunDay ? dayCount === undefined : !text || !suffix || suffix <= text))
     : !asksForNoText && text.trim() === "" && selected !== "compose_draft";
   const submit = async () => {
-    const added = await onAdd(selected, first ? 0 : from?.id ?? 0, text, suffix, choices, useRunDay ? dayCount : undefined);
+    const added = await onAdd(selected, inputId, text, suffix, choices, useRunDay ? dayCount : undefined);
     setRejected(!added);
     if (added) {
       setText("");
@@ -145,30 +150,40 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const operationPicker = { layer: operationChoicesLayer, trigger: operationTriggerRef, choices: operationChoices,
     held: operationChoices.find(({ value }) => value === selected) };
   const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
-  const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
+  const stepOperations = standalone || loading || relative || days !== "1" ? defaultOperations : launcherOperations;
+  const offersStep = screen !== undefined && stepOperations.has(selected)
+    && options.some((item) => item !== selected && stepOperations.has(item))
     && text === "" && suffix === "" && choices.length === 0;
-  const chooseStep = (value: string) => {
-    const chosen = options.find((item) => item === value);
-    if (chosen === undefined || chosen === selected) return;
+  const resetStep = (chosen: DraftOperation) => {
     setOperation(chosen);
+    setSource(0);
     setRejected(false);
     setText("");
     setSuffix("");
     setChoices([]);
     revised();
   };
+  // spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
+  if (lastInput !== inputId) setLastInput(inputId);
+  if (selected !== operation || (lastInput !== 0 && !prior.some((step) => step.id === lastInput))) {
+    resetStep(selected);
+    setRelative(false);
+    setDays("1");
+  }
+  const chooseStep = (value: string) => {
+    const chosen = options.find((item) => item === value);
+    if (chosen !== undefined && chosen !== selected) resetStep(chosen);
+  };
   const bindStep = (button: HTMLButtonElement | null) => {
     if (!button || !screen || !offersStep) return;
     operationTriggerRef.current = button;
     const release = bindScreenFill(button, (value) => {
       const form = stepFormRef.current;
-      const chosen = options.find((item) => defaultOperations.has(item) && titles[item] === value);
-      if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
-        || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
+      const chosen = options.find((item) => stepOperations.has(item) && titles[item] === value);
+      if (chosen === undefined || !form || !choiceShown(operationPicker, form, button, titles[selected], revision, false)) return undefined;
       return {
         apply: () => chooseStep(chosen),
-        confirmed: () => stepFormRef.current === form && form.contains(button) && screen.current()
-          && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
+        confirmed: () => choiceShown(operationPicker, form, button, value, revision + (chosen === selected ? 0 : 1), false),
       };
     });
     return () => {
@@ -220,10 +235,11 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     }}>
       <label className="grid gap-1 text-sm">Step
         <Select value={selected} onValueChange={chooseStep}>
-          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined} />
+          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined}
+            data-screen-observe-only={offersStep ? undefined : ""} />
           <SelectContent aria-label="Step" data-alpha-thin-layer={screen ? operationChoicesLayer : undefined}>
             {operationChoices.map((choice) => {
-              const offered = offersStep && defaultOperations.has(choice.value);
+              const offered = offersStep && stepOperations.has(choice.value);
               return <SelectItem key={choice.value} value={choice.value}
                 data-alpha-thin-control={screen ? (offered ? builderLayer : "") : undefined}
                 data-screen-observe-only={offered ? undefined : ""}
@@ -272,10 +288,8 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
           {calendar && rows && (
             <div className="grid grid-cols-2 gap-2">
               {runDay && <label className="col-span-2 grid gap-1 text-sm">Date range
-                <Select value={useRunDay ? "relative" : "fixed"} onValueChange={(value) => setRelative(value === "relative")}>
-                  <SelectTrigger aria-label="Date range" />
-                  <SelectContent><SelectItem value="fixed">Fixed dates</SelectItem><SelectItem value="relative">From the run day</SelectItem></SelectContent>
-                </Select>
+                <ChoiceSelect label="Date range" choices={dateRanges} value={useRunDay ? "relative" : "fixed"}
+                  onValueChange={(value) => setRelative(value === "relative")} />
               </label>}
               {useRunDay ? <label className="col-span-2 grid gap-1 text-sm">Days
                 <Input type="number" min={1} max={7} step={1} value={days} onChange={(event) => setDays(event.currentTarget.value)} />
@@ -496,7 +510,7 @@ export function Authoring({ runtime, owner, offered = true, standalone }: Author
   const open = { type: "openBuilder", workflow: 0, version: 0, unfinished: activeRun } as const;
   const tell = (event: Event) => { if (builder.can(event)) void builder.send(event); };
   if (!state.open) return offered && builder.can(open) ? <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} /> : null;
-  return <AuthoringOpen runtime={runtime} standalone={standalone} builder={builder} generate={generate} state={state} model={model}
+  return <AuthoringOpen key={`${draft.owner}/${draft.editor}`} runtime={runtime} standalone={standalone} builder={builder} generate={generate} state={state} model={model}
     draftWords={draftWords} draft={draft} activeRun={activeRun} unfinished={unfinished} tell={tell} />;
 }
 
@@ -622,7 +636,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
           Draft changed elsewhere
           <div className="mt-2 flex flex-wrap gap-2">
             {builder.can({ type: "keepMine" }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(keepMyDraft())}>Keep mine</Button>}
-            {builder.can({ type: "takeSaved", steps: [] }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(takeSavedDraft())}>Take saved</Button>}
+            {builder.can({ type: "takeSaved", steps: [], name: state.name, when: state.when }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(takeSavedDraft())}>Take saved</Button>}
           </div>
         </Alert>
       )}
@@ -632,7 +646,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
         {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}
       </ol>
-      {editable && <StepInput options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
+      {editable && <StepInput key={draft.stepEditor} standalone={standalone} options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
         notes={choices?.tag === "SelectedNotes" ? choices.rows : undefined}
         calendars={choices?.tag === "CalendarRange" ? choices.rows : undefined}
         calendarAccess={state.access.grant === "Granted" || state.access.grant === "Limited"}

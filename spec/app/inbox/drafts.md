@@ -804,6 +804,12 @@ pure def alwaysTheShelfHoldsOtherDraftsOfThisSession(s: Composer): bool =
 A copy saved in Gmail's Drafts stays there until it is deleted as an
 operation, which warns that it is permanent.
 
+In native Mail, Back and the composer arrow ask before closing a nonempty
+draft. Only the owner can confirm on that same draft. Keep, dismissal and
+leaving the app cancel the question. An empty new message closes immediately.
+If Gmail did not confirm a send, the question warns that it may have gone.
+Closing the local draft never resends or recalls an email.
+
 ```quint
 pure def canAskDiscard(s: Composer, by: Actor): bool = by == Owner and editable(s)
 

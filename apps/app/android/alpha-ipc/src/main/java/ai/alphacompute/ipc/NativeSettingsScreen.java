@@ -9,10 +9,12 @@ import java.util.Set;
 public final class NativeSettingsScreen {
     public static final String HUB_LAYER = "settings-os-hub";
     public static final String HUB_TITLE = "Alpha OS";
+    public static final String UPDATES_LAYER = "settings-os-updates";
+    public static final String REFRESH_UPDATE_STATUS = "Refresh update status";
     public static final Map<String, String> OWNER_PAGES = Map.of(
         "settings-os-account", "Account",
         "settings-os-passwords", "Passwords & autofill",
-        "settings-os-updates", "System updates",
+        UPDATES_LAYER, "System updates",
         "settings-os-provider-keys", "AI engine & API keys",
         "settings-os-device-privacy", "Device & privacy"
     );

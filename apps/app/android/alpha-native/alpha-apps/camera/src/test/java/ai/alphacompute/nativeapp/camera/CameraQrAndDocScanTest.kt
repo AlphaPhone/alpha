@@ -111,6 +111,19 @@ class CameraQrAndDocScanTest {
         assertTrue(pdfName.endsWith(".pdf"))
     }
 
+    // spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
+    @Test
+    fun scanDecodeBoundsFullSizePagesAndThumbnailsWithoutUpscalingOrHalvingNearTheLimit() {
+        val pdf = DocumentPdfExporter
+        assertEquals(2048 to 1536, pdf.pageDimensions(4032, 3024))
+        assertEquals(1536 to 2048, pdf.pageDimensions(3024, 4032))
+        assertEquals(2048 to 2047, pdf.pageDimensions(2049, 2048))
+        assertEquals(2048 to 1536, pdf.pageDimensions(8064, 6048, 8192))
+        assertEquals(120 to 160, pdf.pageDimensions(3024, 4032, 160))
+        assertEquals(72 to 108, pdf.pageDimensions(72, 108, 160))
+        assertTrue(runCatching { pdf.pageDimensions(800, 1200, 0) }.isFailure)
+    }
+
     @Test
     fun partialScansAreNeverPublishedAndRefusedPublicationsDoNotConsumePages() {
         var publishes = 0

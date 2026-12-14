@@ -475,7 +475,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
     );
   });
 
-  it('skips UDS owner-fact evaluator model calls only for recorded exact-screen local turns (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
+  it('answers exact-screen local reads with zero UDS frames while leaving evaluator schema calls unspoofed (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
     const frames: Record<string, unknown>[] = [];
     await withUdsHost(
       "alpha-local-owner-facts-",
@@ -551,41 +551,15 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
           required: ["PERSONAL_ASSISTANT_OWNER_TIMEZONE", "PERSONAL_ASSISTANT_OWNER_TRAVEL"],
         };
 
-        const mergedSkipped = await controller.generate({
-          prompt: `## PERSONAL_ASSISTANT_OWNER_TIMEZONE\nCheck time zone.\n\n## PERSONAL_ASSISTANT_OWNER_TRAVEL\nCheck away status.\n\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
-          responseSchema: mergedSchema,
-        });
-        expect(mergedSkipped).toEqual({
-          text: JSON.stringify({
-            PERSONAL_ASSISTANT_OWNER_TIMEZONE: { zone: "" },
-            PERSONAL_ASSISTANT_OWNER_TRAVEL: { signal: "none", until: "" },
-          }),
-          toolCalls: [],
-          finishReason: "stop",
-        });
-
-        const tzSkipped = await controller.generate({
-          prompt: `Read the owner's latest message for their time zone.\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
-          responseSchema: tzSchema,
-        });
-        expect(tzSkipped).toEqual({ text: JSON.stringify({ zone: "" }), toolCalls: [], finishReason: "stop" });
-
-        const travelSkipped = await controller.generate({
-          prompt: `Read the owner's latest message to tell if they are away.\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
-          responseSchema: travelSchema,
-        });
-        expect(travelSkipped).toEqual({ text: JSON.stringify({ signal: "none", until: "" }), toolCalls: [], finishReason: "stop" });
-        expect(frames).toHaveLength(0);
-
         await controller.generate({
-          prompt: '## PERSONAL_ASSISTANT_OWNER_TIMEZONE\nCheck time zone.\n\nThe owner\'s message: "My timezone is America/New_York"',
+          prompt: `## PERSONAL_ASSISTANT_OWNER_TIMEZONE\nCheck time zone.\n\n## PERSONAL_ASSISTANT_OWNER_TRAVEL\nCheck away status.\n\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
           responseSchema: mergedSchema,
         });
         expect(frames).toHaveLength(1);
 
         await controller.generate({
-          prompt: `Summarize.\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
-          responseSchema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
+          prompt: '## PERSONAL_ASSISTANT_OWNER_TIMEZONE\nCheck time zone.\n\nThe owner\'s message: "My timezone is America/New_York"',
+          responseSchema: mergedSchema,
         });
         expect(frames).toHaveLength(2);
       },

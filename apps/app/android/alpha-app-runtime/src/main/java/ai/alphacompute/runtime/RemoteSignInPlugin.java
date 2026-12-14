@@ -39,6 +39,10 @@ public final class RemoteSignInPlugin extends Plugin {
         @Override public void onEvent(String subId, long index, String eventJson) {
             if (destroyed) return;
             String eventName = subId == null || subId.isBlank() ? "signInSettled" : subId;
+            if (AlphaIpcContract.CREDENTIAL_RETIRED.equals(eventName)) {
+                mainHandler.post(() -> notifyPage(AlphaIpcContract.CREDENTIAL_RETIRED_SCRIPT));
+                return;
+            }
             if (!"signInSettled".equals(eventName)
                 && !"billingReturned".equals(eventName)
                 && !"signInReadinessChanged".equals(eventName)) {
@@ -54,13 +58,7 @@ public final class RemoteSignInPlugin extends Plugin {
             mainHandler.post(() -> {
                 if (destroyed) return;
                 notifyListeners(eventName, finalPayload);
-                if ("billingReturned".equals(eventName)) {
-                    var bridge = getBridge();
-                    WebView page = bridge == null ? null : bridge.getWebView();
-                    if (page != null) {
-                        page.evaluateJavascript(BILLING_RETURN_DOM_EVENT, null);
-                    }
-                }
+                if ("billingReturned".equals(eventName)) notifyPage(BILLING_RETURN_DOM_EVENT);
             });
         }
 
@@ -68,6 +66,13 @@ public final class RemoteSignInPlugin extends Plugin {
             registeredBrokerBinder.set(null);
         }
     };
+
+    private void notifyPage(String script) {
+        if (destroyed) return;
+        var bridge = getBridge();
+        WebView page = bridge == null ? null : bridge.getWebView();
+        if (page != null) page.evaluateJavascript(script, null);
+    }
 
     @Override public void load() {
         super.load();

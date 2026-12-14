@@ -498,7 +498,7 @@ public final class AlphaCorePluginDispatch {
                 return false;
             }
             case "AlphaDevice" -> {
-                handleDevice(appContext, policy, method, args, resolve, reject);
+                handleDevice(appContext, policy, resolvedCaller, method, args, resolve, reject);
                 return true;
             }
             case "ElizaSecureStore" -> {
@@ -747,12 +747,21 @@ public final class AlphaCorePluginDispatch {
     private static void handleDevice(
         Context context,
         AlphaSuitePolicy policy,
+        String callingPackage,
         String method,
         JSONObject options,
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
         switch (method) {
+            case "imageProvisioning" -> {
+                AlphaSuitePolicy.AppRule caller = policy.ruleForPackage(callingPackage);
+                if (caller == null || !caller.imageOnly() || !"app".equals(caller.surface())) {
+                    reject.accept("UNAUTHORIZED", "Image provisioning is restricted to image-only apps.");
+                    return;
+                }
+                resolve.accept(jsonPair("admitted", AlphaImageCapability.verified(context)));
+            }
             case "takeBillingReturn" -> {
                 String session = BillingReturn.take();
                 JSONObject out = new JSONObject();

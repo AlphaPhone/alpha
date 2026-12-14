@@ -107,19 +107,28 @@ public final class NotificationPrivacyFilter {
     private static final Pattern GROUPED_OTP_PATTERN = Pattern.compile(
             "(?<![0-9a-zA-Z])[0-9](?:[ -]?[0-9]){3,7}(?![0-9a-zA-Z])");
 
+    private static final String OTP_LABEL =
+            "(?:(?:otp|2fa|mfa|totp)(?:\\s+code)?|passcode|(?:verification|security|login|"
+                    + "sign[-\\s]?in|auth(?:entication)?|confirm(?:ation)?|access|recovery|backup|one[-\\s]?time)\\s+code)";
+
     private static final Pattern OTP_CONTEXT_PATTERN = Pattern.compile(
-            "(?i)\\b(otp|2fa|mfa|totp|one[-\\s]?time|passcode|verification\\s+code|"
-                    + "security\\s+code|login\\s+code|sign[-\\s]?in\\s+code|auth(?:entication)?\\s+code|"
-                    + "confirm(?:ation)?\\s+code|access\\s+code|recovery\\s+code|backup\\s+code|"
+            "(?i)\\b(?:" + OTP_LABEL + "|one[-\\s]?time|"
                     + "do\\s+not\\s+share\\s+(?:this|your)\\s+code|"
                     + "enter\\s+(?:this|the)\\s+code|verify\\s+your\\s+(?:account|login|identity|phone|email|number|device))\\b");
 
+    private static final String MIXED_OTP =
+            "(?=[a-z-]{0,12}[0-9])(?=[0-9-]{0,12}[a-z])[a-z0-9](?:-?[a-z0-9]){3,11}";
+
     private static final Pattern OTP_DIRECT_PHRASE_PATTERN = Pattern.compile(
             "(?i)(?:(?-i:\\bG-\\d{6}\\b)|"
+                    + "\\b(?:" + OTP_LABEL + "|your\\s+code)\\b(?:\\s+is\\b)?[\\s:=#-]+"
+                    + "(?:(?:please\\s+)?(?:enter|use)\\s+(?:(?:the\\s+)?code[\\s:=#-]+)?)?" + MIXED_OTP + "\\b|"
+                    + "\\b" + MIXED_OTP + "\\s+is\\s+your\\s+(?:" + OTP_LABEL + "|code)\\b|"
                     + "<#>\\s+.*?(?:(?:[A-Za-z]-)?\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})|"
-                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
-                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
-                    + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
+                    + "\\byour\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|tracking|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\s*(?:is\\s*:?|[:])\\s*(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\b|"
+                    + "(?:^|[^0-9a-z])(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4})\\s+is\\s+your\\s+(?:(?!(?:zip|postal|area|promo|coupon|discount|tracking|referral|voucher|gift|dress|source|error|status|exit|country|dialing|bar|qr)\\b)[a-z0-9]+\\s+){0,2}code\\b|"
+                    + "\\b(?:use|enter)\\s+(?:code\\s+)?(?:" + MIXED_OTP
+                    + "|(?:[a-z]-)?(?:\\d{4,8}|\\d{3}[-\\s]\\d{3}|\\d{4}[-\\s]\\d{4}))\\s+(?:to\\s+(?:sign[-\\s]?in|log[-\\s]?in|verify|confirm|authenticate)|as\\s+your\\b)|"
                     + "\\b(?:one[-\\s]?time\\s+pin|(?:your\\s+)?pin\\s*(?:is\\s*:?|[:])\\s*\\d{4,8})\\b)");
 
     private static final Pattern PAIRING_URI_PATTERN = Pattern.compile(
@@ -141,8 +150,10 @@ public final class NotificationPrivacyFilter {
                     + "cvv|cvc|iban|pin\\s+(?:number|changed)|ssn|social\\s+security|"
                     + "fraud\\s+alert|suspicious\\s+charge|atm\\s+withdrawal|"
                     + "payment\\s+(?:sent|received|declined|authorized)|withdrawal|ach\\s+transfer|"
-                    + "transaction\\s+alert|(?:charge|transfer)\\s+of\\s+\\$?\\d|"
-                    + "(?:balance\\s+is|deposited|withdrawn|spent|charged)\\s+\\$?\\d)\\b");
+                    + "(?:payment|deposit(?:\\s+(?:received|of))?|balance)\\s*(?::\\s*)?(?:[+-]\\s*)?\\p{Sc}\\s*(?:[+-]\\s*)?\\d+|"
+                    + "transaction\\s+alert|(?:(?:charge|transfer)\\s+of|balance\\s+is|deposited|withdrawn|charged|"
+                    + "spent(?!\\s+\\d+(?:[.,]\\d+)?\\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\b))"
+                    + "\\s+(?:[+-]\\s*)?(?:\\p{Sc}\\s*(?:[+-]\\s*)?)?\\d+)\\b");
 
     private NotificationPrivacyFilter() {}
 
@@ -212,27 +223,23 @@ public final class NotificationPrivacyFilter {
         if (stripped.isEmpty() && spaced.isEmpty()) {
             return Sensitivity.CLEAR;
         }
-        final boolean hasOtpContext = OTP_CONTEXT_PATTERN.matcher(stripped).find()
-                || OTP_CONTEXT_PATTERN.matcher(spaced).find();
-        final boolean hasOtpDigits = hasOtpContext && (OTP_DIGITS_PATTERN.matcher(stripped).find()
-                || OTP_DIGITS_PATTERN.matcher(spaced).find()
-                || GROUPED_OTP_PATTERN.matcher(stripped).find()
-                || GROUPED_OTP_PATTERN.matcher(spaced).find());
-        if (hasOtpDigits
-                || OTP_DIRECT_PHRASE_PATTERN.matcher(stripped).find()
-                || OTP_DIRECT_PHRASE_PATTERN.matcher(spaced).find()) {
+        final String alternate = stripped.equals(spaced) ? null : spaced;
+        if (matchesEither(OTP_DIRECT_PHRASE_PATTERN, stripped, alternate)
+                || (matchesEither(OTP_CONTEXT_PATTERN, stripped, alternate)
+                    && (matchesEither(OTP_DIGITS_PATTERN, stripped, alternate)
+                        || matchesEither(GROUPED_OTP_PATTERN, stripped, alternate)))) {
             return Sensitivity.OTP_CODE;
         }
-        if (PAIRING_URI_PATTERN.matcher(stripped).find()
-                || CREDENTIAL_CONTENT_PATTERN.matcher(stripped).find()
-                || CREDENTIAL_CONTENT_PATTERN.matcher(spaced).find()) {
+        if (matchesEither(PAIRING_URI_PATTERN, stripped, alternate)
+                || matchesEither(CREDENTIAL_CONTENT_PATTERN, stripped, alternate)) {
             return Sensitivity.CREDENTIAL;
         }
-        if (FINANCIAL_CONTENT_PATTERN.matcher(stripped).find()
-                || FINANCIAL_CONTENT_PATTERN.matcher(spaced).find()) {
-            return Sensitivity.FINANCIAL;
-        }
-        return Sensitivity.CLEAR;
+        return matchesEither(FINANCIAL_CONTENT_PATTERN, stripped, alternate)
+                ? Sensitivity.FINANCIAL : Sensitivity.CLEAR;
+    }
+
+    private static boolean matchesEither(Pattern pattern, String text, String alternate) {
+        return pattern.matcher(text).find() || (alternate != null && pattern.matcher(alternate).find());
     }
 
     /** Returns true when {@code text} contains OTP, credential, or financial indicators. */

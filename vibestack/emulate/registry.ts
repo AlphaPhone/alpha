@@ -1573,6 +1573,9 @@ export function auditExternalServices(root: string, options?: AuditExternalServi
       if (line.includes("://")) {
         URL_LITERAL_RE.lastIndex = 0;
         for (const match of line.matchAll(URL_LITERAL_RE)) {
+          // An XML namespace identifies names in the element. Other attributes and
+          // network calls on the same host can still point at external services.
+          if (/<[\w:.-]+(?:\s[^<>]*)?\sxmlns(?::[\w.-]+)?\s*=\s*$/.test(line.slice(0, match.index))) continue;
           const rawUrl = match[1]!;
           const schemeEnd = rawUrl.indexOf("://");
           const authority = schemeEnd >= 0 ? rawUrl.slice(schemeEnd + 3).split(/[/?#]/, 1)[0] ?? "" : "";

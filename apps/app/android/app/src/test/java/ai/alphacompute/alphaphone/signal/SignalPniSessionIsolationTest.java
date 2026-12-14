@@ -1,3 +1,4 @@
+// spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
 package ai.alphacompute.alphaphone.signal;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -263,7 +264,6 @@ public final class SignalPniSessionIsolationTest {
         assertArrayEquals(bytes("outbound sync or chat message"), decryptAtBob(bob, ownAciAddress, outbound));
     }
 
-    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
     private IdentityKeyPair reproduceReversedBuilder() throws Exception {
         IdentityKeyPair peer = IdentityKeyPair.generate();
         SignalProtocolAddress peerAddress = new SignalProtocolAddress(BOB_ACI, OWN_DEVICE_ID);

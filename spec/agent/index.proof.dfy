@@ -63,7 +63,7 @@ lemma AppsNotNativeA(i: int)
 }
 
 lemma AppsNotNativeB(i: int)
-  requires 15 <= i < 31
+  requires 15 <= i < 33
   ensures pageRoutesApps[i] !in nativeSpeechRoutes
   ensures pageRoutesApps[i] !in nativeControlRoutes
   ensures pageRoutesApps[i] !in nativeMessagesReviewRoutes
@@ -71,7 +71,7 @@ lemma AppsNotNativeB(i: int)
   if i == 15 { NotNativeSpeechOrControl(pageRoutesApps[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesApps[16]); } else if i == 17 { NotNativeSpeechOrControl(pageRoutesApps[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesApps[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesApps[19]); }
   else if i == 20 { NotNativeSpeechOrControl(pageRoutesApps[20]); } else if i == 21 { NotNativeSpeechOrControl(pageRoutesApps[21]); } else if i == 22 { NotNativeSpeechOrControl(pageRoutesApps[22]); } else if i == 23 { NotNativeSpeechOrControl(pageRoutesApps[23]); } else if i == 24 { NotNativeSpeechOrControl(pageRoutesApps[24]); }
   else if i == 25 { NotNativeSpeechOrControl(pageRoutesApps[25]); } else if i == 26 { NotNativeSpeechOrControl(pageRoutesApps[26]); } else if i == 27 { NotNativeSpeechOrControl(pageRoutesApps[27]); } else if i == 28 { NotNativeSpeechOrControl(pageRoutesApps[28]); } else if i == 29 { NotNativeSpeechOrControl(pageRoutesApps[29]); }
-  else { NotNativeSpeechOrControl(pageRoutesApps[30]); }
+  else if i == 30 { NotNativeSpeechOrControl(pageRoutesApps[30]); } else if i == 31 { NotNativeSpeechOrControl(pageRoutesApps[31]); } else { NotNativeSpeechOrControl(pageRoutesApps[32]); }
 }
 
 lemma AppsNotNative(route: Route)
@@ -80,8 +80,8 @@ lemma AppsNotNative(route: Route)
   ensures route !in nativeControlRoutes
   ensures route !in nativeMessagesReviewRoutes
 {
-  assert |pageRoutesApps| == 31;
-  var i :| 0 <= i < 31 && pageRoutesApps[i] == route;
+  assert |pageRoutesApps| == 33;
+  var i :| 0 <= i < 33 && pageRoutesApps[i] == route;
   if i < 15 { AppsNotNativeA(i); } else { AppsNotNativeB(i); }
 }
 
@@ -155,13 +155,14 @@ lemma TasksWalletNotNativeC(i: int)
 }
 
 lemma TasksWalletNotNativeD(i: int)
-  requires 30 <= i < 38
+  requires 30 <= i < 40
   ensures pageRoutesTasksWallet[i] !in nativeSpeechRoutes
   ensures pageRoutesTasksWallet[i] !in nativeControlRoutes
   ensures pageRoutesTasksWallet[i] !in nativeMessagesReviewRoutes
 {
   if i == 30 { NotNativeSpeechOrControl(pageRoutesTasksWallet[30]); } else if i == 31 { NotNativeSpeechOrControl(pageRoutesTasksWallet[31]); } else if i == 32 { NotNativeSpeechOrControl(pageRoutesTasksWallet[32]); } else if i == 33 { NotNativeSpeechOrControl(pageRoutesTasksWallet[33]); }
-  else if i == 34 { NotNativeSpeechOrControl(pageRoutesTasksWallet[34]); } else if i == 35 { NotNativeSpeechOrControl(pageRoutesTasksWallet[35]); } else if i == 36 { NotNativeSpeechOrControl(pageRoutesTasksWallet[36]); } else { NotNativeSpeechOrControl(pageRoutesTasksWallet[37]); }
+  else if i == 34 { NotNativeSpeechOrControl(pageRoutesTasksWallet[34]); } else if i == 35 { NotNativeSpeechOrControl(pageRoutesTasksWallet[35]); } else if i == 36 { NotNativeSpeechOrControl(pageRoutesTasksWallet[36]); } else if i == 37 { NotNativeSpeechOrControl(pageRoutesTasksWallet[37]); }
+  else if i == 38 { NotNativeSpeechOrControl(pageRoutesTasksWallet[38]); } else { NotNativeSpeechOrControl(pageRoutesTasksWallet[39]); }
 }
 
 lemma TasksWalletNotNative(route: Route)
@@ -170,8 +171,8 @@ lemma TasksWalletNotNative(route: Route)
   ensures route !in nativeControlRoutes
   ensures route !in nativeMessagesReviewRoutes
 {
-  assert |pageRoutesTasksWallet| == 38;
-  var i :| 0 <= i < 38 && pageRoutesTasksWallet[i] == route;
+  assert |pageRoutesTasksWallet| == 40;
+  var i :| 0 <= i < 40 && pageRoutesTasksWallet[i] == route;
   if i < 10 { TasksWalletNotNativeA(i); } else if i < 20 { TasksWalletNotNativeB(i); } else if i < 30 { TasksWalletNotNativeC(i); } else { TasksWalletNotNativeD(i); }
 }
 

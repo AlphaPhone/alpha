@@ -25,6 +25,10 @@ Ask Alpha before closing the menu and returning focus to its button. A
 nonmodal menu lets a press outside reach the page. A withheld menu shares
 neither its actions nor its focus scope with Ask Alpha.
 
+When Ask Alpha opens inside a layer, it shares the space above the
+keyboard. The latest reply stays readable between the header and the
+composer, and the owner can still reach the layer's fields and controls.
+
 An ordinary sheet can offer Ask Alpha at its foot, inside the same focus
 scope as its fields. The World Clock city picker keeps its search open
 while the owner asks Alpha to fill it. Filling the search filters the

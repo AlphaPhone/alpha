@@ -7,9 +7,11 @@ endif
 PRODUCT_PACKAGES += AlphaFrameworkOverlay AlphaSystemUIOverlay AlphaSettingsOverlay AlphaSettingsProviderOverlay AlphaNavigationOverlay
 PRODUCT_PRODUCT_PROPERTIES += ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural
 ifneq ($(wildcard $(alpha_branding_dir)/generated/bootanimation.zip),)
-PRODUCT_COPY_FILES += \
+# The first copy to each product destination wins.
+PRODUCT_COPY_FILES := \
     $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation.zip \
-    $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation-dark.zip
+    $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation-dark.zip \
+    $(PRODUCT_COPY_FILES)
 endif
 ifneq ($(wildcard $(alpha_branding_dir)/alpha-audio.mk),)
 $(call inherit-product, $(alpha_branding_dir)/alpha-audio.mk)

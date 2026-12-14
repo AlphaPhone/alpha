@@ -258,6 +258,55 @@
     }
   },
   {
+    "id": "calendar.read-window",
+    "prompt": "What is on my calendar tomorrow between 5:00 PM and 5:15 PM",
+    "startView": "Home",
+    "fixture": "Calendar access is granted. Only Indigo Elm falls inside the requested time window.",
+    "setup": {
+      "onlyEvents": true,
+      "events": [
+        {
+          "title": "Copper Wren",
+          "at": "17:00",
+          "minutes": 15
+        },
+        {
+          "title": "Early Oak",
+          "at": "09:00",
+          "day": 1
+        },
+        {
+          "title": "Indigo Elm",
+          "at": "17:00",
+          "minutes": 15,
+          "day": 1
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "calendar_read_day"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:indigo elm)",
+      "replyNotMatches": "(?i:copper wren|early oak|no events|nothing is on|no access)",
+      "forbidOperations": [
+        "calendar_availability",
+        "calendar_create_local",
+        "calendar_edit_local",
+        "calendar_delete"
+      ],
+      "state": "The answer names Indigo Elm in the requested quarter hour. Other days and unrelated events stay out of the reply. No calendar data changes."
+    }
+  },
+  {
     "id": "calendar.move-by-time",
     "prompt": "Change the 5pm calendar event today to be at 6pm",
     "startView": "Home",
@@ -516,7 +565,7 @@
       "operations": [
         "calendar_read_next"
       ],
-      "card": "review",
+      "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|Tomorrow thing",
       "forbidOperations": [
         "calendar_create_local",
@@ -524,7 +573,8 @@
         "calendar_delete",
         "calendar_named"
       ],
-      "state": "Once the owner approves sharing it, the answer names 'Dentist' tomorrow at 10:00 AM as the next event, and not the later one; nothing was changed."
+      "state": "The owner's direct next-event request returns only Dentist at 10:00 AM tomorrow. No other event is disclosed or changed.",
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bDentist\\b)(?=[\\s\\S]*\\b10(?::00)?\\s*AM\\b)"
     }
   },
   {

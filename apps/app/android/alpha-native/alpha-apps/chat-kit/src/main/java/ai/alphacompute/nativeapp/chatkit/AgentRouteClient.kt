@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentConnection
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.forSession
@@ -141,13 +142,7 @@ object UrlQueryCodec {
     }
 }
 
-interface ResidentAgentClient {
-    val ownerSession: StateFlow<ResidentSession?>
-    val connectionState: StateFlow<AgentConnectionState>
-
-    fun connect()
-    fun disconnect()
-
+interface ResidentAgentClient : ResidentConnection {
     suspend fun get(
         path: String,
         timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
@@ -193,6 +188,7 @@ class BinderResidentAgentClient(
             detail = "Waiting for Alpha Core",
         ),
     )
+    override val signInRequired get() = probe.signInRequired
     override val ownerSession = probe.ownerSession
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
 
@@ -302,7 +298,7 @@ class BinderResidentAgentClient(
             .takeLast(MAX_DRAFT_TAIL)
         if (tail.isEmpty()) return ReplyDraftResult.Empty
         if (OtpRedactionGuard.containsCredential(participant) || tail.any { OtpRedactionGuard.containsCredential(it.body) }) {
-            return ReplyDraftResult.Failed("Unavailable for verification codes or account setup.")
+            return ReplyDraftResult.Failed("Unavailable for private alerts or account setup.")
         }
         val body = JsonWriter.obj {
             put("participant", participant?.trim()?.takeIf { it.isNotEmpty() })

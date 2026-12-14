@@ -5,6 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.Agenda;
+import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
@@ -22,8 +24,99 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaAgentBrokerHeadersTest {
+    @Test public void calendarReplyOptInIsOwnerBoundAndNeverForwarded() throws Exception {
+        var session = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "b".repeat(64));
+        var headers = new JSONObject().put("X-Alpha-Owner-Scope", session.ownerScope()).put("X-Alpha-Owner-Epoch", "7");
+        String assistant = "ai.alphacompute.native.assistant", overlay = "ai.alphacompute.os.overlay";
+        var original = AlphaAgentBrokerService.parseRequestHeaders(headers.toString(), session, false);
+        assertEquals(null, original.calendarPackage(assistant));
+        String optIn = "X-Alpha-Calendar-Completion";
+        var parsed = AlphaAgentBrokerService.parseRequestHeaders(headers.put(optIn, "1").toString(), session, false);
+        assertEquals(assistant, parsed.calendarPackage(assistant));
+        assertEquals(overlay, parsed.calendarPackage(overlay));
+        assertEquals(null, parsed.calendarPackage("ai.alphacompute.native.calendar"));
+        assertTrue(parsed.headers().isEmpty());
+        assertFalse(parsed.calendarOwner(assistant));
+        assertFalse(parsed.calendarOwner(overlay));
+        var direct = new JSONObject(headers.toString()).put("X-Alpha-Calendar-Owner", "1");
+        var owned = AlphaAgentBrokerService.parseRequestHeaders(direct.toString(), session, false);
+        assertTrue(owned.calendarOwner(overlay));
+        assertTrue(owned.calendarOwner(assistant));
+        assertFalse(owned.calendarOwner("ai.alphacompute.native.calendar"));
+        assertTrue(owned.headers().isEmpty());
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(direct.put("x-alpha-calendar-owner", "1").toString(), session));
+        direct.remove("x-alpha-calendar-owner");
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(direct.put("X-Alpha-Calendar-Owner", true).toString(), session));
+        direct.remove(optIn);
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(direct.put("X-Alpha-Calendar-Owner", "1").toString(), session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.put("x-alpha-calendar-completion", "1").toString(), session));
+        headers.remove("x-alpha-calendar-completion");
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.put(optIn, 1).toString(), session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(headers.put(optIn, "1").put("X-Alpha-Owner-Epoch", "6").toString(), session));
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders(new JSONObject().put(optIn, "1").toString(), session));
+    }
+
     private static final String VALID_ENROLLMENT_KEY =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    @Test
+    public void agendaRefreshTargetsOnlyTheAffectedWidgetsAfterWrites() {
+        String events = "/api/lifeops/calendar/events";
+        String item = "/api/alpha/reminders/items";
+        assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("POST", events));
+        assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("PATCH", events + "/e1/"));
+        assertEquals(Agenda.DAY, AlphaAgentBrokerService.changedAgenda("DELETE", events + "/e1?version=v1"));
+        assertEquals(Agenda.BRIEF, AlphaAgentBrokerService.changedAgenda("POST", "/api/notes/interact"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("POST", item));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("PATCH", item + "/r1"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("DELETE", item + "/r1?idempotencyKey=a"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("DELETE", "/api/alpha/reminders/lists/l1?mode=cascade"));
+        assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("POST", "/api/alpha/calendar/reopen-reminder"));
+        for (String action : List.of("complete", "reopen", "restore", "snooze")) {
+            assertEquals(Agenda.BOTH, AlphaAgentBrokerService.changedAgenda("POST", item + "/r%3A1/" + action));
+        }
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("GET", "/api/alpha/reminders"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("GET", "/api/notes/state"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("POST", "/api/notes/trash/erase"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("DELETE", events + "/e1/other"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("POST", item + "/r1/complete/extra"));
+        assertEquals(null, AlphaAgentBrokerService.changedAgenda("PATCH", item + "/r1/complete"));
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    @Test
+    public void commsRefreshUsesTheMutatedProviderAndSkipsReadsAndUnrelatedRoutes() {
+        String signal = "/api/signal/account/";
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("POST", signal + "sign%2Dout/"));
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("POST", signal + "read"));
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("POST", signal + "chats/a%3Ab/archive"));
+        assertEquals(Source.SIGNAL, AlphaAgentBrokerService.changedComms("DELETE", signal + "chats/a"));
+        assertEquals(Source.TELEGRAM, AlphaAgentBrokerService.changedComms("POST", "/api/telegram/account/delete"));
+        assertEquals(Source.TELEGRAM, AlphaAgentBrokerService.changedComms("POST", "/api/telegram/account/sign-out"));
+        String slack = "/api/slack/accounts/T1/";
+        assertEquals(Source.SLACK, AlphaAgentBrokerService.changedComms("POST", slack + "sign-out"));
+        assertEquals(Source.SLACK, AlphaAgentBrokerService.changedComms("POST", slack + "conversations/C2/mark?ts=1"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("GET", signal + "chats?limit=20"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("POST", signal + "front"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("POST", slack + "conversations/C2/mark/extra"));
+        assertEquals(null, AlphaAgentBrokerService.changedComms("DELETE", signal + "chats/a/mute"));
+    }
+
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    public void timerRefreshFollowsClockWritesAndIgnoresReadsAndOtherResources() {
+        String clock = "/api/alpha/clock";
+        assertTrue(AlphaAgentBrokerService.changesTimers("PUT", clock));
+        assertTrue(AlphaAgentBrokerService.changesTimers("POST", clock + "/timers/"));
+        assertTrue(AlphaAgentBrokerService.changesTimers("PATCH", clock + "/timers/tea?from=clock"));
+        assertTrue(AlphaAgentBrokerService.changesTimers("DELETE", clock + "/timers/tea"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("GET", clock));
+        assertFalse(AlphaAgentBrokerService.changesTimers("GET", clock + "/timers/tea"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("PATCH", clock + "/alarms/tea"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("PATCH", clock + "/timers/tea/other"));
+        assertFalse(AlphaAgentBrokerService.changesTimers("POST", clock + "/timers-old"));
+    }
 
     @Test
     public void signalSignOutWithholdsUnconfirmedSuccessAndLeavesOtherProvidersAndFailuresAlone() throws Exception {
@@ -54,6 +147,11 @@ public final class AlphaAgentBrokerHeadersTest {
         assertEquals(2, error.length());
         assertEquals("SIGNAL_UNLINK_UNCONFIRMED", error.getString("code"));
         assertTrue(error.getString("message").contains("primary phone"));
+    }
+
+    @Test
+    public void privateRegistrationHeaderCannotCrossTheAppBroker() {
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders("{\"X-ELIZA-Device-context\":\"registered-capabilities-v1\"}"));
     }
 
     @Test

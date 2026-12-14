@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.createBitmap
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.Dispatchers
@@ -107,10 +108,9 @@ private fun renderPage(cache: File, bytes: ByteArray, page: Int): Rendered {
                     pdf.openPage(page).use { sheet ->
                         require(sheet.width > 0 && sheet.height > 0)
                         val scale = minOf(2.0, 2048.0 / max(sheet.width, sheet.height))
-                        val bitmap = Bitmap.createBitmap(
+                        val bitmap = createBitmap(
                             (sheet.width * scale).roundToInt().coerceAtLeast(1),
                             (sheet.height * scale).roundToInt().coerceAtLeast(1),
-                            Bitmap.Config.ARGB_8888,
                         )
                         bitmap.eraseColor(android.graphics.Color.WHITE)
                         sheet.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

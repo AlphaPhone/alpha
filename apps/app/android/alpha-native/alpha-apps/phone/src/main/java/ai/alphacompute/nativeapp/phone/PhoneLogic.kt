@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.ipc.AlphaDialHandoff
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -7,7 +8,6 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
-import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
@@ -51,7 +51,9 @@ internal val keypadRows = listOf(
     listOf(DialKeySpec("*", ""), DialKeySpec("0", "+"), DialKeySpec("#", "")),
 )
 
-internal val String.hasRoomForDialDigit: Boolean get() = length < 16
+// spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none"
+private const val INVALID_DIAL_NUMBER = "Couldn’t open this number. Check it and try again."
+internal val String.hasRoomForDialDigit: Boolean get() = length < AlphaDialHandoff.MAX_DIGITS
 
 enum class PhoneDataSource {
     SYSTEM_PROVIDER,
@@ -122,7 +124,24 @@ data class CallLogEntry(
     val timeLabel: String,
     val durationLabel: String? = null,
     val agentInsight: CallAgentInsight? = null,
-)
+) {
+    internal val recentTitle: String
+        get() = displayName ?: agentInsight?.label ?: phoneNumber
+
+    internal fun recentSubtitle(phoneLabel: String?): String = buildString {
+        when {
+            direction == CallDirection.VOICEMAIL -> append("Voicemail")
+            displayName != null -> append(phoneLabel ?: "Mobile")
+            recentTitle != phoneNumber -> append(phoneNumber)
+        }
+        if (isNotEmpty()) append(" · ")
+        append(timeLabel)
+        if (durationLabel != null && direction != CallDirection.VOICEMAIL) {
+            append(" · ")
+            append(durationLabel)
+        }
+    }
+}
 
 internal data class RecentContactTarget(val recentId: String, val contactId: String)
 
@@ -182,6 +201,8 @@ data class PhoneUiState(
     val selectedTab: PhoneTab = PhoneTab.RECENTS,
     val searchQuery: String = "",
     val dialInput: String = "",
+    val dialRevision: Long = 0,
+    val checkingDialTarget: Boolean = false,
     val contacts: List<ContactEntry> = emptyList(),
     val recents: List<CallLogEntry> = emptyList(),
     val voicemails: List<VoicemailEntry> = emptyList(),
@@ -220,37 +241,10 @@ internal fun PhoneUiState.expandedRecentContact(target: RecentContactTarget): Co
 }
 
 object PhoneDialUriParser {
-    fun decodePercentEscapes(raw: String): String {
-        if (!raw.contains('%')) return raw
-        val out = ByteArrayOutputStream(raw.length)
-        var i = 0
-        while (i < raw.length) {
-            val ch = raw[i]
-            if (ch == '%' && i + 2 < raw.length) {
-                val hi = raw[i + 1].digitToIntOrNull(16)
-                val lo = raw[i + 2].digitToIntOrNull(16)
-                if (hi != null && lo != null) {
-                    out.write((hi shl 4) or lo)
-                    i += 3
-                    continue
-                }
-            }
-            out.write(ch.toString().toByteArray(Charsets.UTF_8))
-            i += 1
-        }
-        return out.toString(Charsets.UTF_8.name())
-    }
-
     fun parseDialableNumber(raw: String): String {
         val trimmed = raw.trim()
-        val withoutScheme = if (trimmed.startsWith("tel:", ignoreCase = true)) {
-            trimmed.substring(4)
-        } else {
-            trimmed
-        }
-        val withoutParams = withoutScheme.substringBefore(';').substringBefore('?').substringBefore('#')
-        val decoded = decodePercentEscapes(withoutParams)
-        return decoded.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        val part = if (trimmed.startsWith("tel:", ignoreCase = true)) trimmed.substring(4) else trimmed
+        return AlphaDialHandoff.fromEncodedPart(part)
     }
 
     fun extractDialableFromIntent(
@@ -266,7 +260,7 @@ object PhoneDialUriParser {
         if (isDial && cleanScheme.isNotEmpty() && cleanScheme != "tel") return ""
         val raw = rawSchemeSpecificPart?.trim().orEmpty()
         if (raw.isEmpty()) return ""
-        return parseDialableNumber(raw)
+        return AlphaDialHandoff.fromEncodedPart(raw)
     }
 }
 
@@ -325,8 +319,8 @@ object T9DialMatcher {
     }
 
     fun formatDialNumber(raw: String): String {
-        if (raw.any { it == '*' || it == '#' || it == '+' }) return raw
-        val digits = digitsOnly(raw)
+        val digits = AlphaDialHandoff.dialText(raw)
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return raw
         return when {
             digits.length <= 3 -> digits
             digits.length <= 6 -> "(${digits.substring(0, 3)}) ${digits.substring(3)}"
@@ -610,39 +604,64 @@ class PhoneStore(
         }
     }
 
+    private fun PhoneUiState.editDial(number: String) = copy(
+        dialInput = number,
+        dialRevision = dialRevision + 1,
+        phoneStatusMessage = phoneStatusMessage.takeUnless { it == INVALID_DIAL_NUMBER },
+    )
+
     fun appendDialChar(ch: String) {
+        if (ch.length != 1 || !AlphaDialHandoff.isDialCharacter(ch[0])) return
         _uiState.update { state ->
-            if (state.dialInput.hasRoomForDialDigit) state.copy(dialInput = state.dialInput + ch) else state
+            if (state.dialInput.hasRoomForDialDigit) state.editDial(state.dialInput + ch) else state
         }
     }
 
     fun backspaceDial() {
         _uiState.update { state ->
-            if (state.dialInput.isEmpty()) state else state.copy(dialInput = state.dialInput.dropLast(1))
+            if (state.dialInput.isEmpty()) state else state.editDial(state.dialInput.dropLast(1))
         }
     }
 
     fun clearDial() {
-        _uiState.update { it.copy(dialInput = "") }
+        _uiState.update { it.editDial("") }
     }
 
-    internal fun openDialIntent(action: String?, scheme: String?, rawNumber: String?) {
-        val cleaned = PhoneDialUriParser.extractDialableFromIntent(action, scheme, rawNumber)
-        if (cleaned.isNotEmpty()) {
-            showDialInput(cleaned)
-        } else if (action == "android.intent.action.DIAL") {
-            selectTab(PhoneTab.KEYPAD)
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    internal fun openDialIntent(action: String?, scheme: String?, rawNumber: String?, hasFragment: Boolean = false) {
+        val dial = action == "android.intent.action.DIAL"
+        if (!dial && (action != "android.intent.action.VIEW" || !scheme.equals("tel", true))) return
+        val bare = dial && rawNumber.isNullOrEmpty() && (scheme.isNullOrEmpty() || scheme.equals("tel", true))
+        val number = if (hasFragment) "" else PhoneDialUriParser.extractDialableFromIntent(action, scheme, rawNumber)
+        showDialInput(number, bare && !hasFragment)
+    }
+
+    fun prefillDialFromIntent(number: String): Boolean {
+        val cleaned = PhoneDialUriParser.parseDialableNumber(number)
+        return cleaned.isNotEmpty() && showDialInput(cleaned, false)
+    }
+
+    internal fun openAgentKeypad(numbers: List<String>, allowBlank: Boolean): Boolean {
+        val number = numbers.map(AlphaDialHandoff::dialText).distinct().singleOrNull().orEmpty()
+        return showDialInput(number, allowBlank && numbers.isEmpty())
+    }
+
+    private fun showDialInput(number: String, emptyKeypad: Boolean): Boolean {
+        val accepted = number.isNotEmpty() || emptyKeypad
+        _uiState.update { state ->
+            val keypad = state.switchTab(PhoneTab.KEYPAD).editDial(number).copy(contactDetail = null)
+            if (accepted) keypad else keypad.copy(phoneStatusMessage = INVALID_DIAL_NUMBER)
         }
+        return accepted
     }
 
-    fun prefillDialFromIntent(number: String): Boolean =
-        showDialInput(PhoneDialUriParser.parseDialableNumber(number))
-
-    private fun showDialInput(cleaned: String): Boolean {
-        if (cleaned.isEmpty()) return false
-        _uiState.update { it.switchTab(PhoneTab.KEYPAD).copy(dialInput = cleaned, contactDetail = null) }
-        return true
+    internal fun checkingDialTarget(waiting: Boolean) {
+        _uiState.update { it.copy(checkingDialTarget = waiting) }
     }
+
+    internal fun canCallFromScreen(shown: PhoneUiState, target: String, name: String?): Boolean =
+        uiState.value === shown && !shown.checkingDialTarget && target.isNotBlank() &&
+            (shown.selectedTab != PhoneTab.KEYPAD || name != null || target == shown.dialInput)
 
     fun toggleExpandedRecent(entryId: String) {
         toggleExpandedRecent(entryId) { true }
@@ -850,7 +869,12 @@ class PhoneStore(
     fun startCall(phoneNumber: String, displayName: String? = null) {
         val trimmed = phoneNumber.trim()
         if (trimmed.isEmpty() || TelecomCallBridge.liveCall.value != null) return
-        val accepted = systemProvider.placeSystemCall(trimmed) == CallPlaceOutcome.TELECOM_PLACED
+        val destination = AlphaDialHandoff.dialText(trimmed)
+        if (destination.isEmpty()) {
+            _uiState.update { it.copy(phoneStatusMessage = INVALID_DIAL_NUMBER) }
+            return
+        }
+        val accepted = systemProvider.placeSystemCall(destination) == CallPlaceOutcome.TELECOM_PLACED
         _uiState.update { state ->
             state.copy(
                 phoneStatusMessage = when {
@@ -1173,18 +1197,21 @@ object PhoneContextBuilder {
 
 // spec/app/phone/index.md, "Story: See my recent calls"; spec/app/phone/voicemail.md, "Story: See my voicemail"
 internal class PendingPhoneOpen(private val store: PhoneStore) {
-    private data class Position(val tab: PhoneTab, val filter: RecentsFilter, val search: String, val dial: String)
+    private data class Position(
+        val tab: PhoneTab, val filter: RecentsFilter, val search: String, val dial: String, val revision: Long,
+    )
     private class Request(val position: Position, val handoff: (() -> VerifiedAgentOpen?)?)
     private var pending: Request? = null
 
     private fun position() = with(store.uiState.value) {
         if (activeCall != null || newContactDraft != null || contactDetail != null || showBlockedNumbersSheet || expandedRecentId != null) null
-        else Position(selectedTab, recentsFilter, searchQuery, dialInput)
+        else Position(selectedTab, recentsFilter, searchQuery, dialInput, dialRevision)
     }
 
     fun cancel() {
         val request = pending ?: return
         pending = null
+        store.checkingDialTarget(false)
         request.handoff?.invoke()?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
     }
 
@@ -1196,6 +1223,7 @@ internal class PendingPhoneOpen(private val store: PhoneStore) {
             return false
         }
         pending = Request(position, handoff)
+        store.checkingDialTarget(handoff != null && position.tab == PhoneTab.KEYPAD)
         return true
     }
 
@@ -1204,8 +1232,21 @@ internal class PendingPhoneOpen(private val store: PhoneStore) {
         if (store.uiState.value.providerRead != ticket) return
         if (request.position != position()) return cancel()
         pending = null
-        if (request.handoff == null) store.openVoicemailTab()
-        else request.handoff.invoke()?.let { PhoneAgentOpenHandler.apply(store, it) }
+        if (request.handoff == null) {
+            store.openVoicemailTab()
+            return
+        }
+        val verified = try {
+            request.handoff.invoke()
+        } finally {
+            if (pending == null) store.checkingDialTarget(false)
+        }
+        if (verified == null) return
+        if (pending != null || request.position != position() || store.uiState.value.providerRead != ticket) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return
+        }
+        PhoneAgentOpenHandler.apply(store, verified)
     }
 }
 
@@ -1235,14 +1276,27 @@ object PhoneAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return false
         }
-        val dialNumber = when {
-            firstLower == "dial" -> target.secondSegment() ?: target.queryOrPayload("number", "phone", "phoneNumber")
-            else -> target.queryOrPayload("number", "phone", "phoneNumber")
+        val numbers = buildList<String> {
+            if (firstLower == "dial") target.secondSegment()?.let(::add)
+            for (key in listOf("number", "phone", "phoneNumber")) {
+                target.queryParams[key]?.let(::add)
+                target.payloadString(key)?.let(::add)
+            }
         }
-        if (!dialNumber.isNullOrBlank()) {
-            val accepted = store.prefillDialFromIntent(dialNumber)
-            if (accepted) verified.reply(true, """{"view":"phone","action":"dial_prefill"}""", null)
-            else verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+        if (numbers.isNotEmpty() || firstLower == "dial" || tab == PhoneTab.KEYPAD) {
+            val query = verified.uri.substringAfter('?', "").substringBefore('#')
+            val pathLimit = if (firstLower == "dial") 2 else 1
+            val unambiguous = '#' !in verified.uri && '+' !in query && target.pathSegments.size <= pathLimit &&
+                query.split('&').count { it.isNotEmpty() } == target.queryParams.size
+            val accepted = store.openAgentKeypad(
+                if (unambiguous) numbers else emptyList(),
+                unambiguous && tab == PhoneTab.KEYPAD && firstLower != "dial",
+            )
+            when {
+                !accepted -> verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                numbers.isEmpty() -> verified.reply(true, """{"view":"phone"}""", null)
+                else -> verified.reply(true, """{"view":"phone","action":"dial_prefill"}""", null)
+            }
             return accepted
         }
         val contactId = when {

@@ -100,6 +100,28 @@ export const locks = path.join(os.homedir(), ".cache/alpha/locks");
 /** A lock another holder kept for longer than the caller would wait. */
 export class LockBusy extends Error {}
 
+const darwinLock = `
+import fcntl, os, sys, time
+file, mode, wait, *command = sys.argv[1:]
+lock = open(file, "a")
+operation = fcntl.LOCK_SH if mode == "-s" else fcntl.LOCK_EX
+if not wait:
+    fcntl.flock(lock, operation)
+else:
+    deadline = time.monotonic() + float(wait)
+    while True:
+        try:
+            fcntl.flock(lock, operation | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                sys.exit(1)
+            time.sleep(min(remaining, 0.05))
+os.set_inheritable(lock.fileno(), True)
+os.execvp(command[0], command)
+`;
+
 /**
  * Do `work` while holding the lock file `name` of the shared locks, alone or `shared` with other holders, as `flock`
  * holds it: a rebuild holds the trees alone, a run shares them, and regenerating `gen/` holds the lock the agents agreed
@@ -108,10 +130,13 @@ export class LockBusy extends Error {}
  */
 export async function locked<A>(name: string, shared: boolean, work: () => Promise<A>, waitSeconds?: number): Promise<A> {
   fs.mkdirSync(locks, { recursive: true });
-  const wait = waitSeconds === undefined ? [] : ["-w", String(waitSeconds)];
+  const mode = shared ? "-s" : "-x";
+  const file = path.join(locks, name);
+  const wait = waitSeconds?.toString() ?? "";
+  const darwin = process.platform === "darwin";
   return whileHeld(
-    "flock",
-    [shared ? "-s" : "-x", ...wait, path.join(locks, name)],
+    darwin ? "python3" : "flock",
+    darwin ? ["-c", darwinLock, file, mode, wait] : [mode, ...(wait ? ["-w", wait] : []), file],
     () => new LockBusy(`${name} is held by another`),
     work,
   );

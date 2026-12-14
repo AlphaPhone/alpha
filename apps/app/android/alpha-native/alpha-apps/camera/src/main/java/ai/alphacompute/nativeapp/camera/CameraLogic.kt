@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+// spec/app/camera/recording.md, "Story: Record a video"
+enum class RecordingStage { IDLE, OPENING, STOP_WHEN_OPENED, RUNNING, STOPPING, CHECKING }
+
 enum class CameraMode(val label: String, val wireId: String) {
     PHOTO("Photo", "photo"),
     VIDEO("Video", "video"),
@@ -112,7 +115,15 @@ data class LastCapturedMedia(
     val uriString: String,
     val isVideo: Boolean,
     val capturedAtMs: Long = 0L,
-)
+) {
+    val description: String get() = if (isVideo) "Open last video" else "Open last photo"
+
+    companion object {
+        // spec/app/camera/index.md, "An older library read never replaces a photo taken while it was pending"
+        internal val newest = compareBy<LastCapturedMedia> { it.capturedAtMs }
+            .thenBy { it.uriString.substringAfterLast('/').toLongOrNull() ?: 0L }
+    }
+}
 
 data class ScannedDocPage(
     val id: String,
@@ -120,6 +131,30 @@ data class ScannedDocPage(
     val filter: DocumentFilterMode,
     val capturedAtMs: Long = 0L,
 )
+
+// spec/app/camera/index.md, "Volume keys fire the available shutter while Camera is ready for the owner"
+internal fun CameraUiState.volumeShutter(visible: Boolean, reviewing: Boolean): Boolean =
+    visible && !reviewing && hasCameraPermission && isCameraReady && !isCapturingPhoto && !isSavingPdf &&
+        countdownRemainingSec == null && when (recordingStage) {
+            RecordingStage.IDLE -> mode != CameraMode.VIDEO || hasAudioPermission
+            RecordingStage.RUNNING -> mode == CameraMode.VIDEO
+            else -> false
+        }
+
+internal class CameraVolumeKeys {
+    private val consumed = mutableMapOf<Int, Long>()
+
+    fun down(key: Int, downTime: Long, repeats: Int, fire: () -> Boolean): Boolean {
+        if (consumed[key] == downTime) return true
+        if (repeats != 0) return false
+        consumed.remove(key)
+        if (!fire()) return false
+        consumed[key] = downTime
+        return true
+    }
+
+    fun up(key: Int, downTime: Long): Boolean = consumed.remove(key, downTime)
+}
 
 internal enum class CameraAccess {
     ASK_CAMERA, ASK_MICROPHONE, CAMERA_SETTINGS, MICROPHONE_SETTINGS,
@@ -142,11 +177,13 @@ data class CameraUiState(
     val hasFlashUnit: Boolean = true,
     val isCameraReady: Boolean = false,
     val isCapturingPhoto: Boolean = false,
-    val isRecordingVideo: Boolean = false,
-    val recordingElapsedSec: Long = 0L,
+    val recordingStage: RecordingStage = RecordingStage.IDLE,
+    val recordingTenths: Long = 0L,
+    val recordingBytes: Long = 0L,
     val countdownRemainingSec: Int? = null,
     val shutterFlashTick: Long = 0L,
     internal val previewRevision: Long = 0L,
+    internal val captureBinding: Long = 0L,
     val focusIndicator: FocusIndicator? = null,
     val lastCapturedMedia: LastCapturedMedia? = null,
     val secureSessionMediaUris: List<String> = emptyList(),
@@ -170,6 +207,37 @@ data class CameraUiState(
             askedMicrophone -> CameraAccess.MICROPHONE_SETTINGS
             else -> CameraAccess.ASK_MICROPHONE
         }
+
+    val isRecordingVideo get() = recordingStage != RecordingStage.IDLE
+    val canStopVideo get() = recordingStage == RecordingStage.OPENING || recordingStage == RecordingStage.RUNNING
+
+    val recordingLabel: String
+        get() = when (recordingStage) {
+            RecordingStage.OPENING -> "Starting…"
+            RecordingStage.STOP_WHEN_OPENED, RecordingStage.STOPPING -> "Stopping…"
+            RecordingStage.CHECKING -> "Checking…"
+            else -> CameraFormatters.formatRecordingDuration(recordingTenths / 10) + "." + recordingTenths % 10
+        }
+
+    // spec/app/camera/recording.md, "Within a minute of a limit, the timer also shows the time left"
+    val recordingTimeLeft: String?
+        get() {
+            if (recordingStage != RecordingStage.RUNNING) return null
+            val seconds = recordingTenths / 10
+            val byTime = VIDEO_SECONDS - seconds
+            val bySize = if (seconds >= 2 && recordingBytes > 0) {
+                ((VIDEO_BYTES - recordingBytes) * seconds + recordingBytes - 1) / recordingBytes
+            } else byTime
+            val left = minOf(byTime, bySize)
+            return if (left in 1L..60L) CameraFormatters.formatRecordingDuration(left) + " left" else null
+        }
+
+    // spec/app/camera/index.md, "The last capture opens in Photos"
+    fun canOpenGallery(shown: LastCapturedMedia?): Boolean =
+        !launchMode.isSecure && !isModeLocked && lastCapturedMedia === shown
+
+    internal fun canOpenSavedPdf(shown: String): Boolean =
+        !launchMode.isSecure && !isModeLocked && lastSavedPdfUri == shown
 
     val canExportPdf: Boolean
         get() = mode == CameraMode.SCAN && !launchMode.isSecure && scannedPages.isNotEmpty() &&
@@ -646,6 +714,13 @@ class CameraStore(
         }
     }
 
+    internal fun retirePhotoCapture(rebind: Boolean = false) {
+        _uiState.update {
+            if (rebind) it.copy(isCapturingPhoto = false, isCameraReady = false, captureBinding = it.captureBinding + 1)
+            else it.copy(isCapturingPhoto = false)
+        }
+    }
+
     fun markPhotoCaptureFailed(message: String) {
         _uiState.update {
             it.copy(
@@ -656,11 +731,12 @@ class CameraStore(
         }
     }
 
-    fun markVideoRecordingStarted() {
+    fun setRecordingStage(stage: RecordingStage) {
         _uiState.update {
             it.copy(
-                isRecordingVideo = true,
-                recordingElapsedSec = 0L,
+                recordingStage = stage,
+                recordingTenths = if (stage == RecordingStage.OPENING) 0L else it.recordingTenths,
+                recordingBytes = if (stage == RecordingStage.OPENING) 0L else it.recordingBytes,
                 countdownRemainingSec = null,
                 statusMessage = null,
                 errorMessage = null,
@@ -668,9 +744,13 @@ class CameraStore(
         }
     }
 
-    fun updateRecordingElapsed(elapsedSec: Long) {
+    fun updateRecordingProgress(tenths: Long, bytes: Long) {
         _uiState.update { state ->
-            if (!state.isRecordingVideo) state else state.copy(recordingElapsedSec = elapsedSec.coerceAtLeast(0L))
+            if (state.recordingStage != RecordingStage.RUNNING) state
+            else state.copy(
+                recordingTenths = tenths.coerceIn(state.recordingTenths, VIDEO_SECONDS * 10),
+                recordingBytes = bytes.coerceIn(state.recordingBytes, VIDEO_BYTES),
+            )
         }
     }
 
@@ -685,8 +765,9 @@ class CameraStore(
                 state.secureSessionMediaUris
             }
             state.copy(
-                isRecordingVideo = false,
-                recordingElapsedSec = 0L,
+                recordingStage = RecordingStage.IDLE,
+                recordingTenths = 0L,
+                recordingBytes = 0L,
                 lastCapturedMedia = media,
                 secureSessionMediaUris = updatedSecure,
                 statusMessage = if (!uriString.isNullOrBlank()) "Video saved" else state.statusMessage,
@@ -695,12 +776,16 @@ class CameraStore(
         }
     }
 
-    fun markVideoRecordingFailed(message: String) {
+    fun markVideoRecordingFailed(message: String, rebind: Boolean) {
         _uiState.update {
             it.copy(
-                isRecordingVideo = false,
-                recordingElapsedSec = 0L,
-                errorMessage = message.ifBlank { "Unable to record video" },
+                recordingStage = RecordingStage.IDLE,
+                recordingTenths = 0L,
+                recordingBytes = 0L,
+                isCameraReady = it.isCameraReady && !rebind,
+                captureBinding = if (rebind) it.captureBinding + 1 else it.captureBinding,
+                statusMessage = if (rebind) message else null,
+                errorMessage = if (rebind) null else message.ifBlank { "Unable to record video" },
             )
         }
     }
@@ -734,7 +819,7 @@ object CameraContextBuilder {
         }
         val summary = when {
             !state.hasCameraPermission -> "Camera permission required"
-            state.isRecordingVideo -> "Recording video ${CameraFormatters.formatRecordingDuration(state.recordingElapsedSec)}"
+            state.isRecordingVideo -> "Recording video ${state.recordingLabel}"
             state.mode == CameraMode.SCAN -> "Document scan (${state.scannedPages.size} pages, ${state.documentFilter.label})"
             state.countdownRemainingSec != null -> "Timer countdown ${state.countdownRemainingSec}s"
             else -> "${state.mode.label} mode (${state.lens.label} lens, ${CameraFormatters.formatZoomLabel(state.zoomRatio)})"
@@ -759,11 +844,40 @@ object CameraContextBuilder {
     }
 }
 
-object CameraAgentOpenHandler {
+// spec/app/camera/index.md, "An agent may name a lens, but approval still belongs to the owner looking through it"
+internal class AgentPhotoRequest(val verified: VerifiedAgentOpen, private val lens: CameraLens?) {
+    private var awaitingImage = true
+
+    fun claimImageResult(): Boolean = awaitingImage.also { awaitingImage = false }
+
+    // spec/app/camera/agent.md, "Story: Take a photo for Alpha"
+    fun interruptShutter(store: CameraStore, detach: () -> Unit) {
+        if (!claimImageResult()) return
+        detach()
+        store.retirePhotoCapture(rebind = true)
+    }
+
+    fun refusal(state: CameraUiState): String? = when {
+        !state.hasCameraPermission -> "PermissionDenied"
+        state.detectedCode?.requiresOwner == true -> "Protected"
+        state.launchMode != CameraLaunchMode.STANDARD || state.mode != CameraMode.PHOTO ||
+            state.isModeLocked || state.externalOutputUri != null || state.errorMessage != null ||
+            (lens == CameraLens.FRONT && !state.hasFrontCamera) ||
+            (lens == CameraLens.BACK && !state.hasBackCamera) -> AlphaAgentOpenContract.FAIL_NOT_READY
+        else -> null
+    }
+
+    fun canConfirm(state: CameraUiState, liveLens: CameraLens?, shown: CameraUiState): Boolean =
+        awaitingImage && refusal(state) == null && state.isCameraReady && liveLens == state.lens &&
+            (lens == null || state.lens == lens) && state.lens == shown.lens &&
+            state.previewRevision == shown.previewRevision && state.captureBinding == shown.captureBinding
+}
+
+internal object CameraAgentOpenHandler {
     fun apply(
         store: CameraStore,
         verified: VerifiedAgentOpen,
-        onTriggerPhotoCapture: ((VerifiedAgentOpen) -> Unit)? = null,
+        onTriggerPhotoCapture: ((AgentPhotoRequest) -> Unit)? = null,
     ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "camera")) {
@@ -779,13 +893,38 @@ object CameraAgentOpenHandler {
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
         val isCapture = first == "capture" || first == "take" || first == "shutter"
-        var lensApplied = true
+        if (isCapture) {
+            val lenses = listOfNotNull(
+                target.queryParams["lens"], target.queryParams["facing"],
+                target.payloadString("lens"), target.payloadString("facing"),
+            ).map { CameraLens.fromWire(it) }.distinct()
+            val requested = lenses.singleOrNull()
+            if (!verified.expectsReceipt || onTriggerPhotoCapture == null || target.pathSegments.size != 1 ||
+                (lenses.isNotEmpty() && requested == null) ||
+                target.queryOrPayload("mode")?.let { !it.equals("photo", ignoreCase = true) } == true
+            ) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            if (state.detectedCode?.requiresOwner == true) {
+                verified.reply(false, null, "Protected")
+                return false
+            }
+            if (state.launchMode != CameraLaunchMode.STANDARD || !store.selectMode(CameraMode.PHOTO) ||
+                (requested != null && !store.setLens(requested))
+            ) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
+            onTriggerPhotoCapture(AgentPhotoRequest(verified, requested))
+            return true
+        }
         when (first) {
-            "capture", "take", "shutter", "photo", "still", "qr" -> store.selectMode(CameraMode.PHOTO)
+            "photo", "still", "qr" -> store.selectMode(CameraMode.PHOTO)
             "video", "record" -> store.selectMode(CameraMode.VIDEO)
             "scan", "document", "doc" -> store.selectMode(CameraMode.SCAN)
-            "selfie", "front" -> lensApplied = store.setLens(CameraLens.FRONT)
-            "back", "rear" -> lensApplied = store.setLens(CameraLens.BACK)
+            "selfie", "front" -> store.setLens(CameraLens.FRONT)
+            "back", "rear" -> store.setLens(CameraLens.BACK)
             null, "open", "camera" -> Unit
             else -> {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -801,7 +940,7 @@ object CameraAgentOpenHandler {
         }
         target.queryOrPayload("lens", "facing")?.let { rawLens ->
             CameraLens.fromWire(rawLens)?.let { requestedLens ->
-                lensApplied = store.setLens(requestedLens)
+                store.setLens(requestedLens)
             }
         }
         target.queryOrPayload("flash")?.let { rawFlash ->
@@ -812,14 +951,6 @@ object CameraAgentOpenHandler {
         }
         target.queryOrPayload("zoom")?.toFloatOrNull()?.let { zoom ->
             store.setZoomRatio(zoom)
-        }
-        if (isCapture && onTriggerPhotoCapture != null) {
-            if (!lensApplied || store.uiState.value.mode != CameraMode.PHOTO) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-                return false
-            }
-            onTriggerPhotoCapture(verified)
-            return true
         }
         val current = store.uiState.value
         val resultJson =

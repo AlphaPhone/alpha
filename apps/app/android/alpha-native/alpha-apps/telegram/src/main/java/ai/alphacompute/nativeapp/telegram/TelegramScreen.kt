@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
+import ai.alphacompute.nativeapp.chatkit.chatMessageActions
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
@@ -25,12 +26,11 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,6 +108,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -122,10 +123,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -140,6 +139,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TelegramScreen(
     uiState: TelegramUiState,
+    chatVisit: Long,
+    messageFields: ScreenPlacements<Long>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>? = null,
     onRetryStatus: () -> Unit,
     onSelectCountry: (TelegramCountry) -> Unit,
@@ -247,6 +248,8 @@ internal fun TelegramScreen(
             TelegramConversationScreen(
                 chat = uiState.activeChat!!,
                 uiState = uiState,
+                chatVisit = chatVisit,
+                messageFields = messageFields,
                 mediaLoader = mediaLoader,
                 onBack = onCloseChat,
                 onComposerChange = onComposerChange,
@@ -919,9 +922,6 @@ private fun TelegramChatsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val unreadChats = remember(uiState.chats) { TelegramReceiptResolver.unreadChatCount(uiState.chats) }
-    val owner = uiState.status?.user
-    val ownerAvatar = rememberTelegramAvatar(mediaLoader, owner?.peerKey, owner?.photoVersion)
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -942,21 +942,6 @@ private fun TelegramChatsListScreen(
                         text = "Telegram",
                         modifier = Modifier.weight(1f),
                     )
-                    if (owner != null) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onEditProfileClick)
-                                .padding(4.dp),
-                        ) {
-                            CircularAvatarImage(
-                                name = owner.displayName,
-                                avatarBitmap = ownerAvatar,
-                                size = 32.dp,
-                            )
-                        }
-                    }
                     IconButton(onClick = onNewChatClick) {
                         Icon(
                             Icons.Outlined.Edit,
@@ -1073,7 +1058,7 @@ private fun TelegramChatsListScreen(
                         val hitAvatar = rememberTelegramAvatar(
                             mediaLoader = mediaLoader,
                             peer = hit.chat,
-                            photoVersion = matchedChat?.photoVersion ?: hit.fromPhotoVersion,
+                            photoVersion = uiState.chatPhotoVersion(hit.chat, matchedChat, hit),
                         )
                         ChatListRow(
                             title = title.telegramListLabel(),
@@ -1106,6 +1091,7 @@ private fun TelegramChatsListScreen(
             items(displayedChats, key = { it.chat }) { chat ->
                 TelegramChatRow(
                     chat = chat,
+                    photoVersion = uiState.chatPhotoVersion(chat.chat, chat),
                     isSavedMessages = uiState.isSavedMessages(chat),
                     current = { list.showsItem(chat.chat) },
                     savedRows = savedRows,
@@ -1130,6 +1116,7 @@ internal fun TelegramMessage.telegramListPreview(rowChat: String = chat): String
 @Composable
 private fun TelegramChatRow(
     chat: TelegramChat,
+    photoVersion: String?,
     isSavedMessages: Boolean,
     current: () -> Boolean,
     savedRows: ScreenPlacements<String>,
@@ -1139,7 +1126,7 @@ private fun TelegramChatRow(
     val last = chat.lastMessage
     val title = if (isSavedMessages) TELEGRAM_SAVED_LABEL else chat.title.telegramListLabel()
     val isUnread = chat.unread > 0
-    val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
+    val avatarBitmap = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, photoVersion)
     val receipt = TelegramReceiptResolver.resolveForChatList(chat)
     val timeLabel = ChatTimeFormatter.formatListTimestamp(last?.epochMs)
     val senderPrefix = when {
@@ -1321,6 +1308,8 @@ private fun TelegramReceiptIcon(
 private fun TelegramConversationScreen(
     chat: TelegramChat,
     uiState: TelegramUiState,
+    chatVisit: Long,
+    messageFields: ScreenPlacements<Long>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
@@ -1354,7 +1343,7 @@ private fun TelegramConversationScreen(
     var fullscreenPhoto by remember(mediaLoader, chat.chat, uiState.status?.user?.peerKey) { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
     val listState = rememberLazyListState()
     val isSavedMessages = uiState.isSavedMessages(chat)
-    val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, chat.photoVersion)
+    val headerAvatar = if (isSavedMessages) null else rememberTelegramAvatar(mediaLoader, chat.chat, uiState.chatPhotoVersion(chat.chat, chat))
     val pinnedMessage = uiState.activePinnedMessage
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
@@ -1597,6 +1586,8 @@ private fun TelegramConversationScreen(
                         }
                     }
                     ChatComposerBar(
+                        visit = chatVisit,
+                        fieldModifier = Modifier.screenPlacement(messageFields, chatVisit, TELEGRAM_MESSAGE_FIELD_LABEL),
                         value = uiState.composerText,
                         placeholder = when {
                             uiState.editingMessage != null -> "Edit message"
@@ -1737,6 +1728,7 @@ private fun TelegramConversationScreen(
                     receipt = receipt,
                     groupedWithPrev = groupedPrev,
                     groupedWithNext = groupedNext,
+                    canPost = chat.canPost,
                     onLongPress = { onActionTarget(msg) },
                     onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
                     onTapPhoto = { img, caption ->
@@ -1768,12 +1760,15 @@ private fun TelegramConversationScreen(
             "\uD83D\uDC40",
         )
         ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { onActionTarget(null) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(bottom = 16.dp),
             ) {
@@ -1936,9 +1931,9 @@ private fun TelegramComposerContextBanner(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TelegramMessageBubble(
+internal fun TelegramMessageBubble(
     message: TelegramMessage,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     senderName: String?,
@@ -1951,11 +1946,11 @@ private fun TelegramMessageBubble(
     receipt: TelegramReceiptState,
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
+    canPost: Boolean,
     onLongPress: () -> Unit,
     onTapReaction: (String) -> Unit,
     onTapPhoto: (ImageBitmap, String) -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
     val hasInlineImage = message.media?.isInlineImage == true
     val (inlineBitmap, inlineLoading) = rememberTelegramInlineImage(
         mediaLoader = mediaLoader,
@@ -2012,13 +2007,7 @@ private fun TelegramMessageBubble(
             modifier = Modifier
                 .widthIn(max = 304.dp)
                 .clip(shape)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPress()
-                    },
-                ),
+                .chatMessageActions(onLongPress),
         ) {
             if (inlineCompact) {
                 Row(
@@ -2161,7 +2150,7 @@ private fun TelegramMessageBubble(
                                     color = if (reaction.chosen) contentColor.copy(alpha = 0.22f) else contentColor.copy(alpha = 0.1f),
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable { onTapReaction(reaction.emoji) },
+                                        .then(if (canPost) Modifier.clickable { onTapReaction(reaction.emoji) } else Modifier),
                                 ) {
                                     Text(
                                         text = "${reaction.emoji} ${reaction.count}",

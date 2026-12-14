@@ -10,12 +10,13 @@
         <package android:name="ai.alphacompute.alphaphone" />
         <package android:name="ai.alphacompute.os.overlay" />
         <package android:name="ai.alphacompute.native.assistant" />
+        <package android:name="ai.alphacompute.native.reminders" />
     </queries>
 
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.AlphaCalendarApp">

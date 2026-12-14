@@ -33,10 +33,19 @@ export function quoteCommandBin(binPath: string): string | undefined {
 declare const VIBESTACK_STUDIO_BUNDLE: boolean;
 let tsModule: typeof TS | undefined;
 /** Load TypeScript lazily so commands that never touch it skip its startup cost. */
-export const tsApi = (): typeof TS => (tsModule ??= (
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- esbuild needs a literal require to bundle TypeScript lazily for standalone Studio.
-  typeof VIBESTACK_STUDIO_BUNDLE !== "undefined" && VIBESTACK_STUDIO_BUNDLE ? require("typescript") : createRequire(import.meta.url)("typescript")
-) as typeof TS);
+export function tsApi(): typeof TS {
+  if (tsModule) return tsModule;
+  if (typeof VIBESTACK_STUDIO_BUNDLE !== "undefined" && VIBESTACK_STUDIO_BUNDLE) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- esbuild needs a literal require to bundle TypeScript lazily for standalone Studio.
+      return tsModule = require("typescript") as typeof TS;
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "MODULE_NOT_FOUND") throw error;
+    }
+  }
+  const fromHere = createRequire(import.meta.url);
+  return tsModule = fromHere("typescript") as typeof TS;
+}
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 /** A hash of several texts, in which no two lists of texts give the same input. */
@@ -940,23 +949,74 @@ export function lockSliceDigest(lockFile: string, workspaceDirs: readonly string
   return persistSlice(result);
 }
 
+const turboConfigs = new Map<string, Record<string, unknown>>();
+
+function turboTestConfig(owner: string, workspace?: string) {
+  const configs = ["turbo.json", "turbo.jsonc"].map((name) => path.join(owner, name))
+    .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false }));
+  const config = configs[0];
+  const relative = workspace && config && path.relative(workspace, config);
+  let data: Record<string, unknown> = {};
+  if (config) {
+    if (configs.length !== 1 || !fs.lstatSync(config).isFile()) return undefined;
+    if (relative && (relative.startsWith("..") || path.isAbsolute(relative))) return undefined;
+    if (workspace && relative && fs.realpathSync(config) !== path.join(fs.realpathSync(workspace), relative)) return undefined;
+    const key = fileDigest(config);
+    const cached = turboConfigs.get(key);
+    if (cached) data = cached;
+    else {
+      const source = readFileWithDigest(config);
+      const parsed = tsApi().parseConfigFileTextToJson(config, source.text);
+      if (parsed.error || !isRecord(parsed.config)) return undefined;
+      data = parsed.config;
+      putBounded(turboConfigs, 256, source.sha, data);
+    }
+  }
+  const tasks = data.tasks === undefined ? {} : data.tasks;
+  if (!isRecord(tasks)) return undefined;
+  return { tasks, globalEnv: data.globalEnv, relative };
+}
+
+export function testEnvDigest(owner: string, workspace = owner): string | undefined {
+  try {
+    const root = turboTestConfig(workspace, workspace);
+    const local = path.resolve(workspace) === path.resolve(owner) ? root : turboTestConfig(owner, workspace);
+    if (!root || !local) return undefined;
+    const name: unknown = manifest(owner).name;
+    const names = new Set<string>();
+    const declarations = [root.globalEnv];
+    const tasks = [root.tasks.test];
+    if (local === root) tasks.push(root.tasks["//#test"]);
+    else {
+      tasks.push(local.tasks.test);
+      if (typeof name === "string") tasks.push(root.tasks[name + "#test"]);
+    }
+    for (const task of tasks) {
+      if (task === undefined) continue;
+      if (!isRecord(task)) return undefined;
+      declarations.push(task.env);
+    }
+    for (const declaration of declarations) {
+      if (declaration === undefined) continue;
+      if (!Array.isArray(declaration)) return undefined;
+      for (const key of declaration) {
+        if (typeof key !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return undefined;
+        names.add(key);
+      }
+    }
+    return names.size ? digest(JSON.stringify([...names].sort().map((key) => [key, process.env[key] ?? null]))) : "";
+  } catch {
+    return undefined;
+  }
+}
+
 export function workspaceTestFiles(owner: string, workspace?: string): string[] | undefined {
   if (workspace && path.resolve(owner) === path.resolve(workspace)) return [];
   try {
-    const configs = ["turbo.json", "turbo.jsonc"].map((name) => path.join(owner, name))
-      .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false }));
-    if (!configs.length) return [];
-    const config = configs[0];
-    if (configs.length !== 1 || !fs.lstatSync(config).isFile()) return undefined;
-    const relative = workspace && path.relative(workspace, config);
-    if (relative && (relative.startsWith("..") || path.isAbsolute(relative))) return undefined;
-    if (workspace && relative && fs.realpathSync(config) !== path.join(fs.realpathSync(workspace), relative)) return undefined;
-    const parsed = tsApi().parseConfigFileTextToJson(config, fs.readFileSync(config, "utf8"));
-    const data: unknown = parsed.config;
-    if (parsed.error || !isRecord(data)) return undefined;
-    if (data.tasks === undefined) return [];
-    if (!isRecord(data.tasks)) return undefined;
-    const task = data.tasks.test;
+    const config = turboTestConfig(owner, workspace);
+    if (!config) return undefined;
+    const { tasks, relative } = config;
+    const task = tasks.test;
     if (task === undefined) return [];
     if (!isRecord(task)) return undefined;
     if (task.inputs === undefined) return [];
@@ -1060,7 +1120,6 @@ export function nodeTestEnvironment(nodePath = process.env.NODE_PATH ?? ""): str
   ]);
 }
 
-/** A workspace test's declared environment and root-relative Turbo inputs. Unknown inputs require a fresh run. */
 function workspaceTestInputs(root: string, name: string): string | undefined {
   const configs = ["turbo.json", "turbo.jsonc"].map((file) => path.join(root, file)).filter((file) => fs.existsSync(file));
   if (!configs.length) return "";
@@ -1070,13 +1129,9 @@ function workspaceTestInputs(root: string, name: string): string | undefined {
   const task = config.tasks[`${name}#test`] ?? config.tasks.test;
   if (task === undefined) return "";
   if (!isRecord(task)) return undefined;
-  const { inputs = [], env = [] } = task;
-  if (!Array.isArray(inputs) || !Array.isArray(env)) return undefined;
+  const { inputs = [] } = task;
+  if (!Array.isArray(inputs)) return undefined;
   const hash = createHash("sha256");
-  for (const key of env) {
-    if (typeof key !== "string" || !/^\w+$/.test(key)) return undefined;
-    hash.update(JSON.stringify([key, process.env[key]]));
-  }
   const prefix = "$TURBO_ROOT$/";
   try {
     const base = fs.realpathSync(root);
@@ -1120,6 +1175,13 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
 }
 
 function packageInputs(root: string, mode: TestProfile, read: Inputs, environment: string, fresh?: boolean): string | undefined {
+  const { lock } = packageManager(root);
+  const parent = lock && path.dirname(lock);
+  if (read === "tests") {
+    const declared = testEnvDigest(root, parent);
+    if (declared === undefined) return undefined;
+    if (declared) environment += "\0" + declared;
+  }
   const memo = currentCheckMemo();
   const memoKey = memo && !fresh ? `${path.resolve(root)}\0${mode}\0${read}\0${environment}` : undefined;
   if (memoKey && memo!.testInputs.has(memoKey)) return memo!.testInputs.get(memoKey);
@@ -1129,8 +1191,6 @@ function packageInputs(root: string, mode: TestProfile, read: Inputs, environmen
   if (needsEvaluator && !evaluator) return undefined;
   const hash = createHash("sha256").update(JSON.stringify(["tests-v8", read, process.versions.node, process.platform, process.arch, profile(mode), ...evaluator ? [evaluator] : []]));
   hash.update(environment);
-  const { lock } = packageManager(root);
-  const parent = lock && path.dirname(lock);
   if (parent && path.resolve(root) !== path.resolve(parent)) {
     hash.update(JSON.stringify(["workspace", fileDigestIfExists(path.join(parent, "vibestack.json")), fileDigestIfExists(path.join(parent, "tsconfig.json"))]));
     if (read === "tests") {
@@ -1376,13 +1436,14 @@ export function readValidTypecheckReceipt(
 const specDirContext = new AsyncLocalStorage<string>();
 export const withSpecDir = <T>(specDir: string, run: () => T): T => specDirContext.run(specDir, run);
 
-const QUOTED_HEADING = '(?:[^"\\\\]|\\\\["\\\\]|"(?=[^\\s"\';),:`])[^"]*")+';
-const citationMatchers = new Map<string, { global: RegExp; test: RegExp }>();
+const QUOTED_HEADING = /((?:[^"\\]|\\(?:["\\]|(?!["\\]))|"(?=[^\s"';),:`])[^"]*")+\\?)"/.source;
+const quotedHeading = new RegExp("^" + QUOTED_HEADING);
+const citationMatchers = new Map<string, { prefix: RegExp; test: RegExp }>();
 function citationMatcher(specDir: string) {
   let entry = citationMatchers.get(specDir);
   if (!entry) {
-    const source = `(?<![\\w/.-])(${escapeRegex(specDir)}\\/${CITED_SPEC_PATH}), "(${QUOTED_HEADING})"`;
-    entry = { global: new RegExp(source, "g"), test: new RegExp(source) };
+    const source = `(?<![\\w/.-])(${escapeRegex(specDir)}\\/${CITED_SPEC_PATH}), "`;
+    entry = { prefix: new RegExp(source, "g"), test: new RegExp(source + QUOTED_HEADING) };
     citationMatchers.set(specDir, entry);
   }
   return entry;
@@ -1400,7 +1461,10 @@ class ActiveCitationRegExp extends RegExp {
 /** Where code cites a story or rule (AGENTS.md, "Tests"). */
 export const HAS_CITATION: RegExp = new ActiveCitationRegExp();
 /** A citation of `heading` in `spec`; `at` is `file:line`, a path from the checking root. */
-export interface Citation { at: string; spec: string; heading: string }
+export interface Citation { at: string; spec: string; heading: string; literalHeading?: string }
+export const citationHeading = (row: Citation, targets?: Pick<ReadonlySet<string>, "has">) =>
+  row.literalHeading && (!targets || targets.has(row.spec + "\0" + row.literalHeading)) ? row.literalHeading : row.heading;
+export const citationKey = (row: Citation) => row.spec + "\0" + citationHeading(row);
 type CitationRange = [from: number, to: number, title?: boolean];
 function scriptCitationRanges(file: string, text: string, script?: ScriptRegistration): CitationRange[] {
   const tokens = script?.tokens ?? tokenize(text, file);
@@ -1462,7 +1526,7 @@ function citationMatches(file: string, text: string, specDir: string, includeDoc
     ranges = includeDocs ? [...comments, ...docstrings].sort(([a], [b]) => a - b) : comments;
   } else if (/\.(?:[cm]?[jt]sx?|vibex?)$/i.test(file)) ranges = scriptCitationRanges(file, text, script);
   else ranges = [[0, text.length]];
-  const pattern = citationMatcher(specDir).global;
+  const pattern = citationMatcher(specDir).prefix;
   let line = 1;
   let pos = 0;
   for (const [from, to, title] of ranges) {
@@ -1470,13 +1534,19 @@ function citationMatches(file: string, text: string, specDir: string, includeDoc
     if (!part.includes(specDir + "/")) continue;
     const decoded = title && part.includes("\\") ? unescapeTitle(part) : undefined;
     for (const row of (decoded?.text ?? part).matchAll(/[^\n]+/g)) {
-      for (const match of row[0].matchAll(pattern)) {
+      const prefixes = [...row[0].matchAll(pattern)];
+      for (const [i, match] of prefixes.entries()) {
+        const offset = match.index + match[0].length;
+        const quoted = quotedHeading.exec(row[0].slice(offset, prefixes[i + 1]?.index));
+        if (!quoted) continue;
         const index = row.index + match.index;
-        const limit = index + match[0].length;
+        const limit = row.index + offset + quoted[0].length;
         const start = from + (decoded?.offset(index, "start") ?? index);
         const end = from + (decoded?.offset(limit, "end") ?? limit);
         while (pos < start) if (text[pos++] === "\n") line++;
-        found.push({ start, end, citation: { at: file + ":" + line, spec: match[1], heading: match[2] } });
+        const literalHeading = quoted[1];
+        const heading = literalHeading.replace(/\\(["\\])/g, "$1");
+        found.push({ start, end, citation: { at: file + ":" + line, spec: match[1], heading, ...(heading === literalHeading ? {} : { literalHeading }) } });
       }
     }
   }
@@ -1513,7 +1583,7 @@ export const citations = (root: string, dirs = codeDirs(root)): Citation[] => {
     .flatMap((f) => cachedFileCitations(dir + f, path.join(root, dir, f), specDir)));
 };
 
-export function citationTargets(specs: readonly Spec[]) {
+export function citationTargets(specs: readonly Pick<Spec, "file" | "stories" | "rules">[]) {
   const valid = new Map<string, string[]>();
   const add = (spec: string, title: string, key: string) => {
     const target = spec + "\0" + title;
@@ -1535,8 +1605,9 @@ export function missingCitations(specs: Spec[], found: Citation[]): string[] {
   const valid = citationTargets(specs);
   const issues: string[] = [];
   for (const c of found) {
-    const keys = valid.get(c.spec + "\0" + c.heading);
-    const citation = c.at + "  " + c.spec + ', "' + c.heading + '"';
+    const title = citationHeading(c, valid);
+    const keys = valid.get(c.spec + "\0" + title);
+    const citation = c.at + "  " + c.spec + ', "' + title + '"';
     if (!keys) issues.push(citation);
     else if (keys.length > 1) issues.push(citation + " is ambiguous. Cite the full heading " + keys.map((key) => JSON.stringify(key)).join(" or "));
   }

@@ -2560,7 +2560,7 @@ function renderDriveView(S) {
     topBarHtml = `<header class="drv-appbar" data-proto-id="drive-drawer-section-bar">
       <button type="button" class="drv-icon-btn" data-act="drive-drawer-section-back" aria-label="Back" data-proto-id="drive-section-back">${icon("arrowLeft")}</button>
       <h2 class="drv-appbar-title">${esc(drawerTitles[D.drawerSection] || "Drive")}</h2>
-      ${D.drawerSection !== "settings" && D.drawerSection !== "storage"
+      ${!isOffline && D.drawerSection !== "settings" && D.drawerSection !== "storage"
         ? `<button type="button" class="drv-icon-btn" data-act="drive-open-search" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>`
         : ""}
     </header>`;
@@ -2568,7 +2568,7 @@ function renderDriveView(S) {
     topBarHtml = `<header class="drv-appbar" data-proto-id="drive-folder-bar">
       <button type="button" class="drv-icon-btn" data-act="drive-folder-up" aria-label="Back" data-proto-id="drive-folder-back">${icon("arrowLeft")}</button>
       <h2 class="drv-appbar-title">${esc(curFolder ? curFolder.name : "Folder")}</h2>
-      <button type="button" class="drv-icon-btn" data-act="drive-open-search" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>
+      ${isOffline ? "" : `<button type="button" class="drv-icon-btn" data-act="drive-open-search" aria-label="Search in Drive">${icon("search", "ico-sm")}</button>`}
       <button type="button" class="drv-icon-btn" data-act="drive-open-actions" data-id="${esc(curFolder.id)}" aria-label="Folder options">${icon("moreVertical", "ico-sm")}</button>
     </header>`;
   } else {
@@ -2576,7 +2576,7 @@ function renderDriveView(S) {
     topBarHtml = `<div class="drv-top-wrap" data-proto-id="drive-search-pill-wrap">
       <button type="button" class="drv-icon-btn" data-act="drive-drawer-open" aria-label="Open navigation drawer" data-proto-id="drive-hamburger">${icon("menu", "ico-sm")}</button>
       <div class="drv-search-pill" data-proto-id="drive-search-pill">
-        <button type="button" class="drv-search-trigger" data-act="drive-open-search" data-proto-id="drive-search-trigger">Search in Drive</button>
+        <button type="button" class="drv-search-trigger" data-act="drive-open-search" data-proto-id="drive-search-trigger"${isOffline ? " disabled" : ""}>Search in Drive</button>
       </div>
       <button type="button" class="drv-avatar-btn" data-act="drive-account-open" aria-label="Switch Google account (${esc(acc.name)})" data-proto-id="drive-account-avatar">
         ${svgAvatar(initialsOf(acc.name), acc.hue)}
@@ -3309,7 +3309,7 @@ P.registerDomain("drive", P.nativeSuite ? nativeDriveDomain() : {
     },
 
     // Search
-    "drive-open-search": (S) => { S.drive.searchOpen = true; },
+    "drive-open-search": (S) => { if (S.scenario !== "offline" && S.scenario !== "signed-out") S.drive.searchOpen = true; },
     "drive-close-search": (S) => { S.drive.searchOpen = false; S.drive.searchFilterSheet = null; },
     "drive-search-clear": (S) => { S.drive.searchQuery = ""; },
     "drive-search-commit": (S) => {

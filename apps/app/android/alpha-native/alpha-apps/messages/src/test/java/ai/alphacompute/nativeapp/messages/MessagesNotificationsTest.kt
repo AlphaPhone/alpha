@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -192,6 +193,8 @@ class MessagesNotificationsTest {
         val helper = MessagesNotificationHelper(sink, { true }, { secretTitle }, { 2 })
         val bodies = listOf(
             "Your verification code is 482-910",
+            "Your verification code is A1B2C3",
+            "Verification code:\nEnter A1B2C3 to continue.",
             "Your verification code is 48\u200B29\u200B10",
             "Use OTP ４８２ ９１０",
             "SGNL://linkdevice?uuid=sample&pub_key=sample",
@@ -220,6 +223,64 @@ class MessagesNotificationsTest {
             val hinted = thread.copy(messages = thread.messages.drop(1), notificationDigestHint = body)
             assertTrue(MessagesOrganizer.looksLikeSensitiveOtp(hinted))
         }
+        val offer = "Your promo code is A1B2C3"
+        helper.notifyIncomingMessages(listOf(SmsPersistenceRecord("+14155550142", offer, 3L, 1, 0, 0)))
+        assertEquals(offer, sink.posted.last().body)
+    }
+
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    @Test
+    fun financialAlertsStayPrivateWithoutBecomingVerificationCodesOrDisablingNormalConversations() {
+        val phone = "+14155550142"
+        val alert = "Charged $84.13"
+        val ordinary = "Spent 45 minutes writing"
+        val sink = RecordingNotificationSink()
+        val helper = MessagesNotificationHelper(sink, { true }, { alert }, { 2 })
+        helper.notifyIncomingMessages(listOf(SmsPersistenceRecord(phone, alert, 1L, 1, 0, 0)))
+        helper.notifyIncomingMedia(phone, 2L)
+        assertTrue(sink.posted.all { it.title == "New message" })
+        assertEquals("Private message", sink.posted.first().body)
+
+        val normal = MessageThread(
+            id = "sys-thread-749", senderName = "Maya", phoneNumber = phone,
+            transport = MessageTransportKind.SMS, lastUpdatedEpochSec = 20L, timeLabel = "Now", unreadCount = 0,
+            messages = listOf(MessageBubble("in", false, ordinary, "Now")),
+        )
+        val mounts = MessagesScreenMounts { 800f }
+        for (thread in listOf(
+            normal.copy(senderName = alert),
+            normal.copy(notificationDigestHint = "Payment received"),
+            normal.copy(messages = listOf(MessageBubble("in", false, "Deposit received: $75", "Now"))),
+            normal.copy(messages = listOf(MessageBubble("in", false, "Balance: -$14.20", "Now"))),
+            normal.copy(phoneNumber = "55311", messages = listOf(MessageBubble("in", false, "Transfer of $1980", "Now"))),
+            normal.copy(messages = listOf(MessageBubble("prior", false, alert, "Earlier")) + normal.messages),
+            normal.copy(messages = listOf(MessageBubble("alert", false, alert, "Earlier")) +
+                List(MessagesReplyDraftCodec.MAX_TURNS) { normal.messages.single().copy(id = "recent-$it") }),
+        )) {
+            assertFalse(MessagesOrganizer.looksLikeSensitiveOtp(thread))
+            assertFalse(thread.canOpenReadConversation())
+            assertFalse(MessagesReplyDraftCodec.canDraftForThread(thread))
+            val summary = MessagesOrganizer.buildGroupedNotificationSummary(listOf(thread.copy(unreadCount = 1)))
+            assertEquals("1 unread · Private message", summary)
+            val store = MessagesStore(initialThreads = listOf(thread))
+            store.openThread(thread.id)
+            val shown = store.uiState.value
+            assertEquals(thread, shown.activeThread)
+            assertNull(store.messagesScreenSurface(requireNotNull(mounts.frame(shown)), mounts))
+            val context = MessagesContextBuilder.fromState(shown)
+            assertTrue(context.sensitive)
+            assertNull(context.focusedEntityId)
+            assertEquals("/messages/thread/redacted", context.route)
+            assertEquals("Private conversation", context.summary)
+        }
+        assertTrue(normal.canOpenReadConversation())
+        assertTrue(MessagesReplyDraftCodec.canDraftForThread(normal))
+        val store = MessagesStore(initialThreads = listOf(normal))
+        store.openThread(normal.id)
+        val shown = store.uiState.value
+        assertTrue(store.messagesScreenSurface(requireNotNull(mounts.frame(shown)), mounts) != null)
+        assertFalse(MessagesContextBuilder.fromState(shown).sensitive)
+        assertEquals("1 unread · Maya: $ordinary", MessagesOrganizer.buildGroupedNotificationSummary(listOf(normal.copy(unreadCount = 1))))
     }
 
     @Test
@@ -267,6 +328,41 @@ class MessagesNotificationsTest {
         threadId, "Maya", address, MessageTransportKind.SMS, 120L, "Now", rows.size,
         messages = rows.map { MessageBubble(it.messageId, false, "Hey", "Now", unread = true, notice = it) },
     )
+
+    // spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"
+    @Test
+    fun readingAnIncomingRowWhileItIsBeingDeliveredCancelsOnlyAfterItsPost() = runTest {
+        for (mms in listOf(false, true)) {
+            val notice = MessageNotice(mms, 42, 24_000)
+            val address = "+14155550142"
+            val thread = unreadThread("sys-thread-31", address, notice)
+            val provider = NotificationTestSmsProvider(threads = listOf(thread))
+            val sink = RecordingNotificationSink()
+            val notifications = MessagesNotificationHelper(sink, { true }, { null }, { 1 })
+            val store = MessagesStore(provider, notificationController = notifications)
+            store.refreshFromSystemTelephony()
+            store.openThread(thread.id)
+            val read = withContext(providerWrites) {
+                val pending = this@runTest.async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    store.acknowledgeShown(store.uiState.value, setOf(notice.messageId))
+                }
+                assertTrue(sink.cancelled.isEmpty())
+                if (mms) {
+                    notifications.notifyIncomingMedia(address, notice.atMs, notice)
+                } else {
+                    notifications.notifyIncomingMessages(
+                        listOf(SmsPersistenceRecord(address, "Hello", notice.atMs, 1, 0, 0, notice)),
+                    )
+                }
+                pending
+            }
+            read.await()
+            assertEquals(notice, sink.posted.single().notice)
+            assertEquals(listOf(thread.id), provider.markedRead)
+            assertEquals(listOf(notice), sink.cancelled)
+            assertEquals(0, store.uiState.value.activeThread?.unreadCount)
+        }
+    }
 
     @Test
     fun privateTapUsesExactReceivedMessageEvenForDuplicateSenderOrGroup() = runTest {

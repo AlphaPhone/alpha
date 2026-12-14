@@ -150,11 +150,14 @@ export function matrixDirectory(rootDir: string, cwd: string, flag: string | und
 
 /** Only the named launcher inputs of these forms can be compared to an empty draft or a literal word of the prompt. */
 const drafts = new Map<string, readonly [string, string]>([
+  ["Browser", ['header[data-alpha-thin-layer="browser-address"] form[role="search"]', "Address"]],
+  ["Calendar", ['[data-alpha-thin-layer="calendar-search"] [role="search"]', "Search events"]],
   ["Contacts", ['form[data-alpha-thin-layer="contacts-new"]', "First name"]],
   ["Notes", ['[data-alpha-thin-layer="notes-editor"]', "Title"]],
   ["Messages", ['[role="group"][aria-label="Recipients"]:not(:has(button))', "To"]],
   ["Inbox", ['form[role="search"][aria-label="Search Gmail"]', "Search mail"]],
   ["Maps", ['[data-alpha-thin-layer="maps-search"]', "Search Maps"]],
+  ["Workflows", ['section[aria-label="Automation"] form', "Name"]],
   ["Telegram", ['[data-alpha-telegram-new-chat][data-state="open"]', "Username or phone number"]],
 ]);
 
@@ -233,4 +236,13 @@ export function conversations(cases: readonly QaCase[], chosen: ReadonlySet<stri
   const wanted = new Set(cases.filter((one) => chosen.has(one.id)).flatMap((one) => path(one).map((step) => step.id)));
   const followed = new Set(cases.filter((one) => wanted.has(one.id) && one.after !== undefined).map((one) => one.after));
   return cases.filter((one) => wanted.has(one.id) && !followed.has(one.id)).map(path);
+}
+
+/** A skipped device prompt cannot require its setup turns. Keep it as a skipped root so its dependants also stay skipped. */
+export function deviceConversations(cases: readonly QaCase[], chosen: ReadonlySet<string>): QaCase[][] {
+  return conversations(cases.map((one) => {
+    if (one.device.skip === undefined || one.after === undefined) return one;
+    const { after: _after, ...skipped } = one;
+    return skipped;
+  }), chosen);
 }

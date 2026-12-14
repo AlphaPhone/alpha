@@ -184,6 +184,40 @@ public final class CoreServiceConnectorTest {
         }
     }
 
+    // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"
+    @Test public void aTimedOutImageReadCanObserveCoreArriveAndLeaveWithoutRepeatingTheCall() {
+        FakeTransport transport = new FakeTransport();
+        CoreServiceConnector<FakeService> connector = new CoreServiceConnector<>(transport, CoreServiceConnectorTest::wrap);
+        List<Runnable> pending = new CopyOnWriteArrayList<>();
+        List<String> observed = new CopyOnWriteArrayList<>();
+        connector.followAvailability(() -> pending.add(() -> {
+            FakeService service = connector.peekConnected();
+            observed.add(service == null ? "unavailable" : service.id());
+        }));
+        connector.warmUp();
+        ServiceConnection binding = transport.lastConnection.get();
+        try {
+            assertNull(connector.connect(100L));
+            assertEquals(0, transport.unbindCalls.get());
+            assertTrue(pending.isEmpty());
+
+            binding.onServiceConnected(null, new FakeBinder("ready"));
+            pending.remove(0).run();
+            binding.onServiceDisconnected(null);
+            pending.remove(0).run();
+            binding.onServiceConnected(null, new FakeBinder("recovered"));
+            pending.remove(0).run();
+            assertEquals(List.of("ready", "unavailable", "recovered"), observed);
+            assertEquals(1, transport.bindCalls.get());
+        } finally {
+            connector.close();
+        }
+        binding.onServiceConnected(null, new FakeBinder("late"));
+        assertTrue(pending.isEmpty());
+        assertNull(connector.peekConnected());
+        assertEquals(1, transport.unbindCalls.get());
+    }
+
     @Test public void staleDeathRecipientDoesNotClobberNewerLiveBinder() {
         FakeTransport transport = new FakeTransport();
         FakeBinder first = new FakeBinder("first");

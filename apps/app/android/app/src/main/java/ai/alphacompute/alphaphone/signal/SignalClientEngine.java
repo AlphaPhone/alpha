@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import kotlin.Pair;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -281,7 +282,6 @@ public final class SignalClientEngine {
         private static final int MAX_SYNC_GROUPS = 200;
         static final int[] INITIAL_SYNC_REQUEST_TYPES = new int[] {
             SignalProtoWire.SYNC_REQUEST_CONTACTS,
-            SignalProtoWire.SYNC_REQUEST_GROUPS,
             SignalProtoWire.SYNC_REQUEST_CONFIGURATION,
             SignalProtoWire.SYNC_REQUEST_BLOCKED
         };
@@ -699,20 +699,22 @@ public final class SignalClientEngine {
                     pniPair != null ? Base64.getEncoder().encodeToString(pniPair.serialize()) : null,
                     System.currentTimeMillis()
                 );
+                Runnable initialSync;
                 synchronized (stateLock) {
-                    if (source != provisioningConnection || scheduler.isShutdown()) return;
+                    if (source != provisioningConnection || scheduler.isShutdown() || unlinking) return;
                     if (store.account() != null) return;
                     store.saveAccount(linkedAccount);
+                    coldEmptySyncScheduled.set(true);
+                    initialSync = initialSyncFor(linkedAccount);
                     state = "connected";
                     activeProvisioningUri = null;
                     activeDeviceName = deviceName;
                     lastError = null;
                 }
                 closeProvisioningQuietly(source);
-                coldEmptySyncScheduled.set(true);
                 connectAuthenticatedChatQuietly();
                 uploadInitialOneTimePreKeysQuietly(aciPair);
-                requestInitialSyncQuietly();
+                initialSync.run();
             } catch (Exception failed) {
                 synchronized (stateLock) {
                     if (source != provisioningConnection || scheduler.isShutdown()) return;
@@ -1028,7 +1030,7 @@ public final class SignalClientEngine {
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String chatId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                    : store.directThread(senderId, senderE164);
                 if (chatId != null && !chatId.isBlank()) {
                     if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
                         store.applyReaction(
@@ -1086,7 +1088,7 @@ public final class SignalClientEngine {
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String chatId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                    : store.directThread(senderId, senderE164);
                 if (chatId != null && !chatId.isBlank() && edit.targetSentTimestamp() > 0L && dm.body() != null) {
                     store.applyEdit(chatId, edit.targetSentTimestamp(), senderId, dm.body(), ts);
                 }
@@ -1098,14 +1100,14 @@ public final class SignalClientEngine {
                     case SignalProtoWire.RECEIPT_TYPE_READ, SignalProtoWire.RECEIPT_TYPE_VIEWED -> "read";
                     default -> "delivered";
                 };
-                store.applyReceipt(senderId, receipt.timestamps(), status);
+                store.applyReceipt(store.directThread(senderId, senderE164), receipt.timestamps(), status);
             }
 
             if (decoded.typingMessage() != null) {
                 SignalProtoWire.TypingMessage typing = decoded.typingMessage();
                 String chatId = (typing.groupId() != null && typing.groupId().length > 0)
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(typing.groupId())
-                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                    : store.directThread(senderId, senderE164);
                 if (chatId != null && !chatId.isBlank()) {
                     try {
                         JSONObject extra = new JSONObject()
@@ -1121,13 +1123,7 @@ public final class SignalClientEngine {
             String normalizedSelf = normalizeAciServiceId(acct.aci());
             String normalizedSender = normalizeAciServiceId(senderId);
             if (normalizedSelf == null || !normalizedSelf.equalsIgnoreCase(normalizedSender)) return;
-            if (decoded.syncReadReceipts() != null && !decoded.syncReadReceipts().isEmpty()) {
-                for (SignalProtoWire.SyncReadReceipt rr : decoded.syncReadReceipts()) {
-                    if (rr.senderAci() != null && !rr.senderAci().isBlank()) {
-                        store.markChatRead(rr.senderAci(), rr.timestamp());
-                    }
-                }
-            }
+            store.applySyncedReads(acct, decoded.syncReadReceipts());
 
             if (decoded.syncContacts() != null && !scheduler.isShutdown()) {
                 SignalProtoWire.AttachmentPointer contactsBlob = decoded.syncContacts().blob();
@@ -1147,9 +1143,7 @@ public final class SignalClientEngine {
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String targetId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : (sent.destinationServiceId() != null && !sent.destinationServiceId().isBlank()
-                        ? sent.destinationServiceId()
-                        : sent.destinationE164());
+                    : store.directThread(sent.destinationServiceId(), sent.destinationE164());
                 if (targetId != null && !targetId.isBlank()) {
                     if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
                         store.applyReaction(targetId, dm.reaction().targetSentTimestamp(), dm.reaction().targetAuthorAci(), acct.aci(), dm.reaction().emoji(), dm.reaction().remove());
@@ -1313,13 +1307,7 @@ public final class SignalClientEngine {
 
         private void scheduleInitialSyncOnColdEmptyConnectIfNeeded(SignalEncryptedStore.AccountState acct) {
             if (scheduler.isShutdown() || !shouldAutoSyncOnColdEmptyConnect(acct)) return;
-            var request = prepareSync();
-            scheduler.execute(() -> {
-                if (scheduler.isShutdown() || !store.matchesLinkedDevice(acct)) return;
-                var result = request.dispatch(() -> !scheduler.isShutdown() && store.matchesLinkedDevice(acct));
-                if ((result == SignalDeviceSync.Result.OFFLINE || result == SignalDeviceSync.Result.STALE)
-                    && !scheduler.isShutdown() && store.matchesLinkedDevice(acct)) coldEmptySyncScheduled.set(false);
-            });
+            scheduler.schedule(initialSyncFor(acct), deviceSync.remainingCooldown(System.nanoTime()), TimeUnit.NANOSECONDS);
         }
 
         private static boolean hasMessageContent(SignalProtoWire.DataMessage dm) {
@@ -1403,6 +1391,26 @@ public final class SignalClientEngine {
             }
             String result = out.toString().trim();
             return result.isEmpty() ? null : result;
+        }
+
+        String resolveClientChat(String id) throws BridgeException {
+            if (!SignalGroupRoutes.internal(id) && !SignalGroupRoutes.handle(id)) return id;
+            if (SignalGroupRoutes.handle(id) && !unlinking && !scheduler.isShutdown()) {
+                String target = store.resolveGroupHandle(id);
+                if (target != null) return target;
+            }
+            throw new BridgeException(404, "Not Found", "NOT_FOUND", "Refresh Signal to reopen this group");
+        }
+
+        JSONObject clientReply(JSONObject reply) throws JSONException {
+            return SignalGroupRoutes.forClient(store.account(), reply);
+        }
+
+        UnaryOperator<byte[]> prepareNativeChatList() {
+            var account = store.account();
+            var gate = deviceSync;
+            return bytes -> unlinking || scheduler.isShutdown() || gate != deviceSync
+                ? bytes : store.nativeChatList(account, bytes);
         }
 
         @Override public JSONObject listChats(int limit) throws JSONException {
@@ -1970,18 +1978,29 @@ public final class SignalClientEngine {
                         SignalProtoWire.encodeSyncRequestContent(type), timestamp, true, current);
                     SyncStage stage = accepted ? SyncStage.TRANSPORT_ACCEPTED : SyncStage.TRANSPORT_UNCONFIRMED;
                     if (type == SignalProtoWire.SYNC_REQUEST_CONTACTS) markSync(SyncPart.CONTACTS, stage);
-                    if (type == SignalProtoWire.SYNC_REQUEST_GROUPS) markSync(SyncPart.GROUPS, stage);
                     return accepted;
                 }));
             };
         }
 
-        private void requestInitialSyncQuietly() {
-            try {
-                prepareSync().dispatch(() -> !scheduler.isShutdown());
-            } catch (IllegalStateException unavailable) {
-                coldEmptySyncScheduled.set(false);
-            }
+        Runnable initialSyncFor(SignalEncryptedStore.AccountState acct) {
+            var gate = deviceSync;
+            BooleanSupplier current = () -> !scheduler.isShutdown() && !unlinking && gate == deviceSync
+                && store.matchesLinkedDevice(acct);
+            return () -> {
+                SignalDeviceSync.Result result;
+                try {
+                    if (!current.getAsBoolean() || gate.requested()) return;
+                    result = prepareSync().dispatch(current);
+                } catch (IllegalStateException unavailable) {
+                    result = SignalDeviceSync.Result.STALE;
+                }
+                if (result == SignalDeviceSync.Result.OFFLINE || result == SignalDeviceSync.Result.STALE) {
+                    synchronized (stateLock) {
+                        if (current.getAsBoolean()) coldEmptySyncScheduled.set(false);
+                    }
+                }
+            };
         }
 
         private void sendSyncCopyToOwnDevicesQuietly(
@@ -2176,7 +2195,7 @@ public final class SignalClientEngine {
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
             }
-            int marked = store.markChatRead(chatId, upToTimestamp);
+            var receipt = store.markChatReadWithReceipt(chatId, upToTimestamp);
             if (store.privacy().readReceipts() && upToTimestamp > 0L) {
                 AuthenticatedChatConnection conn = authConnection;
                 SignalEncryptedStore.ChatRecord chat = store.findChat(chatId);
@@ -2197,7 +2216,8 @@ public final class SignalClientEngine {
                     }
                 }
             }
-            return new JSONObject().put("ok", true).put("chatId", chatId).put("marked", marked);
+            return new JSONObject().put("ok", true).put("chatId", chatId)
+                .put("readUpTo", upToTimestamp).put("marked", receipt.marked()).put("unread", receipt.unread());
         }
 
         @Override public JSONObject sendTyping(String chatId, boolean typing) throws BridgeException, JSONException {

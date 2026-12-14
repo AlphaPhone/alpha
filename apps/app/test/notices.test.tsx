@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { dismissShadeRow, openShadeRow } from "../src/notices/collection.vibe";
 import { ConfirmDialog } from "@repo/ui";
 import { Deferred, Effect, Fiber } from "effect";
 import { createRoot } from "react-dom/client";
@@ -89,15 +90,17 @@ describe("the toasts", () => {
     let undone = 0;
 
     // spec/app/notices/toasts.md, "A toast stays 1.9 seconds, a long one 50 milliseconds a character and half a second more up to 12 seconds, and a change is offered for Undo at least 10 seconds; all are stretched by Android's scale"
-    await alpha.runtime.runPromise(say("Saved"));
+    await drawn(() => alpha.runtime.runPromise(say("Saved")));
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing);
     expect([toast(), live()]).toEqual(["Saved", "polite"]);
     await later(alpha, 1_900);
     await until(alpha, alpha.runtime, Toasts, (t) => !t.showing);
 
     // spec/app/notices/toasts.md, "A toast is shown at once unless an Undo shows; behind an Undo, an Undo waits its turn and a plain toast waits, giving way to a newer plain one; nothing shows during startup, and what was raised then waits"
-    await alpha.runtime.runPromise(offer("Deleted Lunch", "notes", 1, Effect.sync(() => { undone += 1; })));
-    await alpha.runtime.runPromise(say("Couldn't share", true));
+    await drawn(async () => {
+      await alpha.runtime.runPromise(offer("Deleted Lunch", "notes", 1, Effect.sync(() => { undone += 1; })));
+      await alpha.runtime.runPromise(say("Couldn't share", true));
+    });
     await later(alpha, 30_000);
     expect(toast()).toContain("Deleted Lunch");
 
@@ -107,14 +110,14 @@ describe("the toasts", () => {
     expect([undone, toast(), live()]).toEqual([1, "Couldn't share", "assertive"]);
 
     // spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone"
-    await alpha.runtime.runPromise(offer("Archived a message", "inbox", 2, Effect.sync(() => { undone += 1; })));
+    await drawn(() => alpha.runtime.runPromise(offer("Archived a message", "inbox", 2, Effect.sync(() => { undone += 1; }))));
     await until(alpha, alpha.runtime, Toasts, (t) => t.current.undo);
-    await alpha.runtime.runPromise(withdraw("inbox", 2));
+    await drawn(() => alpha.runtime.runPromise(withdraw("inbox", 2)));
     await until(alpha, alpha.runtime, Toasts, (t) => !t.current.undo);
     expect(undone).toBe(1);
 
     // spec/app/notices/toasts.md, "An area keeps a notice under its own name and number, once; at most three are listed, and a fourth pushes out the oldest"
-    await alpha.runtime.runPromise(keep("Your recording was not saved", "camera", 1));
+    await drawn(() => alpha.runtime.runPromise(keep("Your recording was not saved", "camera", 1)));
     await until(alpha, alpha.runtime, Toasts, (t) => t.kept.length === 1);
     await later(alpha, 12_000);
     await until(alpha, alpha.runtime, Toasts, (t) => !t.showing);
@@ -128,21 +131,21 @@ describe("the toasts", () => {
     const asking = createRoot(document.body.appendChild(document.createElement("div")));
     await drawn(() => asking.render(<ConfirmDialog open title="Discard the draft?" confirmLabel="Discard" onConfirm={() => undefined} onCancel={() => undefined} />));
     const dialog = document.querySelector("[role=alertdialog]");
-    await alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "openLayer", id: "confirm", kind: "DialogLayer", covers: true })));
+    await drawn(() => alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "openLayer", id: "confirm", kind: "DialogLayer", covers: true }))));
     await until(alpha, alpha.runtime, Toasts, (t) => t.dialog === 1);
-    await alpha.runtime.runPromise(say("Copied inside dialog"));
+    await drawn(() => alpha.runtime.runPromise(say("Copied inside dialog")));
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.shownIn === 1);
     expect(dialog?.querySelector("[data-alpha-toast-region]")?.textContent).toBe("Copied inside dialog");
-    await alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "closeLayer", id: "confirm" })));
+    await drawn(() => alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "closeLayer", id: "confirm" }))));
     await drawn(() => asking.unmount());
   });
 
   it('Concurrent raises keep every toast message and focus holds a toast after pointer leave (spec/app/notices/toasts.md, "Every toast raised is shown at once, or waits"; spec/app/notices/toasts.md, "A plain toast the owner is reading is held, and its whole time starts again when they let go")', async () => {
     const { alpha } = await open(scene(), only("home", "notice"));
-    await alpha.runtime.runPromise(Effect.all([
+    await drawn(() => alpha.runtime.runPromise(Effect.all([
       offer("Deleted note", "notes", 1, Effect.void),
       say("Second notice"),
-    ], { concurrency: "unbounded" }));
+    ], { concurrency: "unbounded" })));
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo);
     expect(toast()).toContain("Deleted note");
     await press("Undo");
@@ -165,13 +168,15 @@ describe("the toasts", () => {
 
   it('Withdraw drains duplicate Undo toasts for the same area and id without removing other areas or ids (spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone")', async () => {
     const { alpha } = await open(scene(), only("home", "notice"));
-    await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
-    await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
-    await alpha.runtime.runPromise(offer("Note deleted", "notes", 7, Effect.void));
-    await alpha.runtime.runPromise(offer("Other deleted", "Calendar", 99, Effect.void));
+    await drawn(async () => {
+      await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
+      await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
+      await alpha.runtime.runPromise(offer("Note deleted", "notes", 7, Effect.void));
+      await alpha.runtime.runPromise(offer("Other deleted", "Calendar", 99, Effect.void));
+    });
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.undos.length === 3);
 
-    await alpha.runtime.runPromise(withdraw("Calendar", 42));
+    await drawn(() => alpha.runtime.runPromise(withdraw("Calendar", 42)));
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.area === "notes" && t.current.about === 7);
     const after = await alpha.runtime.runPromise(Toasts.use((m) => m.get()));
     expect([
@@ -186,7 +191,7 @@ describe("the toasts", () => {
     const { alpha } = await open(scene(), only("home", "notice"));
     let undone = 0;
 
-    await alpha.runtime.runPromise(Effect.gen(function* () {
+    await drawn(() => alpha.runtime.runPromise(Effect.gen(function* () {
       const said = yield* Said;
       const gate = yield* Deferred.make<void>();
       const locked = yield* Deferred.make<void>();
@@ -201,7 +206,7 @@ describe("the toasts", () => {
       yield* Effect.yieldNow;
       yield* Deferred.succeed(gate, undefined);
       yield* Effect.all([Fiber.await(holder), Fiber.await(withdrawFiber), Fiber.await(offerFiber)]);
-    }));
+    })));
 
     const state = await alpha.runtime.runPromise(Toasts.use((m) => m.get()));
     if (state.showing && state.current.undo) {
@@ -220,9 +225,9 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const { alpha } = await open(scene(), noticesMounts());
     const runtime = noticesArea.runtime(alpha);
 
-    await runtime.runPromise(switchCollectionOwner(1));
+    await drawn(() => runtime.runPromise(switchCollectionOwner(1)));
     // spec/app/notices/collection.md, "Alpha's own rows need no listener consent, and show only while the phone is unlocked"
-    await drawn(() => runtime.runPromise(showOwnNotices([{ id: 7, title: "Approval waiting", text: "Send email", at: 10 }], true)));
+    await drawn(() => runtime.runPromise(showOwnNotices([{ id: 7, title: "Approval waiting", text: "Send email", at: 10 }], true, 1)));
     await until(alpha, runtime, Collection, (c) => c.own === 1);
     await drawn(() => runtime.runPromise(openShade));
     expect(document.body.textContent).toContain("Approval waiting");
@@ -262,30 +267,188 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await press("Open Message 2");
     const shelf = runtime.runSync(ShadeShelf);
     expect(shelf.snapshot().openedIds).toEqual(["n-2"]);
-
-    // spec/app/notices/collection.md, "History older than its limit is forgotten"
-    await later(alpha, CollectionGen.historyAge);
-    await until(alpha, runtime, Collection, (c) => c.kept === 0);
+    const [secret, old] = shelf.snapshot().rows;
+    expect(button("Ask Alpha about Message 1")).toBeUndefined();
+    expect(await runtime.runPromise(askAboutShadeRow(secret, 1))).toBe(0);
+    expect(await runtime.runPromise(askAboutShadeRow(old, 2))).toBe(0);
 
     // spec/app/notices/collection.md, "The phone says when it locks, and a locked phone shows no rows"
+    expect(document.body.textContent).toContain("History (20)");
     await drawn(() => runtime.runPromise(setPhoneLocked(true)));
     await until(alpha, runtime, Collection, (c) => c.locked && c.rows === 0 && c.own === 0);
     const locked = await runtime.runPromise(Effect.flatMap(Collection, (m) => m.get()));
+    expect(locked.kept).toBe(20);
+    expect(document.body.textContent).not.toContain("Message 25");
+    expect(button("Clear history")).toBeUndefined();
     expect(CollectionGen.step(locked, row, "Owner").out).toEqual([]);
     expect(CollectionGen.step(locked, { type: "clearAll" }, "Owner").out).toEqual([]);
+    // spec/app/notices/collection.md, "History older than its limit is forgotten"
+    await later(alpha, CollectionGen.historyAge);
+    await until(alpha, runtime, Collection, (c) => c.kept === 0);
     await drawn(() => runtime.runPromise(setPhoneLocked(false)));
     await until(alpha, runtime, Collection, (c) => !c.locked && c.rows === 25);
 
-    await drawn(() => runtime.runPromise(clearAllShadeRows(From.owner)));
-    await until(alpha, runtime, Collection, (c) => c.rows === 0);
+    // spec/app/notices/collection.md, "A row is opened only through its own app, never when it is secret, and only while the phone is unlocked"
+    const current = shelf.snapshot().rows[1];
+    expect(current.id).toBe(old.id);
+    expect(await runtime.runPromise(openShadeRow(old))).toBe(false);
+    expect(await runtime.runPromise(dismissShadeRow(old))).toBe(false);
+    expect(await runtime.runPromise(askAboutShadeRow(old, 1))).toBe(0);
+    expect(await runtime.runPromise(clearAllShadeRows(shown, From.owner))).toBe(false);
+    await drawn(() => runtime.runPromise(dismissShadeRow(current)));
+    await until(alpha, runtime, Collection, (c) => c.rows === 24);
+    expect(await runtime.runPromise(dismissShadeRow(current))).toBe(false);
+    expect(await runtime.runPromise(openShadeRow(current))).toBe(false);
+    expect(shelf.snapshot().dismissedIds).toEqual(["n-2"]);
+    expect(shelf.snapshot().openedIds).toEqual(["n-2"]);
+    expect(shelf.snapshot().rows).toHaveLength(24);
+    expect(shelf.snapshot().rows[0]?.id).toBe("n-1");
 
-    await drawn(() => runtime.runPromise(showOwnNotices([{ id: 8, title: "Reminder", text: "Call dentist", at: 20 }], true)));
-    await drawn(() => runtime.runPromise(dismissOwnRow(8, From.owner)));
+    await press("Clear all");
+    await until(alpha, runtime, Collection, (c) => c.rows === 0);
+    expect(shelf.snapshot().dismissedIds).toEqual(["n-2", ...batch.filter((item) => item.id !== "n-2").map((item) => item.id)]);
+
+    await drawn(() => runtime.runPromise(showOwnNotices([{ id: 8, title: "Reminder", text: "Call dentist", at: 20 }], true, 1)));
+    await drawn(() => runtime.runPromise(dismissOwnRow(shelf.snapshot().ownRows[0], From.owner)));
     await until(alpha, runtime, Collection, (c) => c.own === 0);
 
     // spec/app/notices/collection.md, "Changing owner forgets everything collected, the consent, which is the new owner's to give, and the own rows of the owner before"
     await drawn(() => runtime.runPromise(switchCollectionOwner(2)));
     await until(alpha, runtime, Collection, (c) => c.owner === 2 && !c.on && c.kept === 0 && c.rows === 0);
+    expect(await runtime.runPromise(showOwnNotices([{ id: 8, title: "Old reminder", text: "Private", at: 20 }], true, 1))).toBe(false);
+    expect(shelf.snapshot().ownRows).toEqual([]);
+  });
+
+  // spec/app/notices/collection.md, "Story: Act on another app's notification"; spec/app/notices/index.md, "Story: Ask Alpha about a notice"
+  it('Retires older listings and reviews on lock, consent changes and owner switches (spec/app/notices/collection.md, "Story: Let Alpha see my notifications"; spec/app/notices/index.md, "Story: Ask Alpha about a notice")', async () => {
+    const { alpha } = await open(scene(), noticesMounts());
+    const runtime = noticesArea.runtime(alpha);
+    const shelf = runtime.runSync(ShadeShelf);
+    const desk = runtime.runSync(NoticeDesk);
+    const first = { id: "a", appLabel: "Mail", title: "First notice", text: "Private first", at: 1, secret: false, owned: true, clearable: true };
+    const second = { ...first, id: "b", title: "Second notice", text: "Private second" };
+    const excerpt = () => document.querySelector("[data-alpha-notice-excerpt]")?.textContent;
+    const listingStarted = runtime.runSync(Deferred.make<void>());
+    const listingReleased = runtime.runSync(Deferred.make<void>());
+    await drawn(() => runtime.runPromise(switchCollectionOwner(1)));
+    shelf.setHooks({
+      list: () => Effect.gen(function* () {
+        yield* Deferred.succeed(listingStarted, undefined);
+        yield* Deferred.await(listingReleased);
+        return { ok: true, rows: [first] };
+      }),
+    });
+    await drawn(() => runtime.runPromise(openShade));
+    await drawn(() => runtime.runPromise(setCollectionConsent(true, true, true, 1)));
+    await drawn(() => runtime.runPromise(chooseCollectionApp()));
+    await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
+    await runtime.runPromise(Deferred.await(listingStarted));
+    await drawn(() => runtime.runPromise(setCollectionConsent(false, false, false, 1)));
+    await drawn(() => runtime.runPromise(Deferred.succeed(listingReleased, undefined)));
+    expect(shelf.snapshot()).toMatchObject({ rows: [], history: [] });
+    expect(document.body.textContent).not.toContain("First notice");
+
+    shelf.setHooks({ list: () => Effect.succeed({ ok: true, rows: [first, first] }) });
+    await drawn(() => runtime.runPromise(setCollectionConsent(true, true, true, 1)));
+    await until(alpha, runtime, Collection, (c) => c.listing.status === "Failed");
+    expect(shelf.snapshot()).toMatchObject({ rows: [], history: [] });
+    shelf.setHooks({ list: () => Effect.succeed({ ok: true, rows: [first, second] }) });
+    await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
+    await until(alpha, runtime, Collection, (c) => c.rows === 2);
+
+    // spec/app/notices/index.md, "A question is put up for review only from the newest excerpt"
+    const reading = runtime.runSync(Deferred.make<void>());
+    const answer = runtime.runSync(Deferred.make<void>());
+    desk.setHooks({
+      readExcerpt: (detail) => Effect.gen(function* () {
+        if (detail.title === first.title) {
+          yield* Deferred.succeed(reading, undefined);
+          yield* Deferred.await(answer);
+        }
+        return { excerpt: "Found" as const, text: detail.title === first.title ? first.text : second.text };
+      }),
+    });
+    await press("Ask Alpha about First notice");
+    await runtime.runPromise(Deferred.await(reading));
+    await press("Ask Alpha about Second notice");
+    await until(alpha, runtime, Notices, (s) => s.review.showing);
+    expect(excerpt()).toContain(second.text);
+    const reviewed = desk.snapshot().currentExcerpt!;
+    await drawn(() => runtime.runPromise(Deferred.succeed(answer, undefined)));
+    expect(excerpt()).toContain(second.text);
+    expect(excerpt()).not.toContain(first.text);
+
+    await drawn(() => runtime.runPromise(setCollectionConsent(true, false, true, 1)));
+    await until(alpha, runtime, Collection, (c) => !c.previews && c.rows === 2);
+    await until(alpha, runtime, Notices, (s) => !s.review.showing);
+    expect(new Set(shelf.snapshot().history.filter((item) => item.id === first.id).map((item) => item.ticket)).size).toBe(2);
+    expect(excerpt()).toBeUndefined();
+    expect(desk.detailOf(reviewed.token)).toBeUndefined();
+    expect(await runtime.runPromise(confirmNoticeQuestion(From.owner, reviewed))).toBe(false);
+    await press("Ask Alpha about Second notice");
+    await until(alpha, runtime, Notices, (s) => s.review.showing);
+    expect(excerpt()).toContain(second.title);
+    expect(excerpt()).not.toContain(second.text);
+    await drawn(() => runtime.runPromise(setPhoneLocked(true)));
+    await until(alpha, runtime, Notices, (s) => !s.review.showing);
+    expect(document.body.textContent).not.toContain(second.title);
+    expect(await runtime.runPromise(confirmNoticeQuestion())).toBe(false);
+    expect(desk.snapshot()).toMatchObject({ drafts: [], spentTokens: [] });
+
+    // spec/app/notices/index.md, "Changing owner drops the tap waiting for someone else, puts down the tap in hand and closes the question"
+    await drawn(() => runtime.runPromise(setPhoneLocked(false)));
+    await until(alpha, runtime, Collection, (c) => c.rows === 2);
+    await press("Ask Alpha about Second notice");
+    await until(alpha, runtime, Notices, (s) => s.review.showing);
+    const spending = runtime.runSync(Deferred.make<void>());
+    const spent = runtime.runSync(Deferred.make<boolean>());
+    desk.setHooks({ spend: () => Effect.andThen(Deferred.succeed(spending, undefined), Deferred.await(spent)) });
+    await drawn(() => runtime.runPromise(confirmNoticeQuestion()));
+    await runtime.runPromise(Deferred.await(spending));
+    await drawn(() => runtime.runPromise(switchCollectionOwner(2)));
+    await drawn(() => runtime.runPromise(Deferred.succeed(spent, true)));
+    await until(alpha, runtime, Notices, (s) => s.waiting.token === 0 && s.spending.token === 0);
+    expect(desk.snapshot()).toMatchObject({ signedIn: 2, drafts: [], currentExcerpt: undefined });
+    expect(document.body.textContent).not.toContain(second.title);
+  });
+
+  // spec/app/notices/collection.md, "Story: See and dismiss Alpha's own notices"
+  // spec/app/notices/posting.md, "When the owner's tap on it is spent, nothing is posted after that"
+  it("dismisses only the chosen Alpha notice and keeps the other available after a repeated dismissal", async () => {
+    const { alpha } = await open(scene(), noticesMounts());
+    const runtime = noticesArea.runtime(alpha);
+    const rows = [
+      { id: 51, title: "Monday brief", text: "Ready", at: 10 },
+      { id: 52, title: "Tuesday brief", text: "Ready", at: 20 },
+    ];
+    const gate = { notifications: true, channelBlocked: false, groupBlocked: false };
+    await drawn(() => runtime.runPromise(switchCollectionOwner(1)));
+    for (const row of rows) {
+      await drawn(() => runtime.runPromise(queueNotice({ id: row.id, title: row.title, body: row.text, channel: "MailOrBriefChannel", owner: 1 })));
+      await drawn(() => runtime.runPromise(deliverNotice(row.id, gate, 1)));
+      await until(alpha, runtime, Posting, (p) => PostingGen.held(p, row.id).attempt.outcome === "Confirmed");
+    }
+    await drawn(() => runtime.runPromise(showOwnNotices(rows, true, 1)));
+    await until(alpha, runtime, Collection, (c) => c.own === rows.length && !c.on);
+    await drawn(() => runtime.runPromise(openShade));
+    const shelf = runtime.runSync(ShadeShelf);
+    const old = shelf.snapshot().ownRows[1];
+    expect(await runtime.runPromise(showOwnNotices([old, old], true, 1))).toBe(false);
+    expect(shelf.snapshot().ownRows).toEqual(rows);
+    await drawn(() => runtime.runPromise(showOwnNotices(rows, true, 1)));
+    const selected = shelf.snapshot().ownRows[1];
+    expect(await runtime.runPromise(dismissOwnRow(old, From.owner))).toBe(false);
+    expect(PostingGen.held(await runtime.runPromise(Posting.use((m) => m.get())), 52).closed).toBe(false);
+    await press("Dismiss Tuesday brief");
+    await until(alpha, runtime, Posting, (p) => PostingGen.held(p, 52).closed && !PostingGen.held(p, 51).closed);
+    expect(button("Dismiss Tuesday brief")).toBeUndefined();
+    expect(await runtime.runPromise(dismissOwnRow(selected, From.owner))).toBe(false);
+    expect(await runtime.runPromise(deliverNotice(52, gate, 1))).toBe(false);
+    expect(runtime.runSync(ShadeShelf).snapshot().ownRows.map((row) => row.id)).toEqual([51]);
+    await press("Dismiss Monday brief");
+    await until(alpha, runtime, Posting, (p) => PostingGen.held(p, 51).closed);
+    expect(runtime.runSync(PostingDesk).snapshot().posted).toEqual([51, 52]);
+    expect(button("Dismiss Monday brief")).toBeUndefined();
   });
 
   // spec/app/notices/index.md, "Story: Open what I tapped"; spec/app/notices/index.md, "Story: Ask Alpha about a notice"; spec/app/notices/index.md, "Story: Change owner or restart with a tap in hand"
@@ -294,12 +457,14 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const runtime = noticesArea.runtime(alpha);
 
     // spec/app/notices/index.md, "A new tap for the owner signed in replaces the one waiting, and closes a question still under review"
-    await runtime.runPromise(queueNotice({ id: 101, title: "Flight gate", body: "Gate B12", channel: "AssistantChannel", owner: 1 }));
-    const first = await runtime.runPromise(tapNotice({ source: "Workflow", title: "Old run", appLabel: "Workflows", text: "", asks: false, reviewable: false, owner: 1 }));
-    const second = await runtime.runPromise(tapNotice({ source: "Own", noticeId: 101, title: "Flight gate", appLabel: "Alpha", text: "Gate B12", asks: false, reviewable: true, owner: 1 }));
-    expect(second).toBeGreaterThan(first);
-
-    await runtime.runPromise(openWaitingTap());
+    let second = 0;
+    await drawn(async () => {
+      await runtime.runPromise(queueNotice({ id: 101, title: "Flight gate", body: "Gate B12", channel: "AssistantChannel", owner: 1 }));
+      const first = await runtime.runPromise(tapNotice({ source: "Workflow", title: "Old run", appLabel: "Workflows", text: "", asks: false, reviewable: false, owner: 1 }));
+      second = await runtime.runPromise(tapNotice({ source: "Own", noticeId: 101, title: "Flight gate", appLabel: "Alpha", text: "Gate B12", asks: false, reviewable: true, owner: 1 }));
+      expect(second).toBeGreaterThan(first);
+      await runtime.runPromise(openWaitingTap());
+    });
     await until(alpha, runtime, Notices, (s) => s.waiting.token === 0 && s.opening === 0);
     const postingAfterSpend = await runtime.runPromise(Effect.flatMap(Posting, (m) => m.get()));
     expect(PostingGen.held(postingAfterSpend, 101).closed).toBe(true);
@@ -307,7 +472,9 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect(deskSnap1.spentTokens).toEqual([second]);
 
     // spec/app/notices/index.md, "The owner closing the review gives the tap back: nothing is drafted, the notice can be tapped again, and the publisher is told once"
-    await drawn(() => runtime.runPromise(askAboutShadeRow({
+    await drawn(() => runtime.runPromise(switchCollectionOwner(1)));
+    const shelf = runtime.runSync(ShadeShelf);
+    shelf.setSourceRows([{
       id: "shade-1",
       appLabel: "Mail",
       title: "Contract draft",
@@ -316,7 +483,12 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
       owned: true,
       secret: false,
       clearable: true,
-    }, 1)));
+    }]);
+    await drawn(() => runtime.runPromise(setCollectionConsent(true, true, true, 1, From.owner)));
+    await drawn(() => runtime.runPromise(chooseCollectionApp(From.owner)));
+    await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
+    await until(alpha, runtime, Collection, (c) => c.rows === 1);
+    await drawn(() => runtime.runPromise(askAboutShadeRow(shelf.snapshot().rows[0], 1)));
     await until(alpha, runtime, Notices, (s) => s.review.showing);
     expect(document.body.textContent).toContain("Ask Alpha about this notice");
     expect(document.body.textContent).toContain("Contract draft");
@@ -327,21 +499,29 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await until(alpha, runtime, Notices, (s) => !s.review.showing && s.waiting.token === 0);
 
     // spec/app/notices/index.md, "The notice can change while its question is under review, and the review then no longer counts until it is read again"
-    const askToken = await runtime.runPromise(tapNotice({
-      source: "Shade",
+    shelf.setSourceRows([{
+      id: "shade-2",
       title: "Delivery update",
       appLabel: "Packages",
       text: "Arriving today",
-      asks: true,
-      reviewable: true,
-      owner: 1,
-    }));
-    await drawn(() => runtime.runPromise(askAboutWaitingTap()));
+      at: 51,
+      owned: true,
+      secret: false,
+      clearable: true,
+    }]);
+    const previousTicket = shelf.snapshot().ticket;
+    await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
+    await until(alpha, runtime, Collection, (s) => s.rows === 1 && s.listing.ticket !== previousTicket);
+    await drawn(() => runtime.runPromise(askAboutShadeRow(shelf.snapshot().rows[0], 1)));
     await until(alpha, runtime, Notices, (s) => s.review.showing);
-    await runtime.runPromise(markReviewedNoticeChanged());
+    const oldReview = runtime.runSync(NoticeDesk).snapshot().currentExcerpt!;
+    const askToken = oldReview.token;
+    await drawn(() => runtime.runPromise(markReviewedNoticeChanged()));
     expect(await runtime.runPromise(confirmNoticeQuestion(From.owner))).toBe(false);
     await drawn(() => runtime.runPromise(askAboutWaitingTap()));
     await until(alpha, runtime, Notices, (s) => s.review.showing && s.review.shown === s.review.revision);
+    expect(await runtime.runPromise(confirmNoticeQuestion(From.owner, oldReview))).toBe(false);
+    expect(await runtime.runPromise(closeNoticeQuestion(From.owner, oldReview))).toBe(false);
 
     // spec/app/notices/index.md, "The question is drafted only once its tap is spent, from the notice that was confirmed, for its owner still signed in; a spent tap that drafts nothing is reported, and one Android would not spend keeps its tap"
     await drawn(() => runtime.runPromise(confirmNoticeQuestion(From.owner)));
@@ -352,10 +532,12 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect(deskSnap2.drafts[0]?.prompt).toContain("Delivery update");
 
     // spec/app/notices/index.md, "Changing owner drops the tap waiting for someone else, puts down the tap in hand and closes the question"
-    await runtime.runPromise(tapNotice({ source: "Workflow", title: "Owner 1 only", appLabel: "Workflows", text: "", asks: false, reviewable: false, owner: 1 }));
-    await runtime.runPromise(switchNoticeOwner(2));
+    await drawn(async () => {
+      await runtime.runPromise(tapNotice({ source: "Workflow", title: "Owner 1 only", appLabel: "Workflows", text: "", asks: false, reviewable: false, owner: 1 }));
+      await runtime.runPromise(switchNoticeOwner(2));
+    });
     await until(alpha, runtime, Notices, (s) => s.waiting.token === 0);
-    await runtime.runPromise(restartNotices());
+    await drawn(() => runtime.runPromise(restartNotices()));
   });
 
   // spec/app/notices/deletions.md, "Story: Delete several things, each with its own Undo"; spec/app/notices/deletion.md, "Undo is offered at least ten seconds, and longer still when Android asks toasts to stay longer"; spec/app/notices/deletions.md, "Story: Change owner or restart with deletions pending"
@@ -363,10 +545,12 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const { alpha } = await open(scene(), noticesMounts());
     const runtime = noticesArea.runtime(alpha);
 
-    await runtime.runPromise(switchDeletionsOwner(1));
-    await runtime.runPromise(Effect.flatMap(Toasts, (t) => t.send({ type: "askScale" })));
-    const toastState = await runtime.runPromise(Effect.flatMap(Toasts, (t) => t.get()));
-    await runtime.runPromise(Effect.flatMap(Toasts, (t) => t.send({ type: "scaled", ticket: toastState.scaling.ticket, scale: 150, ok: true })));
+    await drawn(async () => {
+      await runtime.runPromise(switchDeletionsOwner(1));
+      await runtime.runPromise(Effect.flatMap(Toasts, (t) => t.send({ type: "askScale" })));
+      const toastState = await runtime.runPromise(Effect.flatMap(Toasts, (t) => t.get()));
+      await runtime.runPromise(Effect.flatMap(Toasts, (t) => t.send({ type: "scaled", ticket: toastState.scaling.ticket, scale: 150, ok: true })));
+    });
     await until(alpha, runtime, Toasts, (t) => t.scale === 150);
 
     let n1 = 0;
@@ -413,11 +597,11 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
       n3 = await runtime.runPromise(queueDeletion({ itemId: 13, area: "notes", title: "Scratchpad" }));
     });
     await until(alpha, runtime, Deletions, (d) => DeletionsGen.held(d, n3).window.holding === "Held");
-    await runtime.runPromise(markDeletionItemChanged(n3));
+    await drawn(() => runtime.runPromise(markDeletionItemChanged(n3)));
     // spec/app/notices/deletion.md, "Story: Change owner or restart with a deletion pending"
-    await runtime.runPromise(restartDeletions());
+    await drawn(() => runtime.runPromise(restartDeletions()));
     await until(alpha, runtime, Deletions, (d) => d.interrupted.includes(n3));
-    await runtime.runPromise(recoverDeletions());
+    await drawn(() => runtime.runPromise(recoverDeletions()));
     await until(alpha, runtime, Deletions, (d) => d.interrupted.length === 0 && DeletionsGen.held(d, n3).paused);
   });
 
@@ -504,21 +688,24 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const mounted = await open(scene(), noticesMounts());
     const runtime = noticesArea.runtime(mounted.alpha);
 
-    await runtime.runPromise(Effect.gen(function* () {
+    await drawn(() => runtime.runPromise(Effect.gen(function* () {
       yield* switchDeletionsOwner(1);
       const desk = yield* DeletionDesk;
       desk.setHooks({
         record: () => Effect.never,
       });
-    }));
-    const number = await runtime.runPromise(queueDeletion({ itemId: 909, area: "notes", title: "Private note", message: "Deleted Private note" }));
+    })));
+    let number = 0;
+    await drawn(async () => {
+      number = await runtime.runPromise(queueDeletion({ itemId: 909, area: "notes", title: "Private note", message: "Deleted Private note" }));
+    });
     expect(number).toBeGreaterThan(0);
 
-    await runtime.runPromise(Effect.gen(function* () {
+    await drawn(() => runtime.runPromise(Effect.gen(function* () {
       const deletions = yield* Deletions;
       yield* deletions.send({ type: "recorded", number, ok: true, start: 0, chars: 20, scale: 100 });
       yield* switchDeletionsOwner(2);
-    }));
+    })));
     await later(mounted.alpha, 100);
 
     const toastState = await runtime.runPromise(Toasts.use((t) => t.get()));

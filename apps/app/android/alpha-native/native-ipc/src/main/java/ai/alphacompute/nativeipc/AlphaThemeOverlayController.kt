@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeipc
 
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
-import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
 import ai.alphacompute.nativeui.theme.AlphaThemeSync
 import ai.alphacompute.themebridge.AlphaThemeBridge
 import ai.alphacompute.themebridge.AlphaThemeCatalog
@@ -41,7 +40,7 @@ class AlphaThemeOverlayController(
 
     interface OverlayBackend {
         fun isSupported(): Boolean
-        fun isOverlayEnabled(overlayPackage: String): Boolean = false
+        fun isOverlayEnabled(overlayPackage: String): Boolean? = null
         fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean
     }
 
@@ -87,7 +86,13 @@ class AlphaThemeOverlayController(
             prefs.getString(KEY_NAV_MODE, NavPolicyMode.STOCK_RECENTS.id),
         )
         val supported = backend.isSupported()
-        val targets = buildRroTargets(savedTheme, supported)
+        val packages = when {
+            !supported -> emptyList()
+            savedTheme.isCuratedPack -> AlphaThemeCatalog.findPack(savedTheme.id)?.allOverlayPackages().orEmpty()
+            else -> AlphaThemeCatalog.packs().flatMap { it.allOverlayPackages() }
+        }
+        val enabled = packages.associateWith { runCatching { backend.isOverlayEnabled(it) }.getOrNull() }
+        val targets = buildRroTargets(savedTheme, enabled)
         val activeCount = targets.count { it.enabledInOverlayManager }
         return ThemesAndNavState(
             activeThemeMode = savedTheme,
@@ -96,7 +101,25 @@ class AlphaThemeOverlayController(
             activeSystemOverlayCount = activeCount,
             persistedPrefsName = SettingsPreferenceStore.PREFS_NAME,
             rroTargets = targets,
+            overlayReadFailed = supported && (enabled.isEmpty() || enabled.values.any { it == null }),
+            customSystemThemeRemains = !savedTheme.isCuratedPack && enabled.values.any { it == true },
         )
+    }
+
+    internal fun canConfirmReviewedAppearance(mode: AlphaThemeMode): Boolean {
+        val supported = runCatching { backend.isSupported() }.getOrDefault(false)
+        if (mode.isCuratedPack) {
+            if (!supported) return false
+            val targetPackages = AlphaThemeCatalog.findPack(mode.id)?.allOverlayPackages().orEmpty()
+            return targetPackages.isNotEmpty() && targetPackages.all { pkg ->
+                runCatching { backend.isOverlayEnabled(pkg) }.getOrNull() != null
+            }
+        }
+        if (!supported) return true
+        val curatedPackages = AlphaThemeCatalog.packs().flatMap { it.allOverlayPackages() }
+        return curatedPackages.isNotEmpty() && curatedPackages.all { pkg ->
+            runCatching { backend.isOverlayEnabled(pkg) }.getOrNull() == false
+        }
     }
 
     /**
@@ -109,14 +132,13 @@ class AlphaThemeOverlayController(
         val current = currentState()
         val supported = current.osOverlaysSupported
         if (localOnly && supported) return current
+        fun failed() = currentState().copy(failedTheme = mode)
         val previous = current.activeThemeMode
         if (supported && mode.isCuratedPack) {
             val bridge = phase1Bridge
             if (bridge != null) {
                 val bridgeResult = runCatching { bridge.applyTheme(mode.id) }.getOrNull()
-                if (bridgeResult?.optBoolean("ok", false) != true) {
-                    return currentState()
-                }
+                if (bridgeResult?.optBoolean("ok", false) != true) return failed()
             } else {
                 val targetSpec = AlphaThemeCatalog.findPack(mode.id)
                 val prevSpec = AlphaThemeCatalog.findPack(previous.id)
@@ -136,16 +158,18 @@ class AlphaThemeOverlayController(
                                     }
                                 }
                             }
-                            return currentState()
+                            return failed()
                         }
                         applied.add(index)
                     }
                 }
             }
         }
-        runCatching { prefs.putString(KEY_THEME_MODE, mode.id) }.getOrElse { return currentState() }
+        runCatching { prefs.putString(KEY_THEME_MODE, mode.id) }.getOrElse { return failed() }
+        val observed = currentState()
+        if (observed.activeThemeMode != mode) return observed.copy(failedTheme = mode)
         onThemeChanged(mode)
-        return currentState()
+        return observed
     }
 
     /** Switch between Stock Android gestures and Focused Home & Back via Phase 1's [AlphaThemeBridge]. */
@@ -168,50 +192,19 @@ class AlphaThemeOverlayController(
         return currentState()
     }
 
-    private fun buildRroTargets(mode: AlphaThemeMode, osOverlaysSupported: Boolean): List<RroTargetStatus> {
-        val catalogSpec = AlphaThemeCatalog.findPack(mode.id)
-        val palette = AlphaThemeRegistry.paletteFor(mode)
-        if (catalogSpec == null || palette == null) {
-            return listOf(
-                RroTargetStatus("systemui", "SystemUI", "com.android.systemui", "Monet Dynamic Color", true, true),
-                RroTargetStatus("launcher3", "Launcher3", "com.android.launcher3", "Monet Dynamic Color", true, true),
-                RroTargetStatus("settings", "Settings", "com.android.settings", "Monet Dynamic Color", true, true),
-                RroTargetStatus("framework", "framework-res", "android", "Monet Dynamic Color", true, true),
-            )
+    // spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+    private fun buildRroTargets(mode: AlphaThemeMode, observed: Map<String, Boolean?>): List<RroTargetStatus> {
+        if (observed.isEmpty() || !mode.isCuratedPack) return emptyList()
+        val pack = AlphaThemeCatalog.findPack(mode.id) ?: return emptyList()
+        fun target(key: String, label: String, app: String, overlay: String): RroTargetStatus {
+            val enabled = observed[overlay] == true
+            return RroTargetStatus(key, label, app, overlay, activeOnSystem = enabled, enabledInOverlayManager = enabled)
         }
         return listOf(
-            RroTargetStatus(
-                targetKey = "systemui",
-                displayName = "SystemUI",
-                targetPackage = "com.android.systemui",
-                overlayPackage = catalogSpec.systemUiOverlay(),
-                activeOnSystem = osOverlaysSupported,
-                enabledInOverlayManager = osOverlaysSupported && backend.isOverlayEnabled(catalogSpec.systemUiOverlay()),
-            ),
-            RroTargetStatus(
-                targetKey = "launcher3",
-                displayName = "Launcher3",
-                targetPackage = "com.android.launcher3",
-                overlayPackage = catalogSpec.launcher3Overlay(),
-                activeOnSystem = osOverlaysSupported,
-                enabledInOverlayManager = osOverlaysSupported && backend.isOverlayEnabled(catalogSpec.launcher3Overlay()),
-            ),
-            RroTargetStatus(
-                targetKey = "settings",
-                displayName = "Settings",
-                targetPackage = "com.android.settings",
-                overlayPackage = catalogSpec.settingsOverlay(),
-                activeOnSystem = osOverlaysSupported,
-                enabledInOverlayManager = osOverlaysSupported && backend.isOverlayEnabled(catalogSpec.settingsOverlay()),
-            ),
-            RroTargetStatus(
-                targetKey = "framework",
-                displayName = "framework-res",
-                targetPackage = "android",
-                overlayPackage = catalogSpec.frameworkOverlay(),
-                activeOnSystem = osOverlaysSupported,
-                enabledInOverlayManager = osOverlaysSupported && backend.isOverlayEnabled(catalogSpec.frameworkOverlay()),
-            ),
+            target("systemui", "SystemUI", "com.android.systemui", pack.systemUiOverlay()),
+            target("launcher3", "Launcher3", "com.android.launcher3", pack.launcher3Overlay()),
+            target("settings", "Settings", "com.android.settings", pack.settingsOverlay()),
+            target("framework", "framework-res", "android", pack.frameworkOverlay()),
         )
     }
 
@@ -219,14 +212,9 @@ class AlphaThemeOverlayController(
         override fun isSupported(): Boolean =
             queryOverlayInfo(AlphaThemeCatalog.findPack(AlphaThemeCatalog.DEFAULT_THEME_ID).frameworkOverlay()) != null
 
-        override fun isOverlayEnabled(overlayPackage: String): Boolean {
-            val info = queryOverlayInfo(overlayPackage) ?: return false
-            return try {
-                val isEnabled = info.javaClass.getMethod("isEnabled")
-                (isEnabled.invoke(info) as? Boolean) ?: false
-            } catch (_: Throwable) {
-                false
-            }
+        override fun isOverlayEnabled(overlayPackage: String): Boolean? {
+            val info = queryOverlayInfo(overlayPackage) ?: return null
+            return runCatching { info.javaClass.getMethod("isEnabled").invoke(info) as? Boolean }.getOrNull()
         }
 
         override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
@@ -237,8 +225,7 @@ class AlphaThemeOverlayController(
                     String::class.java,
                     UserHandle::class.java,
                 )
-                method.invoke(manager, overlayPackage, Process.myUserHandle())
-                true
+                method.invoke(manager, overlayPackage, Process.myUserHandle()) != false
             } catch (_: Throwable) {
                 false
             }

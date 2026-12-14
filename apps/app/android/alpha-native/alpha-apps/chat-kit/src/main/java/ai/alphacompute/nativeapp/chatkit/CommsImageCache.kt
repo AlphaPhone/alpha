@@ -13,6 +13,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -27,8 +29,39 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+/** Retry a missing photo on resume until this row has a value, even if its cache entry is later evicted. */
+suspend fun <T : Any> loadAvatarUntilReady(
+    lifecycle: Lifecycle,
+    current: () -> T?,
+    peek: () -> T?,
+    load: suspend () -> T?,
+    onLoaded: (T) -> Unit,
+) {
+    if (current() != null) return
+    peek()?.let {
+        onLoaded(it)
+        return
+    }
+    coroutineScope {
+        launch {
+            val retries = this
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                if (current() == null) {
+                    val value = peek() ?: load() ?: return@repeatOnLifecycle
+                    currentCoroutineContext().ensureActive()
+                    if (current() == null) onLoaded(value)
+                }
+                retries.cancel()
+            }
+        }
+    }
+}
 
 class CancellationSafeImageCache<T : Any>(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
@@ -80,7 +113,7 @@ class CancellationSafeImageCache<T : Any>(
         pending.forEach { it.complete(null) }
     }
 
-    suspend fun getOrLoad(key: String, loader: suspend () -> T?): T? {
+    suspend fun getOrLoad(key: String, rememberMiss: Boolean = true, loader: suspend () -> T?): T? {
         val startedGeneration = generation.get()
         while (true) {
             val deferred: CompletableDeferred<T?>
@@ -125,7 +158,7 @@ class CancellationSafeImageCache<T : Any>(
                     val emitted = synchronized(lock) {
                         inFlight.remove(key, deferred)
                         val stillValid = generation.get() == startedGeneration
-                        if (stillValid) storeLocked(key, result)
+                        if (stillValid && (result != null || rememberMiss)) storeLocked(key, result)
                         if (stillValid) result else null
                     }
                     deferred.complete(emitted)

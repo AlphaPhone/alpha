@@ -19,6 +19,9 @@ object LinuxBridgeSetupCommand {
         return port in 1..MAX_PORT
     }
 
+    internal fun matchesEndpoint(url: String?, port: Int): Boolean =
+        url != null && isValidLoopbackUrl(url) && url.endsWith(":$port")
+
     fun isValidBearerToken(raw: String?): Boolean {
         if (raw.isNullOrEmpty()) return false
         return TOKEN_REGEX.matches(raw)

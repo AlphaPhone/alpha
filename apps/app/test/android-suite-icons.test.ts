@@ -271,7 +271,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
       },
       {
         name: "os_overlay",
-        adaptive: "alpha-native/alpha-overlay/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+        adaptive: "alpha-native/alpha-overlay/src/main/res/mipmap-anydpi/ic_launcher.xml",
         layers: [
           "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_background.xml",
           "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_foreground.xml",
@@ -281,7 +281,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
       },
       {
         name: "native_assistant",
-        adaptive: "alpha-native/alpha-apps/assistant/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+        adaptive: "alpha-native/alpha-apps/assistant/src/main/res/mipmap-anydpi/ic_launcher.xml",
         layers: [
           "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_background.xml",
           "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_foreground.xml",
@@ -293,7 +293,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
         name: binding.id === "settings" ? "os_settings" : `native_${binding.id}`,
         adaptive: binding.id === "settings"
           ? "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_icon.xml"
-          : `alpha-native/${binding.nativeDir}/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`,
+          : `alpha-native/${binding.nativeDir}/src/main/res/mipmap-anydpi/ic_launcher.xml`,
         layers: [
           `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_background.xml`,
           `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_foreground.xml`,
@@ -304,7 +304,13 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
     ];
 
     for (const target of nativeTargets) {
-      const adaptiveXml = readFileSync(join(ANDROID_DIR, target.adaptive), "utf8");
+      const adaptivePath = join(ANDROID_DIR, target.adaptive);
+      const adaptiveXml = readFileSync(adaptivePath, "utf8");
+      if (target.adaptive.endsWith("/mipmap-anydpi/ic_launcher.xml")) {
+        const manifest = readFileSync(join(dirname(adaptivePath), "../../AndroidManifest.xml"), "utf8");
+        expect(manifest, target.name).toContain('android:icon="@mipmap/ic_launcher"');
+        expect(manifest, target.name).toContain('android:roundIcon="@mipmap/ic_launcher"');
+      }
       expect(adaptiveXml, `${target.name} adaptive-icon`).toContain("<adaptive-icon");
       expect(adaptiveXml, `${target.name} background`).toContain("<background");
       expect(adaptiveXml, `${target.name} foreground`).toContain("<foreground");

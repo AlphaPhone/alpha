@@ -13,6 +13,8 @@ import ai.alphacompute.os.settings.device.AutoRebootInterval
 import ai.alphacompute.os.settings.device.CellularSimStatus
 import ai.alphacompute.os.settings.device.DevicePrivacyUiState
 import ai.alphacompute.os.settings.device.HardwareControlCapability
+import ai.alphacompute.os.settings.device.LocalPiiRow
+import ai.alphacompute.os.settings.device.LocalPiiVisit
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
@@ -30,12 +32,16 @@ import androidx.compose.material.icons.rounded.UsbOff
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 @Composable
 internal fun DevicePrivacyScreen(
     state: DevicePrivacyUiState,
+    pii: LocalPiiVisit,
     onBack: () -> Unit,
     onSmoothDisplayToggle: (Boolean) -> Unit,
     onAdaptiveBrightnessToggle: (Boolean) -> Unit,
@@ -67,6 +73,73 @@ internal fun DevicePrivacyScreen(
             }
         }
 
+        // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+        item(key = "privacy_header") {
+            SettingsSectionHeader(title = "Privacy")
+        }
+
+        item(key = "privacy_local_pii") {
+            val shown = pii.row
+            val label = "Local PII redaction"
+            SettingsCardGroup(modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                item {
+                    when (shown) {
+                        LocalPiiRow.Offline -> SettingsActionRow(
+                            title = label, trailingText = "Check again",
+                            summary = "Connect to Alpha to check this setting.",
+                            onClick = { pii.refresh(shown) },
+                        )
+                        is LocalPiiRow.Saved -> if (!shown.known) SettingsActionRow(
+                            title = label,
+                            summary = "Alpha is offline. Choose what happens when it reconnects.",
+                        ) else SettingsSwitchRow(
+                            title = label,
+                            leadingIcon = Icons.Rounded.Shield,
+                            checked = shown.enabled,
+                            summary = if (shown.pending) "Saved. Change pending until Alpha reconnects."
+                                else "Saved preference. Alpha is offline.",
+                            onCheckedChange = { pii.setEnabled(shown, it) },
+                        )
+                        is LocalPiiRow.Pending -> SettingsActionRow(
+                            title = label,
+                            summary = if (shown.writing) "Updating the setting…" else "Checking the setting…",
+                        )
+                        is LocalPiiRow.Unconfirmed -> SettingsActionRow(
+                            title = label, trailingText = "Retry",
+                            summary = if (shown.writing) "Change unconfirmed. Check the current setting."
+                                else "Couldn’t read the current setting.",
+                            onClick = { pii.refresh(shown) },
+                        )
+                        is LocalPiiRow.Status -> SettingsSwitchRow(
+                            title = label,
+                            leadingIcon = Icons.Rounded.Shield,
+                            checked = shown.enabled,
+                            summary = when {
+                                !shown.available -> "The on-device model is unavailable. Secret protection stays on."
+                                shown.loaded -> "Hides personal details on this phone before cloud requests."
+                                shown.enabled -> "Local protection hasn’t been confirmed."
+                                else -> "Local scanning is off. Secret protection stays on."
+                            },
+                            onCheckedChange = { pii.setEnabled(shown, it) },
+                        )
+                    }
+                }
+                if (shown is LocalPiiRow.Saved && !shown.known) {
+                    item { SettingsActionRow(title = "Turn on local redaction", onClick = { pii.setEnabled(shown, true) }) }
+                    item { SettingsActionRow(title = "Leave local redaction off", onClick = { pii.setEnabled(shown, false) }) }
+                }
+                if (shown is LocalPiiRow.Status && shown.unconfirmed) {
+                    item {
+                        SettingsActionRow(
+                            title = if (shown.enabled) "Retry loading the model" else "Retry turning off local scanning",
+                            onClick = { pii.retry(shown) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
         item(key = "display_header") {
             SettingsSectionHeader(title = "Display")
         }
@@ -88,16 +161,15 @@ internal fun DevicePrivacyScreen(
                     }
                 }
                 item {
+                    val peak = state.displayPeakHz
                     val smoothSummary = when {
-                        !state.supportsHighRefreshRate ->
-                            "This display reports up to $maxHzInt Hz. On 120 Hz hardware, raises peak refresh rate for smoother motion."
-                        state.smoothDisplayEnabled ->
-                            "Raises peak refresh rate up to $maxHzInt Hz for smoother scrolling"
-                        else ->
-                            "Locked to 60 Hz to save battery"
+                        !state.supportsHighRefreshRate -> "This display reports up to $maxHzInt Hz."
+                        peak == null -> "Peak setting unavailable. This display supports up to $maxHzInt Hz."
+                        else -> "Peak refresh rate set to $peak Hz"
                     }
                     SettingsSwitchRow(
-                        title = "120 Hz smooth display",
+                        title = "Smooth display",
+                        enabled = state.supportsHighRefreshRate,
                         summary = smoothSummary,
                         checked = state.smoothDisplayEnabled,
                         onCheckedChange = onSmoothDisplayToggle,
@@ -318,6 +390,7 @@ internal fun DevicePrivacyScreen(
             }
         }
 
+        // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
         item(key = "autoreboot_header") {
             SettingsSectionHeader(title = "Auto-reboot")
         }
@@ -326,14 +399,14 @@ internal fun DevicePrivacyScreen(
             SettingsCardGroup {
                 item {
                     val statusSummary = when {
+                        !state.autoRebootEnforceable ->
+                            "Preference only. This build does not restart your phone after inactivity."
                         state.autoRebootInterval == AutoRebootInterval.OFF ->
                             "Disabled. Choose an inactivity timeout to return your phone to a locked encrypted state."
-                        state.autoRebootEnforceable && state.isDeviceSecure ->
+                        state.isDeviceSecure ->
                             "Restarts automatically after ${state.autoRebootInterval.label} without unlocking."
-                        state.autoRebootEnforceable ->
-                            "Timer set to ${state.autoRebootInterval.label}. Set a screen lock to protect storage on restart."
                         else ->
-                            "Saved as ${state.autoRebootInterval.label}. System privilege is required for OS firmware enforcement on this build."
+                            "Timer set to ${state.autoRebootInterval.label}. Set a screen lock to protect storage on restart."
                     }
                     val (pillLabel, pillTone) = when {
                         state.autoRebootInterval == AutoRebootInterval.OFF -> "Off" to StatusTone.Neutral
@@ -355,7 +428,7 @@ internal fun DevicePrivacyScreen(
                     item {
                         SettingsActionRow(
                             title = "Screen lock",
-                            summary = "Set a PIN, pattern, or password so auto-reboot protects your encrypted data",
+                            summary = "Protect access to your phone with a PIN, pattern, or password.",
                             leadingIcon = Icons.Rounded.Lock,
                             showChevron = true,
                             onClick = onOpenSecurityLockSettings,
@@ -368,7 +441,7 @@ internal fun DevicePrivacyScreen(
 
                 AutoRebootInterval.entries.forEach { option ->
                     item {
-                        val optionSummary = when (option) {
+                        val optionSummary = if (!state.autoRebootEnforceable) null else when (option) {
                             AutoRebootInterval.OFF -> "Never restart automatically for inactivity"
                             AutoRebootInterval.HOURS_12 -> "Strongest protection for high-risk travel"
                             AutoRebootInterval.HOURS_18 -> "Recommended daily balance"
@@ -389,7 +462,7 @@ internal fun DevicePrivacyScreen(
         item(key = "privacy_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Security,
-                text = "Hardware protections that require firmware privileges always report their true enforcement status on this device.",
+                text = "Open controls marked System in Android settings to check their current status.",
             )
         }
 

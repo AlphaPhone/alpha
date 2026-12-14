@@ -34,6 +34,7 @@ export function cloudRoute(id: string, from: CloudPlace["coordinate"], to: Cloud
 
 /** What the fake Cloud Maps holds and how it behaves; a journey changes it between steps. */
 export interface MapsScene {
+  reply?: Route;
   /** The coverage the account's deployment answers. */
   coverage: Capabilities;
   /** Every place a search can find, by the words of its name. */
@@ -54,6 +55,7 @@ export interface MapsScene {
   networkAnswer?: Promise<void>;
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
+  permissionRead?: () => Promise<void>;
   /** When set, Android's location prompt stays open until it settles. */
   answer?: Promise<void>;
   /** How precisely Android lets Alpha locate the phone, once location is allowed. */
@@ -63,7 +65,9 @@ export interface MapsScene {
   /** The native watches the page started and has not cleared. */
   readonly watches: Set<string>;
   /** Alpha's screen-off guidance service: the session running with its notification, the arrival notices shown, and whether the owner opened Alpha from the notification. */
-  readonly guidance: { session: string | undefined; title: string; text: string; arrivals: string[]; opened: boolean; stop?: (reason: string) => void };
+  readonly guidance: { session: string | undefined; title: string; text: string; arrivals: string[]; opened: boolean | string; failNextRead?: boolean; stop?: (reason: string) => void };
+  /** Receipt for an arrival notification while the guidance service is still running. */
+  arrivalAnswer?: Promise<void>;
   /** Tiles answer 429 with this wait in seconds, once each, while it is set. */
   tilesLimited: number | undefined;
   /** Tiles answer 402 insufficient_credits while true. */
@@ -215,6 +219,7 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     { status: 429, ...(wait > 0 ? { headers: { "retry-after": new Date(now() + wait * 1000).toUTCString() } } : {}) },
   );
   return [
+    (request, url) => scene.reply?.(request, url),
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/maps/capabilities") return;
       scene.coverageReads += 1;
@@ -298,7 +303,11 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
       scene.listeners.delete(told);
     });
     return {
-      checkPermissions: () => Promise.resolve({ location: scene.allowed, accuracy: scene.precision }),
+      checkPermissions: async () => {
+        const answer = { location: scene.allowed, accuracy: scene.precision };
+        if (scene.permissionRead) await scene.permissionRead();
+        return answer;
+      },
       requestPermissions: async () => {
         await scene.answer;
         if (scene.allowed === "prompt") scene.allowed = "granted";
@@ -356,7 +365,7 @@ export function alphaMapsTransport(scene: MapsScene): Faked {
       },
       navigationArrived: ({ text }: { text: string }) => {
         guidance.arrivals.push(text);
-        return Promise.resolve({ shown: true });
+        return Promise.resolve(scene.arrivalAnswer).then(() => ({ shown: true }));
       },
       stopNavigation: ({ sessionId }: { sessionId: string }) => {
         const stopped = guidance.session === sessionId;
@@ -364,9 +373,14 @@ export function alphaMapsTransport(scene: MapsScene): Faked {
         return Promise.resolve({ stopped });
       },
       consumeNavigationOpen: () => {
-        const open = guidance.opened;
+        if (guidance.failNextRead) {
+          guidance.failNextRead = false;
+          return Promise.reject(rejection("UNAVAILABLE"));
+        }
+        const tapped = guidance.opened;
         guidance.opened = false;
-        return Promise.resolve({ open });
+        const sessionId = typeof tapped === "string" ? tapped : guidance.session;
+        return Promise.resolve({ open: Boolean(tapped), sessionId });
       },
     };
   };

@@ -124,7 +124,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
             val observed = transport.ownerSession.collectAsState().value
             if (current == null || current.session !== observed) {
                 AlphaAppTheme {
-                    AlphaCoreWaitingScreen(onRetry = transport::connect)
+                    AlphaCoreWaitingScreen(transport)
                 }
                 return@setContent
             }

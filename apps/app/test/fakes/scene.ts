@@ -15,7 +15,7 @@ import { type Route, answering } from "./routes.ts";
 import { type WorkflowsScene, workflowRoutes, workflowsScene } from "./workflows.ts";
 import { type SampleScene, sampleRoutes, sampleScene } from "./sample.ts";
 import { type LauncherScene, launcherScene } from "./launcher.ts";
-import { type SettingsScene, settingsScene } from "./settings.ts";
+import { type SettingsScene, localPiiRoutes, settingsScene } from "./settings.ts";
 import { type FilesScene, filesScene } from "./files.ts";
 import { type PhotosScene, photosScene } from "./photos.ts";
 import type { MailLeaseScene } from "./phone.ts";
@@ -127,6 +127,7 @@ export function services(world: Scene) {
       ...workflowRoutes(world.workflows),
       ...remindersRoutes(world.reminders, () => world.now),
       ...platformRoutes(world.platform),
+      ...localPiiRoutes(world.settings),
       ...telephonyRoutes(world.telephony),
       ...walletRoutes(world.wallet, () => world.now),
       ...slackRoutes(world.slack),

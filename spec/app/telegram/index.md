@@ -52,6 +52,13 @@ it. Account setup, verification threads, pending send reviews and
 conversation history still loading withhold their controls. Descriptions
 share the labels without account details, queries, draft text or messages.
 
+In standalone Telegram, a screen reader's **Show message actions** opens
+the same menu as a long press on that message. A regular tap leaves the
+menu closed. Copying text requires choosing **Copy text** in the menu.
+In a chat where the owner cannot post, reactions remain visible without
+offering a tap to react. The menu still withholds reactions, Reply, Pin
+and Edit there.
+
 When the owner opens an ordinary direct chat's profile in standalone
 Telegram, Ask Alpha can see the fixed Profile title and press Close profile.
 Closing returns to the same chat and timeline and retires any pending profile

@@ -135,11 +135,11 @@ describe("Ask Alpha read again from history (spec/app/assistant/reply.md, \"Stor
     await until(alpha, runtime, Conversation, (s) => s.ready);
     await until(alpha, runtime, Composer, (s) => s.slot === "Open");
 
-    await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
+    await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop(false)));
     await until(alpha, runtime, Conversation, (s) => !s.ready);
 
     world.notes.authMeFailures = 2;
-    await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+    await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start("owner")));
     await drawn(() => vi.waitFor(() => expect(world.notes.authMeFailures).toBeLessThan(2)));
     expect((await runtime.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).ready).toBe(false);
     for (let step = 0; step < 6; step += 1) {

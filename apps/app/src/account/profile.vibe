@@ -45,7 +45,7 @@ type ReadProfile = {
   readonly name: string
   readonly plan?: Plan
   readonly purchase?: PurchaseVisibility
-  readonly codesAvailable?: boolean
+  readonly codeVisit?: number | undefined
 }
 
 /** What Cloud says about the account for this request. The page never holds a credential. */
@@ -164,7 +164,7 @@ type Checked<A> =
 
 effect function readForOwner<A>(cloud: Account, owner: CloudProfile, profile: ReadProfile, request: (signal: AbortSignal) => Promise<A>): Checked<A>!! {
   const phone = native()
-  const unavailable: Checked<A> = { tag: "Unconfirmed", profile }
+  const unavailable: Checked<A> = { tag: "Unconfirmed", profile: { ...profile, codeVisit: undefined } }
   if (!owner.id || !owner.organization_id) return unavailable
   const before = phone ? try credentialOf(owner) : undefined
   if (phone && before === undefined) return unavailable
@@ -177,7 +177,7 @@ effect function readForOwner<A>(cloud: Account, owner: CloudProfile, profile: Re
   const after = checked.value
   if (after.id !== owner.id || after.organization_id !== owner.organization_id) return { tag: "Unconfirmed", profile: profileOf(after) }
   if (phone && (try credentialOf(after)) !== before) return unavailable
-  return Exit.isSuccess(answer) ? { tag: "Current", answer: answer.value } : unavailable
+  return Exit.isSuccess(answer) ? { tag: "Current", answer: answer.value } : { tag: "Unconfirmed", profile }
 }
 
 export interface Buyer {
@@ -274,7 +274,7 @@ function untilExpiry(profile: Profile): Stream.Stream<Profile, never, Time> {
 function visit<R>(
   cloud: Account,
   details: boolean,
-  checkPurchase: ((owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R) | undefined,
+  checkPurchase: ((owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codeVisit: number | undefined }!!R) | undefined,
   cached: { last: Profile | undefined },
 ): Stream.Stream<Profile, never, R | Time> {
   return Stream.unwrap(effect {
@@ -341,10 +341,11 @@ export effect function readCatalog(ticket: number, publish: (catalog: Catalog | 
 }
 
 /** Reads the account on Settings or in the open Inbox account sheet. Retires earlier receipts before loading the visible account. */
-export function profileLive<R = never, C = never>(shelf: ProfileShelf, catalog?: {
-  readonly checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R
+export function profileLive<R = never, C = never, D = never>(shelf: ProfileShelf, catalog?: {
+  readonly checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codeVisit: number | undefined }!!R
   readonly open: void!!C
   readonly retire: void!!R
+  readonly retireCodes: void!!D
 }) {
   return started(effect {
     const { changes } = try Layers.Machine
@@ -378,26 +379,32 @@ export function profileLive<R = never, C = never>(shelf: ProfileShelf, catalog?:
     ))
     const watched = Stream.switchMap(visits, (place) => Stream.unwrap(effect {
       if (place === "Away") {
+        if (catalog !== undefined) try catalog.retireCodes
         cached.last = undefined
         return Stream.succeed<Profile>(reading)
       }
       const periodic = place === "Account"
         ? Stream.map(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => true)
         : Stream.empty
-      return Stream.switchMap(Stream.mergeAll([Stream.succeed(false), Stream.map(shelf.refreshed, () => true), periodic], { concurrency: "unbounded" }), (forced) => {
+      return Stream.switchMap(Stream.mergeAll([Stream.succeed(false), Stream.map(shelf.refreshed, () => true), periodic], { concurrency: "unbounded" }), (forced) => Stream.unwrap(effect {
+        if (catalog !== undefined) try catalog.retireCodes
         if (forced) cached.last = undefined
         if (!forced && place === "Settings" && cached.last !== undefined && cached.last.tag !== "Reading") {
-          return Stream.succeed(cached.last)
+          return Stream.succeed<Profile>(cached.last.tag === "Read" ? { ...cached.last, codeVisit: undefined } : cached.last)
         }
         if (!forced && place === "Account" && cached.last?.tag === "Read") {
           return Stream.concat(
-            Stream.succeed<Profile>({ ...cached.last, plan: { tag: "CheckingPlan" } }),
+            Stream.succeed<Profile>({ ...cached.last, codeVisit: undefined, plan: { tag: "CheckingPlan" } }),
             visit(cloud, true, catalog?.checkPurchase, cached),
           )
         }
         return Stream.concat(Stream.succeed<Profile>(reading), visit(cloud, place === "Account", catalog?.checkPurchase, cached))
-      })
+      }))
     }))
-    try Stream.runForEach(watched, (value) => sync(() => shelf.publish(value)))
+    try Stream.runForEach(watched, effect (value: Profile) => {
+      if (catalog !== undefined && (value.tag === "SignInRequired"
+        || (value.tag === "Read" && value.plan?.tag === "PlanUnavailable" && value.codeVisit === undefined))) try catalog.retireCodes
+      try sync(() => shelf.publish(value))
+    })
   }, "reading Account")
 }

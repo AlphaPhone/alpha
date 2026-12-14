@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
@@ -536,7 +537,7 @@ object AssistantScreenshotCodec {
         for (edge in candidateEdges) {
             val (targetW, targetH) = computeTargetDimensions(bitmap.width, bitmap.height, edge)
             val candidate = if (bitmap.width != targetW || bitmap.height != targetH) {
-                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                bitmap.scale(targetW, targetH)
             } else {
                 bitmap
             }
@@ -561,9 +562,9 @@ object AssistantScreenshotCodec {
 @Composable
 internal fun AssistantScreenshotStrip(
     attachments: List<AssistantScreenshotAttachment>,
+    modifier: Modifier = Modifier,
     onRemove: ((String) -> Unit)? = null,
     thumbnailSize: Dp = 64.dp,
-    modifier: Modifier = Modifier,
 ) {
     if (attachments.isEmpty()) return
 

@@ -6,12 +6,15 @@ import * as Mailbox from "../gen/app__inbox.effect.vibe";
 import * as Access from "../gen/app__inbox__access.ts";
 import * as Drafts from "../gen/app__inbox__drafts.effect.vibe";
 import * as Letter from "../gen/app__inbox__letter.ts";
+import * as Marking from "../gen/app__inbox__marking.effect.vibe";
+import { mayClaimMailTap } from "../gen/app__inbox__notices.ts";
 import * as Sending from "../gen/app__inbox__sending.effect.vibe";
 import * as Shelf from "../gen/app__inbox__shelf.ts";
 import { waiting } from "../src/home/waiting.vibe";
 import { Letters, backFromDraft, begin, keepOpenDraft, nothing } from "../src/inbox/composer.vibe";
 import { Mail } from "../src/inbox/gmail.vibe";
 import inbox from "../src/inbox/index.tsx";
+import { sameTap } from "../src/inbox/notice-reader.vibe";
 import { grantOf } from "../src/inbox/notices.vibe";
 import { From, untimed } from "../src/runtime/index.vibe";
 import { closeAll, drawn, later, only, open, openOver, underAct, until } from "./alpha.tsx";
@@ -106,6 +109,117 @@ async function composeAndKeepFreshDraft(
 }
 
 describe("Inbox story specifications", () => {
+  it('expires a native tap before it can cross a mailbox visit (spec/app/inbox/notices.md, "Story: Open my message from a notice")', () => {
+    const tap = {
+      token: "one", grantId: "mail", credentialId: "session", userId: "owner",
+      generation: "1", messageId: "message", threadId: "thread", question: true,
+    };
+    const canClaim = (pending: typeof tap | null, age: number, reader = true) =>
+      mayClaimMailTap(sameTap(tap, pending), reader, age);
+    expect(canClaim({ ...tap }, 0)).toBe(true);
+    expect(canClaim({ ...tap }, 29_999)).toBe(true);
+    expect(canClaim(tap, 30_000)).toBe(false);
+    expect(canClaim(tap, -1)).toBe(false);
+    expect(canClaim(tap, 1, false)).toBe(false);
+    expect(canClaim(null, 1)).toBe(false);
+    for (const changed of [
+      { token: "other" }, { generation: "2" }, { credentialId: "new" }, { userId: "other" },
+      { grantId: "other" }, { messageId: "new" }, { threadId: "other" }, { question: false },
+    ]) expect(canClaim({ ...tap, ...changed }, 1)).toBe(false);
+  });
+
+  it('keeps an explicit unread choice before any automatic open (spec/app/inbox/marking.md, "Story: Mark mail read or unread")', async () => {
+    const { runtime, wait, loaded, accountId, access, world } = await openLoadedInbox();
+    const first = runtime.runSync(Mail).incoming(loaded)[0];
+    const message = first.message;
+    const mark = { type: "mark", access, account: accountId, message } as const;
+    await runtime.runPromise(Marking.Machine.use((m) => m.send({ ...mark, unread: false }, From.owner)));
+    const read = await wait(Marking.Machine, (s) => s.attempt.outcome === "Confirmed");
+    expect(read.opened).not.toContain(message);
+    await runtime.runPromise(Marking.Machine.use((m) => m.send({ ...mark, unread: true }, From.owner)));
+    const restored = await wait(Marking.Machine, (s) => s.unread && s.attempt.outcome === "Confirmed");
+    expect(Marking.canOpenedUnread(restored, access, accountId, message)).toBe(false);
+    expect(Marking.canMark(restored, access, accountId, message, "Owner")).toBe(true);
+    expect(world.inbox.changes).toEqual([`mark-read ${first.card.id}`, `mark-unread ${first.card.id}`]);
+  });
+
+  it('keeps only the confirmed part of a reviewed unread selection (spec/app/inbox/marking.md, "Story: Mark mail read or unread")', async () => {
+    const { runtime, wait, loaded, accountId, access, world } = await openLoadedInbox();
+    const [first, second] = runtime.runSync(Mail).incoming(loaded);
+    const prepare = () => runtime.runPromise(Sending.Machine.use((m) => m.send({
+      type: "prepareChange", kind: "MarkUnread", access, account: accountId,
+      messages: [first.message, second.message], revision: loaded.revision, history: 1, fresh: true,
+    }, From.owner)));
+    await prepare();
+    await runtime.runPromise(Sending.Machine.use((m) => m.send({ type: "cancel" }, From.owner)));
+    expect(world.inbox.changes).toEqual([]);
+    expect((await runtime.runPromise(Marking.Machine.use((m) => m.get()))).opened).toEqual([]);
+    world.inbox.loseLabelReplyFor = second.card.id;
+    await prepare();
+    await runtime.runPromise(Sending.Machine.use((m) => m.send({ type: "confirm", revision: loaded.revision, access, now: untimed }, From.owner)));
+    await wait(Sending.Machine, (s) => s.attempt.outcome === "Unknown");
+    const marks = await runtime.runPromise(Marking.Machine.use((m) => m.get()));
+    expect(marks.opened).toEqual([first.message]);
+    expect(world.inbox.changes).toEqual([`mark-unread ${first.card.id}`, `mark-unread ${second.card.id}`]);
+  });
+
+  it('keeps uncertain marks separate for identical Gmail IDs in two grants (spec/app/inbox/marking.md, "Story: Mark mail read or unread")', async () => {
+    const { runtime, wait, world, loaded } = await openTwoAccounts(
+      { email: "first@example.test", connection: "first", capabilities: FULL_CAPS },
+      { email: "second@example.test", connection: "second", capabilities: FULL_CAPS },
+    );
+    const [a, b] = loaded.connected;
+    const select = async (account: number) => {
+      await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "chooseAccount", account })));
+      const list = await wait(Mailbox.Machine, (s) => s.selected.account === account && s.list.status === "Loaded");
+      return runtime.runSync(Mail).incoming(list)[0];
+    };
+    const first = await select(a.account);
+    world.inbox.loseLabelReplyFor = first.card.id;
+    await runtime.runPromise(Marking.Machine.use((m) => m.send({
+      type: "mark", account: a.account, access: Mailbox.accessOf(loaded, a.account), message: first.message, unread: true,
+    }, From.owner)));
+    await wait(Marking.Machine, (s) => s.doubtful.includes(first.message));
+    const other = await select(b.account);
+    await syncDraftWatchers(runtime);
+    expect(other.card.id).toBe(first.card.id);
+    expect(other.message).not.toBe(first.message);
+    const state = await runtime.runPromise(Marking.Machine.use((m) => m.get()));
+    expect(state.doubtful).toEqual([first.message]);
+    expect(Marking.canMark(state, Mailbox.accessOf(loaded, b.account), b.account, other.message, "Owner")).toBe(true);
+    await select(a.account);
+    await wait(Marking.Machine, (s) => s.doubtful.length === 0);
+    expect(world.inbox.changes).toHaveLength(1);
+  });
+
+  it('requires a fresh list started after an uncertain mark (spec/app/inbox/marking.md, "Story: Mark mail read or unread")', async () => {
+    const { runtime, wait, loaded, accountId, access, world } = await openLoadedInbox();
+    const first = runtime.runSync(Mail).incoming(loaded)[0];
+    const reply = Promise.withResolvers<void>();
+    const reads = world.inbox.pageReads.length;
+    world.inbox.pageReply = reply.promise;
+    try {
+      await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "refresh" })));
+      await vi.waitFor(() => expect(world.inbox.pageReads.length).toBeGreaterThan(reads));
+      world.inbox.loseLabelReplyFor = first.card.id;
+      await runtime.runPromise(Marking.Machine.use((m) => m.send({
+        type: "mark", account: accountId, message: first.message, unread: true, access,
+      }, From.owner)));
+      await wait(Marking.Machine, (s) => s.doubtful.includes(first.message));
+    } finally {
+      delete world.inbox.pageReply;
+      reply.resolve();
+    }
+    await wait(Mailbox.Machine, (s) => s.list.status === "Loaded" && s.list.ticket > loaded.list.ticket);
+    await syncDraftWatchers(runtime);
+    const pending = await runtime.runPromise(Marking.Machine.use((m) => m.get()));
+    expect(Marking.canMark(pending, access, accountId, first.message, "Owner")).toBe(false);
+    await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "refresh" })));
+    const ready = await wait(Marking.Machine, (s) => s.doubtful.length === 0);
+    expect(Marking.canMark(ready, access, accountId, first.message, "Owner")).toBe(true);
+    expect(world.inbox.changes).toHaveLength(1);
+  });
+
   it('enforces read prerequisite, separate send and change consents, and account scoping (spec/app/inbox/access.md, "Story: Do only what the grant allows")', async () => {
     const { runtime, wait, loaded } = await openTwoAccounts(
       { email: "reader@example.test", connection: "conn-ro", capabilities: READ_ONLY_CAPS },

@@ -443,6 +443,12 @@ says **No matches**. If access expires or a read fails, Photos clears the
 old thumbnails and shows the access or retry action. A locked phone shows
 only the prompt to unlock and reopen Photos.
 
+After rotation the same unlocked task can resume its Library tab,
+album, filter and viewer under full access. The new screen reads the
+library again before showing a matching item revision. Changing access
+or navigating away during the read cancels the return. An external
+viewer the owner closed stays closed. Video playback waits for Play.
+
 In standalone Photos, Ask Alpha can press **Clear filter** on the current
 unlocked Library, including an empty filtered result. Photos confirms it
 when the next unfiltered read appears in the same Library. Changing the
@@ -630,7 +636,12 @@ before Alpha acts on, each waits on its card. Asked for the newest item,
 the newest photo or the newest video, from any screen, the phone brings
 Photos in front on its Library tab and opens the first such item its grid
 lists, newest first, so the agent reads nothing of the library to open it;
-the agent learns only that it opened.
+the agent learns only that it opened. Standalone Photos checks the
+original resident session when the library arrives and when the viewer
+is ready. It confirms the exact original image or a prepared, paused
+video. A thumbnail, an error or the Close button alone cannot confirm an
+open. Unknown media kinds and ambiguous item identifiers are refused.
+No library size or matching count goes back with a receipt.
 
 ```quint
 pure def canNarrow(s: Photos, narrowing: Filter, query: str, by: Actor): bool =

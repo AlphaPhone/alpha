@@ -207,7 +207,8 @@ function carry(fx: Out): Job<Event, Telephony | Dialer | Phone.Machine | SystemS
 
 /** Keep the characters the dial keypad can supply. */
 export function keypadDigits(number: string): string {
-  return number.replace(/[^\d+*#]/g, "").slice(0, Phone.maxDigits)
+  const digits = number.replace(/[\s().–‑-]/g, "")
+  return digits.length <= Phone.maxDigits && !/[^\d+*#]|\d\+|\+.*\+/.test(digits) ? digits : ""
 }
 
 /** A number handed to Phone, judged as the keypad judges it; nothing for a number the keypad cannot hold. */

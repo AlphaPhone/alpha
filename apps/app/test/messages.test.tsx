@@ -387,7 +387,7 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.unread === 2);
     await openUnreadCard();
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.front && s.pane === "Threads" && s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 1 && s.moreThreads);
-    // spec/app/messages/index.md, "\"Older conversations\" reads further only when the phone said there are more"
+    // spec/app/messages/index.md, ""Older conversations" reads further only when the phone said there are more"
     await press("Older conversations");
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 2);
 

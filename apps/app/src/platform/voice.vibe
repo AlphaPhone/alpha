@@ -1,6 +1,6 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
 import { parseVoiceTranscriptEnvelope } from "@elizaos/agent"
-import { CloudSpeechInterrupted, type CloudStreamPort, type CloudStreamingSpeech, createCloudStreamingSpeech, type CredentialId, type EnvironmentName } from "@elizaos/os-bridges"
+import { CloudSpeechInterrupted, type CloudStreamPort, type CloudStreamingSpeech, createCloudStreamingSpeech, type CredentialId, type EnvironmentName, SignedOut } from "@elizaos/os-bridges"
 import { type Heard, heardOf, makesATurn } from "../../gen/app__voice.effect.vibe"
 import type { Fault } from "../../gen/app__voice__route.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
@@ -94,7 +94,7 @@ const BARGE_IN_MS = 288
 module capacitor {
   import { registerPlugin } from "@capacitor/core"
   import type { BrowserReadingBinding, ElizaCloudSpeechPlugin } from "@elizaos/os-bridges"
-  import { type SignInClient, signInClient } from "@elizaos/os-bridges"
+  import { type ElizaSignInPlugin, type SignInClient, signInClient, signInPlugin } from "@elizaos/os-bridges"
 
   export interface ListenerHandle { remove(): Promise<void> }
   export type NativePageSpeech = Extract<BrowserReadingBinding, { execution: "device" }> & { readonly readingToken: string }
@@ -253,10 +253,16 @@ module capacitor {
     return (relay ??= registerPlugin<CloudRelay>("ElizaCloudSpeech"))
   }
 
+  let phone: ElizaSignInPlugin | undefined
+  /** @throws {never} */
+  export function signInPhone(): ElizaSignInPlugin {
+    return (phone ??= signInPlugin())
+  }
+
   let signIn: SignInClient | undefined
   /** eliza's client of the phone's sign-in, made once. @throws {never} */
   export function signInAccounts(): SignInClient {
-    return (signIn ??= signInClient())
+    return (signIn ??= signInClient(signInPhone()))
   }
 
   interface SharedPrefsPlugin {
@@ -301,7 +307,7 @@ module capacitor {
     }
   }
 }
-import { type ListenerHandle, type NativePageSpeech, type SavedNoteWindow, type UnifiedVoiceEventPayload, type CloudRelay, hasPluginMethod, localPlugin, makeAbort, makeSessionGuard, readLocalStorageKey, readSavedNote, readVoicemail, relayPlugin, sharedPrefsPlugin, signInAccounts } from capacitor
+import { type ListenerHandle, type NativePageSpeech, type SavedNoteWindow, type UnifiedVoiceEventPayload, type CloudRelay, hasPluginMethod, localPlugin, makeAbort, makeSessionGuard, readLocalStorageKey, readSavedNote, readVoicemail, relayPlugin, sharedPrefsPlugin, signInAccounts, signInPhone } from capacitor
 export { type NativePageSpeech, type SavedNoteWindow, readSavedNote, signInAccounts }
 
 /** One conversation turn message passed to Alpha's unified streaming voice pipeline. */
@@ -433,6 +439,17 @@ const SIGN_IN_PLUGIN = "ElizaSignIn"
 const PREFS_PLUGIN = "AlphaPreferences"
 /** The cloud the phone signs in to, whose account the relay speaks for. */
 export const CLOUD_ENVIRONMENT = "production" as EnvironmentName
+
+// spec/app/account/session.md, "Story: Sign out"
+export effect function removeAndroidCredential(expectedCredentialId: CredentialId): boolean!! {
+  const options = { environment: CLOUD_ENVIRONMENT, expectedCredentialId }
+  return effect {
+    const reply = try timeout(tryPromise(() => signInPhone().signOut(options)), "8 seconds")
+    const decoded = Schema.decodeUnknownOption(SignedOut)(reply)
+    return Option.isSome(decoded) && decoded.value.account.signedIn === false
+  } catch () => false
+}
+
 /** The key a page names to its own Cloud, whose server holds the account's real key: the page never holds one. */
 const PAGE_CREDENTIAL = "page" as CredentialId
 /** How long a background call to the relay, a warm-up or its timing records, may run before it is dropped. */

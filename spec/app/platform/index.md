@@ -23,27 +23,36 @@ client reads the cloud's refusals.
 
 ### Alpha is the browser page off the phone, the Alpha image where the phone's host says so, and the launcher otherwise
 
-The phone's host says it is an Alpha image by registering eliza's telephony
-plugin, which only an image's build registers. A launcher on stock Android
-never registers it, and a page outside the phone's host registers nothing.
+On Android a registered telephony plugin is usable only when the phone's
+host confirms image provisioning. The standalone communications apps ask
+Core for that same decision. A missing or failed check leaves them
+unavailable. A standalone app waits for the first decision before opening
+the view or its call controls. A new provisioning check retires the old
+controls immediately. Until the latest check succeeds, the assistant
+can receive at most the fixed unavailable notice for that app. A late
+answer to a superseded check cannot restore a control.
+
+A page outside the phone's host registers nothing.
 
 ```quint
 type Variant = Launcher | Image | Browser
 
-pure def variantOf(onPhone: bool, telephony: bool): Variant =
-  if (not(onPhone)) Browser else if (telephony) Image else Launcher
+pure def variantOf(onPhone: bool, telephony: bool, admitted: bool): Variant =
+  if (not(onPhone)) Browser else if (telephony and admitted) Image else Launcher
 
-pure def lawOnlyTheImageRegistersTelephony(onPhone: bool, telephony: bool): bool =
-  (variantOf(onPhone, telephony) == Image) iff (onPhone and telephony)
+pure def lawTheImageNeedsTelephonyAndAdmission(onPhone: bool, telephony: bool, admitted: bool): bool =
+  (variantOf(onPhone, telephony, admitted) == Image) iff (onPhone and telephony and admitted)
 
-pure def lawThePageOffThePhoneIsTheBrowser(telephony: bool): bool = variantOf(false, telephony) == Browser
+pure def lawThePageOffThePhoneIsTheBrowser(telephony: bool, admitted: bool): bool =
+  variantOf(false, telephony, admitted) == Browser
 ```
 
 ### A capability is offered only on a variant whose host registers its plugin
 
-Telephony, Messages and Contacts are the image's; every other plugin
-registers on both phone variants; the browser page has none, and its
-service says the phone's part is absent.
+Only an admitted image offers Phone, Messages and Contacts. Registration
+alone does not open them. Contacts also needs its own plugin. The other
+phone capabilities depend on their respective plugins. The browser
+page has none and reports that the phone capability is absent.
 
 ```quint
 type Reach = AnyPhone | ImageOnly
@@ -83,6 +92,20 @@ pure def lawUnregisteredExtensionNeverAdmitted(onPhone: bool): bool =
 > As the owner, I want my requests to go to the agent running on my phone,
 > naming my phone as I asked, and to be told honestly whether a request
 > that broke may still have reached it.
+
+Inbox, Slack, Telegram, Signal, Wallet and Workflows wait for a verified
+owner session before showing account data. If a connection is still
+pending after five seconds in the foreground, the unlocked app retries
+once. **Retry** replaces the connection and its status subscription without
+repeating any request. If Alpha responds without a usable session,
+**Open Alpha Settings** opens the signed Settings app for the owner to
+review setup. It never signs in or changes a setting.
+
+For these apps and Drive, signed Core can say **Sign in to Alpha** when
+the unlocked phone uses Cloud and its local store confirms a settled
+sign-out. The Settings button then opens Account. This hint grants no
+session or access and carries no account details. A new status or a
+lost connection replaces it. A timeout alone never implies sign-out.
 
 ### The agent hears the device headers a request names, on the phone as in a browser
 
@@ -515,11 +538,22 @@ keeps which account's notices may be up across restarts, so a start finds
 and takes down what an account no longer signed in left. A step that fails,
 taking notices down or showing them, is tried again at the next change of
 account and each time Alpha comes to the front. With no account signed in,
-nothing is shown.
+nothing is shown. If the same account returns before the phone has taken
+its earlier notices down, those notices must still come down. Until that
+finishes the phone rejects taps and posts no new notices for that visit.
 
 ```quint
 pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
   if (signedIn == shown) shown else if (retired) signedIn else 0
+
+pure def agentNoticeVisit(shown: int, signedIn: int, ended: bool, retired: bool): int =
+  if (ended and not(retired)) 0 else agentNoticesShownFor(shown, signedIn, retired)
+
+pure def lawReturningToTheSameAccountWaitsForRetirement(owner: int): bool =
+  agentNoticeVisit(owner, owner, true, false) == 0
+
+pure def lawRenewingALiveVisitKeepsItsNotices(owner: int): bool =
+  agentNoticeVisit(owner, owner, false, false) == owner
 
 pure def lawAgentNoticesShowOnlyTheAccountSignedIn(shown: int, signedIn: int, retired: bool): bool =
   agentNoticesShownFor(shown, signedIn, retired) == 0 or agentNoticesShownFor(shown, signedIn, retired) == signedIn

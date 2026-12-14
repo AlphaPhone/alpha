@@ -23,6 +23,14 @@ Browser once the session has restored and no page is waiting to load.
 It opens the empty Address field in that same tab and leaves navigation
 to a separate request.
 
+When the native host reports an uncommitted, failed HTTPS load on a
+normal, non-sensitive tab, Ask Alpha can see **Page unavailable** and
+press **Edit address**. It can replace or clear the address draft or
+cancel back to that failure. Only the owner submits or opens another
+browser. The offer contains no address, draft, page title, error or page
+content. Changing tab, starting another load or replacing the failed
+navigation retires the offer, even if the same address fails again.
+
 ```quint
 import read as R from "../../kit/read"
 import shared.* from "./shared"

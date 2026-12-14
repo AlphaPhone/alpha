@@ -12,7 +12,7 @@ import { parseJunitXml } from "../testing/junit.ts";
 import type { TestProfile } from "../testing/profile.ts";
 import { scanPythonTestDefs } from "../testing/python-evidence.ts";
 import { digest, fileDigestIfExists, filesUnder, readSrc, type SrcFile } from "../util.ts";
-import { missingReplayEvidence, type PreparedReplay, type ReplayItem, probeToolVersion, runGroupedReplayBatch } from "./shared.ts";
+import { EXE_SUFFIX, missingReplayEvidence, type PreparedReplay, type ReplayItem, probeToolVersion, runGroupedReplayBatch } from "./shared.ts";
 import { inheritedPytestFiles, isPythonInput, targetEnvironment } from "./stamps.ts";
 import type {
   ReplayRequest,
@@ -140,8 +140,7 @@ function collectPythonStamps(root: string, ownerDir: string, clock?: { maxCtimeM
 
 function executableInVenv(baseDir: string, tool: string): string | undefined {
   const binDir = process.platform === "win32" ? "Scripts" : "bin";
-  const ext = process.platform === "win32" ? ".exe" : "";
-  const candidate = path.join(baseDir, ".venv", binDir, `${tool}${ext}`);
+  const candidate = path.join(baseDir, ".venv", binDir, `${tool}${EXE_SUFFIX}`);
   try {
     fs.accessSync(candidate, fs.constants.X_OK);
     return candidate;

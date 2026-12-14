@@ -1,0 +1,50 @@
+{
+  "origin": "model path \"setTier -> grantLease -> dispatch -> finish\"",
+  "seed": 1,
+  "trace": [
+    [
+      "a",
+      {
+        "type": "setTier",
+        "tier": "TierAccessibility",
+        "by": "Phone"
+      }
+    ],
+    [
+      "a",
+      {
+        "type": "grantLease",
+        "leaseId": 1,
+        "appId": 1,
+        "maxOps": 1,
+        "expiresAt": 4,
+        "now": 1,
+        "mode": "ModeForeground",
+        "by": "Owner"
+      }
+    ],
+    [
+      "a",
+      {
+        "type": "dispatch",
+        "opId": 1,
+        "op": "OpFunctionsDiscover",
+        "snapId": 0,
+        "appId": 1,
+        "now": 1,
+        "by": "Agent"
+      }
+    ],
+    [
+      "a",
+      {
+        "type": "finish",
+        "opId": 1,
+        "verdict": "OutcomeDone",
+        "readbackSnapId": 0,
+        "targetVerified": false,
+        "by": "Phone"
+      }
+    ]
+  ]
+}

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ import {
   renderNativeSecureCameraOverlay,
   stageDefaultWallpaper,
   stagePixelNativeSuite,
+  verifyPixelBootAnimation,
   verifyPixelNativeApks,
 } from "../src/commands/pixel-native-suite.ts";
 import { pixelReleaseCommand } from "../src/commands/pixel-release.ts";
@@ -88,6 +89,32 @@ describe("presigned split apps in Pixel target files", () => {
     makeZipApk(archive, home == null ? files : { ...files, [launcher]: home });
     verifyPixelNativeApks(repoRoot, archive, sums, core, { PATH: process.env.PATH });
   }
+
+  it("checks both product boot themes and rejects ambiguous files and competing sources", () => {
+    const light = "PRODUCT/media/bootanimation.zip";
+    const dark = "PRODUCT/media/bootanimation-dark.zip";
+    const images = { [light]: "staged", [dark]: "staged" };
+    function check(files: Record<string, string>, duplicate = false) {
+      const archive = path.join(makeTemp("alpha-boot-"), "target-files.zip");
+      makeZipApk(archive, files);
+      if (duplicate) execFileSync("python3", ["-I", "-B", "-c", [
+        "import sys, zipfile",
+        "with zipfile.ZipFile(sys.argv[1], 'a') as z: z.writestr(sys.argv[2], b'staged')",
+      ].join("\n"), archive, dark], { stdio: "pipe" });
+      verifyPixelBootAnimation(repoRoot, archive, sha("staged"), { PATH: process.env.PATH });
+    }
+    check({ ...images, "PRODUCT/etc/build.prop": "ro.product.bootanim.file=bootanimation-dark.zip\n" });
+    expect(() => check({ [light]: "staged" })).toThrow(/Missing boot animation/);
+    expect(() => check({ [dark]: "staged" })).toThrow(/Missing boot animation/);
+    for (const file of [light, dark]) {
+      expect(() => check({ ...images, [file]: "stock" })).toThrow(/Boot animation digest mismatch/);
+    }
+    expect(() => check(images, true)).toThrow(/Duplicate or invalid boot animation/);
+    expect(() => check({ ...images, "VENDOR/build.prop": "ro.product.bootanim.file=other.zip" })).toThrow(/Unexpected boot/);
+    for (const path of ["lib.apex", "lib.capex", "lib/etc/bootanimation.zip"]) {
+      expect(() => check({ ...images, ["SYSTEM/apex/" + path.replace("lib", "com.android.bootanimation")]: "" })).toThrow(/Unverified boot/);
+    }
+  });
 
   it("checks Headless Core and every presigned app at its installed path", () => {
     verify({ ...entries, "META/misc_info.txt": "unrelated" });
@@ -167,6 +194,7 @@ function makeFakeTools(binDir: string, options: { readonly signer?: string; read
     "aapt",
     [
       "#!/bin/sh",
+      'if [ "$1 $2" = "dump badging" ]; then exec unzip -p "$3" AndroidManifest.xml; fi',
       'cat <<\'EOF\'',
       'N: android=http://schemas.android.com/apk/res/android',
       '  E: manifest',
@@ -282,18 +310,24 @@ function makeBasePixelStage(stagedDir: string): void {
   );
 }
 
-function makeSignedSuiteDir(suiteDir: string): ReadonlyMap<string, string> {
+const coreId = "ai.alphacompute.alphaphone";
+const badging = (id: string, code: number) => `package: name='${id}' versionCode='${code}' versionName='1.0'\n`;
+
+function makeSignedSuiteDir(
+  suiteDir: string,
+  manifest = (id: string) => badging(id, id === coreId ? 121 : 1),
+): ReadonlyMap<string, string> {
   const checksumLines: string[] = [];
   const digests = new Map<string, string>();
   const coreSha = makeZipApk(path.join(suiteDir, HEADLESS_CORE_APK_NAME), {
-    "AndroidManifest.xml": "headless-core",
+    "AndroidManifest.xml": manifest(coreId),
     ...coreEntries,
   });
   digests.set(HEADLESS_CORE_APK_NAME, coreSha);
   checksumLines.push(`${coreSha}  ${HEADLESS_CORE_APK_NAME}`);
 
   for (const entry of PIXEL_NATIVE_SUITE_ENTRIES) {
-    const sha = makeZipApk(path.join(suiteDir, entry.signedAsset), { "AndroidManifest.xml": entry.applicationId });
+    const sha = makeZipApk(path.join(suiteDir, entry.signedAsset), { "AndroidManifest.xml": manifest(entry.applicationId) });
     digests.set(entry.signedAsset, sha);
     checksumLines.push(`${sha}  ${entry.signedAsset}`);
   }
@@ -309,7 +343,7 @@ function makeSignedSuiteDir(suiteDir: string): ReadonlyMap<string, string> {
 
 function prepareStageFixture(
   prefix: string,
-  toolOptions: { readonly signer?: string; readonly includeHome?: boolean } = {},
+  toolOptions: { readonly signer?: string; readonly includeHome?: boolean; readonly manifest?: (id: string) => string } = {},
 ) {
   const root = makeTemp(prefix);
   const stagedDir = path.join(root, "vendor-alphaphone");
@@ -319,7 +353,7 @@ function prepareStageFixture(
   mkdirSync(suiteDir, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   makeBasePixelStage(stagedDir);
-  const digests = makeSignedSuiteDir(suiteDir);
+  const digests = makeSignedSuiteDir(suiteDir, toolOptions.manifest);
   const tools = makeFakeTools(binDir, toolOptions);
   return { stagedDir, suiteDir, digests, tools };
 }
@@ -482,7 +516,7 @@ describe("pixel-native-suite", () => {
     delete wrong["lib/arm64-v8a/libelizainference.so"];
     wrong["lib/x86_64/libelizainference.so"] = libraryBytes("lib/x86_64/libelizainference.so");
     rmSync(file);
-    const hash = makeZipApk(file, wrong);
+    const hash = makeZipApk(file, { "AndroidManifest.xml": badging(coreId, 121), ...wrong });
     const sums = path.join(suiteDir, "SHA256SUMS.txt");
     writeFileSync(sums, readFileSync(sums, "utf8").replace(digests.get(HEADLESS_CORE_APK_NAME)!, hash));
     expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(/libelizainference.so/);
@@ -491,6 +525,7 @@ describe("pixel-native-suite", () => {
 
   it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
+    writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
     const enrolledProduct = readFileSync(path.join(stagedDir, "alpha_stallion_phone.mk"), "utf8");
 
     const result = stagePixelNativeSuite({
@@ -597,6 +632,40 @@ describe("pixel-native-suite", () => {
     expect(repoOverlayWallpaper.equals(sourceWallpaper)).toBe(true);
     expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
 
+    const branding = path.join(stagedDir, "alpha-next-suite/branding");
+    const boot = path.join(branding, "generated/bootanimation.zip");
+    const make = readFileSync(path.join(branding, "branding.mk"), "utf8");
+    const order = execFileSync("make", ["-s", "-f", "-"], {
+      cwd: path.dirname(branding), encoding: "utf8",
+      input: [
+        "TARGET_COPY_OUT_PRODUCT := product",
+        "PRODUCT_COPY_FILES := stock:product/media/bootanimation.zip unrelated:product/media/other",
+        "include branding/branding.mk",
+        "$(info $(PRODUCT_COPY_FILES))",
+        "all: ; @:",
+      ].join("\n") + "\n",
+    });
+    expect(order.trim().split(/\s+/).slice(0, 4)).toEqual([
+      "branding/generated/bootanimation.zip:product/media/bootanimation.zip",
+      "branding/generated/bootanimation.zip:product/media/bootanimation-dark.zip",
+      "stock:product/media/bootanimation.zip", "unrelated:product/media/other",
+    ]);
+    for (const name of ["bootanimation.zip", "bootanimation-dark.zip"]) {
+      expect(make).toContain(`generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/${name}`);
+    }
+    execFileSync("python3", ["-I", "-B", "-c", [
+      "import sys, struct, zipfile",
+      "with zipfile.ZipFile(sys.argv[1]) as archive:",
+      "    assert all(item.compress_type == zipfile.ZIP_STORED for item in archive.infolist())",
+      "    assert archive.read('desc.txt').decode().splitlines() == ['1080 2424 30', 'p 1 0 part0 #0000FF', 'p 0 29 part1 #0000FF']",
+      "    for part, count in [('part0', 24), ('part1', 1)]:",
+      "        frames = [f'{part}/{i:04d}.png' for i in range(count)]",
+      "        assert frames == [name for name in archive.namelist() if name.startswith(part + '/') and name.endswith('.png')]",
+      "        assert archive.read(part + '/trim.txt').decode().splitlines() == ['800x480+140+972'] * count",
+      "        assert all(struct.unpack('>II', archive.read(name)[16:24]) == (800, 480) for name in frames)",
+      "    assert archive.read('part0/0000.png') != archive.read('part0/0023.png') == archive.read('part1/0000.png')",
+    ].join("\n"), boot]);
+
     const stagedDefaultPerms = readFileSync(
       path.join(stagedDir, "alpha-next-suite/native-suite/default-permissions-alpha-native-suite.xml"),
       "utf8",
@@ -618,6 +687,7 @@ describe("pixel-native-suite", () => {
       readonly provisionPrivappPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
+      readonly bootAnimationSha256: string;
       readonly wallpaper: {
         readonly source: string;
         readonly overlayDrawable: string;
@@ -636,6 +706,8 @@ describe("pixel-native-suite", () => {
     expect(suiteManifest.provisionPrivappPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
+    expect(result.bootAnimationSha256).toBe(suiteManifest.bootAnimationSha256);
+    expect(suiteManifest.bootAnimationSha256).toBe(createHash("sha256").update(readFileSync(boot)).digest("hex"));
     expect(suiteManifest.wallpaper).toMatchObject({
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
@@ -829,6 +901,75 @@ describe("pixel-native-suite", () => {
     mkdirSync(path.dirname(corruptFile), { recursive: true });
     writeFileSync(corruptFile, "not-a-valid-png");
     expect(() => stageDefaultWallpaper(corruptRoot, outDir)).toThrow(/Invalid PNG header/);
+  });
+
+  // spec/app/image/index.md, "Story: Stage Alpha into an image"
+  it.each([
+    ["ai.alphacompute.native.browser", "ai.alphacompute.native.clock", 42, /package/i],
+    ["ai.alphacompute.native.browser", "ai.alphacompute.native.browser", 41, /versionCode/],
+    [coreId, "ai.alphacompute.native.clock", 42, /package/i],
+    [coreId, coreId, 41, /versionCode/],
+  ] as const)("refuses a signed %s slot carrying %s v%i before changing the stage", (slot, actual, code, reason) => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-identity-", {
+      manifest: (id) => id === slot ? badging(actual, code) : badging(id, 42),
+    });
+    writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "42" }));
+    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(reason);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+  });
+
+  // spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing"
+  it.each([coreId, "ai.alphacompute.native.browser"])("rejects an old %s when the release used the default version", (slot) => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-default-version-", {
+      manifest: (id) => badging(id, id === slot ? 41 : 42),
+    });
+    writeFileSync(path.join(suiteDir, "build-manifest.json"), JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
+    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, purpose: "release", ...tools })).toThrow(/versionCode 41/);
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+  });
+
+  // spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing"
+  it("requires a valid resolved suite version for release before replacing the launcher", () => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-signed-version-", {
+      manifest: (id) => badging(id, 42),
+    });
+    const manifest = path.join(suiteDir, "build-manifest.json");
+    const stage = () => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, purpose: "release", ...tools });
+    expect(stage).toThrow(/Missing suite build manifest/);
+    for (const resolvedVersion of [undefined, "", "042", "2100000001", 42]) {
+      writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "", resolvedVersion }));
+      expect(stage).toThrow(/Invalid resolvedVersion/);
+    }
+    for (const requestedVersionCode of [undefined, null, "41"]) {
+      writeFileSync(manifest, JSON.stringify({ requestedVersionCode, resolvedVersion: "42" }));
+      expect(stage).toThrow(/versions disagree/);
+    }
+    expect(readFileSync(path.join(stagedDir, "Launcher.apk"), "utf8")).toBe("monolith-apk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+    writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "", resolvedVersion: "42" }));
+    expect(stage().nativeApkCount).toBe(21);
+  });
+
+  // spec/app/image/index.md, "Story: Stage Alpha into an image"
+  it("validates the requested version on the resolved native filename and keeps the original digest", () => {
+    const { stagedDir, suiteDir, tools, digests } = prepareStageFixture("alpha-native-version-", {
+      manifest: (id) => badging(id, 42),
+    });
+    const source = "alpha-native-browser-release.apk";
+    const alias = "AlphaBrowser.apk";
+    renameSync(path.join(suiteDir, source), path.join(suiteDir, alias));
+    const sums = path.join(suiteDir, "SHA256SUMS.txt");
+    writeFileSync(sums, readFileSync(sums, "utf8").replace(source, alias));
+    const manifest = path.join(suiteDir, "build-manifest.json");
+    const stage = () => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools });
+    for (const requestedVersionCode of ["0", "2100000001"]) {
+      writeFileSync(manifest, JSON.stringify({ requestedVersionCode }));
+      expect(stage).toThrow(/Invalid requestedVersionCode/);
+    }
+    writeFileSync(manifest, JSON.stringify({ requestedVersionCode: "42" }));
+    expect(stage().suiteChecksums).toContain(`${digests.get(source)}  ${alias}`);
   });
 
   it("refuses a Headless Core APK that declares CATEGORY_HOME", () => {

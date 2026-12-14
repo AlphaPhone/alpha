@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -17,6 +18,7 @@ import android.os.Looper;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -40,6 +42,34 @@ public final class AlphaTelephonyRolesTest {
     public void reset() {
         InstalledImage.overlayApplied = false;
         InstalledImage.provisioningFeature = false;
+    }
+
+    @Test
+    public void onlyImageAppsCanReadCoreProvisioningAndCannotAssertTheirOwnAdmission() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        String claimed = "{\"admitted\":true,\"callingPackage\":\"ai.alphacompute.contacts\"}";
+        for (String caller : List.of("ai.alphacompute.contacts", "ai.alphacompute.phone", "ai.alphacompute.messages")) {
+            JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, caller, "AlphaDevice", "imageProvisioning", claimed
+            ));
+            assertTrue(reply.getBoolean("ok"));
+            assertFalse(reply.getJSONObject("result").getBoolean("admitted"));
+        }
+
+        app.getApplicationInfo().flags |= ApplicationInfo.FLAG_SYSTEM;
+        InstalledImage.overlayApplied = true;
+        JSONObject provisioned = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+            app, policy, "ai.alphacompute.contacts", "AlphaDevice", "imageProvisioning", "{}"
+        ));
+        assertEquals(!BuildConfig.DEBUG, provisioned.getJSONObject("result").getBoolean("admitted"));
+        for (String caller : List.of("ai.alphacompute.settings", "ai.alphacompute.native.contacts", "other.package", "")) {
+            JSONObject denied = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, caller, "AlphaDevice", "imageProvisioning", claimed
+            ));
+            assertFalse(denied.getBoolean("ok"));
+            assertEquals("UNAUTHORIZED", denied.getString("error"));
+        }
     }
 
     @Test

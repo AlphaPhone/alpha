@@ -53,6 +53,7 @@ import {
   signalMayVerifyIdentity,
   signalTransferMayMatch,
   signalChatBehind,
+  signalMayMarkListed,
   signalNoticeOpens,
   signalOffered,
   signalSearchGoesOut,
@@ -187,7 +188,7 @@ export service SignalDesk {
   pinMessage(chat: string, message: number | null, pinnedUntil?: number): void!!
   forwardMessage(fromChat: string, toChat: string, message: number): boolean!!
   setDisappearing(chat: string, seconds: SignalDisappearingTimer): void!!
-  markAllRead(): void!!
+  markListedRead(): void!!
   sendAttachment(chat: string, input: SignalUploadAttachmentInput, caption?: string): SignalChange!!
   getAttachment(id: string): (SignalAttachmentData | undefined)!!
   sendTyping(chat: string, typing: boolean): void!!
@@ -555,7 +556,7 @@ function makeMediaAndTypingActions(deps: SignalCoreDeps & {
   }
 }
 
-function makeChatAndGroupActions(deps: SignalCoreDeps): Pick<
+function makeChatAndGroupActions(deps: SignalCoreDeps, getGeneration: () => number): Pick<
   SignalDesk.Shape,
   | "createChat"
   | "createGroup"
@@ -575,9 +576,9 @@ function makeChatAndGroupActions(deps: SignalCoreDeps): Pick<
   | "pinMessage"
   | "forwardMessage"
   | "setDisappearing"
-  | "markAllRead"
+  | "markListedRead"
 > {
-  const { client, lists, chats, shown, show, look, reopenCurrentChat } = deps
+  const { client, chats, shown, show, look, reopenCurrentChat } = deps
 
   effect function openCreatedChat(created: SignalChat): void!! {
     try look()
@@ -777,18 +778,26 @@ function makeChatAndGroupActions(deps: SignalCoreDeps): Pick<
       try reopenCurrentChat(chat, { seconds })
       try show({})
     },
-    effect markAllRead() {
-      const unreadChats = (try lists.view()).chats.filter((one) => one.unread > 0 && one.requestState === "Accepted")
+    effect markListedRead() {
+      const current = shown.get()
+      if (accountSessionKey(current.status) === "") return
+      const generation = getGeneration()
+      const unreadChats = current.list.chats.filter((one) => one.unread > 0 && one.requestState === "Accepted")
       let failed = false
       try Effect.forEach(unreadChats, effect (chat) => {
-        const upTo = chat.lastMessage?.id ?? 1
-        client.markRead(chat.chat, upTo) catch () => {
+        if (generation !== getGeneration()) return
+        const last = chat.lastMessage
+        if (last === undefined || !signalMayMarkListed(last.chat === chat.chat, last.id)) {
+          failed = true
+          return
+        }
+        client.markRead(chat.chat, last.id) catch () => {
           failed = true
           return undefined
         }
       }, { concurrency: 3, discard: true })
-      if (failed) try show({ actionError: "Couldn't mark all chats as read." })
-      else try show({ actionError: undefined })
+      if (generation !== getGeneration()) return
+      try show({ actionError: failed ? "Couldn't mark some listed chats as read." : undefined })
       try look()
     },
   }
@@ -1643,7 +1652,7 @@ const made = effect {
     getGeneration: () => generation,
     show,
   })
-  const chatAndGroup = makeChatAndGroupActions(coreDeps)
+  const chatAndGroup = makeChatAndGroupActions(coreDeps, () => generation)
   const mediaAndTyping = makeMediaAndTypingActions({
     ...coreDeps,
     time,

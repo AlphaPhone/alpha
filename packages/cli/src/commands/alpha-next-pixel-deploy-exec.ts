@@ -730,10 +730,15 @@ export async function runPixelDeploy(
     compatibility,
     steps,
   };
+  const inventory = device.nativePackages;
+  const installed = inventory?.installed;
   const lines = [
     `alpha-next pixel-deploy (dry-run)  serial:${serial}  connected:${String(device.connected)}  device:${device.deviceCodename ?? "unknown"}  build:${device.buildType ?? "unknown"}`,
     `  installed: versionCode=${String(device.installedCore.versionCode)} cert=${device.installedCore.certSha256?.slice(0, 12) ?? "none"} path=${device.installedCore.codePath ?? "none"}`,
-    `  local: coreVersionCode=${String(localApks.coreVersionCode)} cert=${localApks.coreCertSha256?.slice(0, 12) ?? "none"} thinApks=${String(localApks.thinApkPaths.length)} models=${String(discoveredModels.length)}`,
+    `  local: coreVersionCode=${String(localApks.coreVersionCode)} cert=${localApks.coreCertSha256?.slice(0, 12) ?? "none"} otherApkCandidates=${String(localApks.thinApkPaths.length)} models=${String(discoveredModels.length)}`,
+    installed && inventory
+      ? `  User 0 has ${String(installed.length)} of ${String(inventory.expectedCount)} native package IDs installed.${inventory.missing?.length ? " Missing " + inventory.missing.join(", ") + "." : ""}`
+      : "  Native package inventory unavailable. Supply --serial for a connected Pixel 10a with user 0 active.",
     `  directInstall:${String(compatibility.directAdbInstallPossible)}  overlayfsRemount:${String(compatibility.overlayfsRemountAvailable)}  modelsReady:${String(compatibility.modelsReady)}`,
     ...compatibility.warnings.map((warning) => `  warning: ${warning}`),
     ...steps.map((step) => `  step: ${step}`),

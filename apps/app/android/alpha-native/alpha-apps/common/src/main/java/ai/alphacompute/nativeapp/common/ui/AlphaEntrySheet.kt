@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +52,7 @@ fun AlphaEntrySheet(
 ) {
     val latestDismiss = rememberUpdatedState(allowDismiss)
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
         onDismissRequest = { if (latestDismiss.value()) onDismiss() },
         sheetState = rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
@@ -65,7 +65,7 @@ fun AlphaEntrySheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = null,
     ) {
-        Box(Modifier.fillMaxWidth().imePadding()) { content() }
+        Box(Modifier.fillMaxWidth()) { content() }
     }
 }
 

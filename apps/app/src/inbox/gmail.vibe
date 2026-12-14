@@ -100,8 +100,8 @@ export service Mail {
   gmailId(message: number, account?: number): string | undefined
   token(cursor: number): string | undefined
   /** Stage the provider page so only the matching accepted read can show or keep it. */
-  stage(ticket: number, selection: Selection, credential: number, first: boolean, found: SearchPage): ReadPage
-  accept(state: Mailbox): void!!
+  stage(ticket: number, selection: Selection, credential: number, first: boolean, found: SearchPage, pendingMarks: number[]): ReadPage
+  accept(state: Mailbox): number[]!!
   /** A mark Gmail confirmed, on the message as the list shows it. */
   relabelled(message: number, unread: boolean): void!!
   /** The list on screen for `state`: none, the one kept, or the one read. */
@@ -131,7 +131,7 @@ export service Mail {
 
 type ReadPage = { readonly found: number; readonly unread: number; readonly following: number; readonly shifted: boolean }
 export type SearchPage = Omit<MailSearch, "messages"> & { readonly messages: ReadonlyArray<MailCard & { readonly draftId?: string }> }
-type Page = Kept & { readonly ticket: number; readonly credential: number; readonly history: string; readonly names: ReadonlyMap<number, string> }
+type Page = Kept & { readonly pendingMarks: number[]; readonly ticket: number; readonly credential: number; readonly history: string; readonly names: ReadonlyMap<number, string> }
 
 function matchingAccountsFor(
   ledger: Ledger,
@@ -351,7 +351,7 @@ export const mail = Layer.effect(Mail, effect {
       return named === undefined || (account !== undefined && !named.startsWith(`${account}/`)) ? undefined : named.replace(/^\d+\//u, "")
     },
     token: (number: number) => tokens.get(number),
-    stage(ticket: number, selection: Selection, credential: number, first: boolean, found: SearchPage) {
+    stage(ticket: number, selection: Selection, credential: number, first: boolean, found: SearchPage, pendingMarks: number[]) {
       const previous = first ? undefined : current
       const unique = new Map(previous?.letters.map((letter) => [letter.card.id, letter]))
       const names = new Map<number, string>()
@@ -364,7 +364,7 @@ export const mail = Layer.effect(Mail, effect {
       }
       const history = previous?.history ?? found.mailboxHistoryId
       const letters = Array.from(unique.values())
-      staged.set(ticket, { ticket, selection, credential, history, letters, names })
+      staged.set(ticket, { ticket, selection, credential, history, letters, names, pendingMarks })
       return {
         found: unique.size - seen, unread: first ? letters.filter(({ card }) => card.isUnread).length : 0,
         following: cursor(found.nextPageToken), shifted: previous !== undefined && history !== found.mailboxHistoryId,
@@ -378,7 +378,7 @@ export const mail = Layer.effect(Mail, effect {
           current = page
           ledger = commitAcceptedPage(ledger, messages, page)
           try keep()
-          return
+          return page.pendingMarks
         }
       }
       for (const ticket of staged.keys()) {
@@ -390,7 +390,7 @@ export const mail = Layer.effect(Mail, effect {
         if (ledger.incomingKept?.selection.account === state.selected.account) ledger = { ...ledger, incomingKept: undefined }
         try saved.revoke(state.selected.account)
         try keep()
-        return
+        return []
       }
       const kept = ledger.kept
       if (kept !== undefined && (state.keptPages === 0 || !sameSelection(kept.selection, state.kept))) {
@@ -403,6 +403,7 @@ export const mail = Layer.effect(Mail, effect {
         } else ledger = { ...ledger, kept: undefined }
         try keep()
       }
+      return []
     },
     effect relabelled(message: number, unread: boolean) {
       const card = ledger.cards[String(message)]
@@ -649,15 +650,18 @@ export effect function operate(id: number, account: number, proposal: Proposal, 
   const prepared = effect {
     return { operation: try asked((signal) => client.gmailPrepare({ grantId, requestId, proposal }, { signal })) }
   } catch (failed) => ({ expired: expiredBy(failed) })
+  const current = () => ledger.generation(account) === generation && ledger.grant(account) === grantId
+  if (!current()) return refusedBefore
   if ("expired" in prepared) return { ...refusedBefore, expired: prepared.expired }
   const receipt = prepared.operation.receipt
-  if (ledger.generation(account) !== generation || !ledger.canOperate(account, proposal.kind) || receipt.requestId !== requestId || receipt.kind !== proposal.kind) return refusedBefore
+  if (!ledger.canOperate(account, proposal.kind) || receipt.requestId !== requestId || receipt.kind !== proposal.kind) return refusedBefore
   if (receipt.state !== "prepared") return endedAs(prepared.operation)
   if (options?.matches !== undefined && !options.matches(prepared.operation.review)) return refusedBefore
   const reviewDigest = receipt.reviewDigest
   const dispatched = effect {
     return { operation: try asked((signal) => client.gmailDispatch({ grantId, requestId, reviewDigest, proposal }, { signal })) }
   } catch (failed) => ({ expired: expiredBy(failed) })
+  if (!current()) return { done: false, known: false, expired: false }
   if ("expired" in dispatched) return { done: false, known: false, expired: dispatched.expired }
   const ended = dispatched.operation.receipt
   return ended.requestId === requestId && ended.kind === proposal.kind && ended.reviewDigest === reviewDigest
@@ -668,11 +672,14 @@ export effect function operate(id: number, account: number, proposal: Proposal, 
 /** What Gmail recorded of the request `requestId` of `account`, of kind `kind`: read only, never prepared or dispatched again. An answer for another request or kind is unknown. */
 export effect function recorded(account: number, requestId: string, kind: Proposal["kind"]): Changed!!(Cloud | Mail) {
   const { client } = try Cloud
-  const grantId = (try Mail).grant(account)
+  const ledger = try Mail
+  const grantId = ledger.grant(account)
   if (grantId === undefined) return { done: false, known: false, expired: false }
+  const generation = ledger.generation(account)
   const read = effect {
     return { operation: try asked((signal) => client.gmailReceipt({ grantId, requestId }, { signal })) }
   } catch (failed) => ({ expired: expiredBy(failed) })
+  if (ledger.generation(account) !== generation || ledger.grant(account) !== grantId) return { done: false, known: false, expired: false }
   if ("expired" in read) return { done: false, known: false, expired: read.expired }
   const receipt = read.operation.receipt
   return receipt.requestId === requestId && receipt.kind === kind ? endedAs(read.operation) : { done: false, known: false, expired: false }

@@ -13,15 +13,40 @@ export function isCloudFundsRefusal(result: TurnResult | undefined): boolean {
 }
 
 module held {
-  import { agentClient } from "@elizaos/os-bridges"
+  import { agentClient, type AgentStatus, type ElizaAgentPlugin } from "@elizaos/os-bridges"
+  import { plugin as capacitorPlugin } from "./capacitor.ts"
 
-  let made: ReturnType<typeof agentClient> | undefined
-  /** eliza's client of the plugin, made once: Capacitor registers a plugin a single time for the life of the page. @throws {never} */
-  export function client(): ReturnType<typeof agentClient> {
-    return (made ??= agentClient())
+  interface Commands {
+    start(options: { resident: true; explicit: boolean }): Promise<AgentStatus>
+    stop(options: { temporary: true }): Promise<AgentStatus>
+  }
+
+  /** Register the phone plugin once. All lifecycle replies still pass through eliza's status decoder. @throws {never} */
+  function clients() {
+    const raw = capacitorPlugin<ElizaAgentPlugin>("ElizaAgent")
+    const commands: Commands = raw
+    const plugin = agentClient(raw)
+    const automatic = agentClient({
+      ...plugin,
+      start: () => commands.start({ resident: true, explicit: false }),
+      stop: () => commands.stop({ temporary: true }),
+    })
+    const owner = agentClient({ ...plugin, start: () => commands.start({ resident: true, explicit: true }) })
+    return { plugin, automatic, owner }
+  }
+
+  let made: ReturnType<typeof clients> | undefined
+  /** @throws {never} */
+  export function client(): ReturnType<typeof clients> {
+    return (made ??= clients())
   }
 }
 import { client } from held
+
+/** Reuse the phone's registered bridge when iOS forwards a remote request. */
+export function nativeRemotePlugin(): ElizaAgentPlugin {
+  return client().plugin
+}
 
 module web {
   import type { AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
@@ -97,8 +122,8 @@ export interface Life {
   status(): AgentStatus!(Unsent | Unreachable)
   /** Each status the host reports from now on, until the reader stops. */
   readonly changes: Stream.Stream<AgentStatus, Unsent>
-  start(): AgentStatus!(Unsent | Unreachable)
-  stop(): AgentStatus!(Unsent | Unreachable)
+  start(intent: "resident" | "owner" | "recovery"): AgentStatus!(Unsent | Unreachable)
+  stop(temporary: boolean): AgentStatus!(Unsent | Unreachable)
   review(): AgentRecoveryReview!(Unsent | Unreachable)
   archive(reviewToken: string): AgentRecoveryArchive!(Unsent | Unreachable)
   /** The phone's own review of whether a saved communications recap may read that day's Phone Messages, and what the owner chose there. */
@@ -429,6 +454,11 @@ function plugged(plugin: ElizaAgentPlugin): Remote {
   }
 }
 
+// spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+export function agentStartBlocked(status: AgentStatus): boolean {
+  return status.state === "failed" && status.epoch === 0 && (status.failure === "credential" || status.failure === "config")
+}
+
 /** The phone's agent as eliza's client knows one: stopped until it runs, and gone where it failed or the build has none. */
 function statusOf(status: AgentStatus): RuntimeStatus {
   const state = status.state === "running" || status.state === "starting" ? status.state : "stopped"
@@ -440,7 +470,7 @@ function statusOf(status: AgentStatus): RuntimeStatus {
  * taking it, so an agent that was stopped, or failed in a way a start can fix, is now starting.
  */
 function taken(before: AgentStatus): RuntimeStatus {
-  const startable = before.state === "stopped" || (before.state === "failed" && before.failure !== "storage")
+  const startable = before.state === "stopped" || (before.state === "failed" && before.failure !== "storage" && !agentStartBlocked(before))
   return startable ? { available: before.available, state: "starting", requestBodyLimit: before.requestBodyLimit } : statusOf(before)
 }
 
@@ -474,7 +504,7 @@ function pluginBridge(plugin: ElizaAgentPlugin): RuntimeJsonBridge {
 }
 
 /** The agent the phone's host runs, through eliza's client of the `ElizaAgent` plugin. */
-function hosted(plugin: ElizaAgentPlugin): Life {
+function hosted(plugin: ElizaAgentPlugin, automatic: ElizaAgentPlugin, owner: ElizaAgentPlugin): Life {
   const asked = <A>(call: () => Promise<A>) => tryPromise({ try: call, catch: undelivered })
   return {
     status: () => asked(() => plugin.getStatus()),
@@ -484,8 +514,8 @@ function hosted(plugin: ElizaAgentPlugin): Life {
         try addFinalizer(() => ignore(tryPromise(() => listener.remove())))
       }
     }),
-    start: () => asked(() => plugin.start()),
-    stop: () => asked(() => plugin.stop()),
+    start: (intent) => asked(() => (intent === "owner" ? owner : intent === "resident" ? automatic : plugin).start()),
+    stop: (temporary) => asked(() => (temporary ? automatic : plugin).stop()),
     review: () => asked(() => plugin.reviewRecovery()),
     archive: (reviewToken: string) => asked(() => plugin.archiveRecovery({ reviewToken })),
     reviewMessages: (selection: ScheduledMessagesReviewSelection) => asked(() => plugin.reviewScheduledMessages(selection)),
@@ -560,8 +590,8 @@ function fed(plugin: ElizaAgentPlugin, topic: AgentTopic, clientId: string | und
  * and checks each route against the host's list: eliza's `agentClient()` of `@elizaos/os-bridges`.
  */
 export const relayedAgent = Layer.sync(Agent, () => {
-  const plugin = client()
-  return over(pluginBridge(plugin), plugged(plugin), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin))
+  const { plugin, automatic, owner } = client()
+  return over(pluginBridge(plugin), plugged(plugin), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin, automatic, owner))
 })
 
 /** What a form the agent asked to open with the owner's draft came to: applied when it opened or when another unsaved draft held it, refused as not dispatched when it could not open, and nothing when the operation takes no such result. */

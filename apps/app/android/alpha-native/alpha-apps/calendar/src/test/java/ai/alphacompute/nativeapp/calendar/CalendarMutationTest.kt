@@ -66,6 +66,7 @@ class CalendarMutationTest {
         override fun unbind() = Unit
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
             val reply = when {
+                frame.path.startsWith(CalendarRemoteRoutes.REMINDER_DAYS) -> emptyReminderDays(frame)
                 frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) ->
                     """{"state":"complete","events":[${CalendarReceipts.original()}]}"""
                 frame.path == CalendarRemoteRoutes.AGENT_CALENDAR_LIST ->

@@ -60,6 +60,7 @@ data class VaultCredentialDraft(
     val password: String = "",
     val website: String = "",
     val notes: String = "",
+    val editingRevision: Int? = null,
 ) {
     override fun toString(): String =
         "VaultCredentialDraft(editingId=$editingId, label=$label, username=$username, website=$website, password=***)"
@@ -187,8 +188,6 @@ class AlphaKeystorePasswordVault(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) {
-    private val lock = Any()
-
     fun hasVaultFile(): Boolean = synchronized(lock) { vaultFile.exists() && vaultFile.length() > 0L }
 
     @Throws(GeneralSecurityException::class, IOException::class)
@@ -204,7 +203,10 @@ class AlphaKeystorePasswordVault(
     }
 
     @Throws(GeneralSecurityException::class, IOException::class)
-    fun save(draft: VaultCredentialDraft): List<VaultCredentialRecord> = synchronized(lock) {
+    fun save(
+        draft: VaultCredentialDraft,
+        stillCurrent: () -> Boolean = { true },
+    ): List<VaultCredentialRecord> = synchronized(lock) {
         val cleanLabel = draft.label.trim()
         val cleanUser = draft.username.trim()
         val cleanWebsite = normalizeWebsite(draft.website)
@@ -215,16 +217,17 @@ class AlphaKeystorePasswordVault(
         val current = loadAll().toMutableList()
         val now = clockMs()
         val editingIndex = draft.editingId?.let { id -> current.indexOfFirst { it.id == id } } ?: -1
-        if (editingIndex >= 0) {
-            val previous = current[editingIndex]
-            current[editingIndex] = previous.copy(
+        if (draft.editingId != null) {
+            val existing = current.single { it.id == draft.editingId }
+            check(existing.revision == draft.editingRevision && existing.revision < Int.MAX_VALUE)
+            current[editingIndex] = existing.copy(
                 label = cleanLabel,
                 username = cleanUser,
                 password = draft.password,
                 website = cleanWebsite,
                 notes = cleanNotes,
                 updatedAtMs = now,
-                revision = previous.revision + 1,
+                revision = existing.revision + 1,
             )
         } else {
             current.add(
@@ -244,15 +247,20 @@ class AlphaKeystorePasswordVault(
         val sorted = current.sortedWith(
             compareBy<VaultCredentialRecord>({ it.label.lowercase(Locale.ROOT) }, { it.username.lowercase(Locale.ROOT) }),
         )
-        persistLocked(sorted)
+        persistLocked(sorted, stillCurrent)
         sorted
     }
 
     @Throws(GeneralSecurityException::class, IOException::class)
-    fun delete(id: String): List<VaultCredentialRecord> = synchronized(lock) {
+    fun delete(
+        id: String,
+        expectedRevision: Int,
+        stillCurrent: () -> Boolean = { true },
+    ): List<VaultCredentialRecord> = synchronized(lock) {
         val current = loadAll()
+        check(current.single { it.id == id }.revision == expectedRevision)
         val updated = current.filterNot { it.id == id }
-        persistLocked(updated)
+        persistLocked(updated, stillCurrent)
         updated
     }
 
@@ -263,7 +271,7 @@ class AlphaKeystorePasswordVault(
         }
     }
 
-    private fun persistLocked(records: List<VaultCredentialRecord>) {
+    private fun persistLocked(records: List<VaultCredentialRecord>, stillCurrent: () -> Boolean) {
         val json = encodeRecordsJson(records)
         val plaintext = json.toByteArray(StandardCharsets.UTF_8)
         val envelope = try {
@@ -271,7 +279,7 @@ class AlphaKeystorePasswordVault(
         } finally {
             plaintext.fill(0)
         }
-        writeAtomically(vaultFile, envelope)
+        writeAtomically(vaultFile, envelope, stillCurrent)
     }
 
     private fun restrictOwnerOnly(file: File) {
@@ -285,7 +293,7 @@ class AlphaKeystorePasswordVault(
         }
     }
 
-    internal fun writeAtomically(targetFile: File, bytes: ByteArray) {
+    internal fun writeAtomically(targetFile: File, bytes: ByteArray, stillCurrent: () -> Boolean = { true }) {
         val dir = targetFile.parentFile ?: File(".")
         if (!dir.exists()) {
             dir.mkdirs()
@@ -299,6 +307,7 @@ class AlphaKeystorePasswordVault(
                 fos.fd.sync()
             }
             restrictOwnerOnly(tempFile)
+            check(stillCurrent())
             try {
                 Files.move(
                     tempFile.toPath(),
@@ -332,6 +341,7 @@ class AlphaKeystorePasswordVault(
     }
 
     companion object {
+        private val lock = Any()
         private const val CURRENT_SCHEMA_VERSION = 1
         private const val UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
         private const val LOWER = "abcdefghijkmnopqrstuvwxyz"

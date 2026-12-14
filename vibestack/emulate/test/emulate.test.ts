@@ -818,6 +818,22 @@ describe("emulate/registry", () => {
     expect(stripeEntry.reason).toContain("contractHash changed");
   });
 
+  it("distinguishes XML namespaces from endpoints on the same host", () => {
+    const root = makeTempDir("vs-emu-xml-");
+    const srcDir = path.join(root, "apps", "app", "src");
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, "manifest.ts"), [
+      `const android = '<manifest xmlns:android="http://schemas.android.com/apk/res/android">';`,
+      `const meta = '<data xmlns="https://api.stripe.com/schema" href="https://api.stripe.com/v1/invoices">';`,
+      'const xmlns = "https://api.stripe.com/v1/charges";',
+    ].join("\n"));
+    const { uncovered } = auditExternalServices(root);
+    expect(uncovered.map((item) => item.service)).toEqual(["stripe"]);
+    expect(uncovered.flatMap((item) => item.references.map((ref) => ref.value)).sort()).toEqual([
+      "https://api.stripe.com/v1/charges", "https://api.stripe.com/v1/invoices",
+    ]);
+  });
+
   it("audits workspace src/ for external URLs, env vars, and SDK imports against emulators/manifest.json", () => {
     const root = makeTempDir("vs-emu-audit-");
     const srcDir = path.join(root, "apps", "app", "src");

@@ -3,7 +3,6 @@ import { windowFirstMonth, windowLastMonth } from "../../gen/app__calendar__pres
 import type { WallTime } from "../../gen/app__calendar__writing.ts";
 
 const dayMs = 86_400_000;
-const ambiguityShifts = [-3_600_000, -1_800_000, 1_800_000, 3_600_000] as const;
 
 /** A local wall-clock instant and whether that wall time exists once, is missing in a spring-forward gap, or occurs twice on fall-back. */
 export interface ResolvedWallTime {
@@ -43,16 +42,16 @@ function matchesWall(at: Date, year: number, month: number, date: number, hour: 
 
 /** Resolve local wall-clock `(civil, hour, minute)` and classify missing or repeated DST wall times. @throws {never} */
 export function localWallTime(civil: number, hour: number, minute: number): ResolvedWallTime {
-  const base = dateOf(civil);
-  const year = base.getFullYear();
-  const month = base.getMonth();
-  const date = base.getDate();
+  const base = new Date(utcStart(civil));
+  const year = base.getUTCFullYear();
+  const month = base.getUTCMonth();
+  const date = base.getUTCDate();
   const candidate = new Date(year, month, date, hour, minute, 0, 0);
   const ms = candidate.getTime();
   if (!matchesWall(candidate, year, month, date, hour, minute)) return { kind: "WallMissing", ms };
-  for (const delta of ambiguityShifts) {
-    if (matchesWall(new Date(ms + delta), year, month, date, hour, minute)) return { kind: "WallTwice", ms };
-  }
+  const tomorrow = new Date(year, month, date + 1, hour, minute);
+  const overlap = (tomorrow.getTimezoneOffset() - candidate.getTimezoneOffset()) * 60_000;
+  if (overlap > 0 && matchesWall(new Date(ms + overlap), year, month, date, hour, minute)) return { kind: "WallTwice", ms };
   return { kind: "WallExists", ms };
 }
 

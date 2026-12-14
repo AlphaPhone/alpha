@@ -103,6 +103,7 @@ function createMessagingState() {
         editProfile: { firstName: "", lastName: "", bio: "", username: "" },
         proposal: {
           id: "tgp1",
+          conversationId: "conv-1",
           chatId: "tgc1",
           chatTitle: "Maya Chen",
           text: "On my way to Studio B now — bringing both test devices.",
@@ -189,6 +190,7 @@ function createMessagingState() {
         drafts: [
           {
             id: "sld1",
+            conversationId: "conv-1",
             wsId: "ws1",
             channelId: "ch-release",
             channelLabel: "#release-pilot",
@@ -1844,9 +1846,10 @@ function renderHomeSignalCard(S) {
 function renderAssistantMessagingSlot(S) {
   const M = S.messaging;
   if (S.scenario === "empty") return "";
+  const here = draft => draft?.conversationId === S.assistant.conversationId;
   const cards = [
-    renderTelegramProposalCard(M.tg, "asst"),
-    renderSlackDraftsList(M.sl, "asst", null),
+    here(M.tg.proposal) && renderTelegramProposalCard(M.tg, "asst"),
+    renderSlackDraftsList({ ...M.sl, drafts: M.sl.drafts.filter(here) }, "asst", null),
   ].filter(Boolean);
   if (!cards.length) return "";
   return `<div style="display:flex;flex-direction:column;gap:0.5rem" data-proto-id="assistant-messaging-drafts">${cards.join("")}</div>`;
@@ -2521,12 +2524,12 @@ P.registerDomain("messaging", {
     const q = text.trim();
     if (/^send telegram\b/i.test(q)) {
       const body = q.replace(/^send telegram\s*/i, "").trim() || "Heading down to Studio B now.";
-      S.messaging.tg.proposal = { id: `tgp-${Date.now()}`, chatId: "tgc1", chatTitle: "Maya Chen", text: body, outcome: null };
+      S.messaging.tg.proposal = { id: `tgp-${Date.now()}`, conversationId: S.assistant.conversationId, chatId: "tgc1", chatTitle: "Maya Chen", text: body, outcome: null };
       return "Prepared a Telegram message to Maya Chen for your approval below.";
     }
     if (/^draft slack\b/i.test(q)) {
       const body = q.replace(/^draft slack\s*/i, "").trim() || "Build 412 passed all soak tests.";
-      S.messaging.sl.drafts.unshift({ id: `sld-${Date.now()}`, wsId: "ws1", channelId: "ch-release", channelLabel: "#release-pilot", text: body, outcome: null });
+      S.messaging.sl.drafts.unshift({ id: `sld-${Date.now()}`, conversationId: S.assistant.conversationId, wsId: "ws1", channelId: "ch-release", channelLabel: "#release-pilot", text: body, outcome: null });
       return "Drafted a Slack update for #release-pilot. You can edit or send it below.";
     }
     return undefined;

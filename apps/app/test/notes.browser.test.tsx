@@ -303,6 +303,14 @@ it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note"
   await expect.element(menu.getByRole("menuitem", { name: "Share note", exact: true })).toBeEnabled();
   expect(menu.element()).toBe(retained);
   expect({ copied: world.settings.copied, revision: world.notes.revision }).toEqual({ copied: [], revision });
+  // spec/app/notes/transfer.md, "Story: Import and export a text file"
+  expect(world.notes.saved).toEqual([]);
+  await menu.getByRole("menuitem", { name: "Share note", exact: true }).click();
+  await share.getByRole("button", { name: "Save file", exact: true }).click();
+  await expect.poll(() => world.notes.saved).toEqual([
+    { handle: `content://documents/${encodeURIComponent(title)}.txt`, text: `${title}\n\n${body}` },
+  ]);
+  expect([world.settings.shared, world.settings.copied, world.notes.revision]).toEqual([[], [], revision]);
   await close();
 });
 

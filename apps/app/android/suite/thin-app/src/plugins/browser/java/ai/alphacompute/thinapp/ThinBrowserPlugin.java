@@ -70,8 +70,4 @@ public final class ThinBrowserPlugin extends BrowserTabHostPlugin {
     @PluginMethod public void pageContext(PluginCall call) {
         call.resolve(new JSObject().put("withheld", "unreadable"));
     }
-
-    @PluginMethod public void openFailedPage(PluginCall call) {
-        openExternalBrowser(call);
-    }
 }

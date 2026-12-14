@@ -246,7 +246,7 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
             case "slack" -> resolveSlackTarget(parsed);
             case "telegram" -> resolveTelegramTarget(parsed);
             case "signal" -> resolveSignalTarget(segments);
-            case "chat", "assistant" -> resolveAssistantTarget(parsed.getRawQuery());
+            case "chat", "assistant" -> resolveAssistantTarget(parsed);
             case "reminders" -> new NativeNoticeTarget("reminders", "alpha://reminders/");
             case "calendar" -> new NativeNoticeTarget("calendar", "alpha://calendar/");
             case "inbox", "mail", "gmail" -> new NativeNoticeTarget("inbox", "alpha://inbox/");
@@ -283,12 +283,27 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
         return new NativeNoticeTarget("signal", "alpha://signal/");
     }
 
-    private static NativeNoticeTarget resolveAssistantTarget(String rawQuery) {
-        String conversationId = readQueryParam(rawQuery, "conversationId");
-        if (conversationId != null && conversationId.matches("[0-9a-fA-F-]{8,64}")) {
-            return new NativeNoticeTarget("assistant", "alpha://assistant/thread/" + encodePathSegment(conversationId));
+    // spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
+    private static NativeNoticeTarget resolveAssistantTarget(java.net.URI parsed) {
+        if (!parsed.getHost().equals(parsed.getRawAuthority()) || !parsed.getRawPath().isEmpty()
+            || parsed.getRawFragment() != null) return null;
+        String query = parsed.getRawQuery();
+        if (query == null) return new NativeNoticeTarget("assistant", "alpha://assistant/");
+        var ids = new java.util.HashMap<String, String>();
+        for (String pair : query.split("&", -1)) {
+            int separator = pair.indexOf('=');
+            if (separator <= 0) return null;
+            String key = pair.substring(0, separator);
+            String value = pair.substring(separator + 1);
+            if (!("conversationId".equals(key) || "messageId".equals(key) || "notificationId".equals(key))
+                || !value.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+                || ids.put(key, value.toLowerCase(Locale.ROOT)) != null) return null;
         }
-        return new NativeNoticeTarget("assistant", "alpha://assistant/");
+        String conversation = ids.get("conversationId");
+        String message = ids.get("messageId");
+        if (conversation == null) return message == null ? new NativeNoticeTarget("assistant", "alpha://assistant/") : null;
+        return new NativeNoticeTarget("assistant", "alpha://assistant/thread/" + conversation
+            + (message == null ? "" : "?messageId=" + message));
     }
 
     private static List<String> splitSegments(String path) {
@@ -307,21 +322,6 @@ public final class AlphaHeadlessNoticeActivity extends Activity {
         if (raw == null || raw.isBlank() || raw.length() > 128) return null;
         if (raw.contains("..") || raw.indexOf('/') >= 0 || raw.indexOf('\\') >= 0) return null;
         return raw;
-    }
-
-    private static String readQueryParam(String rawQuery, String key) {
-        if (rawQuery == null || rawQuery.isBlank() || key == null) return null;
-        String[] pairs = rawQuery.split("&");
-        for (String pair : pairs) {
-            int eq = pair.indexOf('=');
-            if (eq <= 0) continue;
-            String k = pair.substring(0, eq);
-            if (key.equals(k)) {
-                String value = pair.substring(eq + 1).trim();
-                return value.isEmpty() ? null : value;
-            }
-        }
-        return null;
     }
 
     private static String encodePathSegment(String value) {

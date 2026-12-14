@@ -15,6 +15,8 @@ import { Rows, refresh } from "./list.vibe"
 import { weekdayNames } from "./when.ts"
 
 interface Draft {
+  readonly editor: number
+  readonly stepEditor: number
   readonly owner: number
   readonly name: string
   readonly description: string
@@ -44,7 +46,11 @@ const CalendarChoices = Schema.Struct({
     .check(Schema.isMaxLength(256)),
 })
 
-const blank: Draft = { owner: 0, name: "", description: "", steps: [], prompt: "", zone: "", held: 0 }
+const blank: Draft = { owner: 0, editor: 0, stepEditor: 0, name: "", description: "", steps: [], prompt: "", zone: "", held: 0 }
+
+function emptyEditor(draft: Draft): Draft {
+  return { ...draft, editor: draft.editor + 1, name: "", description: "", steps: [], prompt: "", generated: undefined, choices: undefined }
+}
 
 export service DraftWords {
   view(): Draft!!
@@ -182,7 +188,8 @@ export effect function adoptReviewedDraft(held: GeneratedDraftReview, mounted: (
   const build = try Build.Machine
   const generate = try Generate.Machine
   const words = try DraftWords
-  const replacement = { ...held.draft, description: held.generated.spec.description, steps: held.generated.spec.steps, generated: undefined }
+  const replacement = { ...held.draft, stepEditor: held.draft.stepEditor + 1,
+    description: held.generated.spec.description, steps: held.generated.spec.steps, generated: undefined }
   const sameSource = (source: Generate.Generate) => source.describing && source.ending === "Drafted"
     && source.generation.ticket === held.generated.ticket && source.baseline === held.edits
   uninterruptible {
@@ -527,18 +534,20 @@ export effect function takeSavedDraft(): void!!(Agent | Rows | DraftWords | Buil
   if (!(try (try Rows).sameOwner(scope, state.owner))) return
   const saved = try readDraft(scope)
   const steps = saved === undefined ? [] : shapes(saved.steps)
-  if (!Build.canTakeSaved(state, steps)) return
+  const name = saved?.name.length ?? 0
+  const when = saved === undefined ? Build.initial.when : timing(saved.trigger)
+  if (!Build.canTakeSaved(state, steps, name, when)) return
   const box = try DraftWords
   const current = try box.view()
   try box.set({
-    ...current,
+    ...emptyEditor(current),
     name: saved?.name ?? "",
     description: saved?.description ?? "",
     steps: saved?.steps ?? [],
     held: saved?.held ?? current.held,
     zone: saved?.trigger.kind === "time" ? saved.trigger.timeZone : current.zone,
   })
-  try ignore(machine.send({ type: "takeSaved", steps }))
+  try ignore(machine.send({ type: "takeSaved", steps, name, when }))
 }
 
 export effect function keepMyDraft(): void!!(Agent | Rows | DraftWords | Build.Machine | KeyValueStore.KeyValueStore) {
@@ -628,7 +637,7 @@ export effect function discardDraft(): void!!(DraftWords | Build.Machine) {
   if (state.discarding) {
     const box = try DraftWords
     const draft = try box.view()
-    try box.set({ ...draft, name: "", description: "", steps: [] })
+    try box.set(emptyEditor(draft))
   }
   try ignore(machine.send({ type: "discard" }))
 }
@@ -675,7 +684,7 @@ export effect function adoptGeneratedDraft(): void!!(Generate.Machine | Build.Ma
   const generated = draft.generated
   if (generated === undefined || generated.ticket !== source.generation.ticket || !Generate.canUseGenerated(source, writing.draft.edits) ||
     !Build.canUseGenerated(writing, source.drafted, source.baseline)) return
-  try box.set({ ...draft, description: generated.spec.description, steps: generated.spec.steps })
+  try box.set({ ...draft, stepEditor: draft.stepEditor + 1, description: generated.spec.description, steps: generated.spec.steps, generated: undefined })
   try ignore(build.send({ type: "useGenerated", steps: source.drafted, baseline: source.baseline }))
   if (draft.name === "") try renameDraft(generated.spec.name)
   try ignore(generate.send({ type: "useGenerated", edits: writing.draft.edits }))

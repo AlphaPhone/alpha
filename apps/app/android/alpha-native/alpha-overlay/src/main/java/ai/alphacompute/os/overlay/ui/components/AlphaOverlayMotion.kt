@@ -74,6 +74,15 @@ data class ChatSheetBounds(
     val halfDp: Float,
 )
 
+// spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"
+internal data class ChatSheetPosition(val expanded: Boolean = false, val share: Float? = null) {
+    fun height(bounds: ChatSheetBounds, keyboard: Boolean): Float {
+        if (expanded) return bounds.fullDp
+        val resting = ChatSheetDragPhysics.restingHeight(share, bounds)
+        return if (keyboard) resting.coerceAtLeast(300f).coerceAtMost(bounds.fullDp) else resting
+    }
+}
+
 data class ChatDragSample(
     val yDp: Float,
     val timeMs: Long,
@@ -105,10 +114,10 @@ object ChatSheetDragPhysics {
     fun clamp01(value: Float): Float = min(1f, max(0f, value))
 
     fun sheetBounds(viewportHeightDp: Float): ChatSheetBounds {
-        val safeViewport = max(viewportHeightDp, SHEET_MIN_HEIGHT_DP)
+        val safeViewport = max(1f, viewportHeightDp)
         val upperHalf = max(SHEET_MIN_HEIGHT_DP, safeViewport - SHEET_TOP_MARGIN_DP)
         val sixtyPercent = max(SHEET_MIN_HEIGHT_DP, (safeViewport * 0.6f).roundToInt().toFloat())
-        val half = min(upperHalf, sixtyPercent)
+        val half = min(safeViewport, min(upperHalf, sixtyPercent))
         return ChatSheetBounds(fullDp = safeViewport, halfDp = half)
     }
 

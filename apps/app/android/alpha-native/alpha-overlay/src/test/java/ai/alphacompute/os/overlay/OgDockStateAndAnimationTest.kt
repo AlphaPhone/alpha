@@ -160,6 +160,27 @@ class OgDockStateAndAnimationTest {
     }
 
     @Test
+    fun movingWaveformPreservesEachCadenceAndReducedMotionFreezesEveryBar() {
+        fun sample(phase: OverlayVoiceUiPhase, level: Float = 0.75f) =
+            AlphaWaveformGeometry.computeBarScale(phase, 3, 0.125f, level, reducedMotion = false)
+        assertEquals(0.768015f, sample(OverlayVoiceUiPhase.LISTENING), 0.00001f)
+        assertEquals(0.699781f, sample(OverlayVoiceUiPhase.TRANSCRIBING), 0.00001f)
+        assertEquals(0.508486f, sample(OverlayVoiceUiPhase.THINKING), 0.00001f)
+        assertEquals(0.838397f, sample(OverlayVoiceUiPhase.SPEAKING), 0.00001f)
+        assertEquals(
+            sample(OverlayVoiceUiPhase.LISTENING, 0f),
+            sample(OverlayVoiceUiPhase.LISTENING, Float.NaN),
+            0f,
+        )
+        for (phase in OverlayVoiceUiPhase.entries) {
+            val still = AlphaWaveformGeometry.computeBarScale(phase, 0, 0f, 0f, reducedMotion = true)
+            for (index in 0 until 35) {
+                assertEquals(still, AlphaWaveformGeometry.computeBarScale(phase, index, 0.63f, 1f, reducedMotion = true), 0f)
+            }
+        }
+    }
+
+    @Test
     fun officialLucideIconsAndStarburstBuildNonEmptyVectors() {
         val icons = AlphaLucideIcons.allIcons
         assertTrue(icons.size >= 30)

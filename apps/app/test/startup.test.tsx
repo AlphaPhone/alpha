@@ -283,7 +283,7 @@ describe("startup", () => {
     const kept = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
     expect([AccessGen.choiceOf(kept, "Notifications"), AccessGen.choiceOf(kept, "Microphone")]).toEqual(["Allowed", "Skipped"]);
 
-    // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows \"All set\" saying so"
+    // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows "All set" saying so"
     await until(second.alpha, second.alpha.runtime, Startup, (s) => s.connection === "Unreachable");
     while (!AccessGen.completed(await second.alpha.runtime.runPromise(Access.use((access) => access.get())))) {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));

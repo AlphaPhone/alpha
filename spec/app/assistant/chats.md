@@ -236,6 +236,13 @@ another is asked for. Messages are numbered again after a restart, so
 which map cards opened Maps and which questions were answered are
 forgotten.
 
+In the floating chat, resending an edit starts a separate conversation.
+When editing the first turn leaves no earlier messages, the phone still
+remembers the choice of a new conversation and any way back to the
+original for that owner. If Core restarts or the send fails, the phone
+does not save the failed text or retry it. The owner's next manual send
+starts a new chat instead of going to the most recently active chat.
+
 ```quint
 pure def restart(c: Chats): Moved =
   val rest = { ...c, list: R::drop(c.list), page: R::drop(c.page), forkAt: 0,
@@ -447,6 +454,12 @@ pure def canReturnToOriginal(c: Chats, replying: bool, holding: bool): bool =
   not(replying) and not(holding) and not(making(c)) and c.origin > 0
 
 pure def returnToOriginal(c: Chats, replying: bool, holding: bool): Moved = shown(c.origin, 0, 0, c)
+
+pure val eval_witness_canReturnToOriginal = (
+  "browse", ("listed", 1, true, List(1)), ("choose", 1, false, false), ("paged", 1, true, 1),
+  ("fork", 1, false, false), ("made", 1, true, true, 2), ("paged", 2, true, 1),
+  ("returnToOriginal", false, false)
+)
 ```
 
 ### A conversation is asked for once, only while no other is being made, and never while it is unknown whether the last one was
@@ -465,6 +478,11 @@ pure def stepAConversationIsAskedForOnce(before: Chats, via: str, after: Chats, 
 
 ```quint
 pure def sometimesAForkIsShowing(c: Chats): bool = c.origin > 0 and c.page.status == R::Loaded
+
+pure val eval_witness_sometimesAForkIsShowing = (
+  ("start", false, false), ("made", 1, true, true, 1), ("kept", 1),
+  ("fork", 1, false, false), ("made", 2, true, true, 2), ("paged", 2, true, 1)
+)
 ```
 
 ### Making a conversation can be refused, or stay unknown
@@ -489,7 +507,29 @@ chooses it where it names no message; the agent's list is read first when
 it has not named that conversation yet, so a conversation a scheduled
 prompt just wrote in can open.
 
+The separate Assistant reads the signed-in owner's list and the requested
+page without sending a message. The conversation must occur once in the
+list. If the notice names a message, it must occur once in the page. An
+account change, a newer request, leaving the screen or a changed composer
+retires the read. A draft may stay on the same chat. Opening a different
+chat waits for the owner to clear the composer.
+
+The page may differ from the history kept on the phone. Editing and
+resending from that page starts a separate conversation using only earlier
+turns from the displayed history. It leaves the original history intact.
+Removing the edit mark keeps the text, as in the
+[composer](./composer.md).
+
 ```quint
+pure def noticePageReady(sameVisit: bool, ready: bool, choices: int, named: bool, matches: int): bool =
+  sameVisit and ready and choices == 1 and (not(named) or matches == 1)
+
+pure def lawAStaleNoticeReadNeverTakesOver(ready: bool, choices: int, named: bool, matches: int): bool =
+  not(noticePageReady(false, ready, choices, named, matches))
+
+pure def lawANamedMessageMustBeUnambiguous(sameVisit: bool, ready: bool, choices: int, matches: int): bool =
+  noticePageReady(sameVisit, ready, choices, true, matches) implies (choices == 1 and matches == 1)
+
 pure def canOpenHit(c: Chats, conversation: int, message: int, replying: bool, holding: bool): bool =
   not(making(c)) and listedHas(conversation, c) and message >= 1
     and (conversation == c.chosen or (not(replying) and not(holding)))
@@ -549,6 +589,15 @@ pure val messageActionHoldMillis = 500
 
 ### Only text in the recorded message showing can be copied; only an answer from Alpha can be offered to Inbox
 
+Copy takes the owner's words or the readable text of Alpha's reply. An
+answer with no readable words has no Copy action. The action confirms a
+write in place. If Android reports a failure, the owner can retry without
+losing the message. A pending confirmation cannot close a different menu.
+Holding the bubble's message input offers Paste when the clipboard has
+content, including in an empty draft. A deliberate Paste inserts text at
+the selection. It never sends a message. The edit menu belongs to the
+current draft and closes when the sheet loses focus or changes chats.
+
 The offer carries text only. Inbox displays it with its destination
 before the owner chooses whether it goes into a draft.
 
@@ -582,12 +631,37 @@ pure def sometimesAMapCardOpenedMaps(c: Chats): bool = c.mapped.size() > 0
 
 ### A question of Alpha's is answered once, and again only when its answer could not be sent
 
-A question is named by the name Alpha gave it. The shell sends the
-answer as the owner's words once this is taken, and gives the question
-back when the composer could not send them.
+Only the last recorded message in the current conversation, with no
+later page, can offer a choice. It must be from Alpha. The question has
+one nonempty name, including its scope when given. Different questions
+about the same Inbox item can share an item number. Each question has
+at least two distinct answers. Every row has one nonempty value and one
+label. Repeated values, labels that differ only in case, malformed rows
+and repeated question names in the same message make a choice ambiguous.
+The phone offers only unambiguous choices. A native chat cannot offer a
+choice whose value would start a local screen read or a phone action.
+The owner can still ask for those actions directly.
+A tap sends only the value Alpha offered under that label. The phone
+checks the same owner, session, conversation, page, message and choice
+again at the tap. Leaving and returning retires the old controls.
+
+A choice waits while the owner has a draft, quote, edit, attachment,
+review, recording or another turn in hand. It cannot use or clear that
+work. The phone takes the question by name once for this visit, across
+chat closes and reopens. It gives it back only if it knows the answer
+could not be sent. Losing the reply after sending is not a refusal.
 
 ```quint
 pure val questionValues = Set("", "share", "lunch")
+
+pure def replyChoiceReady(newest: bool, sameVisit: bool, composerFree: bool, canAsk: bool, voiceFree: bool): bool =
+  newest and sameVisit and composerFree and canAsk and voiceFree
+
+pure def lawReplyChoiceNeedsCurrentAnswer(newest: bool, sameVisit: bool): bool =
+  replyChoiceReady(newest, sameVisit, true, true, true) == (newest and sameVisit)
+
+pure def lawReplyChoiceLeavesOtherWorkAlone(composerFree: bool, canAsk: bool, voiceFree: bool): bool =
+  replyChoiceReady(true, true, composerFree, canAsk, voiceFree) == (composerFree and canAsk and voiceFree)
 
 pure def canAnswerQuestion(c: Chats, question: str): bool = question != "" and not(c.answered.contains(question))
 

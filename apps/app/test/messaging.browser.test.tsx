@@ -70,13 +70,16 @@ describe("Messaging E2E", () => {
     try {
       await openMessagingAlpha({ world });
       await page.getByRole("button", { name: "Telegram" }).click();
+      const alex = page.getByRole("list", { name: "Telegram chats" }).getByRole("button", { name: /^Alex/ });
+      await expect.element(alex, { timeout: 15_000 }).toBeVisible();
       await expect.poll(() => ({
         alex: imageWidth(button(/^Alex/)), channel: imageWidth(button(/^News/)), reads: telegram.photoReads.length,
       })).toEqual({ alex: 16, channel: 16, reads: 5 });
+      expect([...telegram.photoReads].sort()).toEqual(["channel:9@901", "user:2@201", "user:6@601", "user:7@701", "user:8@801"]);
       expect(imageWidth(button(/^Clara/))).toBeUndefined();
       expect(button(/^Clara/)?.querySelector('[role="img"]')?.textContent).toBe("C");
 
-      await page.getByRole("button", { name: /^Alex/ }).click();
+      await alex.click();
       await expect.poll(() => imageWidth(document.querySelector('[data-alpha-telegram-conversation] header'))).toBe(16);
       await page.getByRole("button", { name: "Back to chats" }).click();
       await page.getByRole("button", { name: "Telegram options" }).click();
@@ -92,6 +95,7 @@ describe("Messaging E2E", () => {
       await page.getByRole("textbox", { name: "Code" }).fill("12345");
       await page.getByRole("button", { name: "Verify" }).click();
       await expect.element(page.getByRole("button", { name: /^Rowan/ })).toBeVisible();
+      await expect.element(alex).toBeVisible();
       await expect.poll(() => telegram.photoReads.filter((key) => key === "user:6@601").length).toBe(2);
       expect([imageWidth(button(/^Alex/)), imageWidth(button(/^Rowan/))]).toEqual([undefined, undefined]);
     } finally {

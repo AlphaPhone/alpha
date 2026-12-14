@@ -17,6 +17,7 @@ import { button, closeAll, drawn, fill, hardware, only, openOver, press, underAc
 import { plugIn } from "../fakes/phone.ts";
 import { plugins } from "../fakes/plugins.ts";
 import { scene } from "../fakes/scene.ts";
+import { enrollCorePhone } from "../fakes/text-review.ts";
 import { fakeWorld } from "../fakes/world.vibe";
 import { type Exchange, forward } from "./forward.ts";
 
@@ -139,6 +140,7 @@ export async function createResidentConversation(
   }));
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ conversation: ConversationRecord })))(await created.text());
   if (created.status !== 201 || decoded._tag === "None") throw new Error(`POST /api/conversations failed (HTTP ${created.status})`);
+  await enrollCorePhone(route);
   return { world, enrollment, exchanges, agent, conversation: decoded.value.conversation };
 }
 

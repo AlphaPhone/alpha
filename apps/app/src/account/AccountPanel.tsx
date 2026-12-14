@@ -97,7 +97,7 @@ export function AccountPanel({
       tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
         ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
     }
-    if (next === "billing") runtime.runFork(openBillingOffers());
+    if (next === "billing") runtime.runFork(openBillingOffers(true));
   };
 
   return (

@@ -7,6 +7,11 @@
   gap: 0.875rem;
 }
 
+[data-proto-id="os-local-pii"] .list-row-sub,
+[data-proto-id="os-see-screen-row"] .list-row-sub {
+  white-space: normal;
+}
+
 .sys-aa-preview {
   display: flex;
   align-items: baseline;

@@ -80,8 +80,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const dialer = useStore(useMemo(() => runtime.runSync(Effect.map(Dialer, (held) => held.dialing)), [runtime]));
   const enteredDigits = () => runtime.runSync(Effect.flatMap(Dialer, (held) => held.get())).digits;
   const set = (change: Partial<Dialing>) => runtime.runSync(Effect.flatMap(Dialer, (held) => held.set(change)));
-  const edit = (number: string) => {
-    const digits = keypadDigits(number);
+  const edit = (digits: string) => {
     const event = { type: "editNumber", digits: digits.length, typed: judge(digits) } as const;
     if (!can(event)) return;
     set({ digits });
@@ -164,8 +163,13 @@ export function Phone({ runtime, alpha }: PhoneProps) {
           className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
           <div className={cn("mx-auto flex min-h-full max-w-103 flex-col [--dial-key:clamp(3rem,18.93vw,4.875rem)]", sheet ? "h-full pb-5" : "justify-center pb-3.5")}>
             <div data-screen-withheld="" className={cn("flex flex-none flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18" : "min-h-20")}>
-              <Input type="tel" inputMode="none" autoComplete="off" maxLength={40} aria-label="Phone number" data-alpha-phone-number=""
-                value={typedDigits} onChange={(event) => typeDigits(keypadDigits(event.currentTarget.value))} disabled={waiting}
+              <Input type="tel" inputMode="none" autoComplete="off" aria-label="Phone number" data-alpha-phone-number=""
+                value={typedDigits} onChange={(event) => {
+                  const raw = event.currentTarget.value;
+                  const next = keypadDigits(raw);
+                  if (!next && raw && event.nativeEvent instanceof InputEvent && event.nativeEvent.data?.length === 1) return;
+                  typeDigits(next);
+                }} disabled={waiting}
                 className="h-11 rounded-none border-0 bg-transparent px-0.5 py-px text-center text-keypad-number font-medium tabular-nums shadow-none" />
               {state.matched && dialer.matched !== "" && (
                 <Button size="icon" variant="secondary" className="w-auto max-w-full gap-2 px-3.5 text-base font-normal" aria-label={`Call ${dialer.matched}`}

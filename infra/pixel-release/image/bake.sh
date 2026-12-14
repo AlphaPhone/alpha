@@ -163,7 +163,7 @@ finish() {
     case "$state" in ready) break ;; failed) echo "Image preparation failed on $name" >&2; exit 1 ;; esac
     sleep 45
   done
-  if [[ "$state" != ready ]]; then emit ready false; exit 0; fi
+  if [[ "$state" != ready ]]; then emit ready false; return 0; fi
   gcloud compute instances stop "$name" "${where[@]}" --quiet
   local family=$family
   if [[ "$(plan .role)" == signer ]]; then
@@ -211,7 +211,7 @@ bake_signer() (
   printf 'Owner bake VM %s, signer %s, snapshot %s\n' "$name" "$(plan .image)" "$(plan .snapshotId)" >&2
   start
   finish "$name" 42000
-  grep -qx 'ready=true' "$record"
+  grep -qx 'ready=true' "$record" || { echo "Signer bake timed out on $name" >&2; exit 1; }
   gcloud compute images describe "$(plan .image)" --project="$project" --format='json(id,selfLink,sourceDiskId,creationTimestamp,status,description)'
 )
 

@@ -1,6 +1,6 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
 import type { CapacitorConfig } from "@capacitor/cli";
-import { elizaCloudRoutes, hostedDeployments } from "@repo/cloud";
+import { elizaCloudRoutes, hostedDeployments, nativeDriveChanges } from "@repo/cloud";
 
 interface Hosted { readonly kind: "hosted"; readonly cloud: string; readonly appLinkHost: string }
 
@@ -45,6 +45,9 @@ const config: CapacitorConfig = {
     },
     ElizaCloud: {
       routes: elizaCloudRoutes,
+    },
+    AlphaDriveBroker: {
+      changes: nativeDriveChanges,
     },
   },
   server: { androidScheme: "https" },

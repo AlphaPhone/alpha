@@ -656,6 +656,9 @@ class TelegramAppTest {
         assertEquals("Private message", last.telegramListPreview(row.chat))
         assertEquals("Private message", requireNotNull(state.searchResults).messages.single().telegramListPreview())
         assertEquals("Private message", message.copy(chat = "user:777000", text = "12345").telegramListPreview())
+        assertEquals("Private message", message.copy(text = "Verification code\nA1B2C3").telegramListPreview())
+        val promo = "Your promo code is A1B2C3"
+        assertEquals(promo, message.copy(text = promo).telegramListPreview())
         assertEquals("Private message", message.copy(out = true, text = "tg://login?token=synthetic").telegramListPreview())
         val file = TelegramMessageMedia("file", "media", "text/plain", name = login.text)
         assertEquals("Private message", message.copy(text = "", media = file).telegramListPreview())
@@ -820,7 +823,8 @@ class TelegramAppTest {
         fun drawing(text: String) = SearchPillDrawing(text, clearVisible && text.isNotEmpty(), text.isEmpty())
         val list = MountedSearchPill { drawing(store.uiState.value.searchQuery) }
         val chat = MountedSearchPill { drawing(store.uiState.value.inChatSearchQuery) }
-        fun current() = frameCache.frame(store.uiState.value)
+        var messageVisit: Long? = null
+        fun current() = frameCache.frame(store.uiState.value, messageVisit = messageVisit)
         val actions = ScreenActions<Any, TelegramScreenFrame> { frame ->
             store.telegramScreenSurface(frame) { matches -> current()?.let(matches) }
         }
@@ -835,7 +839,7 @@ class TelegramAppTest {
         assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Dinner")) == true)
         assertEquals("Dinner", store.uiState.value.searchQuery)
         suspend fun act(label: String, input: ScreenInput = ScreenInput.Press) {
-            val frame = frameCache.frame(store.uiState.value)
+            val frame = current()
             val target = requireNotNull(actions.offer(assistant, frame)).targets.single { it.label == label }
             assertEquals(true, actions.perform(assistant, frame, target.id, input))
         }
@@ -949,6 +953,13 @@ class TelegramAppTest {
         assertFalse(wire.contains("user:2"))
         assertEquals("user:2", store.uiState.value.activeChatId)
         assertEquals("On my way", store.uiState.value.composerText)
+        assertFalse(offered().any { it.label == TELEGRAM_MESSAGE_FIELD_LABEL })
+        messageVisit = store.chatVisit
+        val hidden = offered().single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
+        messageVisit = null
+        assertEquals(false, actions.perform(assistant, current(), hidden.id, ScreenInput.Fill("Hidden")))
+        assertEquals("On my way", store.uiState.value.composerText)
+        messageVisit = store.chatVisit
         val composer = offered().single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
         assertEquals(false, actions.perform(assistant, current(), composer.id, ScreenInput.Fill("Login code 123456")))
         assertEquals("On my way", store.uiState.value.composerText)
@@ -963,7 +974,7 @@ class TelegramAppTest {
         clearWithLateResult(inChat = true)
         act(CLEAR_SEARCH_LABEL)
         val outgoing = store.uiState.value.messages.first { it.out }
-        val staleDraft = requireNotNull(actions.offer(assistant, frameCache.frame(store.uiState.value))).targets
+        val staleDraft = offered()
             .single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
         fun assertPrivate() {
             assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))

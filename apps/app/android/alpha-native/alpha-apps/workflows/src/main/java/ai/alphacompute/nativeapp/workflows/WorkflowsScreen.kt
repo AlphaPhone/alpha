@@ -5,6 +5,8 @@ import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
+import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -25,12 +27,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
@@ -88,8 +90,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -944,15 +944,14 @@ private fun OgRoutineDetailView(
                             }
                         }
 
-                        Row(
+                        if (routine.canRunNow) Row(
                             modifier = Modifier.padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Surface(
                                 onClick = onRunNow,
-                                enabled = !isBusy && (routine.kind != AutomationKind.SCHEDULED_TASK ||
-                                    routine.status == "scheduled"),
+                                enabled = !isBusy,
                                 shape = CircleShape,
                                 color = palette.foreground,
                                 modifier = Modifier.size(44.dp),
@@ -992,17 +991,12 @@ private fun OgRoutineDetailView(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = when {
-                                                    routine.kind == AutomationKind.SCHEDULED_TASK ->
-                                                        if (routine.status == "scheduled") "Skip" else "Reopen"
-                                                    routine.enabled -> "Pause"
-                                                    else -> "Enable"
-                                                },
+                                                text = routine.taskState?.change?.label ?: if (routine.enabled) "Pause" else "Enable",
                                                 color = palette.foreground,
                                             )
                                         },
                                         onClick = {
-                                            onMenu(false)
+                                            if (routine.taskState == null) onMenu(false)
                                             onToggleEnabled()
                                         },
                                     )
@@ -1414,7 +1408,7 @@ private fun OgWorkflowsFilterSheetOverlay(
                 .padding(horizontal = 12.dp)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
+                .windowInsetsPadding(rememberOwnerIme(LocalWorkflowPlacements.current))
                 .padding(bottom = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE - 16.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1619,7 +1613,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(rememberOwnerIme(LocalWorkflowPlacements.current))
                     .padding(bottom = WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE - 20.dp),
             ) {
                 Box(
@@ -1688,7 +1682,9 @@ private fun OgScheduledWorkflowEditorOverlay(
                         SchedulePreset.entries.forEach { preset ->
                             val selected = draft.preset == preset
                             Surface(
-                                onClick = { onUpdateDraft { it.copy(preset = preset) } },
+                                selected = selected,
+                                onClick = { onUpdateDraft(preset::select) },
+                                modifier = Modifier.workflowControl(WorkflowLayer.EDITOR, preset.label),
                                 shape = CircleShape,
                                 color = if (selected) palette.foreground else palette.secondary,
                             ) {
@@ -1731,6 +1727,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                         onClick = onCancel,
                         shape = CircleShape,
                         modifier = Modifier
+                            .workflowControl(WorkflowLayer.EDITOR, "Cancel")
                             .weight(1f)
                             .height(50.dp),
                     ) {
@@ -1812,7 +1809,7 @@ private fun OgWorkflowTextField(
                 ),
                 cursorBrush = SolidColor(palette.foreground),
                 modifier = Modifier.fillMaxWidth()
-                    .semantics { contentDescription = placeholder }
+                    .ownerTextField(placeholder)
                     .workflowControl(WorkflowLayer.EDITOR, placeholder),
             )
         }
@@ -1877,16 +1874,7 @@ private fun ogStatusLabel(routine: RoutineItem, waitingApproval: Boolean): Strin
     if (waitingApproval) return "Waiting for you"
     if (routine.removed) return "Removed"
     return when (routine.kind) {
-        AutomationKind.SCHEDULED_TASK -> when (routine.status.lowercase()) {
-            "scheduled" -> "Scheduled"
-            "fired" -> "Sent"
-            "completed" -> "Completed"
-            "failed" -> "Failed"
-            "skipped" -> "Skipped"
-            "dismissed" -> "Dismissed"
-            "paused" -> "Paused"
-            else -> if (routine.enabled) "Scheduled" else "Paused"
-        }
+        AutomationKind.SCHEDULED_TASK -> requireNotNull(routine.taskState).label
         AutomationKind.TRIGGER, AutomationKind.WORKFLOW -> if (routine.enabled) "Active" else "Paused"
     }
 }

@@ -1,6 +1,8 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
+import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayReset;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -49,14 +51,24 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (callingPkg == null) {
             throw new SecurityException("Unauthorized AlphaPreferences caller UID " + Binder.getCallingUid());
         }
-        if (AlphaOverlayReset.PREPARE.equals(method) || AlphaOverlayReset.CONFIRM.equals(method)) {
+        boolean privacy = AlphaIpcContract.LOCAL_PII_READ.equals(method) || AlphaIpcContract.LOCAL_PII_CHOOSE.equals(method);
+        boolean controls = AlphaIpcContract.CONTROL_UPGRADE_READ.equals(method)
+            || AlphaIpcContract.CONTROL_UPGRADE_CONFIRM.equals(method);
+        if (controls || privacy || AlphaOverlayReset.PREPARE.equals(method) || AlphaOverlayReset.CONFIRM.equals(method)) {
             if (!"ai.alphacompute.os.settings".equals(callingPkg) || !callingPkg.equals(getCallingPackage())
                 || !Binder.getCallingUserHandle().equals(Process.myUserHandle())) {
-                throw new SecurityException("Only Settings may reset Ask Alpha");
+                throw new SecurityException("This operation requires Alpha Settings");
+            }
+            if (controls) {
+                String[] names = context.getPackageManager().getPackagesForUid(Binder.getCallingUid());
+                if (names == null || names.length != 1 || !callingPkg.equals(names[0]) || arg != null) return null;
             }
             String token = extras == null ? null : extras.getString("token");
             long identity = Binder.clearCallingIdentity();
             try {
+                if (controls) return AlphaControlUpgrade.request(context, method, extras);
+                if (privacy && !ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) return null;
+                if (privacy) return AlphaLocalPiiChoice.offline(context, AlphaIpcContract.LOCAL_PII_CHOOSE.equals(method), extras);
                 return AlphaOverlayReset.request(context, method, token);
             } finally {
                 Binder.restoreCallingIdentity(identity);
@@ -150,6 +162,12 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (context == null || !AlphaIpcContract.isReadablePreferenceKey(key)) return null;
         SharedPreferences store = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         return readValueInternal(context, store, key);
+    }
+
+    public static boolean hasUnconfirmedChoices() {
+        synchronized (WRITE_LOCK) {
+            return unconfirmedWrites.containsKey(AlphaIpcContract.KEY_PREFERENCES);
+        }
     }
 
     /** In-process write helper for AlphaCore's overlay surface. */

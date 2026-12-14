@@ -1,5 +1,7 @@
 // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"; spec/app/inbox/sending.md, "Story: Archive or trash mail, with Undo"; spec/app/inbox/sending.md, "Story: Restore mail I archived or trashed"
 import { inboxOperationKey } from "@elizaos/plugin-inbox-client"
+import * as Marking from "../../gen/app__inbox__marking.effect.vibe"
+import type { Effect as MarkOut, Event as MarkEvent } from "../../gen/app__inbox__marking.effect.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import { accessOf } from "../../gen/app__inbox.effect.vibe"
 import * as Sending from "../../gen/app__inbox__sending.effect.vibe"
@@ -14,6 +16,24 @@ import { type Attached, Letters } from "./composer.vibe"
 import { Mail, type Proposal, asked, operate, operationStoreVersion, recorded, relabel } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
 import { From } from "../runtime/index.vibe"
+
+// spec/app/inbox/marking.md, "The answer to the mark in flight ends it; a reply that does not match the mark asked, or none, leaves it unconfirmed, and the owner is told to refresh before trying again"
+effect function marked(attempt: number, account: number, message: number, unread: boolean): MarkEvent!!(Attempts | Cloud | Mail) {
+  const ledger = try Mail
+  const generation = ledger.generation(account)
+  const ended = try relabel(attempt, account, message, unread ? "mark-unread" : "mark-read")
+  if (ended.done && ledger.generation(account) === generation) try ledger.relabelled(message, unread)
+  return { type: "marked", attempt, done: ended.done, matches: ended.known, expired: ended.expired }
+}
+
+function carryMark(fx: MarkOut): Job<MarkEvent, Cloud | Mail | Inbox.Machine, SentBy<Actor>> {
+  return match (fx) {
+    when { tag: "MarkMessage", let attempt, let account, let message, let unread }:
+      answer(`mark ${attempt}`, marked(attempt, account, message, unread), { type: "markLost", attempt }, From.world);
+    // spec/app/inbox/marking.md, "The owner's own mark that finds the cloud sign-in expired has the accounts checked again"
+    when { tag: "CheckAccounts" }: run("check", effect { try ignore((try Inbox.Machine).send({ type: "checkAccess" })) }, From.world);
+  }
+}
 
 const labels = {
   Archive: "archive", Trash: "trash", Unarchive: "unarchive", Untrash: "untrash",
@@ -42,7 +62,7 @@ function filesOf(files: readonly Attached[]): { readonly fields: Files; readonly
 
 // spec/app/inbox/sending.md, "The answer to the request in flight ends it; a reply that does not match it, or none, leaves it unknown"; spec/app/inbox/sending.md, "Stars and read state change only for the selected messages reviewed by the owner"
 /** Each message of a change, once, under its own key within the attempt: done only where every one was, known only where every one is. */
-effect function changed(attempt: number, kind: Kind, account: number, messages: ReadonlyArray<number>, revision: number): Event!!(Attempts | Cloud | Mail | Inbox.Machine) {
+effect function changed(attempt: number, kind: Kind, account: number, messages: ReadonlyArray<number>, revision: number): Event!!(Attempts | Cloud | Mail | Inbox.Machine | Marking.Machine) {
   if (!(kind in labels)) return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
   const confirmed = try (try Inbox.Machine).get()
   if (Sending.checksSelection(kind) && (confirmed.selected.account !== account || confirmed.revision !== revision)) {
@@ -59,6 +79,10 @@ effect function changed(attempt: number, kind: Kind, account: number, messages: 
     done = done && ended.done
     known = known && ended.known && (ended.done || at === 0)
     if (!ended.done) break
+    // spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
+    if (kind === "MarkUnread" && ledger.generation(account) === generation) {
+      try contained((try Marking.Machine).send({ type: "bulkUnread", message: target.message }, From.world), "remembering a confirmed unread message")
+    }
   }
   return { type: "answered", attempt, done, matches: known, gmail: 0 }
 }
@@ -69,12 +93,15 @@ effect function sent(attempt: number, account: number, draft: number, gmail: num
   const letters = try Letters
   const words = letters.words(draft)
   const copy = gmail === 0 ? undefined : letters.copy(gmail)
+  if (gmail !== 0 && (copy === undefined || copy.account !== account || !copy.id.trim() || !copy.digest.trim())) {
+    return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
+  }
   const files = filesOf(words.files)
   if (files === undefined) return { type: "answered", attempt, done: false, matches: true, gmail: 0 }
   const ended = try operate(attempt, account, {
     kind: "send", mode: words.mode, to: words.to, cc: words.cc, bcc: words.bcc, subject: words.subject, bodyText: words.text,
     ...(words.answers === undefined ? {} : { replyMessageId: words.answers }),
-    ...(copy?.account === account ? { draftId: copy.id, expectedDigest: copy.digest } : {}),
+    ...(copy === undefined ? {} : { draftId: copy.id, expectedDigest: copy.digest }),
     ...files.fields,
   }, { matches: files.matches })
   return { type: "answered", attempt, done: ended.done, matches: ended.known, gmail: 0 }
@@ -194,7 +221,7 @@ function tellDraft(queue: Queue.Queue<DraftEvent>, event: DraftEvent): Job<Event
 }
 
 // spec/app/inbox/access.md, "Story: Tell who acts"
-function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Earlier, SentBy<Actor>> {
+function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Marking.Machine | Earlier, SentBy<Actor>> {
   return match (fx) {
     when { tag: "ReadRecord", let attempt, let kind, let account }:
       answer(`record ${attempt}`, settled(attempt, kind, account), { type: "replyLost", attempt }, From.world);
@@ -320,4 +347,7 @@ const draftRelay = Layer.unwrap(effect {
 })
 
 /** Archive, Trash and their restores: kept across restarts, held for the undo window, and sent through the owner's cloud. */
-export const operations = together(Layer.provideMerge(draftRelay, earlier), released, dispatched, told, sessions, earlierTaken)
+const marking = reacting(Marking, { keep: 1, open: [{ type: "restart" }, From.world], carry: carryMark })
+const markSessions = hearing(ownerChanges, Marking.Machine, (): MarkEvent => ({ type: "sessionChanged" }), From.world)
+
+export const operations = together(Layer.provideMerge(draftRelay, earlier), released, dispatched, told, sessions, earlierTaken, marking, markSessions)

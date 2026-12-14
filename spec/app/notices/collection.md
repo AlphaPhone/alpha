@@ -121,6 +121,10 @@ pure def observe(c: Collection, grant: K::Grant, sameSigner: bool, by: O::Actor)
 
 ### The phone says when it locks, and a locked phone shows no rows
 
+The lock hides the history as well as the current rows, even when the
+owner chose to keep history. Unlocking asks for a new listing. It never
+restores an unfinished action from the previous one.
+
 ```quint
 pure def canLock(c: Collection, locked: bool, by: O::Actor): bool = by == O::Phone and c.locked != locked
 
@@ -190,12 +194,30 @@ pure def stepRowsComeFromAListing(before: Collection, via: str, after: Collectio
 
 The overlay checks each unread item's source against the choices in
 Settings for the same unlocked profile. Notices relayed by Core must also
-pass the check for Core. The overlay asks once per distinct package and
+pass the check for Core. A snooze receipt grouped by Alpha Reminders
+still needs permission for Reminders when Core omits the reminder ID.
+Its group starts with `alpha-reminder:` followed by the item key. A
+reminder category alone does not identify the app.
+The overlay asks once per distinct package and
 shares no title, route or message body with Settings. A missing or
 ambiguous decision withholds the digest. Changing the preference clears
 the displayed results and invalidates any lookup still in flight.
 Verification codes, including grouped digits, and private device-linking
-addresses stay out of message previews and suggestions.
+addresses stay out of message previews and suggestions. A code can mix
+letters and digits, even when the verification label and the code appear
+on different lines. An ordinary tracking reference or discount code
+alone does not identify a verification request. Standalone Signal, Slack
+and Telegram apply the same protection before offering screen controls
+for an open conversation or sharing its context. A matching participant
+name or message prevents the phone from sending a reply suggestion
+request to the agent.
+Payment, withdrawal, deposit and balance alerts stay private, including
+multi-digit amounts, currency symbols and negative balances. Time spent
+on an activity does not by itself identify a payment. Native Messages,
+Signal, Slack and Telegram withhold the conversation's screen controls,
+context and reply requests when the sender or conversation contains
+one of these alerts. Messages keeps the alert out of notification titles
+and previews without counting it as a verification code.
 
 Settings edits the latest exclusions, including any saved in another
 window. Only the named app changes. A switch can change its app's
@@ -257,7 +279,20 @@ pure def sometimesNeedsSettings(c: Collection): bool = K::needsSettings(c.access
 
 ### A row is opened only through its own app, never when it is secret, and only while the phone is unlocked
 
+Open, Dismiss and Ask Alpha require the same row in the current listing.
+A new listing retires the previous buttons even if an app reuses an
+identifier. A missing selection never acts on the first row. A secret
+row cannot offer Ask Alpha. With previews off a review omits the body.
+
 ```quint
+pure def currentShadeRow(c: Collection, ticket: int, present: bool): bool =
+  present and c.rows > 0 and not(c.locked) and c.listing.status == R::Loaded and ticket == c.listing.ticket
+
+pure def lawRetiredRowsHaveNoActions(c: Collection, ticket: int, present: bool): bool =
+  (not(present) or ticket != c.listing.ticket or c.locked or c.rows == 0) implies
+    not(currentShadeRow(c, ticket, present))
+
+
 pure def canOpen(c: Collection, owned: bool, secret: bool, by: O::Actor): bool =
   by == O::Owner and c.rows > 0 and not(c.locked) and owned and not(secret)
 
@@ -265,6 +300,9 @@ pure def open(c: Collection, owned: bool, secret: bool, by: O::Actor): Listed = 
 ```
 
 ### A row its app lets be cleared can be dismissed, and Clear all dismisses every row, each against the listing shown, never while locked
+
+Clear all acts on the listing the owner reviewed. A stale press does
+nothing, even if the new list has the same number of notifications.
 
 ```quint
 pure def canDismiss(c: Collection, clearable: bool, by: O::Actor): bool = by == O::Owner and c.rows > 0 and not(c.locked) and clearable
@@ -321,6 +359,11 @@ pure def sometimesAllCleared(c: Collection): bool = c.rows == 0 and c.kept > 0 a
 
 ### The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent
 
+An answer belongs to the owner for whom the phone requested it.
+Each row needs a unique identifier in that answer. A duplicate cannot
+withdraw two entries for one dismissal. Even when an identifier is
+reused, an old button cannot spend its replacement.
+
 ```quint
 pure def canShowOwn(c: Collection, rows: int, by: O::Actor): bool = by == O::Phone and rows >= 0
 
@@ -330,7 +373,9 @@ pure def showOwn(c: Collection, rows: int, channel: bool, by: O::Actor): Collect
 
 ### An own notice is dismissed only on an unlocked phone, which withdraws its delivery
 
-The lock is checked in the same step that dismisses it.
+The lock is checked in the same step that dismisses it. The dismissal
+names one of Alpha's listed rows. A repeated tap on a row already removed
+cannot dismiss another row or decrease the count again.
 
 ```quint
 pure def canDismissOwn(c: Collection, by: O::Actor): bool = by == O::Owner and c.own > 0 and not(c.locked)

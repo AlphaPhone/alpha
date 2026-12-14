@@ -85,6 +85,8 @@ class VoiceFinalizer internal constructor(
             if (!dispatched) close()
         }
 
+        fun discard() = pending.discard()
+
         override fun close() = pending.close()
     }
 

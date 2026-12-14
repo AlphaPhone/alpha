@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
+import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
@@ -39,6 +40,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final Set<String> refusedSystemSettingsActions = new HashSet<>();
         final List<String> launchedPackages = new ArrayList<>();
         boolean current = true;
+        AlphaHeadlessViewOpenHandler.ViewOrigin source;
+        Runnable beforeReceipt;
         boolean retireOnCollapse;
         boolean allowAgentOpen = true;
         Boolean callbackOutcome = Boolean.TRUE;
@@ -55,6 +58,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         }
 
         @Override public boolean isCurrent() { return current; }
+        @Override public AlphaHeadlessViewOpenHandler.ViewOrigin origin() { return source; }
 
         @Override public boolean isSignedAlphaInstalled(String packageName) {
             return installedSigned.contains(packageName);
@@ -73,6 +77,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             agentOpenPayloads.add(payloadJson == null ? "" : payloadJson);
             agentOpenHadCallback.add(onCallbackResult != null);
             if (callbackOutcome != null && onCallbackResult != null) {
+                if (beforeReceipt != null) beforeReceipt.run();
                 onCallbackResult.accept(callbackOutcome);
             }
             return true;
@@ -215,6 +220,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("alpha://reminders/new", AlphaHeadlessViewOpenHandler.resolveViewRoute("new-reminder").buildAlphaUri());
         assertEquals("local-ai", AlphaHeadlessViewOpenHandler.resolveViewRoute("ai").settingsRoute());
         assertEquals("updates", AlphaHeadlessViewOpenHandler.resolveViewRoute("updates").settingsRoute());
+        assertEquals("google", AlphaHeadlessViewOpenHandler.resolveViewRoute("google settings").settingsRoute());
+        assertEquals("account", AlphaHeadlessViewOpenHandler.resolveViewRoute("account").settingsRoute());
         assertEquals("passwords", AlphaHeadlessViewOpenHandler.resolveViewRoute("passwords").settingsRoute());
         assertEquals("passwords", AlphaHeadlessViewOpenHandler.resolveViewRoute("password vault").settingsRoute());
         assertEquals("provider-keys", AlphaHeadlessViewOpenHandler.resolveViewRoute("provider-keys").settingsRoute());
@@ -377,6 +384,26 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("ai.alphacompute.native.slack", executor.agentOpenPackages.get(1));
         assertEquals("alpha://slack/", executor.agentOpenUris.get(1));
         assertEquals(2, executor.collapseCalls);
+    }
+
+    @Test public void missingUpdateDestinationCannotBeReportedAsACheck() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor executor = new RecordingExecutor(Set.of(
+            "ai.alphacompute.os.settings", "ai.alphacompute.settings"
+        ));
+        executor.allowSettingsRoute = false;
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "updates", "check", false, null));
+        assertTrue(executor.launchedPackages.isEmpty());
+        assertTrue(executor.agentOpenPackages.isEmpty());
+        assertEquals(0, executor.collapseCalls);
+        RecordingExecutor thinOnly = new RecordingExecutor(Set.of("ai.alphacompute.settings"));
+        assertFalse(AlphaHeadlessViewOpenHandler.launchView(policy, thinOnly, "check for updates", "check", false, null));
+        assertTrue(thinOnly.agentOpenPackages.isEmpty());
+        assertTrue(thinOnly.launchedPackages.isEmpty());
+        executor.allowSettingsRoute = true;
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "updates", "check", false, null));
+        assertEquals(List.of("ai.alphacompute.os.settings:updates"), executor.settingsRoutes);
+        assertEquals(1, executor.collapseCalls);
     }
 
     @Test public void executesSettingsRouteHomeSavedNoteAndPackageFallback() throws Exception {
@@ -1606,6 +1633,58 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         } finally {
             AlphaHeadlessViewOpenHandler.clearLastLaunchedView();
             channel.retire(2L);
+        }
+    }
+
+    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
+    @Test public void newerTurnDuringClaimStopsEveryOldLaunchButAnOpenedViewCanFinishAfterPause() throws Exception {
+        var channel = new AgentChannel(new ChannelPolicy(), new AgentSocketClient(path -> {
+            throw new AssertionError("retired turn reached the resident");
+        }, System::nanoTime));
+        assertTrue(channel.open(1L, "owner", java.nio.file.Path.of("/tmp/turn.sock")));
+        try {
+            var bridge = new AlphaBrokerTurnBridge(null, null, null, metadata -> false);
+            var scope = new AlphaBrokerTurnBridge.TurnScope("assistant", new AlphaAgentService.Session(1L, "owner"));
+            String turn = "/api/conversations/11111111-2222-4333-8444-555555555555/messages";
+            var policy = AlphaSuitePolicy.defaults();
+            var executor = new RecordingExecutor(Set.of("ai.alphacompute.native.contacts",
+                "ai.alphacompute.native.maps", "ai.alphacompute.native.browser"));
+            var first = bridge.beginChatTurn(scope, "POST", turn, "first");
+            executor.source = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, 1L, first.current());
+            var request = new AlphaHeadlessViewOpenHandler.PreparedView("r1", "client", "contacts", "gui", "alpha", null);
+            var attempts = new ArrayList<String>();
+            AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> {
+                attempts.add(new String(body, StandardCharsets.UTF_8));
+                if (attempts.size() == 1) bridge.beginChatTurn(scope, "POST", turn + "/stream", "second");
+                return CompletableFuture.completedFuture(new AgentChannel.Response(
+                    200, "{\"claimId\":\"claim\"}".getBytes(StandardCharsets.UTF_8)));
+            };
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(request, policy, executor, rpc));
+            assertTrue(first.samePage().getAsBoolean());
+            assertNull(executor.source.request("POST", "/api/views/interact-claim", new byte[0]).get());
+            assertFalse(new JSONObject(attempts.get(1)).getBoolean("success"));
+            assertFalse(AlphaHeadlessViewOpenHandler.executePreparedView(request, policy, executor, rpc));
+            assertEquals(2, attempts.size());
+            var browser = new AlphaHeadlessViewOpenHandler.PreparedBrowserOpen("https://example.org", true, "client", "browser");
+            assertFalse(AlphaHeadlessViewOpenHandler.executeBrowserOpen(browser, policy, executor, null));
+            var maps = new AlphaHeadlessViewOpenHandler.PreparedMapsHandoff(
+                "MAPS_SELECT", false, "Park", null, null, 1.0, 2.0, null, false, "place");
+            assertFalse(AlphaHeadlessViewOpenHandler.executeMapsHandoff(maps, policy, executor));
+            assertTrue(executor.agentOpenPackages.isEmpty());
+            assertTrue(executor.launchedPackages.isEmpty());
+            assertEquals(0, executor.collapseCalls);
+
+            var latest = bridge.beginChatTurn(scope, "POST", turn, "third");
+            executor.source = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel, 1L, latest.current());
+            executor.beforeReceipt = () -> bridge.retireChatTurn("assistant", "third", true);
+            var fresh = new AlphaHeadlessViewOpenHandler.PreparedView("r2", "client", "contacts", "gui", "alpha", null);
+            assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(fresh, policy, executor, rpc));
+            assertFalse(executor.mayLaunch());
+            assertTrue(new JSONObject(attempts.get(3)).getBoolean("success"));
+            assertEquals(List.of("ai.alphacompute.native.contacts"), executor.agentOpenPackages);
+        } finally {
+            AlphaHeadlessViewOpenHandler.clearLastLaunchedView();
+            channel.retire(1L);
         }
     }
 

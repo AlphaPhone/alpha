@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: Optional positive integer versionCode for suite APKs (defaults to 1 for pure-native, 707 for thin-suite, and 121 for Headless Core)
+        description: Optional positive integer versionCode for all suite APKs (defaults to the workflow run number)
         required: false
         type: string
       include_headless_core:
@@ -55,16 +55,11 @@ jobs:
           INCLUDE_HEADLESS_CORE: ${{ inputs.include_headless_core }}
         run: |
           set -euo pipefail
-          if [[ -n "$VERSION_CODE" ]]; then
-            if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || (( 10#$VERSION_CODE > 2100000000 )); then
-              echo "version_code must be a positive integer between 1 and 2100000000." >&2
-              exit 1
-            fi
-            resolved="$VERSION_CODE"
-          else
-            resolved="$RUN_NUMBER"
+          resolved="${VERSION_CODE:-$RUN_NUMBER}"
+          if [[ ! "$resolved" =~ ^[1-9][0-9]{0,9}$ ]] || (( 10#$resolved > 2100000000 )); then
+            echo "version_code must be a positive integer between 1 and 2100000000." >&2
+            exit 1
           fi
-          [[ "$resolved" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid resolved release version." >&2; exit 1; }
           include_core=$([[ "$INCLUDE_HEADLESS_CORE" == "true" ]] && echo true || echo false)
           echo "resolved_version=$resolved" >> "$GITHUB_OUTPUT"
           echo "include_headless_core=$include_core" >> "$GITHUB_OUTPUT"
@@ -118,22 +113,20 @@ jobs:
         working-directory: apps/app/android/alpha-native
         shell: bash
         env:
-          VERSION_CODE: ${{ inputs.version_code }}
+          ALPHA_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
+          ELIZAOS_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
         run: |
           set -euo pipefail
           unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
           unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
-          if [[ -n "$VERSION_CODE" ]]; then
-            export ALPHA_VERSION_CODE="$VERSION_CODE"
-            export ELIZAOS_VERSION_CODE="$VERSION_CODE"
-          fi
           ./gradlew --no-daemon assembleRelease
       - name: Build and verify unsigned Headless Core release APK
         if: inputs.include_headless_core
         shell: bash
         env:
-          VERSION_CODE: ${{ inputs.version_code }}
+          ALPHA_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
+          ELIZAOS_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           TELEGRAM_API_ID: ${{ vars.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -147,15 +140,11 @@ jobs:
             echo "Android Telegram registration is unavailable." >&2
             exit 1
           }
-          if [[ -n "$VERSION_CODE" ]]; then
-            export ALPHA_VERSION_CODE="$VERSION_CODE"
-            export ELIZAOS_VERSION_CODE="$VERSION_CODE"
-          fi
           pnpm --filter @repo/app android build --release --flavor core
           core_apk="apps/app/artifacts/core-release-unsigned.apk"
           [[ -f "$core_apk" ]] || { echo "Missing expected unsigned Headless Core APK: $core_apk" >&2; exit 1; }
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-          python3 - "$core_apk" "$VERSION_CODE" "$aapt2" <<'PYAPK'
+          python3 - "$core_apk" "$ALPHA_VERSION_CODE" "$aapt2" <<'PYAPK'
           import os
           import re
           import subprocess
@@ -168,8 +157,8 @@ jobs:
           pkg_match = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", badging, re.M)
           if not pkg_match or pkg_match.group(1) != "ai.alphacompute.alphaphone":
               raise SystemExit(f"Unexpected Headless Core package badging: {badging.splitlines()[:1]}")
-          if expected_version and pkg_match.group(2) != expected_version:
-              raise SystemExit(f"Headless Core versionCode {pkg_match.group(2)} != requested {expected_version}")
+          if pkg_match.group(2) != expected_version:
+              raise SystemExit(f"Headless Core versionCode {pkg_match.group(2)} != resolved {expected_version}")
           if "android.intent.category.HOME" in xmltree:
               raise SystemExit("Refusing Headless Core APK: manifest declares android.intent.category.HOME.")
           if "android.permission.BIND_AUTOFILL_SERVICE" not in xmltree:
@@ -228,17 +217,14 @@ jobs:
         if: inputs.include_thin_suite
         shell: bash
         env:
-          VERSION_CODE: ${{ inputs.version_code }}
+          ALPHA_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
+          ELIZAOS_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
         run: |
           set -euo pipefail
           unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
           unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
-          args=(apps/app/android/suite/build-thin.ts --all --release)
-          if [[ -n "$VERSION_CODE" ]]; then
-            args+=(--version-code "$VERSION_CODE")
-          fi
-          node "${args[@]}"
+          node apps/app/android/suite/build-thin.ts --all --release --version-code "$ALPHA_VERSION_CODE"
       - name: Stage unsigned APKs and write checksums
         id: stage
         shell: bash
@@ -328,6 +314,20 @@ jobs:
             '{sourceSha:$sourceSha,runId:$runId,runAttempt:$runAttempt,requestedVersionCode:$requestedVersionCode,resolvedVersion:$resolvedVersion,includeHeadlessCore:$includeHeadlessCore,includeThinSuite:$includeThinSuite,headlessCoreApk:(if $headlessCoreApk == "" then null else $headlessCoreApk end),apkCount:$apkCount}' \
             > "$out/build-manifest.json"
           echo "apk_count=$apk_count" >> "$GITHUB_OUTPUT"
+      - name: Verify unsigned suite APK versions
+        shell: bash
+        env:
+          RESOLVED_VERSION: ${{ steps.validate.outputs.resolved_version }}
+        run: |
+          set -euo pipefail
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          for apk in "$RUNNER_TEMP"/unsigned-apks/*.apk; do
+            actual=$("$aapt2" dump badging "$apk" | sed -n "s/^package: name='[^']*' versionCode='\([0-9][0-9]*\)'.*$/\1/p")
+            if [[ -z "$actual" || "$actual" != "$RESOLVED_VERSION" ]]; then
+              echo "${apk##*/} versionCode ${actual:-unreadable} does not match resolved version $RESOLVED_VERSION" >&2
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: suite-apks-unsigned-${{ github.run_id }}-${{ github.run_attempt }}

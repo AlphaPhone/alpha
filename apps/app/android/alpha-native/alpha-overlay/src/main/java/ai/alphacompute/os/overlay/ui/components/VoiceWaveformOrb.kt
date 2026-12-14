@@ -33,6 +33,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,13 +58,22 @@ import kotlin.math.sin
 object AlphaWaveformGeometry {
     val MOTIF_WEIGHTS: FloatArray = floatArrayOf(8f / 18f, 13f / 18f, 1.0f, 13f / 18f, 8f / 18f)
 
-    fun cycleDurationMs(phase: OverlayVoiceUiPhase): Int = when (phase) {
-        OverlayVoiceUiPhase.IDLE, OverlayVoiceUiPhase.PAUSED -> 0
-        OverlayVoiceUiPhase.LISTENING -> 920
-        OverlayVoiceUiPhase.TRANSCRIBING -> 720
-        OverlayVoiceUiPhase.THINKING -> 1_600
-        OverlayVoiceUiPhase.SPEAKING -> 640
+    private class Cadence(val cycleMs: Int, val minScale: Float, val maxScale: Float, val staggerMs: Int)
+
+    private val listening = Cadence(920, 0.32f, 1.00f, 70)
+    private val transcribing = Cadence(720, 0.38f, 0.70f, 32)
+    private val thinking = Cadence(1_600, 0.24f, 0.52f, 32)
+    private val speaking = Cadence(640, 0.42f, 1.00f, 38)
+
+    private fun cadence(phase: OverlayVoiceUiPhase): Cadence? = when (phase) {
+        OverlayVoiceUiPhase.IDLE, OverlayVoiceUiPhase.PAUSED -> null
+        OverlayVoiceUiPhase.LISTENING -> listening
+        OverlayVoiceUiPhase.TRANSCRIBING -> transcribing
+        OverlayVoiceUiPhase.THINKING -> thinking
+        OverlayVoiceUiPhase.SPEAKING -> speaking
     }
+
+    fun cycleDurationMs(phase: OverlayVoiceUiPhase): Int = cadence(phase)?.cycleMs ?: 0
 
     fun computeBarScale(
         phase: OverlayVoiceUiPhase,
@@ -71,35 +82,24 @@ object AlphaWaveformGeometry {
         voiceLevel: Float,
         reducedMotion: Boolean,
     ): Float {
-        val cycleMs = cycleDurationMs(phase)
-        if (cycleMs <= 0 || reducedMotion) {
-            return when (phase) {
-                OverlayVoiceUiPhase.PAUSED, OverlayVoiceUiPhase.IDLE -> 0.24f
-                OverlayVoiceUiPhase.THINKING -> 0.34f
-                else -> 0.45f
-            }
-        }
-        val (minScale, maxScale, staggerMs) = when (phase) {
-            OverlayVoiceUiPhase.LISTENING -> Triple(0.32f, 1.00f, 70)
-            OverlayVoiceUiPhase.TRANSCRIBING -> Triple(0.38f, 0.70f, 32)
-            OverlayVoiceUiPhase.THINKING -> Triple(0.24f, 0.52f, 32)
-            OverlayVoiceUiPhase.SPEAKING -> Triple(0.42f, 1.00f, 38)
-            else -> Triple(0.24f, 0.24f, 0)
-        }
+        val motion = cadence(phase) ?: return 0.24f
+        if (reducedMotion) return if (phase == OverlayVoiceUiPhase.THINKING) 0.34f else 0.45f
         val motifIdx = Math.floorMod(barIndex, MOTIF_WEIGHTS.size)
-        val stagger = ((motifIdx * staggerMs) % cycleMs).toFloat() / cycleMs.toFloat()
+        val stagger = motifIdx * motion.staggerMs.toFloat() / motion.cycleMs
         val shifted = (progress + stagger) % 1f
         val rad = shifted * 2.0 * PI
         val primary = ((sin(rad) + 1.0) * 0.5).toFloat()
-        val secondary = ((sin(rad * 2.0 + barIndex * 0.6) + 1.0) * 0.5).toFloat()
         val blend = if (phase == OverlayVoiceUiPhase.LISTENING || phase == OverlayVoiceUiPhase.SPEAKING) {
+            val secondary = ((sin(rad * 2.0 + barIndex * 0.6) + 1.0) * 0.5).toFloat()
             0.68f * primary + 0.32f * secondary
         } else {
             primary
         }
-        val clampedLevel = voiceLevel.coerceIn(0f, 1f)
-        val boost = if (phase == OverlayVoiceUiPhase.LISTENING) 0.45f + 0.55f * clampedLevel else 1f
-        return minScale + (maxScale - minScale) * blend * boost
+        val boost = if (phase == OverlayVoiceUiPhase.LISTENING) {
+            val level = if (voiceLevel.isFinite()) voiceLevel.coerceIn(0f, 1f) else 0f
+            0.45f + 0.55f * level
+        } else 1f
+        return motion.minScale + (motion.maxScale - motion.minScale) * blend * boost
     }
 }
 
@@ -117,20 +117,15 @@ fun AlphaVoiceWaveform(
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
     val cycleMs = AlphaWaveformGeometry.cycleDurationMs(phase)
-    val progress = if (cycleMs <= 0 || reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "alpha_og_waveform_${phase.name}")
-        val anim by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
+    val progress = if (cycleMs <= 0 || reducedMotion) null else key(phase) {
+        val transition = rememberInfiniteTransition(label = "alpha_og_waveform")
+        val spec = remember {
+            infiniteRepeatable<Float>(
                 animation = tween(durationMillis = cycleMs, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
-            ),
-            label = "waveform_progress",
-        )
-        anim
+            )
+        }
+        transition.animateFloat(0f, 1f, animationSpec = spec, label = "waveform_progress")
     }
 
     val barColor = when (phase) {
@@ -142,10 +137,11 @@ fun AlphaVoiceWaveform(
     }
 
     Canvas(modifier = modifier.height(28.dp)) {
+        val frame = progress?.value ?: 0f
         val count = barCount.coerceIn(5, 35)
         val barWidth = 2.2.dp.toPx()
         val gap = 3.dp.toPx()
-        val maxFit = ((size.width + gap) / (barWidth + gap)).toInt().coerceAtLeast(5)
+        val maxFit = ((size.width + gap) / (barWidth + gap)).toInt()
         val rendered = minOf(count, maxFit)
         val totalWidth = rendered * barWidth + (rendered - 1) * gap
         val startX = (size.width - totalWidth) / 2f
@@ -154,7 +150,7 @@ fun AlphaVoiceWaveform(
 
         for (i in 0 until rendered) {
             val weight = AlphaWaveformGeometry.MOTIF_WEIGHTS[i % AlphaWaveformGeometry.MOTIF_WEIGHTS.size]
-            val scale = AlphaWaveformGeometry.computeBarScale(phase, i, progress, voiceLevel, reducedMotion)
+            val scale = AlphaWaveformGeometry.computeBarScale(phase, i, frame, voiceLevel, reducedMotion)
             val barHeight = (maxBarHeight * weight * scale).coerceAtLeast(barWidth * 1.4f)
             val x = startX + i * (barWidth + gap)
             val y = (size.height - barHeight) / 2f

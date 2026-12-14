@@ -301,7 +301,8 @@ function endsWithTheCheck(child: ChildProcess, name: NodeJS.Signals) {
 }
 
 export function startAttached(exe: string, args: string[], cwd: string, stdio: StdioOptions = "inherit", env?: NodeJS.ProcessEnv, endSignal: "SIGTERM" | "SIGKILL" = "SIGTERM") {
-  const child = spawn(exe, args, { cwd, env, stdio, detached: !WINDOWS });
+  const { command, argv, shell } = spawnable(exe, args);
+  const child = spawn(command, argv, { cwd, env, stdio, shell, detached: !WINDOWS });
   endsWithTheCheck(child, endSignal);
   return child;
 }
@@ -893,6 +894,13 @@ function supervise(child: ChildProcess, name: string, cancellation: AbortSignal 
   return { take, close, outcome };
 }
 
+/** On Windows anything but an .exe (an npm .cmd shim, or a name on the PATH) needs a shell, which reads each argument quoted for cmd.exe. */
+export function spawnable(exe: string, args: readonly string[], windows = WINDOWS): { command: string; argv: string[]; shell: boolean } {
+  const shell = windows && !/\.exe$/i.test(exe);
+  const quote = (a: string) => (shell ? quoteCmdArg(a) : a);
+  return { command: quote(exe), argv: args.map(quote), shell };
+}
+
 export function quoteCmdArg(a: string): string {
   if (/[\r\n\0]/.test(a)) throw new Error("command argument contains a control character that cannot be passed through cmd.exe");
   if (a === "") return '""';
@@ -911,10 +919,8 @@ export function exec(exe: string, args: string[] | ((slots: number) => string[])
   const memKey = slotOptions?.memoryKey ?? memoryKey(exe, args);
   return withProgramCapacity(memKey, cancellation, priority, options, undefined, (held, granted) => new Promise((resolve, reject) => {
     const resolvedArgs = typeof args === "function" ? args(granted) : args;
-    // On Windows anything but an .exe (an npm .cmd shim, or a name on the PATH) needs a shell, which reads each argument quoted for cmd.exe.
-    const shell = WINDOWS && !/\.exe$/i.test(exe);
-    const quote = (a: string) => (shell ? quoteCmdArg(a) : a);
-    const child = spawn(quote(exe), resolvedArgs.map(quote), { cwd, env, shell, detached: !WINDOWS });
+    const { command, argv, shell } = spawnable(exe, resolvedArgs);
+    const child = spawn(command, argv, { cwd, env, shell, detached: !WINDOWS });
     held.track(child.pid);
     endsWithTheCheck(child, "SIGTERM");
     const run = supervise(child, path.basename(exe).replace(/\.cmd$/, ""), cancellation, () => {

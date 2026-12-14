@@ -170,8 +170,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
 
     // spec/app/account/provider.md, "The owner's own key is selected only while a text key is saved"
     @Test
-    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
-        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void unreadableDirectKeyPreventsFallbackWithoutErasingItAndRecoversWhenReadable() throws Exception {
         var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
         users.setUserForeground(true);
@@ -229,8 +228,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
 
     // spec/app/account/provider.md, "Story: See where my requests go"
     @Test
-    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
-        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void repeatedSelectionKeepsTheQueuedLaunchButChangedSecretsOrRestartReplaceIt() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         var key = saveDirect("test-first");
@@ -288,8 +286,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     }
 
     @Test
-    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
-        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void anActiveReplyKeepsItsKeyAndAFailedChangeReopensAdmission() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         var original = saveDirect("test-first");
@@ -336,8 +333,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     }
 
     @Test
-    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
-        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void aTransientReadRepairsOnlyTheNextTurnAndDoesNotAdmitANewOwner() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         var original = saveDirect("fake-first");
@@ -375,8 +371,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     }
 
     @Test
-    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
-        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void directTurnsRecheckCiphertextAndFenceSameVersionReplacementAfterVerification() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         var original = saveDirect("fake-first");
@@ -415,8 +410,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     }
 
     @Test
-    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class,
-        instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void crashRetryRefusesTheRetiredDirectCredentialBeforeOpeningTheHost() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         var original = saveDirect("fake-first");

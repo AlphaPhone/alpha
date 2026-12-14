@@ -619,8 +619,8 @@ describe("Notes", () => {
         if (recovery === "reconnect") await press("Reconnect");
         else {
           const { life } = runtime.runSync(Agent);
-          await runtime.runPromise(life.stop());
-          await runtime.runPromise(life.start());
+          await runtime.runPromise(life.stop(false));
+          await runtime.runPromise(life.start("owner"));
         }
       }
       await until(alpha, runtime, List, (s) => s.read.status === "Loading");
@@ -659,8 +659,8 @@ describe("Notes", () => {
     world.notes.owner = "owner-after-restart";
     world.notes.notes = [];
     const { life } = runtime.runSync(Agent);
-    await runtime.runPromise(life.stop());
-    await runtime.runPromise(life.start());
+    await runtime.runPromise(life.stop(false));
+    await runtime.runPromise(life.start("owner"));
     await until(alpha, runtime, List, (s) => s.owner === numberOf("owner", world.notes.owner) && s.read.status === "Loaded");
     const content = runtime.runSync(NoteContent);
     const rejected = await runtime.runPromise(Effect.exit(content.publish(previous, delayed)));

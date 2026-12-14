@@ -17,8 +17,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val RECENT_SYNC = "Sync already requested."
+private const val SYNC_REQUESTED = "Sync requested from your phone."
 
 enum class SignalOverlay { NEW_CHAT, LIST_OPTIONS, CHAT_OPTIONS, DISAPPEARING }
 
@@ -58,6 +60,8 @@ data class SignalUiState(
     val chatsById: Map<String, SignalChat> = emptyMap(),
     val requestCount: Int = 0,
     val loadingChats: Boolean = false,
+    val listCurrent: Boolean = false,
+    val markingListed: Any? = null,
     val syncingFromPhone: Boolean = false,
     val syncCoolingDown: Boolean = false,
     val searchResults: List<SignalSearchResult> = emptyList(),
@@ -98,7 +102,25 @@ data class SignalUiState(
     val statusMessage: String? = null,
     val errorBanner: String? = null,
 ) {
-    val canRequestSync: Boolean get() = !syncingFromPhone && !syncCoolingDown
+    val canRequestSync: Boolean get() = !syncingFromPhone && !syncCoolingDown && markingListed == null
+
+    val listedChats: List<SignalChat>
+        get() {
+            if (searchQuery.isBlank()) return chats
+            val needle = searchQuery.trim().lowercase()
+            return chats.filter {
+                it.title.lowercase().contains(needle) || it.number?.lowercase()?.contains(needle) == true ||
+                    it.lastMessage?.lowercase()?.contains(needle) == true
+            }
+        }
+
+    val canMarkListed: Boolean
+        get() = overlay == SignalOverlay.LIST_OPTIONS && markingListed == null && listCurrent && isLinked &&
+            status?.configured == true && !(status.aci ?: status.number).isNullOrBlank() &&
+            (status.authStage == null || status.parsedStage == SignalAuthStage.AUTHENTICATED) &&
+            !notOffered && !unreachable && !loadingStatus && !checkingIdentity && !linkingBusy && !loadingChats &&
+            !syncingFromPhone && !reviewingAction && activeChatId == null && filter != SignalChatFilter.REQUESTS &&
+            listedChats.any { it.accepted && it.unreadCount > 0 }
 
     val isLinked: Boolean
         get() = status?.isLinked == true
@@ -241,6 +263,7 @@ class SignalStore(
         foreground = resumed
         if (!resumed) {
             syncRequest++
+            listRequest++
             statusRequest++
             historyRequest++
             safetyRequest++
@@ -249,6 +272,9 @@ class SignalStore(
                 it.copy(
                     loadingMessages = false,
                     checkingIdentity = it.isLinked,
+                    loadingChats = false,
+                    listCurrent = false,
+                    markingListed = null,
                     syncingFromPhone = false,
                     syncCoolingDown = false,
                     statusMessage = it.statusMessage.takeUnless { message -> message == RECENT_SYNC },
@@ -371,6 +397,7 @@ class SignalStore(
                     it.copy(
                         unreachable = true,
                         loadingStatus = false,
+                        listCurrent = false,
                         errorBanner = res.message,
                     )
                 }
@@ -379,6 +406,7 @@ class SignalStore(
                 _uiState.update {
                     it.copy(
                         loadingStatus = false,
+                        listCurrent = false,
                         errorBanner = res.message,
                     )
                 }
@@ -764,7 +792,7 @@ class SignalStore(
     // ---- Chats & Search ----
 
     suspend fun setFilter(filter: SignalChatFilter): Boolean {
-        _uiState.update { it.copy(filter = filter, filterVisit = Any()) }
+        _uiState.update { it.copy(filter = filter, filterVisit = Any(), listCurrent = false) }
         return refreshChats()
     }
 
@@ -798,6 +826,57 @@ class SignalStore(
             }
         }
         return response is SignalApiResult.Ok && uiState.value.searchEdit === edit
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    suspend fun markListedRead(shown: SignalUiState): Boolean {
+        if (_uiState.value !== shown || !isActiveAccount() || !shown.canMarkListed) return false
+        val listed = shown.listedChats.filter { it.accepted && it.unreadCount > 0 }
+        val visit = chatVisit
+        val batch = Any()
+        fun current(): Boolean = isActiveAccount() && visit == chatVisit && _uiState.value.run {
+            markingListed === batch && activeChatId == null && overlay == null && !reviewingAction &&
+                searchEdit === shown.searchEdit && filterVisit === shown.filterVisit &&
+                listCurrent && chats === shown.chats && !loadingChats && !loadingStatus && !unreachable && !notOffered
+        }
+        _uiState.update { it.copy(markingListed = batch, overlay = null, errorBanner = null, statusMessage = null) }
+        try {
+            val confirmed = mutableMapOf<String, Int>()
+            withTimeoutOrNull(10_000L) {
+                for (chat in listed) {
+                    if (!current()) break
+                    val id = chat.listedMessageId ?: continue
+                    when (val response = api.markRead(chat.id, id, listed = chat)) {
+                        is SignalApiResult.Ok -> confirmed[chat.id] = response.value
+                        is SignalApiResult.Error -> if (response.httpStatus in setOf(401, 403, 429)) break
+                        else -> break
+                    }
+                }
+            }
+            if (!current()) {
+                _uiState.update { state ->
+                    if (state.markingListed === batch && visit == chatVisit && state.activeChatId == null &&
+                        state.searchEdit === shown.searchEdit && state.filterVisit === shown.filterVisit &&
+                        state.errorBanner == null && state.chats !== shown.chats
+                    ) state.copy(errorBanner = SIGNAL_LISTED_FAILED) else state
+                }
+                return false
+            }
+            val complete = confirmed.size == listed.size
+            listRequest++
+            _uiState.update { state ->
+                val rows = state.chats.map { row -> confirmed[row.id]?.let { row.copy(unreadCount = it) } ?: row }
+                state.copy(
+                    chats = if (state.filter.unreadOnly) rows.filter { it.unreadCount > 0 } else rows,
+                    chatsById = state.chatsById + rows.associateBy { it.id },
+                    statusMessage = if (complete) SIGNAL_LISTED_DONE else null,
+                    errorBanner = if (complete) null else SIGNAL_LISTED_FAILED,
+                )
+            }
+            return complete
+        } finally {
+            _uiState.update { if (it.markingListed === batch) it.copy(markingListed = null) else it }
+        }
     }
 
     suspend fun syncFromPhone(): Boolean {
@@ -836,7 +915,7 @@ class SignalStore(
                 return false
             }
             val notice = if (result is SignalApiResult.Ok) {
-                "Sync requested from your phone."
+                SYNC_REQUESTED
             } else {
                 "Phone sync is unavailable. Refreshed chats on this device."
             }
@@ -876,18 +955,20 @@ class SignalStore(
                     val refreshedSnapshot = current.activeChatId?.let { mergedById[it] } ?: current.activeChatSnapshot
                     current.copy(
                         chats = sorted,
+                        listCurrent = foreground,
                         chatsById = mergedById,
                         activeChatSnapshot = refreshedSnapshot,
                         requestCount = res.value.requestCount,
+                        statusMessage = current.statusMessage.takeUnless { it == SYNC_REQUESTED && isBackgroundPoll && sorted.isNotEmpty() },
                         loadingChats = false,
                         unreachable = false,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
             }
-            is SignalApiResult.Error -> _uiState.update { it.copy(loadingChats = false, errorBanner = res.message) }
-            is SignalApiResult.Unreachable -> _uiState.update { it.copy(loadingChats = false, unreachable = true, errorBanner = res.message) }
-            SignalApiResult.NotOffered -> _uiState.update { it.copy(loadingChats = false, notOffered = true) }
+            is SignalApiResult.Error -> _uiState.update { it.copy(loadingChats = false, listCurrent = false, errorBanner = res.message) }
+            is SignalApiResult.Unreachable -> _uiState.update { it.copy(loadingChats = false, listCurrent = false, unreachable = true, errorBanner = res.message) }
+            SignalApiResult.NotOffered -> _uiState.update { it.copy(loadingChats = false, listCurrent = false, notOffered = true) }
         }
         return res is SignalApiResult.Ok
     }
@@ -1004,7 +1085,7 @@ class SignalStore(
             ?: SignalChat(
                 id = chatId,
                 type = if (chatId.startsWith("group:") || chatId.startsWith("grp:")) "group" else "direct",
-                title = fallbackTitle?.takeIf { it.isNotBlank() } ?: chatId,
+                title = signalTitle(chatId, fallbackTitle),
             )
         val visit = ++chatVisit
         pendingExport = null
@@ -1343,7 +1424,7 @@ class SignalStore(
                             .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
                         val updatedChats = current.chats.map { row ->
                             if (row.id == chatId) {
-                                row.copy(lastMessage = sent.previewLabel, lastMessageAt = sent.timestamp, unreadCount = 0)
+                                row.copy(lastMessage = sent.previewLabel, lastMessageAt = sent.timestamp, listedMessageId = null, unreadCount = 0)
                             } else {
                                 row
                             }
@@ -1926,11 +2007,12 @@ class SignalStore(
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
-                if (presence.isResumed && (markAsRead || (_uiState.value.activeChat?.unreadCount ?: 0) > 0)) {
-                    val newestReadTarget = messages.mapNotNull { it.numericId }.maxOrNull()
-                        ?: messages.maxOfOrNull { it.timestamp }?.takeIf { it > 0L }
+                val active = _uiState.value.activeChat
+                if (presence.isResumed && active?.accepted == true && (markAsRead || active.unreadCount > 0)) {
+                    val newest = messages.lastOrNull() ?: return
+                    val newestReadTarget = newest.numericId ?: newest.timestamp.takeIf { it > 0L }
                     if (newestReadTarget != null) {
-                        when (val readRes = api.markRead(chatId, newestReadTarget)) {
+                        when (val readRes = api.markRead(chatId, newestReadTarget, timestamp = newest.timestamp)) {
                             is SignalApiResult.Ok -> {
                                 if (!presence.isResumed || chatVisit != visit || request != historyRequest) return
                                 val nextUnread = readRes.value
@@ -2007,7 +2089,8 @@ class SignalStore(
                 compareByDescending<SignalChat> { it.pinned }
                     .thenByDescending { it.lastMessageAt ?: 0L }
                     .thenByDescending { it.unreadCount > 0 }
-                    .thenBy { it.title.lowercase(Locale.ROOT) },
+                    // The linked phone supplied inbox order for rows without local message history.
+                    .thenBy { if ((it.lastMessageAt ?: 0L) == 0L) "" else it.title.lowercase(Locale.ROOT) },
             )
 
         fun isSensitiveThread(chatId: String, messages: List<SignalMessage>): Boolean =

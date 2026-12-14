@@ -4,6 +4,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { AgentNoticeTaps, Device, type NoticeLink, type NoticeLinkFor } from "../platform/index.vibe"
 import { contained, following, reacting } from "../runtime/index.vibe"
+import { answerImageCheck } from "./image-check.ts"
 
 /** The screens that take Back before the shell does: a screen with a step of its own, such as a thread over its list. */
 export service Backs {
@@ -132,9 +133,14 @@ export effect function followAgentNotices<App extends Exclude<NoticeLink["app"],
 }
 
 // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"
-effect function admitted(): void!!(Shell.Machine | Device) {
+effect function admitted(change?: unknown): void!!(Shell.Machine | Device) {
+  const shell = try Shell.Machine
   const facts = try (try Device).capabilities()
-  try contained((try Shell.Machine).send({ type: "admit", image: facts.image, contacts: facts.contacts }), "admitting")
+  try contained(shell.send({ type: "admit", image: facts.image, contacts: facts.contacts }), "admitting")
+  if (change !== undefined) {
+    const current = try shell.get()
+    try sync(() => answerImageCheck(change, facts.image && current.image, facts.contacts && current.contacts))
+  }
 }
 
 /** What the phone admits, read at start and each time Alpha comes back to the front, and the buttons it hands over. */
@@ -145,11 +151,12 @@ const told = Layer.effectDiscard(effect {
   const pressed = try Backs
   const provided = <A>(work: A!!(Shell.Machine | Layers.Machine | Backs | Device)) =>
     Effect.provideService(Effect.provideService(Effect.provideService(Effect.provideService(work, Shell.Machine, shell), Layers.Machine, layers), Backs, pressed), Device, device)
-  const reads = try Semaphore.make(1)
-  const refresh = reads.withPermits(1)(provided(admitted()))
-  const changed = Stream.merge(Stream.filter(device.visible, (shown) => shown), device.imageChanges)
-  try fork.scoped Stream.runForEach(changed, () => refresh)
-  try refresh
+  // spec/app/platform/index.md, "Alpha is the browser page off the phone, the Alpha image where the phone's host says so, and the launcher otherwise"
+  const decided = try Deferred.make<void>()
+  const decisions = Stream.switchMap(device.imageChanges, (change) => Stream.fromEffect(provided(admitted(change))))
+  try fork.scoped Stream.runForEach(decisions, () => Effect.asVoid(Deferred.succeed(decided, undefined)))
+  const first = try Effect.timeoutOption(Deferred.await(decided), "5 seconds")
+  if (Option.isNone(first)) try contained(shell.send({ type: "admit", image: false, contacts: false }), "admitting")
   const uncovered = Stream.filter(Stream.changes(Stream.map(layers.changes, (state) => !Layers.assistantInert(state))), (open) => open)
   const ready = Stream.filter(Stream.changes(Stream.map(shell.changes, (state) => state.image && state.textAsk.tag === "NoTextAsk")), (ready) => ready)
   const fromAndroid = Stream.merge(device.textAskVisits, Stream.merge(uncovered, ready))

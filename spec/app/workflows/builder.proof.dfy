@@ -48,18 +48,18 @@ lemma useGenerated_ensures(b: Builder, steps: seq<app__workflows__steps_Step>, b
   }
 }
 
-lemma takeSaved_ensures(b: Builder, steps: seq<app__workflows__steps_Step>)
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> alwaysTheDraftIsShaped(takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> alwaysAWriteIsNamed(takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> alwaysAKeptSaveLocksTheDraft(takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> stepAGeneratedDraftIsUsedOnItsBaseline(b, "takeSaved", takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> stepAKeptSaveFreezesTheDraft(b, "takeSaved", takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> stepASaveIsAppliedOnce(b, "takeSaved", takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> stepASaveIsSentOnlyWhenConfirmed(b, "takeSaved", takeSaved(b, steps), []))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> stepAKeptSaveIsLetGoOnlyWhenSettled(b, "takeSaved", takeSaved(b, steps)))
-  ensures (inv(b) ==> canTakeSaved(b, steps) ==> stepStepsChangeOnlyByTheOwner(b, "takeSaved", takeSaved(b, steps)))
+lemma takeSaved_ensures(b: Builder, steps: seq<app__workflows__steps_Step>, name: int, when: app__workflows__schedule_When)
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> alwaysTheDraftIsShaped(takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> alwaysAWriteIsNamed(takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> alwaysAKeptSaveLocksTheDraft(takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> stepAGeneratedDraftIsUsedOnItsBaseline(b, "takeSaved", takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> stepAKeptSaveFreezesTheDraft(b, "takeSaved", takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> stepASaveIsAppliedOnce(b, "takeSaved", takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> stepASaveIsSentOnlyWhenConfirmed(b, "takeSaved", takeSaved(b, steps, name, when), []))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> stepAKeptSaveIsLetGoOnlyWhenSettled(b, "takeSaved", takeSaved(b, steps, name, when)))
+  ensures (inv(b) ==> canTakeSaved(b, steps, name, when) ==> stepStepsChangeOnlyByTheOwner(b, "takeSaved", takeSaved(b, steps, name, when)))
 {
-  if inv(b) && canTakeSaved(b, steps) {
+  if inv(b) && canTakeSaved(b, steps, name, when) {
     ProofLib.FoldLeftInflationary((n: int, s: app__workflows__steps_Step) => (if (s.id >= n) then (s.id + 1) else n), b.next, steps);
     ProofLib.FoldLeftAboveEach((n: int, s: app__workflows__steps_Step) => (if (s.id >= n) then (s.id + 1) else n), (s: app__workflows__steps_Step) => s.id + 1, b.next, steps);
   }

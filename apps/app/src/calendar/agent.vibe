@@ -5,13 +5,13 @@ import * as Changes from "../../gen/app__calendar__agent.effect.vibe"
 import type { Actor, Effect as Out, Event, Result } from "../../gen/app__calendar__agent.effect.vibe"
 import type * as Notices from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
-import { Agent, ask, attemptedWith } from "../platform/index.vibe"
+import { Agent, Unsent, ask, attemptedUsing } from "../platform/index.vibe"
 import { type Attempts, type Job, Time, answer, contained, following, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import * as View from "../../gen/app__calendar.effect.vibe"
 import { type AgentCalendar, readsRequestsAgain, refreshes } from "../../gen/app__calendar__agent.ts"
 import { CalendarReviews } from "./reviews.vibe"
 import { readFeed, versionOf } from "./calendar.vibe"
-import { Calendars } from "./owner.vibe"
+import { Calendars, OwnerReady } from "./owner.vibe"
 import type { CalendarDecisionOutcome, CalendarPendingReview } from "./reviews.vibe"
 import { type Request, complete, decodeRequest } from "./requests.ts"
 import type { Row } from "./shown.ts"
@@ -64,9 +64,9 @@ const resolveOf = (request: Request, decision: "approve" | "reject") =>
 effect function pendingRequests(floor: number): (ReadonlyArray<Request> | undefined)!!(Agent | Requests | Time) {
   const now = try (try Time).now()
   const reqStore = try Requests
-  const owner = reqStore.owner()
+  const owner = reqStore.ownerRevision()
   const listed = ask(Agent, HttpClientRequest.get("/api/approvals", { urlParams: { state: "pending", limit: "50" } }), Approvals) catch () => undefined
-  if (reqStore.owner() !== owner) return undefined
+  if (reqStore.ownerRevision() !== owner) return undefined
   return listed?.approvals.map((row) => reqStore.fromWire(row, floor, now)).filter((request): request is Request => request !== undefined)
 }
 
@@ -74,21 +74,28 @@ effect function pendingRequests(floor: number): (ReadonlyArray<Request> | undefi
 /** Approve the request the card showed, at the revision the owner reviewed, for the owner Calendar read when the tap began, once the agent's list still holds it so: the agent then makes exactly that change, once. */
 effect function send(change: Out & { tag: "Send" }): Event!!(Agent | Attempts | Changes.Machine | Requests | Shown | Time) {
   const reqStore = try Requests
-  const owner = reqStore.owner()
+  const owner = reqStore.ownerRevision()
   const unsent: Event = { type: "sent", attempt: change.attempt, confirmed: false, known: true }
   const elsewhere: Event = { type: "ownerChangedAtTap", attempt: change.attempt }
   const reviewed = reqStore.find(change.filing)
   const now = (try pendingRequests(change.filing))?.find((one) => one.id === reviewed?.id)
-  if (reqStore.owner() !== owner) return elsewhere
+  if (reqStore.ownerRevision() !== owner) return elsewhere
   if (now === undefined || reviewed === undefined) return unsent
   const rows = try rowsFor(now, (try Shown).all("Google"))
-  if (reqStore.owner() !== owner) return elsewhere
+  if (reqStore.ownerRevision() !== owner) return elsewhere
   const revision = revisionOf(now, rows)
   if (revision > (try (try Changes.Machine).get()).revision) {
     reqStore.keep(now)
     return { type: "staleAtTap", attempt: change.attempt, revision, complete: complete(now, rows) }
   }
-  const sent = try attemptedWith(Agent, () => resolveOf(reviewed, "approve"), change.attempt)
+  const agent = try Agent
+  let changed = false
+  const sent = try attemptedUsing((request) => {
+    if (reqStore.ownerRevision() === owner) return agent.call(request)
+    changed = true
+    return Effect.fail(new Unsent({ cause: "Calendar owner changed before approval" }))
+  }, () => resolveOf(reviewed, "approve"), change.attempt)
+  if (changed) return elsewhere
   if (!sent.confirmed) return { type: "sent", attempt: change.attempt, confirmed: false, known: sent.known }
   const kind = (Schema.decodeUnknownOption(Resolved)(sent.body) |> Option.getOrUndefined(%))?.kind ?? ""
   return { type: "sent", attempt: change.attempt, confirmed: kind === "succeeded", known: kind !== "blocked" && kind !== "" }
@@ -186,9 +193,9 @@ effect function rowsFor(request: Request, cached: ReadonlyArray<Row>): ReadonlyA
 effect function nameSource(): void!!(Agent | Requests | Shown) {
   const shown = try Shown
   const requests = try Requests
-  const owner = requests.owner()
+  const owner = requests.ownerRevision()
   const listed = ask(Agent, HttpClientRequest.get("/api/lifeops/calendar/calendars"), Calendars) catch () => undefined
-  if (listed !== undefined && requests.owner() === owner) shown.listed(listed.calendars)
+  if (listed !== undefined && requests.ownerRevision() === owner) shown.listed(listed.calendars)
 }
 
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
@@ -199,13 +206,17 @@ function sameCard(now: AgentCalendar, read: AgentCalendar): boolean {
 
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/agent.md, "When the event changes in Google, the card waiting for the owner no longer counts"; spec/app/calendar/agent.md, "A card voided by a change in Google is shown again at the event's new revision, marked updated"
 /** Read the agent's approvals list and tell the card what it holds: the oldest pending Calendar request, a new revision of the one shown, or that it is gone. */
-effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.KeyValueStore | Requests | Shown | Time) {
+effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.KeyValueStore | OwnerReady | Requests | Shown | Time) {
+  const ready = try OwnerReady
+  try ready.wait()
   const machine = try Changes.Machine
   const reqStore = try Requests
+  if (ready.confirmed.get() !== reqStore.owner()) return
+  const owner = reqStore.ownerRevision()
   const shown = try Shown
   const s = try machine.get()
   const pending = try pendingRequests(s.filing)
-  if (pending === undefined) return
+  if (pending === undefined || reqStore.ownerRevision() !== owner) return
   const cached = shown.all("Google")
   for (const request of pending) {
     reqStore.keep(request)
@@ -221,7 +232,7 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
     try nameSource()
     const rows = try rowsFor(now, cached)
     const after = try machine.get()
-    if (!sameCard(after, s)) return
+    if (reqStore.ownerRevision() !== owner || !sameCard(after, s)) return
     const revision = revisionOf(now, rows)
     if (revision > after.revision) try contained(machine.send({ type: "eventChanged", revision }, world), "a change to the request or its event")
     try contained(machine.send({ type: "showUpdated", complete: complete(now, rows) }, world), "showing the card again")
@@ -234,7 +245,7 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
   if (oldest === undefined) return
   try nameSource()
   const rows = try rowsFor(oldest, cached)
-  if (!sameCard(try machine.get(), s) || reqStore.find(oldest.filing)?.id !== oldest.id) return
+  if (reqStore.ownerRevision() !== owner || !sameCard(try machine.get(), s) || reqStore.find(oldest.filing)?.id !== oldest.id) return
   try ignore((try KeyValueStore.KeyValueStore).set(shownKey, JSON.stringify(oldest)))
   const id = oldest.change === "Create" ? 0 : shown.number("Google", oldest.eventId)
   const row = rows.find((candidate) => candidate.key === oldest.eventId) ?? shown.find(id)

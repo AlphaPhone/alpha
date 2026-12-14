@@ -690,19 +690,32 @@ class WalletPassesTest {
         assertTrue(store.uiState.value.passBrightnessBoosted)
 
         store.togglePassBrightness()
-        store.markPassCodeCopied("KEYNOTE-01")
+        val shown = store.uiState.value
+        val writes = mutableListOf<String>()
+        store.copyShown(shown, "OTHER", { true }) { writes.add(it) }
+        store.copyShown(shown, "KEYNOTE-01", { true }) { writes.add(it) }
+        assertEquals(listOf("KEYNOTE-01"), writes)
         assertFalse(store.uiState.value.passBrightnessBoosted)
-        assertEquals("KEYNOTE-01", store.uiState.value.copiedPassCode)
+        assertEquals(WalletCopy.COPIED, store.uiState.value.copyStatus)
 
         store.selectPass(passId)
         assertEquals(passId, store.uiState.value.selectedPassId)
         assertEquals(WalletSheet.PASS_DETAIL, store.uiState.value.activeSheet)
         assertFalse(store.uiState.value.passBrightnessBoosted)
-        assertEquals("KEYNOTE-01", store.uiState.value.copiedPassCode)
+        assertEquals(WalletCopy.COPIED, store.uiState.value.copyStatus)
 
         store.selectPass("non-existent-id")
         assertEquals(passId, store.uiState.value.selectedPassId)
         assertFalse(store.uiState.value.passBrightnessBoosted)
+        store.hideReceive()
+        assertEquals(WalletSheet.PASS_DETAIL, store.uiState.value.activeSheet)
+        store.copyShown(store.uiState.value, "KEYNOTE-01", { true }) { false }
+        assertEquals(WalletCopy.FAILED, store.uiState.value.copyStatus)
+        store.closeSheet()
+        store.selectPass(passId)
+        store.copyShown(shown, "KEYNOTE-01", { true }) { writes.add(it) }
+        assertEquals(listOf("KEYNOTE-01"), writes)
+        assertEquals(WalletCopy.READY, store.uiState.value.copyStatus)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

@@ -190,7 +190,8 @@ object BrowserUrlEngine {
         val host = parsed.host?.trim().orEmpty()
         if (host.isEmpty()) return null
         if (parsed.port != -1 && (parsed.port < 1 || parsed.port > 65_535)) return null
-        return parsed.toASCIIString()
+        // The WebView and restored tabs both revalidate this encoded address before loading.
+        return parsed.toASCIIString().takeIf { it.length <= MAX_INPUT_LENGTH }
     }
 
     fun sanitizeMobileUserAgent(rawUserAgent: String?): String {

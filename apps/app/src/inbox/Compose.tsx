@@ -18,7 +18,7 @@ import type { Machine as Offering } from "../../gen/app__inbox__suggestion.effec
 import { useMachine as useOffer } from "../../gen/app__inbox__suggestion.react.ts";
 import { held } from "../../gen/app__inbox__shelf.ts";
 import { Machine as Changes } from "../../gen/app__inbox__sending.effect.vibe";
-import type { Operations } from "../../gen/app__inbox__sending.ts";
+import type { Event as SendingEvent, Operations } from "../../gen/app__inbox__sending.ts";
 import { useMachine as useChanges } from "../../gen/app__inbox__sending.react.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -93,6 +93,49 @@ function useLettersStore(runtime: ComposeProps["runtime"]) {
   const version = useCallback(() => store.version(), [store]);
   useSyncExternalStore(subscribe, version, version);
   return store;
+}
+
+const requestDiscard = { type: "askDiscard" } as const;
+
+// spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
+// spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+function draftReviewRef({ runtime, state, operations, words, canDiscard, sending }: {
+  runtime: ComposeProps["runtime"];
+  state: Composer;
+  operations: Operations;
+  words: Words;
+  canDiscard: boolean;
+  sending: (Extract<SendingEvent, { type: "prepare" }> & { kind: "Send"; again: false }) | undefined;
+}) {
+  const { letter } = state;
+  const draft = letter.id;
+  const mail = runtime.runSync(Mail);
+  const lettersStore = runtime.runSync(Letters);
+  const generation = mail.generation(letter.account);
+  return (element: HTMLDivElement | null) => {
+    if (!element || !(sending || canDiscard)) return;
+    return bindInboxReview(element, (review, current) => {
+      const matches = (writing: Composer, before: Operations) =>
+        before.session === operations.session && before.attempts === operations.attempts && !before.review.showing
+        && writing.open && !writing.leaving && !writing.discarding && writing.stored && flushed(writing)
+        && writing.session === state.session && writing.letter.id === draft && writing.letter.account === letter.account
+        && writing.letter.revision === letter.revision && lettersStore.words(draft) === words
+        && mail.ownerConfirmed() && mail.generation(letter.account) === generation && current();
+      if (review === "discard") {
+        if (!canDiscard || letter.sending !== 0 || mayHaveGone(letter)) return Promise.resolve(false);
+        return runtime.runPromiseExit(Effect.flatMap(Writing, (machine) => machine.send(requestDiscard, From.owner, (writing) =>
+          matches(writing, runtime.runSync(Effect.flatMap(Changes, (held) => held.get())))
+          && writing.letter.sending === 0 && !mayHaveGone(writing.letter)
+        ))).then((result) => Exit.isSuccess(result) && result.value.state.discarding);
+      }
+      if (!sending) return Promise.resolve(false);
+      return runtime.runPromiseExit(Effect.flatMap(Changes, (machine) => machine.send(sending, From.owner, (before) => {
+        const writing = runtime.runSync(Effect.flatMap(Writing, (held) => held.get()));
+        const mailbox = runtime.runSync(Effect.flatMap(List, (held) => held.get()));
+        return matches(writing, before) && mailbox.signedIn && accessOf(mailbox, letter.account).grant.send && mail.canOperate(letter.account, "send");
+      }))).then((result) => Exit.isSuccess(result) && result.value.state.review.showing && result.value.state.addressed);
+    });
+  };
 }
 
 /**
@@ -257,27 +300,14 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
     : mayHaveGone(letter) && outcomeProps?.onSendAgain === undefined && ops.can(sendingAgain, "Owner")
       ? () => void ops.send(sendingAgain, From.owner)
       : undefined;
-  const generation = mail.generation(letter.account);
-  const operations = ops.state;
-  const reviewable = firstSend && !operations.review.showing && !contactsOpen && !state.discarding && !state.leaving
-    && letter.recipients > 0 && letter.invalid === 0 && letter.sent === 0 && letter.doubt.revision === 0;
-  const offerReview = (element: HTMLDivElement | null) => {
-    if (!element || !reviewable) return;
-    return bindInboxReview(element, (current) => runtime.runPromiseExit(Effect.flatMap(Changes, (machine) => machine.send(sending, From.owner, (before) => {
-      const writing = runtime.runSync(Effect.flatMap(Writing, (held) => held.get()));
-      const mailbox = runtime.runSync(Effect.flatMap(List, (held) => held.get()));
-      return before.session === operations.session && before.attempts === operations.attempts && !before.review.showing
-        && writing.open && !writing.leaving && !writing.discarding && writing.stored && flushed(writing)
-        && writing.session === state.session && writing.letter.id === draft && writing.letter.account === letter.account
-        && writing.letter.revision === letter.revision && lettersStore.words(draft) === words
-        && mailbox.signedIn && accessOf(mailbox, letter.account).grant.send && mail.ownerConfirmed()
-        && mail.generation(letter.account) === generation && mail.canOperate(letter.account, "send") && current();
-    }))).then((result) => Exit.isSuccess(result) && result.value.state.review.showing && result.value.state.addressed));
-  };
+  const canDiscard = can(requestDiscard, "Owner");
+  const reviewable = firstSend && letter.recipients > 0 && letter.invalid === 0 && letter.sent === 0 && letter.doubt.revision === 0;
+  const offerReview = contactsOpen || ops.state.review.showing || state.discarding || state.leaving ? undefined
+    : draftReviewRef({ runtime, state, operations: ops.state, words, canDiscard, sending: reviewable ? sending : undefined });
   return (
     <div ref={offerReview} data-alpha-subview="inbox-composing" data-alpha-thin-layer={thinDraft ? inboxComposeLayer : undefined}
       data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
-      data-alpha-draft-revision={letter.revision} className="min-h-0 min-w-0 flex-1">
+      data-alpha-draft-revision={letter.revision} data-inbox-discarding={state.discarding ? "" : undefined} className="min-h-0 min-w-0 flex-1">
       <InboxComposer
         kind={titles[letter.kind]}
         thin={thinDraft ? { backLayer } : undefined}
@@ -323,7 +353,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
         onCheckCopy={checkCopy}
         onDeleteGmailCopy={ops.can(deleting, "Owner") ? () => void ops.send(deleting, From.owner) : undefined}
         onSetAside={ready(state) && (can(aside, "Owner") || state.pending || state.unkept || state.write.status === "Loading") ? () => void runtime.runPromise(backFromDraft) : undefined}
-        onDiscard={can({ type: "askDiscard" }, "Owner") ? () => void send({ type: "askDiscard" }, From.owner) : undefined}
+        onDiscard={canDiscard ? () => void send(requestDiscard, From.owner) : undefined}
       />
       <InboxDraftReview
         open={reviewing}

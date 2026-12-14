@@ -3,7 +3,15 @@ package ai.alphacompute.nativeapp.clock
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import java.io.File
+import java.nio.file.Files
+import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +21,394 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClockAgentSyncTest {
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun repeatedAgentReadsCannotPutTheOldZoneBackEvenAfterRestart() = runTest {
+        val old = Instant.parse("2026-07-01T07:00:00Z").toEpochMilli()
+        val moved = Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val pacific = ZoneId.of("America/Los_Angeles")
+        for (alreadyAbroad in listOf(false, true)) {
+            var now = old - 7_200_000L
+            var zone: ZoneId = if (alreadyAbroad) pacific else ZoneOffset.UTC
+            var fields = """"revision":1,"fireAtMs":$old"""
+            val probe = FakeClockBrokerProbe { frame ->
+                val alarm = """{"id":"wake","hour":7,"minute":0,$fields}"""
+                BrokerResponseFrame(frame.callId, 200, """{"version":1,"alarms":[$alarm],"timers":[],"world":[]}""")
+            }
+            val disk = InMemoryClockPersistence()
+            val scheduler = TrackingScheduler()
+            fun open() = ClockStore(
+                disk, scheduler, wallClockMs = { now }, zoneProvider = { zone }, agentClient = ClockAgentClient(probe),
+            )
+            val active = open()
+            assertTrue(active.syncWithAgent())
+            assertEquals(if (alreadyAbroad) moved else old, disk.loadAlarms().single().nextTriggerEpochMs)
+            zone = pacific
+            assertTrue(active.syncWithAgent())
+            assertEquals(moved, disk.loadAlarms().single().nextTriggerEpochMs)
+            now = old + 60_000L
+            val reopened = open()
+            assertTrue(reopened.syncWithAgent())
+            assertEquals(moved, scheduler.scheduledAlarms.getValue("wake").nextTriggerEpochMs)
+            fields = """"revision":2,"fireAtMs":$old"""
+            assertTrue(reopened.syncWithAgent())
+            assertEquals(old, disk.loadAlarms().single().nextTriggerEpochMs)
+            fields = """"revision":3,"phase":"snoozed","snoozeUntilMs":${now + 120_000}"""
+            assertTrue(reopened.syncWithAgent())
+            assertEquals(now + 120_000L, disk.loadAlarms().single().nextTriggerEpochMs)
+            assertTrue(probe.requests.all { it.method == "GET" })
+        }
+    }
+
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    @Test
+    fun unchangedForeignDeadlineCannotSilenceTheLocalRingOrReviveAMissedOneShot() = runTest {
+        var now = Instant.parse("2026-07-01T06:00:00Z").toEpochMilli()
+        val local = now + 3_600_000L
+        val foreign = local + 7 * 3_600_000L
+        val alarm = """{"id":"wake","hour":7,"minute":0,"revision":3,"fireAtMs":$foreign}"""
+        val probe = FakeClockBrokerProbe { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"version":3,"alarms":[$alarm],"timers":[],"world":[]}""")
+        }
+        val disk = InMemoryClockPersistence()
+        fun open() = ClockStore(
+            disk, wallClockMs = { now }, zoneProvider = { ZoneOffset.UTC }, agentClient = ClockAgentClient(probe),
+        )
+        val store = open()
+        assertTrue(store.syncWithAgent())
+        now = local
+        val scheduled = disk.loadAlarms().single()
+        assertEquals(local, scheduled.nextTriggerEpochMs)
+        disk.upsertAlarm(scheduled.copy(isRinging = true))
+        assertTrue(store.syncWithAgent())
+        assertEquals(local, store.uiState.value.ringingAlert?.occurrenceMs)
+        now += ClockStore.MAX_RINGING_AGE_MS
+        store.tick()
+        assertTrue(open().syncWithAgent())
+        assertTrue(disk.loadAlarms().single().missed)
+        assertFalse(disk.loadAlarms().single().enabled)
+    }
+
+    @Test
+    fun accountItemsRemainReachableWithoutMixingOrModifyingMatchingDeviceIds() {
+        val device = InMemoryClockPersistence()
+        val account = InMemoryClockPersistence()
+        fun stored() = ClockAccountStorageSnapshot(
+            alarmIds = account.loadAlarms().mapTo(mutableSetOf()) { it.id },
+            timerIds = account.loadTimers().mapTo(mutableSetOf()) { it.id },
+        )
+        val local = AlarmRecord("same", 6, 30)
+        device.upsertAlarm(local)
+        val remote = ClockRemoteSnapshot(
+            version = 1, updatedAtMs = 1L,
+            alarms = emptyList(), world = emptyList(), deletedTimerIds = emptyList(), deletedAlarmIds = emptyList(),
+            timers = listOf(ClockRemoteTimer("same", "", 60_000L, 30_000L, "paused", null, null, null, 1, 1L)),
+        )
+        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, stored(), remote))
+        assertTrue(ClockStore.hasAccountItems(ClockTab.TIMER, stored(), remote))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, stored(), remote.copy(deletedTimerIds = listOf("same"))))
+        assertTrue(account.loadTimers().isEmpty())
+        val saved = local.copy(hour = 9)
+        account.upsertAlarm(saved)
+        assertTrue(ClockStore.hasAccountItems(ClockTab.ALARMS, stored(), null))
+        assertEquals(listOf(local), device.loadAlarms())
+        assertEquals(listOf(saved), account.loadAlarms())
+    }
+
+    @Test
+    fun discoveryKeepsRecoverableAccountRowsAndIgnoresDeletedOnes() {
+        val empty = ClockRemoteSnapshot(0, 0L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val meta = mapOf(
+            "clock_synced_alarms" to """["wake"]""",
+            "clock_synced_timers" to """["tea"]""",
+            "clock_remote_version" to "6",
+        )
+        val stored = ClockAccountStorageSnapshot(alarmIds = setOf("wake"), timerIds = setOf("tea"), meta = meta)
+        val dirty = stored.copy(meta = meta + mapOf(
+            "clock_dirty_alarms" to """["wake"]""",
+            "clock_dirty_timers" to """["tea"]""",
+        ))
+        val newer = empty.copy(version = 7)
+        val deleted = newer.copy(deletedAlarmIds = listOf("wake"), deletedTimerIds = listOf("tea"))
+        for (tab in listOf(ClockTab.ALARMS, ClockTab.TIMER)) {
+            for (version in listOf(0, 5, 6)) {
+                assertTrue(ClockStore.hasAccountItems(tab, stored, empty.copy(version = version)))
+            }
+            assertFalse(ClockStore.hasAccountItems(tab, stored, newer))
+            assertTrue(ClockStore.hasAccountItems(tab, dirty, newer))
+            assertFalse(ClockStore.hasAccountItems(tab, dirty, deleted))
+        }
+        val retired = stored.copy(meta = meta + mapOf(
+            "clock_alarm_history" to """["wake"]""",
+            "clock_timer_history" to """["tea"]""",
+        ))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.ALARMS, retired, null))
+        val stale = newer.copy(timers = listOf(
+            ClockRemoteTimer("tea", "", 60_000L, 30_000L, "paused", null, null, null, 1, 1L),
+        ))
+        assertFalse(ClockStore.hasAccountItems(ClockTab.TIMER, retired, stale))
+    }
+
+    @Test
+    fun aDifferentClockTabOrOpenEditorRetiresTheListDestination() {
+        val clock = ClockUiState(selectedTab = ClockTab.TIMER)
+        assertTrue(clock.canBrowseClock(ClockTab.TIMER))
+        assertFalse(clock.canBrowseClock(ClockTab.ALARMS))
+        assertFalse(clock.copy(timerCreatorVisit = 4L).canBrowseClock(ClockTab.TIMER))
+        assertFalse(clock.copy(cityPickerVisit = 4L).canBrowseClock(ClockTab.TIMER))
+    }
+
+    @Test
+    fun accountDiscoveryFailsOpenOnTransientResidentErrorsAndPropagatesCancellation() = runTest {
+        val emptyRemote = ClockRemoteSnapshot(
+            version = 1,
+            updatedAtMs = 1L,
+            alarms = emptyList(),
+            timers = emptyList(),
+            world = emptyList(),
+            deletedAlarmIds = emptyList(),
+            deletedTimerIds = emptyList(),
+        )
+        var storageReads = 0
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { null },
+                readStoredAccount = {
+                    storageReads += 1
+                    null
+                },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.TIMER,
+                hasResident = true,
+                fetchRemoteSnapshot = { throw IllegalStateException("resident timeout") },
+                readStoredAccount = {
+                    storageReads += 1
+                    null
+                },
+            ),
+        )
+        assertEquals(0, storageReads)
+
+        var residentCancelled = false
+        try {
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { throw CancellationException("scope cancelled") },
+                readStoredAccount = { null },
+            )
+        } catch (_: CancellationException) {
+            residentCancelled = true
+        }
+        assertTrue(residentCancelled)
+
+        var storageCancelled = false
+        try {
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { throw CancellationException("io cancelled") },
+            )
+        } catch (_: CancellationException) {
+            storageCancelled = true
+        }
+        assertTrue(storageCancelled)
+
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { throw IllegalStateException("corrupt db") },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { null },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = { ClockAccountStorageSnapshot(alarmIds = setOf("local-1")) },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.ALARMS,
+                hasResident = true,
+                fetchRemoteSnapshot = { emptyRemote },
+                readStoredAccount = {
+                    ClockAccountStorageSnapshot(
+                        alarmIds = setOf("synced-1"),
+                        meta = mapOf("clock_synced_alarms" to """["synced-1"]"""),
+                    )
+                },
+            ),
+        )
+        assertFalse(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.WORLD,
+                hasResident = false,
+                fetchRemoteSnapshot = { throw AssertionError("unexpected resident fetch") },
+                readStoredAccount = { null },
+            ),
+        )
+        assertTrue(
+            ClockStore.discoverAccountItems(
+                tab = ClockTab.WORLD,
+                hasResident = false,
+                fetchRemoteSnapshot = { throw AssertionError("unexpected resident fetch") },
+                readStoredAccount = { ClockAccountStorageSnapshot(worldCityIds = setOf("tokyo")) },
+            ),
+        )
+    }
+
+    // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
+    @Test
+    fun returningFromAskAlphaRefreshesAlarmAndTimerLinksWithoutFollowingTheAccount() = runTest {
+        val empty = ClockRemoteSnapshot(1, 1L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val created = empty.copy(
+            version = 2,
+            alarms = listOf(ClockRemoteAlarm("wake", 15, 0, 0, "", "radar", true, true, 5, "idle", 90_000L, null, false, 1, 2L)),
+            timers = listOf(ClockRemoteTimer("tea", "", 60_000L, 60_000L, "running", 2L, 60_002L, null, 1, 2L)),
+        )
+        for (tab in listOf(ClockTab.ALARMS, ClockTab.TIMER)) {
+            var snapshot = empty
+            suspend fun discover(foreground: Boolean, focused: Boolean): Boolean? {
+                if (!tab.canDiscoverAccount(foreground, focused)) return null
+                return ClockStore.discoverAccountItems(tab, true, { snapshot }, { null }) {
+                    throw AssertionError("An alert must not switch storage")
+                }
+            }
+            assertEquals(false, discover(true, true))
+            snapshot = created
+            assertNull(discover(true, false))
+            assertNull(discover(false, true))
+            assertEquals(true, discover(true, true))
+            snapshot = empty.copy(version = 3)
+            assertEquals(false, discover(true, true))
+        }
+    }
+
+    @Test
+    fun onlyAnUntouchedEmptyDeviceStopwatchCanFollowTheAccount() {
+        val device = InMemoryClockPersistence()
+        var mono = 50_000L
+        val store = ClockStore(persistence = device, wallClockMs = { 100_000L }, monotonicClockMs = { mono })
+        store.selectTab(ClockTab.STOPWATCH)
+        val opened = store.uiState.value
+        assertTrue(store.canFollowStopwatch(opened, keepDevice = false))
+        assertFalse(store.canFollowStopwatch(opened, keepDevice = true))
+        assertFalse(store.canFollowStopwatch(opened.copy(selectedTab = ClockTab.TIMER), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(alarmDraft = AlarmDraft(visit = 1L)), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(timerCreatorVisit = 1L), false))
+        assertFalse(store.canFollowStopwatch(opened.copy(cityPickerVisit = 1L), false))
+        store.startStopwatch()
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        mono += 200L
+        store.pauseStopwatch()
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        store.resetStopwatch()
+        assertFalse(store.canFollowStopwatch(opened, false))
+        assertTrue(store.canFollowStopwatch(store.uiState.value, false))
+        device.putMeta("clock_stopwatch_state", ClockJsonCodec.encodeStopwatch(
+            ClockRemoteStopwatch("paused", null, 0L, emptyList(), 4, 100_000L),
+        ))
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+        device.putMeta("clock_stopwatch_state", "unreadable")
+        assertFalse(store.canFollowStopwatch(store.uiState.value, false))
+    }
+
+    @Test
+    fun onlyAFreshRunningSnapshotCanOpenAndPopulateTheSeparateAccountStore() = runTest {
+        val watch = ClockRemoteStopwatch("running", 82_000L, 100_000L, emptyList(), 3, 82_000L)
+        val remote = ClockRemoteSnapshot(8, 83_000L, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), watch)
+        val paused = watch.copy(status = "paused", startedAtMs = null)
+        fun stored(value: ClockRemoteStopwatch) = ClockAccountStorageSnapshot(
+            meta = mapOf("clock_stopwatch_state" to ClockJsonCodec.encodeStopwatch(value)),
+        )
+        var opened: ClockRemoteSnapshot? = null
+        suspend fun discover(
+            snapshot: ClockRemoteSnapshot? = remote,
+            cached: ClockAccountStorageSnapshot? = null,
+            live: Boolean = true,
+            tab: ClockTab = ClockTab.STOPWATCH,
+            failed: Boolean = false,
+        ) = ClockStore.discoverAccountItems(
+            tab = tab,
+            hasResident = live,
+            fetchRemoteSnapshot = { snapshot },
+            readStoredAccount = { if (failed) error("Storage unavailable") else cached },
+            onRunningStopwatch = { opened = it },
+        )
+        assertTrue(discover(null))
+        assertTrue(discover(live = false, cached = stored(watch)))
+        assertTrue(discover(failed = true))
+        discover(tab = ClockTab.ALARMS)
+        discover(remote.copy(stopwatch = null))
+        discover(remote.copy(stopwatch = paused))
+        discover(remote.copy(stopwatch = watch.copy(startedAtMs = Long.MAX_VALUE)))
+        discover(cached = stored(paused.copy(revision = 4)))
+        discover(cached = stored(paused))
+        discover(cached = ClockAccountStorageSnapshot(meta = mapOf("clock_dirty_stopwatch" to "1")))
+        discover(cached = ClockAccountStorageSnapshot(meta = mapOf("clock_remote_version" to "9")))
+        assertNull(opened)
+        assertTrue(discover())
+        assertEquals(remote, opened)
+
+        var mono = 50_000L
+        val probe = FakeClockBrokerProbe()
+        val account = ClockStore(
+            persistence = InMemoryClockPersistence(), agentClient = ClockAgentClient(probe),
+            wallClockMs = { 100_000L }, monotonicClockMs = { mono },
+        )
+        assertTrue(account.syncWithAgent(requireNotNull(opened)))
+        assertTrue(probe.requests.isEmpty())
+        assertEquals(118_000L, account.uiState.value.stopwatch.currentElapsedMs)
+        mono += 5_000L
+        account.tick()
+        assertEquals(123_000L, account.uiState.value.stopwatch.currentElapsedMs)
+        val device = ClockStore(persistence = InMemoryClockPersistence())
+        assertFalse(device.syncWithAgent(opened))
+        assertEquals(StopwatchState(), device.uiState.value.stopwatch)
+    }
+
+    @Test
+    fun readOnlyAccountStorageProbeSkipsMissingFileWithoutCreatingIt() {
+        val dir = Files.createTempDirectory("alpha-clock-probe").toFile()
+        try {
+            val missing = File(dir, "alpha_clock_owner.db")
+            var openerCalls = 0
+            val result = readClockAccountStorageReadOnly(missing) {
+                openerCalls += 1
+                throw AssertionError("should not open missing database")
+            }
+            assertNull(result)
+            assertEquals(0, openerCalls)
+            assertFalse(missing.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun accountHeaderLabelIsShownOnlyInSecondaryAccountMode() {
+        assertNull(clockAccountHeaderLabel(accountActive = false))
+        assertEquals("Alpha Clock", clockAccountHeaderLabel(accountActive = true))
+    }
+
     @Test
     fun incompleteAndMalformedSnapshotsCannotEraseClockState() {
         val patch = """{"version":1,"stopwatch":{"status":"reset","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":1,"updatedAtMs":1}}"""
@@ -24,10 +420,63 @@ class ClockAgentSyncTest {
         assertNotNull(ClockJsonCodec.parseSnapshot("""{"version":1,"timers":[],"alarms":[],"world":[]}"""))
     }
 
+    // spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases"
+    @Test
+    fun invalidAgentRowsCannotReplaceOrScheduleADisabledAlarm() = runTest {
+        fun snapshot(fields: String, version: Int = 2) =
+            """{"version":$version,"alarms":[{"id":"wake","hour":6,"minute":0,$fields}],"timers":[],"world":[]}"""
+        var body = snapshot(""""enabled":false,"snoozeMinutes":9""", 1)
+        val probe = FakeClockBrokerProbe { frame -> BrokerResponseFrame(frame.callId, 200, body) }
+        val persistence = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        val store = ClockStore(persistence, scheduler, wallClockMs = { 10_000L }, agentClient = ClockAgentClient(probe))
+        assertTrue(store.syncWithAgent())
+        val before = persistence.loadAlarms()
+        assertFalse(before.single().enabled)
+        assertEquals(9, before.single().snoozeMinutes)
+        for (fields in listOf(
+            "\"enabled\":\"false\"", "\"enabled\":null", "\"vibrate\":1", "\"missed\":\"false\"",
+            "\"phase\":\"bad\"", "\"phase\":null", "\"enabled\":false,\"phase\":\"ringing\"",
+            "\"phase\":\"snoozed\"", "\"phase\":\"snoozed\",\"snoozeUntilMs\":0",
+            "\"fireAtMs\":-1", "\"snoozeUntilMs\":1.5", "\"updatedAtMs\":9007199254740992",
+        )) {
+            body = snapshot(fields)
+            assertFalse(fields, store.syncWithAgent())
+            assertEquals(before, persistence.loadAlarms())
+            assertTrue(scheduler.scheduledAlarms.isEmpty())
+        }
+        val legacy = requireNotNull(ClockJsonCodec.parseSnapshot(snapshot("\"revision\":1"))).alarms.single()
+        assertTrue(legacy.enabled)
+        assertTrue(legacy.vibrate)
+        assertFalse(legacy.missed)
+        assertEquals(10, legacy.snoozeMinutes)
+        assertEquals("idle", legacy.phase)
+        body = snapshot(""""phase":"snoozed","fireAtMs":9000,"snoozeUntilMs":12345""")
+        assertTrue(store.syncWithAgent())
+        assertEquals(12_345L, scheduler.scheduledAlarms.getValue("wake").nextTriggerEpochMs)
+    }
+
+    // spec/app/clock/timers.md, "Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints"
+    @Test
+    fun aRunningTimerNeedsAnEndAfterItsStart() {
+        fun snapshot(end: String): String {
+            val timer = """{"id":"t","durationMs":1000,"remainingMs":1,"status":"running","startedAtMs":1000$end}"""
+            return """{"version":1,"alarms":[],"timers":[$timer],"world":[]}"""
+        }
+        for (end in listOf("", ",\"endAtMs\":null", ",\"endAtMs\":1000")) {
+            assertNull(ClockJsonCodec.parseSnapshot(snapshot(end)))
+        }
+        assertNotNull(ClockJsonCodec.parseSnapshot(snapshot(",\"endAtMs\":1001")))
+    }
+
+    private fun String?.withWorld(cities: String = ""): String {
+        val patch = requireNotNull(this)
+        return if ("\"world\":" in patch) patch else patch.dropLast(1) + ""","world":[$cities]}"""
+    }
 
     private class FakeClockBrokerProbe(
         var connected: Boolean = true,
-        var handler: (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
+        var handler: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
         override val isConnected: Boolean
@@ -68,6 +517,270 @@ class ClockAgentSyncTest {
             scheduledTimers.remove(timerId)
             canceledTimers += timerId
         }
+    }
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does"
+    @Test
+    fun restartingAnEmptyAgentRestoresThePhoneClockAndItsDeletionHistoryWithoutCancelingAlerts() = runTest {
+        val now = 1_765_240_000_000L
+        val persistence = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        val alarm = """{"id":"alarm","hour":7,"minute":0,"phase":"snoozed","sound":"chime","snoozeUntilMs":${now + 60_000},"fireAtMs":${now + 60_000}}"""
+        val timer = """{"id":"timer","durationMs":90000,"status":"running","endAtMs":${now + 90_000}}"""
+        val deleted = (1..130).joinToString(",") { "\"old-$it\"" }
+        var remote = """{"version":6,"alarms":[$alarm],"timers":[$timer],"world":[],"deletedAlarmIds":["gone"],"deletedTimerIds":[$deleted]}"""
+        var accept = false
+        val probe = FakeClockBrokerProbe { frame ->
+            if (frame.method == "PUT" && accept) {
+                remote = frame.bodyJson.withWorld()
+                    .replace(""""alarms":[]""", """"alarms":[$alarm]""")
+                    .replace(""""timers":[]""", """"timers":[$timer]""")
+            }
+            BrokerResponseFrame(frame.callId, 200, remote)
+        }
+        fun open() = ClockStore(persistence, scheduler, wallClockMs = { now }, agentClient = ClockAgentClient(probe))
+        assertTrue(open().syncWithAgent())
+        remote = """{"version":0,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
+        assertNull(ClockJsonCodec.parseSnapshot("""{"alarms":[],"timers":[],"world":[]}""", requireFull = true))
+        assertNull(ClockJsonCodec.parseSnapshot("""{"version":0,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":[null]}"""))
+        val reopened = open()
+        assertFalse(reopened.syncWithAgent())
+        assertEquals("alarm", persistence.loadAlarms().single().id)
+        assertEquals("timer", persistence.loadTimers().single().id)
+        assertTrue(scheduler.canceledAlarms.isEmpty())
+        assertTrue(scheduler.canceledTimers.isEmpty())
+        accept = true
+        assertTrue(reopened.syncWithAgent())
+        assertEquals(listOf("GET", "GET", "PUT", "GET", "PUT"), probe.requests.map { it.method })
+        val restored = requireNotNull(ClockJsonCodec.parseSnapshot(remote))
+        assertEquals("alarm", restored.alarms.single().id)
+        assertEquals("snoozed", restored.alarms.single().phase)
+        assertEquals("chime", restored.alarms.single().sound)
+        assertEquals(now + 60_000, restored.alarms.single().snoozeUntilMs)
+        assertEquals("timer", restored.timers.single().id)
+        assertEquals(listOf("gone"), restored.deletedAlarmIds)
+        assertEquals((3..130).map { "old-$it" }, restored.deletedTimerIds)
+        assertEquals(now + 90_000, scheduler.scheduledTimers.getValue("timer").endEpochMs)
+
+        val staleTimer = timer.replace("timer", "old-130")
+        remote = """{"version":8,"alarms":[$alarm,{"id":"gone","hour":1,"minute":2}],"timers":[$timer,$staleTimer],"world":[]}"""
+        assertTrue(open().syncWithAgent())
+        val deletion = requireNotNull(ClockJsonCodec.parseSnapshot(probe.requests.last().bodyJson.withWorld()))
+        assertTrue(deletion.alarms.isEmpty() && deletion.timers.isEmpty())
+        val repaired = requireNotNull(ClockJsonCodec.parseSnapshot(remote))
+        assertEquals(listOf("gone"), repaired.deletedAlarmIds)
+        assertEquals(listOf("old-130"), repaired.deletedTimerIds)
+        assertEquals("timer", repaired.timers.single().id)
+        assertFalse("old-130" in scheduler.scheduledTimers)
+        assertEquals("alarm", repaired.alarms.single().id)
+        assertFalse("gone" in scheduler.scheduledAlarms)
+    }
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does"
+    @Test
+    fun aMissingAlarmReconcilesTheWholeClockAndNeverBlindlyRepeatsAnUncertainWrite() = runTest {
+        for (outcome in listOf("timeout", "wrong", "uncorrelated", "failed", "reset", "deleted")) {
+            val persistence = InMemoryClockPersistence()
+            val untouched = """{"id":"tea","status":"paused","durationMs":120000,"remainingMs":31000}"""
+            val missing = """{"error":"alarm_not_found"}"""
+            var remote = """{"version":4,"alarms":[{"id":"wake","hour":6,"minute":0,"enabled":false}],"timers":[$untouched],"world":[]}"""
+            val probe = FakeClockBrokerProbe { frame ->
+                when (frame.method) {
+                    "GET" -> BrokerResponseFrame(frame.callId, 200, remote)
+                    "PATCH" -> when (outcome) {
+                        "timeout" -> null
+                        "wrong" -> BrokerResponseFrame(frame.callId, 404, """{"error":"route_not_found"}""")
+                        "uncorrelated" -> BrokerResponseFrame("other", 404, missing)
+                        "failed" -> BrokerResponseFrame(frame.callId, 500, missing)
+                        else -> BrokerResponseFrame(frame.callId, 404, missing)
+                    }
+                    "PUT" -> BrokerResponseFrame(frame.callId, 200, frame.bodyJson.withWorld())
+                    else -> error("Unexpected ${frame.method}")
+                }
+            }
+            val events = mutableListOf<ClockSyncEvent>()
+            val store = ClockStore(persistence, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+            assertTrue(store.syncWithAgent())
+            assertTrue(store.toggleAlarm("wake"))
+            remote = if (outcome == "deleted") {
+                """{"version":5,"alarms":[],"timers":[$untouched],"world":[],"deletedAlarmIds":["wake"]}"""
+            } else """{"version":0,"alarms":[],"timers":[],"world":[]}"""
+            assertEquals(outcome == "reset", store.pushSyncEvent(events.single()))
+            val expected = when (outcome) {
+                "reset" -> listOf("GET", "PATCH", "GET", "PUT")
+                "deleted" -> listOf("GET", "PATCH", "GET")
+                else -> listOf("GET", "PATCH")
+            }
+            assertEquals(expected, probe.requests.map { it.method })
+            assertEquals("tea", persistence.loadTimers().single().id)
+            assertEquals(outcome != "deleted", persistence.loadAlarms().singleOrNull()?.enabled == true)
+        }
+        val probe = FakeClockBrokerProbe()
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+        requireNotNull(store.createAlarmDirectly(7, 0))
+        assertFalse(store.pushSyncEvent(events.single()))
+        assertEquals("POST", probe.requests.single().method)
+    }
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does"
+    @Test
+    fun aCreateReachingTheRestartedAgentFirstKeepsOtherAlertsAndRepairsOnlyMissingRows() = runTest {
+        val now = 1_765_240_000_000L
+        val alarm = """{"id":"wake","hour":7,"minute":0,"fireAtMs":${now + 120_000}}"""
+        val old = """{"id":"old","durationMs":60000,"status":"running","endAtMs":${now + 60_000}}"""
+        val city = """{"id":"tokyo","city":"Tokyo","timeZone":"Asia/Tokyo"}"""
+        var remote = """{"version":5,"alarms":[$alarm],"timers":[$old],"world":[$city]}"""
+        var created = ""
+        val probe = FakeClockBrokerProbe { frame ->
+            when (frame.method) {
+                "GET" -> Unit
+                "POST" -> remote = """{"version":1,"alarms":[],"timers":[$created],"world":[]}"""
+                "PUT" -> {
+                    val patch = requireNotNull(frame.bodyJson)
+                    val repair = requireNotNull(ClockJsonCodec.parseSnapshot(patch))
+                    assertTrue(repair.version > 5)
+                    assertEquals("wake", repair.alarms.single().id)
+                    assertEquals("old", repair.timers.single().id)
+                    assertEquals("tokyo", repair.world.single().id)
+                    remote = patch.replace(""""timers":[""", """"timers":[$created,""")
+                }
+                else -> error(frame.method)
+            }
+            BrokerResponseFrame(frame.callId, 200, remote)
+        }
+        val persistence = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(
+            persistence, scheduler, wallClockMs = { now },
+            agentClient = ClockAgentClient(probe), onSyncEvent = { events += it },
+        )
+        assertTrue(store.syncWithAgent())
+        val added = requireNotNull(store.createAndStartTimer(90_000L))
+        created = """{"id":"${added.id}","durationMs":90000,"status":"running","endAtMs":${added.endEpochMs}}"""
+        assertTrue(store.pushSyncEvent(events.single()))
+        assertEquals(listOf("GET", "POST", "GET", "PUT"), probe.requests.map { it.method })
+        assertTrue(scheduler.canceledAlarms.isEmpty() && scheduler.canceledTimers.isEmpty())
+        assertEquals("wake", persistence.loadAlarms().single().id)
+        assertEquals(setOf("old", added.id), persistence.loadTimers().map { it.id }.toSet())
+        assertEquals("tokyo", persistence.loadWorldCities().single().id)
+    }
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does"
+    @Test
+    fun aLowerVersionReadRetainsMissingRowsButHonorsTombstonesAndAnEmptyDeleteReply() = runTest {
+        val persistence = InMemoryClockPersistence()
+        val wake = """{"id":"wake","hour":7,"minute":0}"""
+        val gone = """{"id":"gone","hour":8,"minute":0}"""
+        val stale = """{"id":"stale","durationMs":60000}"""
+        var remote = """{"version":8,"alarms":[$wake,$gone],"timers":[],"world":[],"deletedTimerIds":["stale"]}"""
+        val probe = FakeClockBrokerProbe { frame ->
+            when (frame.method) {
+                "GET" -> Unit
+                "PUT" -> {
+                    remote = frame.bodyJson.withWorld()
+                    val sent = requireNotNull(ClockJsonCodec.parseSnapshot(remote))
+                    assertEquals("wake", sent.alarms.single().id)
+                    assertTrue(sent.timers.isEmpty())
+                    assertEquals(listOf("stale"), sent.deletedTimerIds)
+                }
+                "DELETE" -> remote = """{"version":2,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":["wake"]}"""
+                else -> error(frame.method)
+            }
+            BrokerResponseFrame(frame.callId, 200, remote)
+        }
+        val events = mutableListOf<ClockSyncEvent>()
+        fun open() = ClockStore(persistence, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+        assertTrue(open().syncWithAgent())
+        remote = """{"version":1,"alarms":[],"timers":[$stale],"world":[],"deletedAlarmIds":["gone"]}"""
+        val reopened = open()
+        assertTrue(reopened.syncWithAgent())
+        assertEquals("wake", persistence.loadAlarms().single().id)
+        assertTrue(persistence.loadTimers().isEmpty())
+        assertTrue(reopened.deleteAlarm("wake"))
+        assertTrue(reopened.pushSyncEvent(events.single()))
+        assertTrue(persistence.loadAlarms().isEmpty())
+        assertEquals(listOf("GET", "GET", "PUT", "DELETE"), probe.requests.map { it.method })
+    }
+
+    // spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"
+    @Test
+    fun aTimerPushPreservesConcurrentCitiesButRemovingTheLastCitySendsAnEmptyList() = runTest {
+        val tokyo = """{"id":"tokyo","city":"Tokyo","timeZone":"Asia/Tokyo"}"""
+        val london = """{"id":"london","city":"London","timeZone":"Europe/London"}"""
+        var remote = pausedClock(60_000L).replace(""""world":[]""", """"world":[$tokyo]""")
+        val probe = FakeClockBrokerProbe { frame ->
+            if (frame.method == "PUT") {
+                val patch = requireNotNull(frame.bodyJson)
+                remote = if (""""timers":[]""" in patch) {
+                    val current = requireNotNull(ClockJsonCodec.parseSnapshot(remote))
+                    assertTrue(""""worldBaseVersion":${current.version},""" in patch)
+                    assertTrue(""""world":[]""" in patch)
+                    patch.replace(""""timers":[]""", """"timers":[{"id":"tea","durationMs":60000,"remainingMs":120000,"status":"paused"}]""")
+                } else {
+                    assertFalse("\"world\"" in patch)
+                    patch.withWorld("$tokyo,$london")
+                }
+            }
+            BrokerResponseFrame(frame.callId, 200, remote)
+        }
+        val store = ClockStore(agentClient = ClockAgentClient(probe))
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.addMinuteToTimer("tea"))
+        assertTrue(store.syncWithAgent())
+        assertEquals(listOf("tokyo", "london"), store.uiState.value.worldCities.map { it.id })
+        assertTrue(store.removeWorldCity("london"))
+        assertTrue(store.removeWorldCity("tokyo"))
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.uiState.value.worldCities.isEmpty())
+        assertEquals(120_000L, store.uiState.value.timers.single().remainingMs)
+        assertEquals(2, probe.requests.count { it.method == "PUT" })
+    }
+
+    // spec/app/clock/alarms.md, "Snoozing a ringing alarm schedules it for its snooze duration in the future"
+    @Test
+    fun timerEditNeverResendsAnUnchangedSnoozedAlarmOrLosesItOnAnIncompleteAnswer() = runTest {
+        val now = 1_765_000_000_000L
+        val until = now + 240_000
+        val persistence = InMemoryClockPersistence()
+        val alarm = """{"id":"wake","hour":7,"minute":0,"phase":"snoozed","sound":"pulse","snoozeUntilMs":$until,"revision":4}"""
+        val timer = """{"id":"tea","durationMs":90000,"status":"paused","remainingMs":60000}"""
+        var answer = "incomplete"
+        val probe = FakeClockBrokerProbe { frame ->
+            val result = when (frame.method) {
+                "GET" -> """{"version":6,"alarms":[$alarm],"timers":[$timer],"world":[]}"""
+                "PUT" -> {
+                    val patch = frame.bodyJson.withWorld()
+                    val sent = requireNotNull(ClockJsonCodec.parseSnapshot(patch))
+                    assertTrue(sent.alarms.isEmpty())
+                    assertEquals(120_000L, sent.timers.single().remainingMs)
+                    when (answer) {
+                        "incomplete" -> patch
+                        "old" -> """{"version":6,"alarms":[$alarm],"timers":[$timer],"world":[]}"""
+                        else -> patch.replace(""""alarms":[]""", """"alarms":[$alarm]""")
+                    }
+                }
+                else -> error(frame.method)
+            }
+            BrokerResponseFrame(frame.callId, 200, result)
+        }
+        val store = ClockStore(persistence, wallClockMs = { now }, agentClient = ClockAgentClient(probe))
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.addMinuteToTimer("tea"))
+        assertFalse(store.syncWithAgent())
+        assertEquals(until, persistence.loadAlarms().single().nextTriggerEpochMs)
+        answer = "old"
+        assertFalse(store.syncWithAgent())
+        assertEquals(120_000L, persistence.loadTimers().single().remainingMs)
+        answer = "complete"
+        assertTrue(store.syncWithAgent())
+        assertEquals(3, probe.requests.count { it.method == "PUT" })
+        assertEquals(until.toString(), persistence.loadMeta(snoozeKey("wake")))
+        assertEquals("pulse", persistence.loadMeta(alarmSoundKey("wake")))
+        assertTrue(store.deleteAlarm("wake"))
+        assertNull(persistence.loadMeta(snoozeKey("wake")))
+        assertNull(persistence.loadMeta(alarmSoundKey("wake")))
     }
 
     @Test
@@ -136,9 +849,63 @@ class ClockAgentSyncTest {
         assertTrue("agent-timer-3m" in scheduler.canceledTimers)
     }
 
+    // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
+    @Test
+    fun pausedExtensionRoundTripsOnGetAndPutAndRejectsInvalidSnapshotsBeforeWriting() = runTest {
+        val now = 1_765_240_000_000L
+        val persistence = InMemoryClockPersistence()
+        var remote = """{"id":"tea","durationMs":86400000,"remainingMs":86400001,"status":"paused"}"""
+        val probe = FakeClockBrokerProbe { frame ->
+            val body = if (frame.method == "GET") {
+                """{"version":1,"alarms":[],"timers":[$remote],"world":[]}"""
+            } else frame.bodyJson.withWorld()
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val store = ClockStore(persistence, wallClockMs = { now }, agentClient = ClockAgentClient(probe))
+        assertTrue(store.syncWithAgent())
+        assertEquals(86_400_001L, persistence.loadTimers().single().remainingMs)
+        assertTrue(store.addMinuteToTimer("tea"))
+        assertTrue(store.syncWithAgent())
+        val put = probe.requests.single { it.method == "PUT" }
+        val pushed = requireNotNull(ClockJsonCodec.parseSnapshot(put.bodyJson.withWorld())).timers.single()
+        assertEquals(86_400_000L, pushed.durationMs)
+        assertEquals(86_460_001L, pushed.remainingMs)
+        assertEquals(pushed.remainingMs, persistence.loadTimers().single().remainingMs)
+        remote = """{"id":"tea","durationMs":1000,"remainingMs":1,"status":"paused"}"""
+        assertTrue(store.syncWithAgent())
+        val kept = persistence.loadTimers()
+        assertEquals(1L, kept.single().remainingMs)
+        for (value in listOf("0", "-1", "1.5", "9007199254740992", (MAX_CLOCK_WIRE_MS - now + 1).toString())) {
+            remote = """{"id":"tea","durationMs":1000,"remainingMs":$value,"status":"paused"}"""
+            assertFalse(store.syncWithAgent())
+            assertEquals(kept, persistence.loadTimers())
+        }
+        remote = """{"id":"tea","durationMs":86400001,"status":"ready"}"""
+        assertFalse(store.syncWithAgent())
+        assertEquals(kept, persistence.loadTimers())
+    }
+
+    // spec/app/clock/timers.md, "Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints"
+    @Test
+    fun mergeCannotDropAnOfflineTimerToMakeRoomForRemoteTimers() = runTest {
+        val persistence = InMemoryClockPersistence()
+        val probe = FakeClockBrokerProbe { frame ->
+            val rows = (1..16).joinToString(",") { """{"id":"$it","durationMs":60000,"status":"ready"}""" }
+            BrokerResponseFrame(frame.callId, 200, """{"version":2,"alarms":[],"timers":[$rows],"world":[]}""")
+        }
+        val store = ClockStore(persistence, agentClient = ClockAgentClient(probe))
+        val local = requireNotNull(store.createAndStartTimer(1_000L))
+        assertFalse(store.syncWithAgent())
+        assertEquals(listOf(local), persistence.loadTimers())
+        assertEquals("GET", probe.requests.single().method)
+        assertFalse(store.uiState.value.isSyncing)
+        assertNotNull(store.uiState.value.statusBanner)
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun localTimerAlarmAndWorldMutationsPushToAgentRoutes() = runTest {
-        val nowMs = 1_765_240_000_000L
+        var nowMs = 1_765_240_000_000L
         val remoteTimers = LinkedHashMap<String, String>()
         val remoteAlarms = LinkedHashMap<String, String>()
         val remoteWorld = LinkedHashMap<String, String>()
@@ -153,8 +920,11 @@ class ClockAgentSyncTest {
                 }
                 frame.method == "PATCH" && frame.path.startsWith(ClockApiRoutes.TIMERS + "/") -> {
                     val id = frame.path.removePrefix(ClockApiRoutes.TIMERS + "/")
-                    val status = if (body.contains("\"pause\"")) "paused" else "running"
-                    remoteTimers[id] = """{"id":"$id","label":"Eggs","durationMs":240000,"remainingMs":240000,"status":"$status","startedAtMs":$nowMs,"endAtMs":${nowMs + 240_000L},"ringStartedAtMs":null,"revision":2,"updatedAtMs":$nowMs}"""
+                    val left = if (body.contains("\"pause\"")) 180000 else 240000
+                    val state = if (body.contains("\"resume\"")) {
+                        """"status":"running","startedAtMs":$nowMs,"endAtMs":${nowMs + left}"""
+                    } else """"status":"paused","startedAtMs":null,"endAtMs":null"""
+                    remoteTimers[id] = """{"id":"$id","label":"Eggs","durationMs":180000,"remainingMs":$left,$state,"ringStartedAtMs":null,"revision":$version,"updatedAtMs":$nowMs}"""
                 }
                 frame.method == "DELETE" && frame.path.startsWith(ClockApiRoutes.TIMERS + "/") -> {
                     val id = frame.path.removePrefix(ClockApiRoutes.TIMERS + "/")
@@ -204,7 +974,10 @@ class ClockAgentSyncTest {
         assertEquals(ClockApiRoutes.TIMERS, probe.requests.last().path)
 
         assertTrue(store.pauseTimer(timer.id))
+        val paused = store.uiState.value.overview
+        nowMs += 1_000L
         assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(paused, store.uiState.value.overview)
         assertEquals("PATCH", probe.requests.last().method)
         assertEquals(ClockApiRoutes.timer(timer.id), probe.requests.last().path)
         assertTrue(probe.requests.last().bodyJson.orEmpty().contains("\"pause\""))
@@ -212,17 +985,35 @@ class ClockAgentSyncTest {
         assertTrue(store.addMinuteToTimer(timer.id))
         assertTrue(store.pushSyncEvent(events.last()))
         assertTrue(probe.requests.last().bodyJson.orEmpty().contains("\"add_time\""))
+        assertEquals(180_000L, store.uiState.value.timers.single().durationMs)
+        assertEquals(240_000L, store.uiState.value.timers.single().remainingMs)
+
+        val teaCreated = nowMs - 500L
+        remoteTimers["tea"] = """{"id":"tea","durationMs":60000,"status":"paused","remainingMs":60000,"updatedAtMs":$teaCreated}"""
+        assertTrue(store.syncWithAgent())
+        assertEquals(
+            listOf("tea" to teaCreated, timer.id to timer.createdAtMs),
+            store.uiState.value.timers.map { it.id to it.createdAtMs },
+        )
+        nowMs += 1_000L
+        assertTrue(store.resumeTimer(timer.id))
+        val resumed = store.uiState.value.overview
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(resumed, store.uiState.value.overview)
+        assertTrue(store.syncWithAgent())
+        assertEquals(resumed, store.uiState.value.overview)
 
         assertTrue(store.deleteTimer(timer.id))
         assertTrue(store.pushSyncEvent(events.last()))
         assertEquals("DELETE", probe.requests.last().method)
         assertEquals(ClockApiRoutes.timer(timer.id), probe.requests.last().path)
 
-        val alarm = store.createAlarmDirectly(hour = 6, minute = 30, label = "Flight")
+        val alarm = requireNotNull(store.createAlarmDirectly(hour = 6, minute = 30, label = "Flight"))
         assertTrue(store.pushSyncEvent(events.last()))
         assertEquals("POST", probe.requests.last().method)
         assertEquals(ClockApiRoutes.ALARMS, probe.requests.last().path)
 
+        assertTrue(store.triggerAlarmRinging(alarm.id))
         assertTrue(store.snoozeAlarm(alarm.id, overrideMinutes = 5))
         assertTrue(store.pushSyncEvent(events.last()))
         assertEquals(ClockApiRoutes.alarmSnooze(alarm.id), probe.requests.last().path)
@@ -259,7 +1050,7 @@ class ClockAgentSyncTest {
                 }
                 frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
                     putPayload = frame.bodyJson
-                    val parsed = requireNotNull(ClockJsonCodec.parseSnapshot(frame.bodyJson))
+                    val parsed = requireNotNull(ClockJsonCodec.parseSnapshot(frame.bodyJson.withWorld()))
                     val timersJson = parsed.timers.joinToString(",") { t ->
                         """{"id":"${t.id}","label":"${t.label}","durationMs":${t.durationMs},"remainingMs":${t.remainingMs},"status":"${t.status}","startedAtMs":null,"endAtMs":${t.endAtMs ?: "null"},"ringStartedAtMs":null,"revision":${t.revision},"updatedAtMs":$nowMs}"""
                     }
@@ -305,6 +1096,112 @@ class ClockAgentSyncTest {
         assertEquals(listOf(offlineTimer.id), relaunched.uiState.value.timers.map { it.id })
     }
 
+    private fun pausedClock(remaining: Long, id: String = "tea") =
+        """{"version":1,"alarms":[],"timers":[{"id":"$id","durationMs":60000,"remainingMs":$remaining,"status":"paused"}],"world":[]}"""
+
+    // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
+    @Test
+    fun anAddQueuedBehindAFetchIsSentOnceByTheMergedSnapshot() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var remote = pausedClock(60_000L)
+        var fetching = false
+        val probe = FakeClockBrokerProbe { frame ->
+            when (frame.method) {
+                "GET" -> if (fetching) release.await()
+                "PUT" -> remote = frame.bodyJson.withWorld()
+                else -> error("Unexpected duplicate $frame")
+            }
+            BrokerResponseFrame(frame.callId, 200, remote)
+        }
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+        assertTrue(store.syncWithAgent())
+        fetching = true
+        val fetch = async(start = CoroutineStart.UNDISPATCHED) { store.syncWithAgent() }
+        assertFalse(fetch.isCompleted)
+        assertTrue(store.addMinuteToTimer("tea"))
+        val push = async(start = CoroutineStart.UNDISPATCHED) { store.pushSyncEvent(events.single()) }
+        assertFalse(push.isCompleted)
+        release.complete(Unit)
+        assertTrue(fetch.await())
+        assertTrue(push.await())
+        assertEquals(listOf("GET", "GET", "PUT"), probe.requests.map { it.method })
+        assertEquals(120_000L, requireNotNull(ClockJsonCodec.parseSnapshot(remote)).timers.single().remainingMs)
+        assertEquals(120_000L, store.uiState.value.timers.single().remainingMs)
+    }
+
+    // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
+    @Test
+    fun lateAcknowledgementsCannotClearANewerAddOrDeletion() = runTest {
+        for (method in listOf("PATCH", "PUT")) for (delete in listOf(false, true)) {
+            val release = CompletableDeferred<Unit>()
+            var remote = pausedClock(60_000L)
+            val probe = FakeClockBrokerProbe { frame ->
+                when (frame.method) {
+                    "GET" -> Unit
+                    "PATCH" -> remote = pausedClock(120_000L)
+                    "PUT" -> remote = frame.bodyJson.withWorld()
+                    else -> error("Unexpected $frame")
+                }
+                if (frame.method == method) release.await()
+                BrokerResponseFrame(frame.callId, 200, remote)
+            }
+            val persistence = InMemoryClockPersistence()
+            val events = mutableListOf<ClockSyncEvent>()
+            val store = ClockStore(persistence, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+            assertTrue(store.syncWithAgent())
+            assertTrue(store.addMinuteToTimer("tea"))
+            val sending = async(start = CoroutineStart.UNDISPATCHED) {
+                if (method == "PUT") store.syncWithAgent() else store.pushSyncEvent(events.single())
+            }
+            assertFalse(sending.isCompleted)
+            assertTrue(if (delete) store.deleteTimer("tea") else store.addMinuteToTimer("tea"))
+            release.complete(Unit)
+            assertFalse(sending.await())
+            assertFalse(store.uiState.value.isSyncing)
+            val expected = if (delete) emptyList() else listOf(180_000L)
+            assertEquals(expected, persistence.loadTimers().map { it.remainingMs })
+            assertTrue(store.pushSyncEvent(events.last()))
+            val saved = requireNotNull(ClockJsonCodec.parseSnapshot(remote))
+            assertEquals(expected, saved.timers.map { it.remainingMs })
+            assertEquals(delete, "tea" in saved.deletedTimerIds)
+            assertEquals(if (method == "PATCH") 1 else 0, probe.requests.count { it.method == "PATCH" })
+        }
+    }
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does"
+    @Test
+    fun deletingATimerWhileItsCreateIsInFlightSurvivesRelaunch() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val persistence = InMemoryClockPersistence()
+        var remote = ""
+        val probe = FakeClockBrokerProbe { frame ->
+            when (frame.method) {
+                "POST" -> release.await()
+                "GET" -> Unit
+                "PUT" -> remote = frame.bodyJson.withWorld()
+                else -> error("Unexpected $frame")
+            }
+            BrokerResponseFrame(frame.callId, 200, remote)
+        }
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(persistence, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+        val timer = requireNotNull(store.createAndStartTimer(60_000L))
+        remote = pausedClock(60_000L, timer.id)
+        val sending = async(start = CoroutineStart.UNDISPATCHED) { store.pushSyncEvent(events.single()) }
+        assertFalse(sending.isCompleted)
+        assertTrue(store.deleteTimer(timer.id))
+        release.complete(Unit)
+        assertFalse(sending.await())
+        assertTrue(persistence.loadTimers().isEmpty())
+        val reopened = ClockStore(persistence, agentClient = ClockAgentClient(probe))
+        assertTrue(reopened.syncWithAgent())
+        assertEquals(listOf("POST", "GET", "PUT"), probe.requests.map { it.method })
+        val saved = requireNotNull(ClockJsonCodec.parseSnapshot(remote))
+        assertTrue(saved.timers.isEmpty())
+        assertEquals(listOf(timer.id), saved.deletedTimerIds)
+    }
+
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
     fun elapsedRemoteRunningTimerTransitionsToRingingOnSync() = runTest {
@@ -340,8 +1237,9 @@ class ClockAgentSyncTest {
                     BrokerResponseFrame(frame.callId, 200, body)
                 }
                 frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
-                    putPayload = frame.bodyJson
-                    BrokerResponseFrame(frame.callId, 200, frame.bodyJson.orEmpty())
+                    val reply = frame.bodyJson.withWorld()
+                    putPayload = reply
+                    BrokerResponseFrame(frame.callId, 200, reply)
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }
@@ -471,8 +1369,9 @@ class ClockAgentSyncTest {
                     BrokerResponseFrame(frame.callId, 200, body)
                 }
                 frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
-                    putPayload = frame.bodyJson
-                    BrokerResponseFrame(frame.callId, 200, frame.bodyJson.orEmpty())
+                    val reply = frame.bodyJson.withWorld()
+                    putPayload = reply
+                    BrokerResponseFrame(frame.callId, 200, reply)
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, "{}")
             }
@@ -567,11 +1466,254 @@ class ClockAgentSyncTest {
 
     // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test
+    fun localTickCannotRestartATimerDismissedByNotification() {
+        for (alreadyRinging in listOf(false, true)) {
+            var now = 1_765_000_000_000L
+            val running = TimerRecord(
+                id = "bell", durationMs = 10_000L, remainingMs = 1_000L,
+                endEpochMs = now + 1_000L, status = TimerStatus.RUNNING,
+            )
+            val persistence = InMemoryClockPersistence().apply { upsertTimer(running) }
+            val store = ClockStore(persistence, wallClockMs = { now })
+            now = running.endEpochMs
+            persistence.upsertTimer(running.at(now))
+            if (alreadyRinging) {
+                store.tick()
+                assertEquals("bell", store.uiState.value.ringingAlert?.id)
+            }
+            val receiver = ClockStore(persistence, wallClockMs = { now }, advanceTimersOnOpen = false)
+            assertTrue(ClockAlarmReceiver.applyControl(receiver, "bell", "TIMER", now, false))
+            store.tick()
+            val reset = running.copy(status = TimerStatus.IDLE, remainingMs = running.durationMs, endEpochMs = 0L)
+            assertEquals(reset, persistence.loadTimers().single())
+            assertEquals(reset, store.uiState.value.timers.single())
+            assertNull(store.uiState.value.ringingAlert)
+        }
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun localTickReflectsOnlyTheCurrentOwnersNotificationSnooze() {
+        val now = 1_765_000_000_000L
+        val ringing = AlarmRecord("wake", 6, 0, nextTriggerEpochMs = now, isRinging = true)
+        val persistence = InMemoryClockPersistence().apply { upsertAlarm(ringing) }
+        val other = InMemoryClockPersistence().apply { upsertAlarm(ringing) }
+        val store = ClockStore(persistence, wallClockMs = { now })
+        assertTrue(store.updateAlarmDraftLabel(store.openNewAlarmDraft(), "Unsaved"))
+        for (storage in listOf(other, persistence)) {
+            val receiver = ClockStore(storage, wallClockMs = { now }, advanceTimersOnOpen = false)
+            assertTrue(ClockAlarmReceiver.applyControl(receiver, "wake", "ALARM", now, true))
+            store.tick()
+            assertEquals(persistence.loadAlarms(), store.uiState.value.alarms)
+            assertEquals(storage === other, store.uiState.value.ringingAlert != null)
+            assertEquals("Unsaved", store.uiState.value.alarmDraft?.label)
+        }
+        assertEquals(now + 600_000L, store.uiState.value.alarms.single().nextTriggerEpochMs)
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun notificationEditsSurviveAConcurrentFetchReloadAndOtherPendingWork() = runTest {
+        for (intervening in listOf("none", "reload", "write", "tick")) {
+            val now = 1_765_000_000_000L
+            val alarm = """{"id":"wake","hour":6,"minute":0,"phase":"ringing","fireAtMs":$now}"""
+            val bell = """{"id":"bell","durationMs":10000,"status":"ringing","ringStartedAtMs":$now}"""
+            val tea = """{"id":"tea","durationMs":60000,"status":"paused","remainingMs":30000}"""
+            val remote = """{"version":4,"alarms":[$alarm],"timers":[$bell,$tea],"world":[]}"""
+            val release = CompletableDeferred<Unit>()
+            var wait = false
+            val probe = FakeClockBrokerProbe { frame ->
+                val reply = when (frame.method) {
+                    "GET" -> {
+                        if (wait) release.await()
+                        remote
+                    }
+                    "PUT" -> frame.bodyJson.withWorld()
+                    else -> error(frame.method)
+                }
+                BrokerResponseFrame(frame.callId, 200, reply)
+            }
+            val persistence = InMemoryClockPersistence()
+            val store = ClockStore(persistence, wallClockMs = { now }, agentClient = ClockAgentClient(probe))
+            fun receiver() = ClockStore(persistence, wallClockMs = { now }, advanceTimersOnOpen = false)
+            assertTrue(store.syncWithAgent())
+            assertTrue(store.addMinuteToTimer("tea"))
+            assertTrue(store.updateAlarmDraftLabel(store.openNewAlarmDraft(), "Unsaved"))
+            wait = true
+            val fetch = async(start = CoroutineStart.UNDISPATCHED) { store.syncWithAgent() }
+            assertFalse(fetch.isCompleted)
+            assertTrue(ClockAlarmReceiver.applyControl(receiver(), "wake", "ALARM", now, true))
+            assertTrue(ClockAlarmReceiver.applyControl(receiver(), "bell", "TIMER", now, false))
+            when (intervening) {
+                "reload" -> store.reloadFromPersistence()
+                "tick" -> store.tick()
+                "write" -> assertTrue(store.addMinuteToTimer("tea"))
+            }
+            release.complete(Unit)
+            assertTrue(fetch.await())
+            val sent = requireNotNull(ClockJsonCodec.parseSnapshot(probe.requests.single { it.method == "PUT" }.bodyJson.withWorld()))
+            assertEquals("snoozed", sent.alarms.single().phase)
+            assertEquals(now + 600_000L, sent.alarms.single().snoozeUntilMs)
+            assertEquals("ready", sent.timers.single { it.id == "bell" }.status)
+            assertEquals(if (intervening == "write") 150_000L else 90_000L, sent.timers.single { it.id == "tea" }.remainingMs)
+            assertNull(store.uiState.value.ringingAlert)
+            assertEquals("Unsaved", store.uiState.value.alarmDraft?.label)
+        }
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
+    fun aNotificationDismissalInvalidatesOnlyItsOwnStoresOutstandingWrite() = runTest {
+        for (method in listOf("PATCH", "PUT")) for (sameOwner in listOf(false, true)) {
+            val now = 1_765_000_000_000L
+            val bell = """{"id":"bell","durationMs":10000,"status":"ringing","ringStartedAtMs":$now}"""
+            val remote = pausedClock(60_000L).replace(""""timers":[""", """"timers":[$bell,""")
+            val release = CompletableDeferred<Unit>()
+            val probe = FakeClockBrokerProbe { frame ->
+                val reply = when {
+                    frame.method == "GET" -> remote
+                    !release.isCompleted -> {
+                        assertEquals(method, frame.method)
+                        release.await()
+                        remote.replace(""""version":1""", """"version":2""").replace(""""remainingMs":60000""", """"remainingMs":120000""")
+                    }
+                    frame.method == "PUT" -> frame.bodyJson.withWorld()
+                    else -> error(frame.method)
+                }
+                BrokerResponseFrame(frame.callId, 200, reply)
+            }
+            val persistence = InMemoryClockPersistence()
+            val events = mutableListOf<ClockSyncEvent>()
+            val store = ClockStore(
+                persistence, wallClockMs = { now }, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it },
+            )
+            assertTrue(store.syncWithAgent())
+            assertTrue(store.addMinuteToTimer("tea"))
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                if (method == "PATCH") store.pushSyncEvent(events.single()) else store.syncWithAgent()
+            }
+            assertFalse(pending.isCompleted)
+            val storage = if (sameOwner) persistence else InMemoryClockPersistence().apply {
+                upsertTimer(persistence.loadTimers().single { it.id == "bell" })
+            }
+            val receiver = ClockStore(storage, wallClockMs = { now }, advanceTimersOnOpen = false)
+            assertTrue(ClockAlarmReceiver.applyControl(receiver, "bell", "TIMER", now, false))
+            release.complete(Unit)
+            assertEquals(!sameOwner, pending.await())
+            if (sameOwner) assertTrue(store.syncWithAgent())
+            val kept = persistence.loadTimers()
+            assertEquals(if (sameOwner) TimerStatus.IDLE else TimerStatus.RINGING, kept.single { it.id == "bell" }.status)
+            assertEquals(120_000L, kept.single { it.id == "tea" }.remainingMs)
+        }
+    }
+
+    // spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+    @Test
+    fun anIncompleteAlarmReplyCannotEraseTheLocalSnoozeOrDismissal() = runTest {
+        for (snooze in listOf(false, true)) {
+            val now = 1_765_000_000_000L
+            val alarm = """{"id":"wake","hour":6,"minute":0,"phase":"ringing","fireAtMs":$now}"""
+            val probe = FakeClockBrokerProbe { frame ->
+                val reply = when (frame.method) {
+                    "GET" -> """{"version":4,"alarms":[$alarm],"timers":[],"world":[]}"""
+                    "POST" -> """{"version":5,"alarms":[],"timers":[],"world":[]}"""
+                    "PUT" -> frame.bodyJson.withWorld()
+                    else -> error(frame.method)
+                }
+                BrokerResponseFrame(frame.callId, 200, reply)
+            }
+            val events = mutableListOf<ClockSyncEvent>()
+            val store = ClockStore(wallClockMs = { now }, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it })
+            assertTrue(store.syncWithAgent())
+            assertTrue(if (snooze) store.snoozeAlarm("wake") else store.dismissAlarm("wake"))
+            val committed = store.uiState.value.alarms.single()
+            assertFalse(store.pushSyncEvent(events.single()))
+            assertTrue(store.syncWithAgent())
+            assertEquals(committed, store.uiState.value.alarms.single())
+            assertEquals(listOf("GET", "POST", "GET", "PUT"), probe.requests.map { it.method })
+        }
+    }
+
+    // spec/app/clock/stopwatch.md, "Start, pause, resume, lap, reset, and reopen keep elapsed time and laps consistent"
+    @Test
+    fun aMissingOrRejectedStopwatchRetryKeepsTheLocalStartAcrossRelaunch() = runTest {
+        for (outcome in listOf("timeout", "missing", "rejected")) {
+            val now = 1_765_000_000_000L
+            val old = """{"status":"reset","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":4,"updatedAtMs":$now}"""
+            val empty = """{"version":10,"alarms":[],"timers":[],"world":[]}"""
+            val prior = empty.dropLast(1) + ""","stopwatch":$old}"""
+            var writes = 0
+            val probe = FakeClockBrokerProbe request@{ frame ->
+                if (frame.method == "PUT") writes++
+                val reply = when {
+                    frame.method == "GET" || writes == 1 -> prior
+                    writes == 3 && outcome == "missing" -> empty.replace("10", "12")
+                    writes > 2 -> frame.bodyJson.withWorld()
+                    outcome == "timeout" -> return@request null
+                    outcome == "missing" -> empty.replace("10", "12")
+                    else -> prior.replace(""""version":10""", """"version":12""")
+                }
+                BrokerResponseFrame(frame.callId, 200, reply)
+            }
+            val persistence = InMemoryClockPersistence()
+            val events = mutableListOf<ClockSyncEvent>()
+            fun open() = ClockStore(
+                persistence, wallClockMs = { now }, agentClient = ClockAgentClient(probe), onSyncEvent = { events += it },
+            )
+            val store = open()
+            store.startStopwatch()
+            assertFalse(store.pushSyncEvent(events.single()))
+            assertTrue(store.uiState.value.stopwatch.isRunning)
+            val reopened = open()
+            if (outcome == "missing") {
+                assertFalse(reopened.syncWithAgent())
+                assertTrue(reopened.uiState.value.stopwatch.isRunning)
+            }
+            assertTrue(reopened.syncWithAgent())
+            assertTrue(reopened.uiState.value.stopwatch.isRunning)
+            assertEquals(if (outcome == "missing") 4 else 3, writes)
+        }
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
+    fun repeatedInactiveSnapshotsCancelEachDeadlineOnceAndRecheckOnRestart() = runTest {
+        val now = 1_765_240_100_000L
+        val disk = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        var ringing = true
+        val probe = FakeClockBrokerProbe { frame ->
+            val phase = if (ringing) "ringing" else "idle"
+            val alarm = """{"id":"alarm","hour":7,"minute":0,"phase":"$phase","enabled":$ringing,"fireAtMs":$now}"""
+            val timer = if (ringing) {
+                """{"id":"tea","durationMs":60000,"status":"ringing","endAtMs":$now,"ringStartedAtMs":$now}"""
+            } else {
+                """{"id":"tea","durationMs":60000,"status":"ready"}"""
+            }
+            val body = """{"version":2,"alarms":[$alarm],"timers":[$timer],"world":[]}"""
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        fun open() = ClockStore(disk, scheduler, wallClockMs = { now }, agentClient = ClockAgentClient(probe))
+        val store = open()
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.uiState.value.alarms.single().isRinging)
+        assertEquals(TimerStatus.RINGING, store.uiState.value.timers.single().status)
+        ringing = false
+        repeat(3) { assertTrue(store.syncWithAgent()) }
+        assertEquals(listOf("alarm"), scheduler.canceledAlarms)
+        assertEquals(listOf("tea"), scheduler.canceledTimers)
+        assertTrue(open().syncWithAgent())
+        assertEquals(listOf("alarm", "alarm"), scheduler.canceledAlarms)
+        assertEquals(listOf("tea", "tea"), scheduler.canceledTimers)
+    }
+
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
+    @Test
     fun remoteDismissStopsPlaybackAndOldAlarmsSettleWithoutSilencingTimers() = runTest {
         val nowMs = 1_765_240_100_000L
         val staleMs = nowMs - ClockStore.MAX_RINGING_AGE_MS - 60_000L
         var remotePhase = "ringing"
-        var remoteTimerStatus = "ringing"
+        var remoteTimerId = "agent-t1"
         var remoteRingAtMs = nowMs - 5_000L
         var includeOneShotStale = false
         var deleteTimer = false
@@ -603,7 +1745,7 @@ class ClockAgentSyncTest {
             val timersJson = if (deleteTimer) {
                 "[]"
             } else {
-                """[{"id":"agent-t1","label":"Brew","durationMs":60000,"remainingMs":0,"status":"$remoteTimerStatus","startedAtMs":${remoteRingAtMs - 60_000L},"endAtMs":$remoteRingAtMs,"ringStartedAtMs":$remoteRingAtMs,"revision":2,"updatedAtMs":$remoteRingAtMs}]"""
+                """[{"id":"$remoteTimerId","label":"Brew","durationMs":60000,"remainingMs":0,"status":"ringing","startedAtMs":${remoteRingAtMs - 60_000L},"endAtMs":$remoteRingAtMs,"ringStartedAtMs":$remoteRingAtMs,"revision":2,"updatedAtMs":$remoteRingAtMs}]"""
             }
             val delTimersJson = if (deleteTimer) """["agent-t1"]""" else "[]"
             val body = """{"version":2,"updatedAtMs":$nowMs,"alarms":$alarmsJson,"timers":$timersJson,"world":[],"deletedAlarmIds":[],"deletedTimerIds":$delTimersJson}"""
@@ -639,16 +1781,17 @@ class ClockAgentSyncTest {
         deleteTimer = false
         includeOneShotStale = true
         remotePhase = "ringing"
-        remoteTimerStatus = "ringing"
+        remoteTimerId = "agent-t2"
         remoteRingAtMs = staleMs
         scheduledAlarms.clear()
         canceledAlarmIds.clear()
         canceledTimerIds.clear()
         assertTrue(store.syncWithAgent())
-        assertEquals("agent-t1", store.uiState.value.ringingAlert?.id)
+        assertEquals("agent-t2", store.uiState.value.ringingAlert?.id)
         assertEquals(staleMs, store.uiState.value.ringingAlert?.occurrenceMs)
+        assertEquals("agent-t2", store.uiState.value.timers.single().id)
         assertEquals(TimerStatus.RINGING, store.uiState.value.timers.single().status)
-        assertFalse(canceledTimerIds.contains("agent-t1"))
+        assertFalse(canceledTimerIds.contains("agent-t2"))
 
         val repeatingSettled = store.uiState.value.alarms.first { it.id == "agent-a1" }
         assertFalse(repeatingSettled.isRinging)

@@ -147,7 +147,7 @@ jobs:
           name: promotion-receipts-unit
           path: .
       - name: Run fresh @repo/app node test shard ${{ matrix.shard }}/8
-        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/8
+        run: pnpm --filter @repo/app exec node ./node_modules/vitest/vitest.mjs run --project node --shard=${{ matrix.shard }}/8
       - name: Upload fresh shard receipt
         if: success()
         uses: actions/upload-artifact@v7
@@ -329,4 +329,4 @@ jobs:
           path: apps/app/.cache
           merge-multiple: true
       - name: Run fresh spec checks (proofs, traces, explore)
-        run: node vibestack/spec.ts tasks check --only --concurrency=4 --continue=dependencies-successful --log-order=stream
+        run: node vibestack/spec.ts tasks check --only --concurrency=1 --continue=dependencies-successful --log-order=stream

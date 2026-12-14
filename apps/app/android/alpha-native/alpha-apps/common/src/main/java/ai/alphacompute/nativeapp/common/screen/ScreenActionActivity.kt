@@ -12,6 +12,7 @@ import android.os.BadParcelableException
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
@@ -31,27 +32,35 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 internal class TopResumedContext {
-    var visit by mutableStateOf<Any?>(null)
+    class Visit(val topSinceNanos: Long)
+    var visit by mutableStateOf<Visit?>(null)
         private set
     private var published: AlphaContextPublisher? = null
 
-    fun setTopResumed(top: Boolean) {
+    fun setTopResumed(top: Boolean, topSinceNanos: Long = 0L) {
         if (top == (visit != null)) return
-        visit = if (top) Any() else null
+        visit = if (top) Visit(topSinceNanos) else null
         if (!top) release()
     }
 
-    fun publish(from: Any, publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot?) {
+    fun authorizationForVisit(authorized: () -> Boolean): () -> Boolean {
+        val origin = visit
+        return { origin != null && origin === visit && authorized() }
+    }
+
+    fun publish(from: Visit, publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot?) {
         if (from !== visit) return
-        if (snapshot == null || publisher !== published) release()
-        if (snapshot != null) {
+        if (publisher !== published) release()
+        if (snapshot == null) {
+            published?.clear()
+        } else {
             published = publisher
-            publisher.publish(snapshot)
+            publisher.publish(snapshot, from.topSinceNanos)
         }
     }
 
     private fun release() {
-        published?.clear()
+        published?.clear(release = true)
         published = null
     }
 }
@@ -60,7 +69,8 @@ internal class TopResumedContext {
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
     private val screenContext = TopResumedContext()
-    private val topResumed get() = screenContext.visit != null
+    protected val foregroundVisitToken: Any? get() = screenContext.visit
+    private val topResumed get() = foregroundVisitToken != null
     private var ownerImeAtBlur: Int? = null
     private var rendered: State? = null
 
@@ -68,6 +78,11 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected abstract fun describeScreen(state: State): ScreenSurface?
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
+
+    protected fun reportScreenContext(publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot) {
+        val visit = screenContext.visit ?: return
+        screenContext.publish(visit, publisher, snapshot)
+    }
 
     @Composable
     protected fun PublishScreenContext(
@@ -112,7 +127,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
-        screenContext.setTopResumed(isTopResumedActivity)
+        screenContext.setTopResumed(isTopResumedActivity, SystemClock.elapsedRealtimeNanos())
         if (!isTopResumedActivity) {
             ownerImeAtBlur = null
             retireScreenOffer()
@@ -165,7 +180,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
             val input = if (state == null) null else readScreenInput(arguments)
             val status = resolveDirectActionStatus(
                 canExecute = caller != null && state != null && input != null && !cancellationSignal.isCanceled,
-                stillAuthorized = { screenActionCaller(cancellationSignal) === caller },
+                stillAuthorized = screenContext.authorizationForVisit { screenActionCaller(cancellationSignal) === caller },
                 execute = { screenActions.perform(caller!!, state!!, actionId, input!!) },
             )
             reply(status)

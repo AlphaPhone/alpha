@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.chatkit
 
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.ui.ownerComposerPadding
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import androidx.compose.foundation.BorderStroke
@@ -16,15 +17,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,11 +61,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -314,10 +311,31 @@ fun CountBadgePill(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+fun Modifier.chatMessageActions(show: (() -> Unit)?): Modifier {
+    if (show == null) return this
+    val haptic = LocalHapticFeedback.current
+    return semantics {
+        onClick(label = "Show message actions") {
+            show()
+            true
+        }
+    }.combinedClickable(
+        onClick = {},
+        onLongClickLabel = "Show message actions",
+        onLongClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            show()
+        },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 fun ChatMessageBubble(
     body: String,
     fromMe: Boolean,
     timeLabel: String,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier,
     senderName: String? = null,
     metaSuffix: String? = null,
@@ -345,7 +363,15 @@ fun ChatMessageBubble(
     }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().combinedClickable(
+            onClickLabel = "Return to conversation",
+            onClick = onOpen,
+            onLongClickLabel = "Copy message",
+            onLongClick = if (body.isBlank()) null else ({
+                ChatClipboardHelper.copyText(context, "Message", body)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }),
+        ),
         horizontalAlignment = if (fromMe) Alignment.End else Alignment.Start,
     ) {
         if (!fromMe && !senderName.isNullOrBlank() && !groupedWithPrev) {
@@ -371,14 +397,7 @@ fun ChatMessageBubble(
             border = null,
             modifier = Modifier
                 .widthIn(max = 304.dp)
-                .clip(shape)
-                .combinedClickable(
-                    onClick = {},
-                    onLongClick = {
-                        ChatClipboardHelper.copyText(context, "Message", body)
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    },
-                ),
+                .clip(shape),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (body.isNotBlank() || footerContent == null) {
@@ -414,11 +433,11 @@ internal val CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 
 @Composable
 fun ChatComposerBar(
+    visit: Any,
     value: String,
     placeholder: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
-    modifier: Modifier = Modifier,
     onRequestAiDraft: (() -> Unit)? = null,
     isDraftLoading: Boolean = false,
     isSending: Boolean = false,
@@ -426,15 +445,11 @@ fun ChatComposerBar(
     aiDraftLabel: String = "Draft Reply",
     fieldModifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Surface(
         color = MaterialTheme.colorScheme.background,
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(bottom = if (imeVisible) 0.dp else CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE),
+            .ownerComposerPadding(visit, CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))

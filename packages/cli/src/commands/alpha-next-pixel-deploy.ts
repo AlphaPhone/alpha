@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { CliContext } from "../runner.ts";
+import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
 import { buildEmulatorPlan, type ControlTelemetryInspection } from "./alpha-next-emulator.ts";
 
 /** Result of one live execution stage during `pixel-deploy --execute`. */
@@ -32,7 +33,7 @@ export interface InstalledCoreSummary {
   readonly certSha256: string | null;
 }
 
-/** Parsed summary of local AlphaCore and thin APKs built in the workspace. */
+/** Local APK candidates by filename. The thin list includes every APK except the Core candidate. */
 export interface LocalSuiteApkSummary {
   readonly coreApkPath: string | null;
   readonly coreVersionCode: number | null;
@@ -107,6 +108,13 @@ export interface PixelDeviceInspection {
   readonly bootloaderUnlocked: boolean;
   readonly verityMode: string | null;
   readonly installedCore: InstalledCoreSummary;
+  /** Dry-run observations of package names only. Null lists mean the owner installation could not be checked. */
+  readonly nativePackages?: {
+    readonly userId: 0;
+    readonly expectedCount: number;
+    readonly installed: readonly string[] | null;
+    readonly missing: readonly string[] | null;
+  };
 }
 
 /** Compatibility analysis between installed Pixel 10a `AlphaPhone` and local Alpha NEXT APKs. */
@@ -529,7 +537,9 @@ export function evaluatePixelCompatibility(
   const hasChatModel = discoveredModels.some((item) => item.role === "chat");
 
   if (!device.connected) {
-    warnings.push(`Pixel device ${device.serial} is not connected over ADB; showing static deployment plan.`);
+    warnings.push(device.nativePackages
+      ? "No verified Pixel owner connection. Showing a static deployment plan."
+      : `Pixel device ${device.serial} is not connected over ADB; showing static deployment plan.`);
   }
   if (certMismatch) {
     warnings.push(
@@ -548,7 +558,9 @@ export function evaluatePixelCompatibility(
     );
   }
   if (localApks.thinApkPaths.length < 18) {
-    warnings.push(`Only ${String(localApks.thinApkPaths.length)}/18 thin APKs discovered locally; build the full 18-app suite before deploying.`);
+    warnings.push(device.nativePackages
+      ? `Found ${String(localApks.thinApkPaths.length)} local APK candidates for the legacy 18-app deployment. Check their package identities before deploying.`
+      : `Only ${String(localApks.thinApkPaths.length)}/18 thin APKs discovered locally; build the full 18-app suite before deploying.`);
   }
   if (!hasChatModel) {
     warnings.push("Primary Gemma 4 E2B GGUF not found in --models-dir; download models before offline --execute.");
@@ -718,30 +730,59 @@ function emptyDeviceInspection(serial: string): PixelDeviceInspection {
   };
 }
 
-function inspectPixelDeviceReadOnly(adbPath: string | null, serial: string): PixelDeviceInspection {
-  if (!adbPath) return emptyDeviceInspection(serial);
+// spec/app/image/index.md, "Story: Stage Alpha into an image"
+function nativePackages(packages?: ReadonlySet<string>): NonNullable<PixelDeviceInspection["nativePackages"]> {
+  const expected = PIXEL_NATIVE_SUITE_ENTRIES.map((app) => app.applicationId);
+  return {
+    userId: 0,
+    expectedCount: expected.length,
+    installed: packages ? expected.filter((id) => packages.has(id)) : null,
+    missing: packages ? expected.filter((id) => !packages.has(id)) : null,
+  };
+}
+
+function inspectPixelDeviceReadOnly(adbPath: string | null, serial: string, dryRun: boolean): PixelDeviceInspection {
+  const unavailable = () => ({
+    ...emptyDeviceInspection(serial),
+    ...(dryRun ? { nativePackages: nativePackages() } : {}),
+  });
+  if (!adbPath) return unavailable();
   try {
     const devices = execFileSync(adbPath, ["devices"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    const connected = devices.split(/\r?\n/).some((line) => line.trim().startsWith(`${serial}\tdevice`) || line.trim().startsWith(`${serial} `));
-    if (!connected) return emptyDeviceInspection(serial);
-    const readProp = (prop: string): string | null => {
-      const value = execFileSync(adbPath, ["-s", serial, "shell", "getprop", prop], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
-      return value !== "" ? value : null;
-    };
+    const connected = devices.split(/\r?\n/).some((line) => {
+      if (!dryRun) return line.trim().startsWith(`${serial}\tdevice`) || line.trim().startsWith(`${serial} `);
+      const [id, state] = line.trim().split(/\s+/);
+      return id === serial && state === "device";
+    });
+    if (!connected) return unavailable();
+    const shell = (...args: string[]) => execFileSync(adbPath, ["-s", serial, "shell", ...args], {
+      encoding: "utf8",
+      maxBuffer: 10 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const readProp = (prop: string) => shell("getprop", prop) || null;
     const deviceCodename = readProp("ro.product.device");
+    const owner = () => readProp("ro.serialno") === serial && shell("am", "get-current-user") === "0";
+    if (dryRun && (deviceCodename !== "stallion" || !owner())) return unavailable();
     const displayId = readProp("ro.build.display.id");
     const buildType = readProp("ro.build.type");
     const debuggable = readProp("ro.debuggable");
     const flashLocked = readProp("ro.boot.flash.locked");
     const verityMode = readProp("ro.boot.veritymode");
-    const pkgDump = execFileSync(adbPath, ["-s", serial, "shell", "dumpsys", "package", CORE_PACKAGE], {
-      encoding: "utf8",
-      maxBuffer: 10 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const pkgDump = shell("dumpsys", "package", CORE_PACKAGE);
+    let packages: Set<string> | undefined;
+    if (dryRun) {
+      try {
+        const list = shell("pm", "list", "packages", "--user", "0", "ai.alphacompute.");
+        const rows = list ? list.split(/\r?\n/) : [];
+        if (rows.every((row) => /^package:[a-zA-Z0-9_.]+$/.test(row))) {
+          packages = new Set(rows.map((row) => row.slice("package:".length)));
+        }
+      } catch {
+        packages = undefined;
+      }
+      if (!owner() || readProp("ro.product.device") !== deviceCodename) return unavailable();
+    }
     return {
       serial,
       connected: true,
@@ -753,9 +794,10 @@ function inspectPixelDeviceReadOnly(adbPath: string | null, serial: string): Pix
       bootloaderUnlocked: flashLocked === "0",
       verityMode,
       installedCore: parsePixelPackageSummary(pkgDump),
+      ...(dryRun ? { nativePackages: nativePackages(packages) } : {}),
     };
   } catch {
-    return emptyDeviceInspection(serial);
+    return unavailable();
   }
 }
 
@@ -774,7 +816,9 @@ export interface PreparedPixelDeployPlan {
 
 /** Collect read-only Pixel 10a device, APK, and local model state for `pixel-deploy`. */
 export function preparePixelDeployPlan(flags: PixelDeployFlags, ctx: CliContext): PreparedPixelDeployPlan {
-  const serial = flags.serial ?? DEFAULT_PIXEL_SERIAL;
+  const dryRun = flags.dryRun || !flags.execute;
+  const inspect = !dryRun || (flags.serial !== undefined && /^[A-Za-z0-9_-]+$/.test(flags.serial));
+  const serial = inspect ? (flags.serial ?? DEFAULT_PIXEL_SERIAL) : "SERIAL";
   const modelsDir = flags.modelsDir ? path.resolve(ctx.cwd, flags.modelsDir) : DEFAULT_MODELS_DIR;
   const screenshotDir = flags.out ? path.resolve(ctx.cwd, flags.out) : DEFAULT_SCREENSHOT_DIR;
   const emuPlan = buildEmulatorPlan({
@@ -784,7 +828,7 @@ export function preparePixelDeployPlan(flags: PixelDeployFlags, ctx: CliContext)
     serial: undefined,
     timeout: undefined,
   }, ctx);
-  const device = inspectPixelDeviceReadOnly(emuPlan.adbPath, serial);
+  const device = inspectPixelDeviceReadOnly(inspect ? emuPlan.adbPath : null, serial, dryRun);
   const localApks = inspectLocalApks(ctx.rootDir, emuPlan.discoveredApks, emuPlan.sdkRoot);
   const discoveredModels = discoverLocalModels(modelsDir);
   const compatibility = evaluatePixelCompatibility(device, localApks, discoveredModels);

@@ -1,5 +1,6 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import type { ScreenControl, ScreenDescription } from "@elizaos/agent";
+import { prepareNamedChoice } from "@repo/ui";
 
 /** A control the view in front draws, with the element a press or fill reaches and whether it lies in the visible part of the screen. */
 export interface SeenControl {
@@ -779,7 +780,7 @@ export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill)
 /** Prepares a fill. Undefined selects the HTML path, and null records the mounted field's refusal. @throws {never} */
 export function prepareOwnedScreenFill(element: HTMLElement, value: string): OwnedScreenFill | null | undefined {
   const prepare = ownedFills.get(element);
-  return prepare === undefined ? undefined : prepare(value) ?? null;
+  return prepare === undefined ? prepareNamedChoice(element, value) : prepare(value) ?? null;
 }
 
 function fieldValue(element: HTMLElement, value: string): string | undefined {

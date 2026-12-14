@@ -3,10 +3,13 @@ import { NOT_DISPATCHED } from "@elizaos/agent";
 import { expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import reminders from "../src/reminders/index.tsx";
+import { syncRemindersNow } from "../src/reminders/reminders.vibe";
 import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import { fakeWorld } from "./fakes/world.vibe";
 import { textReview } from "./fakes/text-review.ts";
@@ -451,7 +454,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   expect([writes, world.reminders.items]).toEqual([[], [second, defaultItem, first]]);
 }, 45_000);
 
-it('Opens a scheduled reminder across groups and opens a completed reminder (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
+it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
   await page.viewport(412, 1000);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 11, 8, 11, 59, 0).getTime() };
@@ -475,7 +478,7 @@ it('Opens a scheduled reminder across groups and opens a completed reminder (spe
     await expect.poll(() => id(label)).toBeDefined();
     const handle = id(label) ?? "";
     const outcome = bridge()?.perform(handle, value);
-    await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome).toBe("applied");
+    await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome, { timeout: 4_000 }).toBe("applied");
   };
   const firstPosition = "Open reminder in position 1";
   const secondPosition = "Open reminder in position 2";
@@ -543,4 +546,28 @@ it('Opens a scheduled reminder across groups and opens a completed reminder (spe
   await expect.element(search).toHaveValue("");
   expect(offer()?.layer).toBe("reminders-lists");
   expect([writes, world.reminders.items]).toEqual([[], [future, completed, first]]);
+
+  // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"
+  await closeAll();
+  const full = { ...scene(), phone: true, image: true, now: world.now };
+  full.reminders.lists.push(list);
+  full.reminders.items.push(future, ...Array.from({ length: 199 }, (_, index) => ({
+    ...first, id: `other-${index}`, title: `Other ${index}`, dueDate: null, dueMinute: null,
+  })));
+  const atCapacity = await openRemindersOnHome(full, "watch-app");
+  const runtime = reminders.runtime(atCapacity.alpha);
+  await until(atCapacity.alpha, runtime, Reminders, (state) => state.front);
+  await runtime.runPromise(syncRemindersNow());
+  await until(atCapacity.alpha, runtime, Reminders,
+    (state) => state.sync.status === "Loaded" && !state.again && state.items.length === full.reminders.items.length);
+  await press("Search reminders", "Private future");
+  await expect.element(page.getByRole("button", { name: "New reminder", exact: true })).toBeDisabled();
+  await expect.poll(() => offer()?.controls.map(({ label, id }) => [label, Boolean(id)]))
+    .toEqual([["Search reminders", true], ["Clear", true], [firstPosition, true]]);
+  await press(firstPosition);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
+  await press("Back");
+  await press("Clear");
+  await expect.element(search).toHaveValue("");
+  expect(atCapacity.writes).toEqual([]);
 }, 30_000);

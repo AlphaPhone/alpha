@@ -24,6 +24,7 @@ import android.os.UserManager;
 import android.util.Log;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.function.BooleanSupplier;
 
 /**
  * Persistent foreground service keeping the native floating Ask Alpha overlay and cross-app
@@ -45,6 +46,7 @@ public final class AlphaFloatingOverlayService extends Service {
     private static final int NOTIFICATION_ID = 4109;
 
     private static volatile AlphaFloatingOverlayService activeInstance;
+    private static volatile long voiceHostGeneration;
     private static volatile boolean voiceMicActive;
     private static volatile boolean voicePlaybackActive;
     private static volatile boolean microphoneRefused;
@@ -147,14 +149,19 @@ public final class AlphaFloatingOverlayService extends Service {
     }
 
     private void postPromoteForeground() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            promoteForeground();
-            return;
-        }
-        Handler handler = mainHandler;
-        if (handler != null) {
-            handler.post(this::promoteForeground);
-        }
+        if (Looper.myLooper() == Looper.getMainLooper()) promoteIfCurrent();
+        else if (mainHandler != null) mainHandler.post(this::promoteIfCurrent);
+    }
+
+    private void promoteIfCurrent() {
+        if (activeInstance == this) promoteForeground();
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    static BooleanSupplier currentVoiceHost() {
+        if (activeInstance == null) return () -> false;
+        long visit = voiceHostGeneration;
+        return () -> activeInstance != null && visit == voiceHostGeneration;
     }
 
     static boolean freshRequest(Intent intent, long now) {
@@ -168,6 +175,10 @@ public final class AlphaFloatingOverlayService extends Service {
             || serving != null && AlphaAppAsk.matchesOwner(intent, serving.ownerScope(), serving.epoch(), now);
     }
 
+    private static boolean optionalBoolean(Intent intent, String key) {
+        return !intent.hasExtra(key) || intent.getBooleanExtra(key, false) == intent.getBooleanExtra(key, true);
+    }
+
     static boolean acceptsVoiceHandoff(Intent intent, AlphaAgentService.Session serving, long now) {
         if (serving == null || intent == null || !ACTION_HANDOFF_VOICE.equals(intent.getAction())
             || !freshRequest(intent, now) || serving.epoch() != intent.getLongExtra("handoff_epoch", 0L)
@@ -176,11 +187,11 @@ public final class AlphaFloatingOverlayService extends Service {
         if (!AlphaVoiceContinuation.fromOverlay(source) && !"native-assistant".equals(source)) return false;
         String conversation = intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION);
         if (conversation == null || intent.getStringExtra(EXTRA_HANDOFF_HEARD) == null) return false;
+        if (!optionalBoolean(intent, EXTRA_HANDOFF_NEW_CONVERSATION)
+            || !optionalBoolean(intent, AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED)) return false;
         boolean fresh = intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false);
-        if (intent.hasExtra(EXTRA_HANDOFF_NEW_CONVERSATION)
-            && fresh != intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, true)) return false;
         if (conversation.isEmpty()) return true;
-        return !fresh && conversation.length() <= 256 && conversation.matches("[A-Za-z0-9_-][A-Za-z0-9_.:-]*");
+        return !fresh && AlphaIpcContract.isConversationId(conversation);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -203,14 +214,17 @@ public final class AlphaFloatingOverlayService extends Service {
                 AlphaVoiceContinuation.decline(finalWords);
                 return START_STICKY;
             }
-            java.util.function.BooleanSupplier sameOwner = () -> activeInstance == this
-                && AlphaIpcContract.isInteractiveAndUnlocked(this) && serving.equals(AlphaAgentService.servingSession(this));
+            Context app = getApplicationContext();
+            BooleanSupplier host = currentVoiceHost();
+            BooleanSupplier sameOwner = () -> host.getAsBoolean()
+                && AlphaIpcContract.isInteractiveAndUnlocked(app) && serving.equals(AlphaAgentService.servingSession(app));
             controller.continueVoiceFromHandoff(
                 intent.getStringExtra(EXTRA_HANDOFF_SOURCE),
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
                 intent.getStringExtra(EXTRA_HANDOFF_HEARD),
                 intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false),
                 finalWords,
+                intent.getBooleanExtra(AlphaVoiceContinuation.EXTRA_SPEAKER_MUTED, false),
                 () -> freshRequest(intent, android.os.SystemClock.elapsedRealtime()) && sameOwner.getAsBoolean(),
                 sameOwner
             );
@@ -225,9 +239,10 @@ public final class AlphaFloatingOverlayService extends Service {
     @Override public void onDestroy() {
         if (activeInstance == this) {
             activeInstance = null;
+            voiceHostGeneration++;
             voiceMicActive = false;
             voicePlaybackActive = false;
-            AlphaFloatingOverlayController.shared(this).detachFallbackService(this);
+            AlphaFloatingOverlayController.shared(this).onVoiceHostDestroyed(this);
         }
         super.onDestroy();
     }
@@ -238,7 +253,10 @@ public final class AlphaFloatingOverlayService extends Service {
 
     /** Prints Ask Alpha's state for {@code dumpsys}; Android calls this on the main thread. */
     @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
-        AlphaFloatingOverlayController.shared(this).dumpState(out);
+        var controller = AlphaFloatingOverlayController.shared(this);
+        controller.dumpState(out);
+        if (BuildConfig.DEBUG && BuildConfig.ALPHA_CORE_HEADLESS && args != null && args.length > 0
+            && "calendar-visibility".equals(args[args.length - 1])) controller.dumpCalendarVisibility(out);
     }
 
     private void promoteForeground() {

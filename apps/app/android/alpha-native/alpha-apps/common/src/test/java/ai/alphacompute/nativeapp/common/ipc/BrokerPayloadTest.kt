@@ -1,15 +1,28 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaCloudCallback
+import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaRequestCallback
+import ai.alphacompute.ipc.IAlphaStreamCallback
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageInfo
+import android.content.pm.Signature
 import android.os.ParcelFileDescriptor
 import java.io.RandomAccessFile
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +34,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -28,6 +43,118 @@ import org.robolectric.annotation.Config
 class BrokerPayloadTest {
     @get:Rule val tmp = TemporaryFolder()
     private val binary = BrokerRequestFrame("media", "GET", "/photo", expectsBinary = true)
+
+    // spec/app/platform/index.md, "Story: Talk to the resident agent"
+    @Test
+    fun retryReplacesThePendingBindingAndRetiresTheOldStatusListener() {
+        val connections = mutableListOf<ServiceConnection>()
+        val retired = mutableListOf<ServiceConnection>()
+        val app = RuntimeEnvironment.getApplication()
+        val caller = "test.alpha.caller"
+        val core = AlphaBinderContract.CORE_PACKAGE
+        val settings = "ai.alphacompute.os.settings"
+        fun install(name: String, signer: Int) {
+            shadowOf(app.packageManager).installPackage(PackageInfo().apply {
+                packageName = name
+                signatures = arrayOf(Signature(byteArrayOf(signer.toByte())))
+            })
+        }
+        install(caller, 1)
+        install(core, 1)
+        val opened = mutableListOf<Intent>()
+        val context = object : ContextWrapper(app) {
+            override fun getPackageName() = caller
+            override fun getApplicationContext(): Context = this
+            override fun bindService(intent: Intent, conn: ServiceConnection, flags: Int): Boolean {
+                assertEquals(core, intent.`package`)
+                connections += conn
+                return true
+            }
+            override fun unbindService(conn: ServiceConnection) { retired += conn }
+            override fun startActivity(intent: Intent) { opened += intent }
+        }
+        val subscriptions = LinkedBlockingQueue<Pair<String, IAlphaEventCallback>>()
+        val broker = object : IAlphaAgentBroker.Stub() {
+            override fun getStatusJson() = """{"state":"starting"}"""
+            override fun subscribeEvents(subId: String, topic: String, clientId: String, cb: IAlphaEventCallback) {
+                assertEquals("status", topic)
+                subscriptions.add(subId to cb)
+            }
+            override fun unsubscribeEvents(subId: String) = Unit
+            override fun lifecycleCommand(command: String): String = error("Unexpected lifecycle command")
+            override fun abort(id: String): Boolean = error("Unexpected abort")
+            override fun retireChatTurn(callId: String, leavePage: Boolean): Unit = error("Unexpected chat during connection retry")
+            override fun pullCalendarCompletion(callId: String, requestJson: String, cb: IAlphaRequestCallback): Unit =
+                error("Unexpected calendar completion during connection retry")
+            override fun request(id: String, method: String, path: String, bytes: ByteArray?, fd: ParcelFileDescriptor?,
+                headers: String?, cb: IAlphaRequestCallback) = error("Unexpected request")
+            override fun requestStream(id: String, method: String, path: String, bytes: ByteArray?, fd: ParcelFileDescriptor?,
+                headers: String?, cb: IAlphaStreamCallback) = error("Unexpected stream")
+        }
+        val name = ComponentName(core, "$core.ipc.AlphaAgentBrokerService")
+        val client = ResilientAlphaAgentTransport(AndroidBinderBrokerProbe(context))
+        val running = """{"state":"running","epoch":1,"ownerScope":"${"b".repeat(64)}"}"""
+        try {
+            client.connect()
+            val pending = connections.single()
+            assertTrue(client.retryWhileWaiting())
+            assertSame(pending, retired.single())
+            pending.onServiceConnected(name, broker)
+            assertEquals(TransportMode.LOCAL_FALLBACK, client.connectionState.value.mode)
+            connections.last().onServiceConnected(name, broker)
+            val old = requireNotNull(subscriptions.poll(3, TimeUnit.SECONDS))
+            assertEquals(TransportMode.BINDER_LIVE, client.connectionState.value.mode)
+            val signedOut = """{"state":"stopped","available":true,"signInRequired":true}"""
+            old.second.onEvent(old.first, 1, """{"state":"stopped","available":true,"signInRequired":"true"}""")
+            assertFalse(client.signInRequired.value)
+            old.second.onEvent(old.first, 2, signedOut)
+            assertTrue(client.signInRequired.value)
+            assertNull(client.ownerSession.value)
+            assertTrue(client.retryWhileWaiting())
+            assertFalse(client.signInRequired.value)
+            connections.last().onServiceConnected(name, broker)
+            val current = requireNotNull(subscriptions.poll(3, TimeUnit.SECONDS))
+            old.second.onEvent(old.first, 3, running)
+            old.second.onEvent(old.first, 4, signedOut)
+            assertNull(client.ownerSession.value)
+            assertFalse(client.signInRequired.value)
+            current.second.onEvent(current.first, 1, signedOut)
+            assertTrue(client.signInRequired.value)
+            current.second.onEvent(current.first, 2, """{"state":"starting"}""")
+            assertFalse(client.signInRequired.value)
+            current.second.onEvent(current.first, 3, signedOut)
+            assertNull(client.ownerSession.value)
+            current.second.onEvent(current.first, 4, running)
+            assertFalse(client.signInRequired.value)
+            current.second.onEvent(current.first, 3, signedOut)
+            assertFalse(client.signInRequired.value)
+            val owner = requireNotNull(client.ownerSession.value)
+            old.second.onEnd(old.first, "failed", "NotReady")
+            assertSame(owner, client.ownerSession.value)
+            assertFalse(client.retryWhileWaiting())
+            assertEquals(3, connections.size)
+            current.second.onEvent(current.first, 5, signedOut)
+            assertNull(client.ownerSession.value)
+            assertTrue(client.signInRequired.value)
+        } finally {
+            client.disconnect()
+        }
+        assertFalse(client.signInRequired.value)
+
+        assertTrue(opened.isEmpty())
+        shadowOf(app.getSystemService(android.os.UserManager::class.java)).setUserForeground(true)
+        install(settings, 2)
+        assertFalse(AlphaCrossAppIntents.openAlphaSettings(context))
+        assertTrue(opened.isEmpty())
+        install(settings, 1)
+        assertTrue(AlphaCrossAppIntents.openAlphaSettings(context))
+        assertEquals(settings, opened.single().`package`)
+        assertEquals("$settings.OPEN", opened.single().action)
+        assertNull(opened.single().extras)
+        assertTrue(AlphaCrossAppIntents.openAlphaSettings(context, account = true))
+        assertEquals(setOf("$settings.EXTRA_ROUTE"), opened.last().extras?.keySet())
+        assertEquals("account", opened.last().getStringExtra("$settings.EXTRA_ROUTE"))
+    }
 
     private fun descriptor(size: Int): ParcelFileDescriptor {
         val file = tmp.newFile()
@@ -86,6 +213,93 @@ class BrokerPayloadTest {
             assertNull(binary.decodeResponse(id, 200, body, input))
             assertFalse(fd.valid())
         }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarCompletionAcknowledgesOnlyADurableMatchingReplyInTheCurrentVisit() = runBlocking {
+        val origin = CalendarOrigin("a".repeat(64), 23, "conversation", "acc8316f-4161-45a3-8541-6903fc8b0eff", "user")
+        val result = CalendarCompletion(origin, "result", "Two events match.")
+        assertEquals(result, CalendarCompletion.decode(result.encode()))
+        for (case in listOf("ok", "absent", "stale", "lost", "disk", "id", "source", "request", "chat", "text", "extra")) {
+            var current = true
+            var saved = false
+            val calls = mutableListOf<String>()
+            val accepted = exchangeCalendarCompletion(origin, { current }, {
+                assertEquals(result, it)
+                saved = true
+                if (case == "lost") current = false
+                case != "disk"
+            }) { id, json, callback ->
+                val request = JSONObject(json)
+                val ack = request.remove("ackMessageId")
+                assertEquals(origin, CalendarOrigin.decode(request))
+                assertTrue(id !in calls)
+                calls += id
+                if (ack != null) {
+                    assertEquals("result", ack)
+                    assertTrue(saved)
+                    callback.onResponse(id, 204, null, null)
+                } else {
+                    val body = origin.encode().apply {
+                        remove("epoch")
+                        remove("ownerScope")
+                        put("messageId", result.messageId)
+                        put("text", result.text)
+                        when (case) {
+                            "source" -> put("inReplyTo", "another")
+                            "request" -> put("requestId", "another")
+                            "chat" -> put("conversationId", "another")
+                            "text" -> put("text", " ")
+                            "extra" -> put("actions", "refuse")
+                            "stale" -> current = false
+                        }
+                    }
+                    callback.onResponse(
+                        if (case == "id") "other" else id, if (case == "absent") 204 else 200,
+                        JSONObject().put("reply", body).toString().toByteArray(), null,
+                    )
+                }
+            }
+            assertEquals(case, case == "ok", accepted)
+            assertEquals(case, case in listOf("ok", "disk", "lost"), saved)
+            assertEquals(case, if (case == "ok") 2 else 1, calls.size)
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun retiringAPullCancelsOnlyThePendingBrokerCallAndIgnoresItsLateReply() = runBlocking {
+        val origin = CalendarOrigin("a".repeat(64), 23, "conversation", "acc8316f-4161-45a3-8541-6903fc8b0eff", "user")
+        val sent = CompletableDeferred<Pair<String, IAlphaRequestCallback>>()
+        val aborted = mutableListOf<String>()
+        val pending = async {
+            exchangeCalendarCompletion(origin, { true }, { error("Retired delivery") }, { aborted.add(it) }) { id, _, callback ->
+                sent.complete(id to callback)
+            }
+        }
+        val (id, callback) = withTimeout(3_000) { sent.await() }
+        pending.cancelAndJoin()
+        assertEquals(listOf(id), aborted)
+        val late = descriptor(32)
+        val fd = late.fileDescriptor
+        callback.onResponse(id, 200, null, late)
+        assertFalse(fd.valid())
+    }
+
+    @Test
+    fun completionStatusChangesOnlyTheCueAndNeverTheOwnerSession() {
+        val payload = JSONObject().put("state", "running").put("ownerScope", "c".repeat(64)).put("epoch", 7)
+        val active = requireNotNull(ResidentSession.read(payload.toString()))
+        assertEquals(0L, active.calendarCompletionRevision.value)
+        for (value in listOf(7, -1, "8", 3.2, 8_000_000_000L)) {
+            payload.put("calendarCompletionRevision", value)
+            assertSame(active, ResidentSession.read(payload.toString(), active))
+            assertEquals(if (value is Long) value else 7L, active.calendarCompletionRevision.value)
+        }
+        payload.remove("calendarCompletionRevision")
+        payload.put("epoch", 8)
+        assertEquals(0L, ResidentSession.read(payload.toString(), active)?.calendarCompletionRevision?.value)
     }
 
     private val request = BrokerRequestFrame("cloud", "POST", "/test", bodyJson = "{}")

@@ -193,10 +193,11 @@ export effect function retryNoticeDelivery(id: number): boolean!!Posting.Machine
 
 // spec/app/notices/posting.md, "When the owner's tap on it is spent, nothing is posted after that"
 /** Close a delivery once its tap is spent or the notice is dismissed. */
-export effect function markNoticeSpent(id: number): boolean!!Posting.Machine {
+export effect function markNoticeSpent(id: number, owner?: number): boolean!!Posting.Machine {
   const machine = try Posting.Machine
   if (!Posting.canSpent(try machine.get(), id)) return false
-  return try contained(machine.send({ type: "spent", id }), "spending notice delivery")
+  return try contained(machine.send({ type: "spent", id }, (state) =>
+    owner === undefined || Posting.held(state, id).owner === owner), "spending notice delivery")
 }
 
 // spec/app/notices/posting.md, "Whoever asked for the notice is told once that it was shown, acted on, refused twice, or cannot be known"

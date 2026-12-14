@@ -34,6 +34,8 @@ data class SendDraftState(
     val isSubmitting: Boolean = false,
 )
 
+enum class WalletCopy { READY, COPIED, FAILED }
+
 data class WalletUiState(
     val activeTab: WalletSectionTab = WalletSectionTab.CRYPTO,
     val isLoading: Boolean = false,
@@ -47,7 +49,7 @@ data class WalletUiState(
     val operations: List<WalletOperation> = emptyList(),
     val activeSheet: WalletSheet = WalletSheet.NONE,
     val selectedReceiveFamily: WalletFamily = WalletFamily.EVM,
-    val copiedAddress: String? = null,
+    val copyStatus: WalletCopy = WalletCopy.READY,
     val sendDraft: SendDraftState = SendDraftState(),
     val activeReview: WalletReviewTerms? = null,
     val isReviewLoading: Boolean = false,
@@ -62,12 +64,14 @@ data class WalletUiState(
     val passEditor: PassEditor = PassEditor(),
     val isSavingPass: Boolean = false,
     val passBrightnessBoosted: Boolean = false,
-    val copiedPassCode: String? = null,
     val isImportingPass: Boolean = false,
     val isOpeningBankLink: Boolean = false,
     val passNoticeMessage: String? = null,
     val passErrorMessage: String? = null,
 ) {
+    val receiveAccount: WalletAccount?
+        get() = accounts.firstOrNull { it.family == selectedReceiveFamily } ?: accounts.firstOrNull()
+
     val selectedPass: WalletPassRecord?
         get() = selectedPassId?.let { id -> passes.firstOrNull { it.id == id } }
 
@@ -159,7 +163,7 @@ class WalletStore(
         passEditor = passEditor,
         isSavingPass = isSavingPass,
         passBrightnessBoosted = passBrightnessBoosted,
-        copiedPassCode = copiedPassCode,
+        copyStatus = if (activeSheet == WalletSheet.PASS_DETAIL) copyStatus else WalletCopy.READY,
         isImportingPass = isImportingPass,
         isOpeningBankLink = isOpeningBankLink,
         passNoticeMessage = passNoticeMessage,
@@ -347,17 +351,42 @@ class WalletStore(
                 isReviewLoading = false,
                 sendDraft = SendDraftState(),
                 selectedReceiveFamily = targetFamily,
-                copiedAddress = null,
+                copyStatus = WalletCopy.READY,
             )
         }
     }
 
     fun selectReceiveFamily(family: WalletFamily) {
-        _uiState.update { it.copy(selectedReceiveFamily = family, copiedAddress = null) }
+        _uiState.update { it.copy(selectedReceiveFamily = family, copyStatus = WalletCopy.READY) }
     }
 
-    fun markAddressCopied(address: String) {
-        _uiState.update { it.copy(copiedAddress = address, noticeMessage = "Address copied to clipboard.") }
+    internal fun hideReceive() {
+        if (_uiState.value.activeSheet == WalletSheet.RECEIVE) closeSheet()
+    }
+
+    internal fun copyShown(
+        shown: WalletUiState,
+        text: String,
+        current: () -> Boolean,
+        write: (String) -> Boolean,
+    ) {
+        val expected = when (shown.activeSheet) {
+            WalletSheet.RECEIVE -> shown.receiveAccount?.address?.takeIf {
+                shown.activeTab == WalletSectionTab.CRYPTO && shown.canReceive
+            }
+            WalletSheet.PASS_DETAIL -> shown.selectedPass?.takeIf {
+                shown.activeTab == WalletSectionTab.PASSES && it.hasBarcode
+            }?.barcodeValue
+            else -> null
+        }
+        if (text.isBlank() || expected != text || shown !== _uiState.value || !current()) return
+        val copied = try {
+            write(text)
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (shown !== _uiState.value || !current()) return
+        _uiState.compareAndSet(shown, shown.copy(copyStatus = if (copied) WalletCopy.COPIED else WalletCopy.FAILED))
     }
 
     fun openSendSheet() {
@@ -658,11 +687,10 @@ class WalletStore(
                 activeReview = null,
                 sendDraft = SendDraftState(),
                 isReviewLoading = false,
-                copiedAddress = null,
+                copyStatus = WalletCopy.READY,
                 passEditor = PassEditor(),
                 selectedPassId = null,
                 passBrightnessBoosted = false,
-                copiedPassCode = null,
             )
         }
     }
@@ -779,7 +807,7 @@ class WalletStore(
                 selectedPassId = pass.id,
                 passEditor = PassEditor(),
                 passBrightnessBoosted = pass.hasBarcode,
-                copiedPassCode = null,
+                copyStatus = WalletCopy.READY,
                 passErrorMessage = null,
             )
         }
@@ -788,10 +816,6 @@ class WalletStore(
     fun togglePassBrightness() {
         if (_uiState.value.selectedPassId == null) return
         _uiState.update { it.copy(passBrightnessBoosted = !it.passBrightnessBoosted) }
-    }
-
-    fun markPassCodeCopied(code: String) {
-        _uiState.update { it.copy(copiedPassCode = code, passNoticeMessage = "Code copied to clipboard.") }
     }
 
     fun dismissPassNotice() {
@@ -1007,7 +1031,7 @@ class WalletStore(
                     state.activeSheet
                 },
                 passBrightnessBoosted = if (closingSelected) false else state.passBrightnessBoosted,
-                copiedPassCode = if (closingSelected) null else state.copiedPassCode,
+                copyStatus = if (closingSelected) WalletCopy.READY else state.copyStatus,
                 passNoticeMessage = "Pass removed from this device.",
                 passErrorMessage = null,
             )

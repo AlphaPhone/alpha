@@ -2,21 +2,21 @@ package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.ipc.IAlphaContextRegistry
+import ai.alphacompute.ipc.NativeSelection
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
-import android.os.RemoteException
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Binder IPC contract matching `ai.alphacompute.ipc.IAlphaContextRegistry` and
@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 object AlphaContextContract {
     const val CORE_PACKAGE: String = AlphaBinderContract.CORE_PACKAGE
     const val ACTION_CONTEXT_REGISTRY: String = "ai.alphacompute.ipc.ACTION_CONTEXT_REGISTRY"
-    const val DESCRIPTOR: String = "ai.alphacompute.ipc.IAlphaContextRegistry"
 
     const val MAX_SNAPSHOT_BYTES: Int = 32_768
     const val MAX_BROWSER_PAGE_URL_CHARS: Int = 2_048
@@ -34,10 +33,6 @@ object AlphaContextContract {
     const val MIN_LEASE_MS: Long = 1_000L
     const val DEFAULT_LEASE_MS: Long = 120_000L
     const val MAX_LEASE_MS: Long = 300_000L
-
-    const val TRANSACTION_REGISTER_CLIENT: Int = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val TRANSACTION_PUBLISH_CONTEXT: Int = IBinder.FIRST_CALL_TRANSACTION + 1
-    const val TRANSACTION_CLEAR_CONTEXT: Int = IBinder.FIRST_CALL_TRANSACTION + 2
 
     fun clampLeaseMs(requestedMs: Long): Long =
         requestedMs.coerceIn(MIN_LEASE_MS, MAX_LEASE_MS)
@@ -171,6 +166,15 @@ object AlphaContextContract {
     }
 }
 
+data class SelectedObjectContext(
+    val kind: String,
+    val id: String,
+    val revision: String? = null,
+    val accountId: String? = null,
+    val sourceRevision: String? = null,
+    val occurrenceId: String? = null,
+)
+
 data class BrowserPageContext(
     val tabId: String,
     val revision: String = "1",
@@ -196,6 +200,7 @@ data class ForegroundContextSnapshot(
     val leaseMs: Long = AlphaContextContract.DEFAULT_LEASE_MS,
     val metadata: Map<String, String> = emptyMap(),
     val browserPage: BrowserPageContext? = null,
+    val selectedObject: SelectedObjectContext? = null,
 ) {
     fun toBoundedSnapshotJson(): String {
         val cleanScreen = AlphaContextContract.sanitizeSummary(screen, 48)
@@ -205,8 +210,13 @@ data class ForegroundContextSnapshot(
             ?.takeIf { it.isNotEmpty() }
 
         val safeBrowserPage = if (sensitive) null else sanitizeBrowserPage(browserPage)
+        val safeSelectedObject = selectedObject?.takeIf {
+            !sensitive && NativeSelection.accepts(
+                view, screen, it.kind, it.id, it.revision, it.accountId, it.sourceRevision, it.occurrenceId,
+            )
+        }
 
-        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage)
+        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage, safeSelectedObject)
         if (full.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
             return full
         }
@@ -217,11 +227,12 @@ data class ForegroundContextSnapshot(
                 cleanEntityId,
                 cleanSummary,
                 safeBrowserPage.copy(text = reducedText, truncated = true),
+                safeSelectedObject,
             )
             if (shrunk.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
                 return shrunk
             }
-            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null)
+            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null, safeSelectedObject)
             if (withoutPage.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
                 return withoutPage
             }
@@ -258,6 +269,7 @@ data class ForegroundContextSnapshot(
         cleanEntityId: String?,
         cleanSummary: String,
         safeBrowserPage: BrowserPageContext?,
+        safeSelectedObject: SelectedObjectContext?,
     ): String {
         return buildString {
             append("""{"source":"native","screen":"""")
@@ -290,6 +302,34 @@ data class ForegroundContextSnapshot(
                 }
                 append('}')
             }
+            if (safeSelectedObject != null) {
+                append(""","selectedObject":{"kind":"""")
+                append(BinderJsonCodec.escape(safeSelectedObject.kind))
+                append("""","id":"""")
+                append(BinderJsonCodec.escape(safeSelectedObject.id))
+                append('"')
+                if (safeSelectedObject.revision != null) {
+                    append(""","revision":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.revision))
+                    append('"')
+                }
+                if (safeSelectedObject.accountId != null) {
+                    append(""","accountId":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.accountId))
+                    append('"')
+                }
+                if (safeSelectedObject.sourceRevision != null) {
+                    append(""","sourceRevision":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.sourceRevision))
+                    append('"')
+                }
+                if (safeSelectedObject.occurrenceId != null) {
+                    append(""","occurrenceId":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.occurrenceId))
+                    append('"')
+                }
+                append('}')
+            }
             if (safeBrowserPage != null) {
                 append(""","browserPage":{"tabId":"""")
                 append(BinderJsonCodec.escape(safeBrowserPage.tabId))
@@ -315,7 +355,7 @@ data class ForegroundContextSnapshot(
 interface ContextRegistryChannel {
     val registerOnConnect: Boolean get() = false
     val isConnected: Boolean
-    fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit)
+    fun connect(onConnected: () -> Unit, onDisconnected: (Boolean) -> Unit)
     fun disconnect()
     fun registerClient(clientToken: IBinder): Boolean
     fun publishContext(
@@ -324,8 +364,9 @@ interface ContextRegistryChannel {
         snapshotJson: String,
         sensitive: Boolean,
         leaseMs: Long,
+        topSinceNanos: Long,
     ): Boolean
-    fun clearContext(view: String): Boolean
+    fun clearContext(view: String, release: Boolean): Boolean
 }
 
 class AndroidBinderContextRegistryChannel(
@@ -334,67 +375,64 @@ class AndroidBinderContextRegistryChannel(
 ) : ContextRegistryChannel {
     override val registerOnConnect: Boolean get() = browserVisitNanos != null
     private var browserSource: IAlphaBrowserPageSource? = null
+    private var client: IBinder? = null
+    private var reportedVisit = 0L
     private val appContext: Context = context.applicationContext
-    private val bound = AtomicBoolean(false)
+    private val bindingLock = Any()
+    private var binding: ServiceConnection? = null
     @Volatile
     private var remote: IBinder? = null
-    @Volatile
-    private var onConnectedCallback: (() -> Unit)? = null
-    @Volatile
-    private var onDisconnectedCallback: (() -> Unit)? = null
-
-    private val connection: ServiceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            remote = service
-            if (service != null) {
-                onConnectedCallback?.invoke()
-            }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            remote = null
-            onDisconnectedCallback?.invoke()
-        }
-
-        override fun onBindingDied(name: ComponentName?) {
-            remote = null
-            if (bound.compareAndSet(true, false)) {
-                runCatching { appContext.unbindService(this) }
-            }
-            onDisconnectedCallback?.invoke()
-        }
-
-        override fun onNullBinding(name: ComponentName?) {
-            remote = null
-            if (bound.compareAndSet(true, false)) {
-                runCatching { appContext.unbindService(this) }
-            }
-            onDisconnectedCallback?.invoke()
-        }
-    }
 
     override val isConnected: Boolean
         get() = remote != null
 
-    override fun connect(onConnected: () -> Unit, onDisconnected: () -> Unit) {
-        onConnectedCallback = onConnected
-        onDisconnectedCallback = onDisconnected
-        if (remote != null) {
-            onConnected()
-            return
+    override fun connect(onConnected: () -> Unit, onDisconnected: (Boolean) -> Unit) {
+        if (!AlphaCrossAppIntents.hasTrustedCore(appContext)) return
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                synchronized(bindingLock) {
+                    if (binding !== this) return
+                    remote = service
+                }
+                if (service != null) onConnected()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                synchronized(bindingLock) {
+                    if (binding !== this) return
+                    remote = null
+                }
+                onDisconnected(false)
+            }
+
+            override fun onBindingDied(name: ComponentName?) = endBinding(true)
+            override fun onNullBinding(name: ComponentName?) = endBinding(false)
+
+            private fun endBinding(retry: Boolean) {
+                if (releaseBinding(this)) onDisconnected(retry)
+            }
         }
-        if (registerOnConnect && !AlphaCrossAppIntents.hasTrustedCore(appContext)) return
-        if (!bound.compareAndSet(false, true)) return
+        synchronized(bindingLock) {
+            if (binding != null) return
+            binding = connection
+        }
         val intent = Intent(AlphaContextContract.ACTION_CONTEXT_REGISTRY).apply {
             setPackage(AlphaContextContract.CORE_PACKAGE)
         }
         val ok = runCatching {
             appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         }.getOrDefault(false)
-        if (!ok) {
-            bound.set(false)
+        if (!ok) releaseBinding(connection)
+    }
+
+    private fun releaseBinding(connection: ServiceConnection): Boolean {
+        synchronized(bindingLock) {
+            if (binding !== connection) return false
+            binding = null
             remote = null
         }
+        runCatching { appContext.unbindService(connection) }
+        return true
     }
 
     override fun disconnect() {
@@ -402,12 +440,7 @@ class AndroidBinderContextRegistryChannel(
             clearBrowser(release = true)
             browserSource = null
         }
-        onConnectedCallback = null
-        onDisconnectedCallback = null
-        if (bound.compareAndSet(true, false)) {
-            runCatching { appContext.unbindService(connection) }
-        }
-        remote = null
+        synchronized(bindingLock) { binding }?.let { releaseBinding(it) }
     }
 
     override fun registerClient(clientToken: IBinder): Boolean {
@@ -422,24 +455,8 @@ class AndroidBinderContextRegistryChannel(
             if (accepted) browserSource = source
             return accepted
         }
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        return try {
-            data.writeInterfaceToken(AlphaContextContract.DESCRIPTOR)
-            data.writeStrongBinder(clientToken)
-            val ok = binder.transact(AlphaContextContract.TRANSACTION_REGISTER_CLIENT, data, reply, 0)
-            if (ok) reply.readException()
-            ok
-        } catch (_: RemoteException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } catch (_: RuntimeException) {
-            false
-        } finally {
-            reply.recycle()
-            data.recycle()
-        }
+        client = clientToken
+        return true
     }
 
     override fun publishContext(
@@ -448,6 +465,7 @@ class AndroidBinderContextRegistryChannel(
         snapshotJson: String,
         sensitive: Boolean,
         leaseMs: Long,
+        topSinceNanos: Long,
     ): Boolean {
         val binder = remote ?: return false
         if (browserVisitNanos != null) {
@@ -458,28 +476,14 @@ class AndroidBinderContextRegistryChannel(
                     .publishBrowserContext(source, route, snapshotJson, sensitive, leaseMs)
             }.getOrDefault(false)
         }
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        return try {
-            data.writeInterfaceToken(AlphaContextContract.DESCRIPTOR)
-            data.writeString(view)
-            data.writeString(route)
-            data.writeString(snapshotJson)
-            data.writeInt(if (sensitive) 1 else 0)
-            data.writeLong(leaseMs)
-            val ok = binder.transact(AlphaContextContract.TRANSACTION_PUBLISH_CONTEXT, data, reply, 0)
-            if (ok) reply.readException()
-            ok
-        } catch (_: RemoteException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } catch (_: RuntimeException) {
-            false
-        } finally {
-            reply.recycle()
-            data.recycle()
-        }
+        val token = client ?: return false
+        if (topSinceNanos <= 0L) return false
+        val accepted = runCatching {
+            IAlphaContextRegistry.Stub.asInterface(binder)
+                .publishForegroundContext(token, topSinceNanos, view, route, snapshotJson, sensitive, leaseMs)
+        }.getOrDefault(false)
+        if (accepted) reportedVisit = topSinceNanos
+        return accepted
     }
 
     private fun clearBrowser(release: Boolean): Boolean {
@@ -490,28 +494,22 @@ class AndroidBinderContextRegistryChannel(
         }.getOrDefault(false)
     }
 
-    override fun clearContext(view: String): Boolean {
+    override fun clearContext(view: String, release: Boolean): Boolean {
         if (browserVisitNanos != null) return view == "browser" && clearBrowser(release = false)
         val binder = remote ?: return false
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        return try {
-            data.writeInterfaceToken(AlphaContextContract.DESCRIPTOR)
-            data.writeString(view)
-            val ok = binder.transact(AlphaContextContract.TRANSACTION_CLEAR_CONTEXT, data, reply, 0)
-            if (ok) reply.readException()
-            ok
-        } catch (_: RemoteException) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } catch (_: RuntimeException) {
-            false
-        } finally {
-            reply.recycle()
-            data.recycle()
-        }
+        val token = client ?: return false
+        if (reportedVisit <= 0L) return false
+        val cleared = runCatching {
+            IAlphaContextRegistry.Stub.asInterface(binder).clearForegroundContext(token, reportedVisit, release)
+        }.getOrDefault(false)
+        if (release && cleared) reportedVisit = 0L
+        return cleared
     }
+}
+
+internal class ContextWriteQueue(serial: Executor) : Executor by serial {
+    var writer: Any? = null
+    fun mayClear(candidate: Any) = writer == null || writer === candidate
 }
 
 /**
@@ -522,10 +520,13 @@ class AndroidBinderContextRegistryChannel(
 class AlphaContextPublisher(
     private val view: String,
     private val channel: ContextRegistryChannel,
-    private val executor: Executor = defaultExecutor(),
+    private val executor: Executor = if (channel.registerOnConnect) newWorker() else processQueue,
     private val clientTokenProvider: () -> IBinder? = { runCatching { Binder() }.getOrNull() },
 ) {
+    private enum class Clear { WITHDRAW, RELEASE }
+
     private data class EncodedSnapshot(
+        val topSinceNanos: Long,
         val view: String,
         val route: String,
         val snapshotJson: String,
@@ -534,38 +535,43 @@ class AlphaContextPublisher(
     )
 
     private val lock = Any()
+    private val writer = Any()
     private val clientToken: IBinder? by lazy { clientTokenProvider() }
     private var connectionWanted = false
     private var foreground = false
     private var clientRegistered = false
     private var pending: EncodedSnapshot? = null
-    private var clearPending = false
+    private var clearPending: Clear? = null
     private var lastDelivered: EncodedSnapshot? = null
 
     fun connect() {
         synchronized(lock) {
             connectionWanted = true
         }
-        dispatch {
-            if (!synchronized(lock) { connectionWanted }) return@dispatch
-            channel.connect(
-                onConnected = {
-                    dispatch { flushPendingLocked() }
-                },
-                onDisconnected = {
+        dispatch { connectIfWanted() }
+    }
+
+    private fun connectIfWanted() {
+        if (!synchronized(lock) { connectionWanted }) return
+        channel.connect(
+            onConnected = { dispatch { flushPendingLocked() } },
+            onDisconnected = { retry ->
+                dispatch {
                     synchronized(lock) {
                         clientRegistered = false
                         lastDelivered = null
                     }
-                },
-            )
-            flushPendingLocked()
-        }
+                    if (retry) connectIfWanted()
+                }
+            },
+        )
+        flushPendingLocked()
     }
 
-    fun publish(snapshot: ForegroundContextSnapshot) {
+    fun publish(snapshot: ForegroundContextSnapshot, topSinceNanos: Long = 0L) {
         val targetView = snapshot.view.ifBlank { view }
         val encoded = EncodedSnapshot(
+            topSinceNanos = topSinceNanos,
             view = targetView,
             route = snapshot.route,
             snapshotJson = snapshot.toBoundedSnapshotJson(),
@@ -582,13 +588,13 @@ class AlphaContextPublisher(
         }
     }
 
-    fun clear() {
+    fun clear(release: Boolean = false) {
         synchronized(lock) {
-            if (!foreground && lastDelivered == null && pending == null) return
+            if (!foreground && !release) return
             foreground = false
             pending = null
             lastDelivered = null
-            clearPending = true
+            clearPending = if (release) Clear.RELEASE else clearPending ?: Clear.WITHDRAW
         }
         dispatch { flushPendingLocked() }
     }
@@ -614,9 +620,15 @@ class AlphaContextPublisher(
     }
 
     private fun flushPendingLocked() {
-        val clear = synchronized(lock) { clearPending.also { clearPending = false } }
+        val clear = synchronized(lock) {
+            if (clearPending != null && !channel.registerOnConnect) clientRegistered = false
+            clearPending.also { clearPending = null }
+        }
         if (!channel.isConnected) return
-        if (clear) runCatching { channel.clearContext(view) }
+        val queue = executor as? ContextWriteQueue
+        if (clear != null && queue?.mayClear(writer) != false) {
+            if (runCatching { channel.clearContext(view, clear == Clear.RELEASE) }.getOrDefault(false)) queue?.writer = null
+        }
         val needsRegister = synchronized(lock) {
             if (!connectionWanted || (!foreground && !channel.registerOnConnect)) return
             !clientRegistered
@@ -625,12 +637,12 @@ class AlphaContextPublisher(
             val token = clientToken
             if (token != null && runCatching { channel.registerClient(token) }.getOrDefault(false)) {
                 synchronized(lock) { clientRegistered = true }
-            } else if (channel.registerOnConnect) {
+            } else if (channel.registerOnConnect || token != null) {
                 return
             }
         }
         val next = synchronized(lock) {
-            if (clearPending || !foreground || !connectionWanted) return
+            if (clearPending != null || !foreground || !connectionWanted) return
             val candidate = pending ?: return
             if (candidate == lastDelivered) return
             lastDelivered = null
@@ -643,11 +655,13 @@ class AlphaContextPublisher(
                 snapshotJson = next.snapshotJson,
                 sensitive = next.sensitive,
                 leaseMs = next.leaseMs,
+                topSinceNanos = next.topSinceNanos,
             )
         }.getOrDefault(false)
         if (ok) {
+            queue?.writer = writer
             synchronized(lock) {
-                if (!clearPending && foreground && pending == next) {
+                if (clearPending == null && foreground && pending == next) {
                     lastDelivered = next
                 }
             }
@@ -665,8 +679,10 @@ class AlphaContextPublisher(
                 channel = AndroidBinderContextRegistryChannel(context.applicationContext),
             )
 
-        private fun defaultExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "AlphaNativeContext").apply { isDaemon = true }
-        }
+        private val processQueue = ContextWriteQueue(newWorker())
+
+        private fun newWorker(): ExecutorService = ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(),
+        ) { runnable -> Thread(runnable, "AlphaNativeContext").apply { isDaemon = true } }
     }
 }

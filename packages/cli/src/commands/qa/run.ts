@@ -5,7 +5,7 @@ import path from "node:path";
 import { sleepMs } from "../../lib/sleep.ts";
 import { getChangedFiles } from "vibestack/qa";
 import { list, record, text } from "./device-data.ts";
-import { type CaseResult, type Check, type Observed, judged, unjudged } from "./evaluate.ts";
+import { type CaseResult, type CaseTelemetry, type Check, type Observed, judged, unjudged } from "./evaluate.ts";
 import { type QaCase, conversations, loadMatrix, pickCases } from "./matrix.ts";
 import { packedFrom } from "./rebuild.ts";
 import { ensureServices, stateOf } from "./services.ts";
@@ -22,6 +22,30 @@ export interface RunOptions {
   readonly timeoutSeconds: number;
 }
 
+export interface ModelCallUsage {
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly cachedTokens: number;
+  readonly totalTokens: number;
+}
+
+export interface RunTelemetry {
+  readonly totalCalls: number;
+  readonly avgCallsPerCase: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly cachedTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly ttftP50Ms: number;
+  readonly ttftP95Ms: number;
+  readonly latencyP50Ms: number;
+  readonly latencyP95Ms: number;
+  readonly spuriousToolCases: number;
+  readonly spuriousActionCount: number;
+  readonly spuriousOperationCount: number;
+}
+
 export interface RunReport {
   readonly model: string;
   readonly out: string;
@@ -31,6 +55,8 @@ export interface RunReport {
   /** How many of the passes left the state the case asks for to a person. */
   readonly unjudged: number;
   readonly ms: number;
+  /** Aggregated token, cost, TTFT, latency, and spurious-tool telemetry across all recorded cases. */
+  readonly telemetry?: RunTelemetry;
 }
 
 export interface ScriptedCacheEntry {
@@ -303,7 +329,87 @@ export function resultOf(byId: ReadonlyMap<string, QaCase>, one: QaCase, out: st
   };
 }
 
-function withModelCalls(modelLog: string, results: readonly CaseResult[], exact: boolean): readonly CaseResult[] {
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function parseModelUsage(raw: unknown): ModelCallUsage | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const promptTokens = nonNegativeNumber(obj.prompt_tokens) ?? nonNegativeNumber(obj.input_tokens) ?? 0;
+  const completionTokens = nonNegativeNumber(obj.completion_tokens) ?? nonNegativeNumber(obj.output_tokens) ?? 0;
+  const details = typeof obj.prompt_tokens_details === "object" && obj.prompt_tokens_details !== null
+    ? (obj.prompt_tokens_details as Record<string, unknown>)
+    : undefined;
+  const cachedTokens =
+    nonNegativeNumber(details?.cached_tokens) ??
+    nonNegativeNumber(obj.cache_read_input_tokens) ??
+    nonNegativeNumber(obj.cached_tokens) ??
+    0;
+  const totalTokens = nonNegativeNumber(obj.total_tokens) ?? (promptTokens + completionTokens);
+  if (promptTokens === 0 && completionTokens === 0 && cachedTokens === 0 && totalTokens === 0) {
+    return undefined;
+  }
+  return { promptTokens, completionTokens, cachedTokens, totalTokens };
+}
+
+export function estimateModelCostUsd(model: string, usage: ModelCallUsage): number {
+  const lowered = model.toLowerCase();
+  let inputPer1M = 2.5;
+  let cachedInputPer1M = 0.25;
+  let outputPer1M = 10.0;
+  if (lowered === "scripted" || lowered.includes("local")) {
+    return 0;
+  } else if (lowered.includes("clef-flash")) {
+    inputPer1M = 0.038;
+    cachedInputPer1M = 0.038;
+    outputPer1M = 0;
+  } else if (lowered.includes("clef-omni")) {
+    inputPer1M = 0.15;
+    cachedInputPer1M = 0.15;
+    outputPer1M = 0;
+  } else if (lowered.includes("clef")) {
+    inputPer1M = 0.24;
+    cachedInputPer1M = 0.24;
+    outputPer1M = 0;
+  } else if (lowered.includes("jev")) {
+    inputPer1M = 0.042;
+    cachedInputPer1M = 0.042;
+    outputPer1M = 0;
+  } else if (lowered.includes("haiku") || lowered.includes("mini") || lowered.includes("flash")) {
+    inputPer1M = 0.8;
+    cachedInputPer1M = 0.08;
+    outputPer1M = 4.0;
+  } else if (lowered.includes("sonnet")) {
+    inputPer1M = 3.0;
+    cachedInputPer1M = 0.3;
+    outputPer1M = 15.0;
+  } else if (lowered.includes("opus")) {
+    inputPer1M = 15.0;
+    cachedInputPer1M = 1.5;
+    outputPer1M = 75.0;
+  }
+  const uncachedPrompt = Math.max(0, usage.promptTokens - usage.cachedTokens);
+  const cost =
+    (uncachedPrompt / 1_000_000) * inputPer1M +
+    (usage.cachedTokens / 1_000_000) * cachedInputPer1M +
+    (usage.completionTokens / 1_000_000) * outputPer1M;
+  return Number(cost.toFixed(6));
+}
+
+function telemetryPercentile(values: readonly number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return Math.round(sorted[index] ?? 0);
+}
+
+export function withModelCalls(
+  modelLog: string,
+  results: readonly CaseResult[],
+  exact: boolean,
+  model = "unknown",
+): readonly CaseResult[] {
   if (!fs.existsSync(modelLog)) return results;
   const calls = fs.readFileSync(modelLog, "utf8").split("\n").flatMap((line) => {
     try {
@@ -316,14 +422,117 @@ function withModelCalls(modelLog: string, results: readonly CaseResult[], exact:
     if (result.detail === undefined || result.observed === undefined) return result;
     const { startedAt, ms, failureKind, reply } = result.observed;
     const during = calls.filter((call) => typeof call.startedAt === "number" && call.startedAt >= startedAt && call.startedAt <= startedAt + ms)
-      .map((call) => ({ ms: call.ms, status: call.status, complete: call.complete, messages: call.messages, tools: call.tools, called: call.called, args: call.args, said: text(call.said).slice(0, 300), answered: list(call.answered).map((one) => text(one).slice(0, 300)) }));
+      .map((call) => {
+        const usage = parseModelUsage(call.usage);
+        const headersMs = nonNegativeNumber(call.headersMs);
+        const firstMs = nonNegativeNumber(call.firstMs);
+        return {
+          ms: call.ms,
+          ...(headersMs === undefined ? {} : { headersMs }),
+          ...(firstMs === undefined ? {} : { firstMs }),
+          status: call.status,
+          complete: call.complete,
+          messages: call.messages,
+          tools: call.tools,
+          required: typeof call.required === "boolean" ? call.required : undefined,
+          called: call.called,
+          args: call.args,
+          said: text(call.said).slice(0, 300),
+          answered: list(call.answered).map((one) => text(one).slice(0, 300)),
+          ...(usage === undefined ? {} : { usage }),
+        };
+      });
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cachedTokens = 0;
+    let totalTokens = 0;
+    const firstMsSamples: number[] = [];
+    for (const entry of during) {
+      if (entry.usage !== undefined) {
+        promptTokens += entry.usage.promptTokens;
+        completionTokens += entry.usage.completionTokens;
+        cachedTokens += entry.usage.cachedTokens;
+        totalTokens += entry.usage.totalTokens;
+      }
+      if (typeof entry.firstMs === "number") {
+        firstMsSamples.push(entry.firstMs);
+      } else if (typeof entry.headersMs === "number") {
+        firstMsSamples.push(entry.headersMs);
+      }
+    }
+    const caseTelemetry: CaseTelemetry = {
+      calls: during.length,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      totalTokens,
+      estimatedCostUsd: estimateModelCostUsd(model, { promptTokens, completionTokens, cachedTokens, totalTokens }),
+      ...(firstMsSamples.length > 0 ? { ttftMs: firstMsSamples[0] } : {}),
+      latencyMs: ms,
+    };
     const read = record(JSON.parse(fs.readFileSync(result.detail, "utf8")));
-    fs.writeFileSync(result.detail, `${JSON.stringify({ ...read, model: { exact, calls: during } }, null, 1)}\n`);
+    fs.writeFileSync(result.detail, `${JSON.stringify({ ...read, model: { exact, calls: during, telemetry: caseTelemetry } }, null, 1)}\n`);
     const limited = during.some((call) => Number(call.status) === 429) && (exact || failureKind === "limit_reached" || reply === "");
-    return result.status === "fail" && limited
-      ? { ...result, status: "error", checks: [{ name: "model", verdict: "fail", reason: "the model provider answered 429, its rate limit, during this case, so it has no verdict: run it again" }, ...result.checks] }
-      : result;
+    const baseResult: CaseResult = { ...result, telemetry: caseTelemetry };
+    return baseResult.status === "fail" && limited
+      ? { ...baseResult, status: "error", checks: [{ name: "model", verdict: "fail", reason: "the model provider answered 429, its rate limit, during this case, so it has no verdict: run it again" }, ...baseResult.checks] }
+      : baseResult;
   });
+}
+
+export function summarizeRunTelemetry(model: string, results: readonly CaseResult[]): RunTelemetry {
+  let totalCalls = 0;
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cachedTokens = 0;
+  let totalTokens = 0;
+  let spuriousToolCases = 0;
+  let spuriousActionCount = 0;
+  let spuriousOperationCount = 0;
+  const ttftSamples: number[] = [];
+  const latencySamples: number[] = [];
+
+  for (const result of results) {
+    if (result.telemetry !== undefined) {
+      totalCalls += result.telemetry.calls;
+      promptTokens += result.telemetry.promptTokens;
+      completionTokens += result.telemetry.completionTokens;
+      cachedTokens += result.telemetry.cachedTokens;
+      totalTokens += result.telemetry.totalTokens;
+      if (result.telemetry.ttftMs !== undefined) ttftSamples.push(result.telemetry.ttftMs);
+      latencySamples.push(result.telemetry.latencyMs);
+    } else if (result.observed !== undefined) {
+      latencySamples.push(result.observed.ms);
+    }
+    if (result.spurious !== undefined) {
+      const aCount = result.spurious.actions.length;
+      const oCount = result.spurious.operations.length;
+      if (aCount > 0 || oCount > 0) {
+        spuriousToolCases += 1;
+        spuriousActionCount += aCount;
+        spuriousOperationCount += oCount;
+      }
+    }
+  }
+
+  const caseCount = results.length;
+  const estimatedCostUsd = estimateModelCostUsd(model, { promptTokens, completionTokens, cachedTokens, totalTokens });
+  return {
+    totalCalls,
+    avgCallsPerCase: caseCount === 0 ? 0 : Number((totalCalls / caseCount).toFixed(2)),
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    totalTokens,
+    estimatedCostUsd,
+    ttftP50Ms: telemetryPercentile(ttftSamples, 50),
+    ttftP95Ms: telemetryPercentile(ttftSamples, 95),
+    latencyP50Ms: telemetryPercentile(latencySamples, 50),
+    latencyP95Ms: telemetryPercentile(latencySamples, 95),
+    spuriousToolCases,
+    spuriousActionCount,
+    spuriousOperationCount,
+  };
 }
 
 function planConversations(cases: readonly QaCase[], picked: readonly QaCase[]): Planned[][] {
@@ -351,7 +560,8 @@ function finishReport(
   const counts = { pass: 0, fail: 0, error: 0, skipped: 0, "needs-setup": 0 };
   for (const result of results) counts[result.status] += 1;
   const open = results.filter((result) => result.status === "pass" && unjudged(result.checks).length > 0).length;
-  const report: RunReport = { model, out, problems, results, counts, unjudged: open, ms: Date.now() - started };
+  const telemetry = summarizeRunTelemetry(model, results);
+  const report: RunReport = { model, out, problems, results, counts, unjudged: open, ms: Date.now() - started, telemetry };
   fs.writeFileSync(path.join(out, "report.json"), `${JSON.stringify(report, null, 1)}\n`);
   return report;
 }
@@ -465,7 +675,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     running = false;
     await watching;
     tell();
-    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(byId, one, out, logTail)), jobs === 1);
+    const freshResults = withModelCalls(services.modelLog, uncached.map((one) => resultOf(byId, one, out, logTail)), jobs === 1, services.model);
     for (const result of freshResults) if (!told.has(result.id) || result.status === "error") said(lineOf(result));
     if (isScripted) {
       const now = new Date().toISOString();

@@ -22,6 +22,17 @@ refuses a save of a version that is no longer the newest.
 > the agent offers, each later step working on what an earlier one gave,
 > choosing notes and calendars from what my phone holds.
 
+In a blank launcher step, Ask Alpha can fill **Step** with **Calendar**
+when the phone offers it. Ask Alpha cannot switch into or out of Calendar
+while sources load or a prior run-day selection or day count remains.
+Switching steps cannot discard existing input, request calendar access
+or start loading calendars. Once the owner has
+loaded calendars on a phone that supports dates relative to a run,
+Ask Alpha can press **Date range** to inspect the choices or fill it
+with **Fixed dates** or **From the run day**. The same editor shows **From**
+and **Until** or **Days**. Choosing a range mode reads no events and
+neither adds the step nor saves or runs the workflow.
+
 In standalone Workflows, Ask Alpha can open Add to Workflows, expand More
 options, and open Steps. It can fill the draft Name and Text for the
 Supplied text step and add it through the visible form. With an earlier step
@@ -193,6 +204,9 @@ pure def addStep(b: Builder, op: T::Operation, source: int, text: int, items: in
 
 ### A step is removed from the end, so no step loses what it reads
 
+If removing a step takes away the unfinished step's operation or its
+chosen input, its fields clear. A prefix never becomes supplied text.
+
 ```quint
 pure def canRemoveStep(b: Builder): bool = unlocked(b) and b.steps.length() >= 1
 
@@ -348,28 +362,38 @@ pure def draftKept(b: Builder, write: int, result: Written, held: int): Builder 
 
 ### When another window saved the draft meanwhile, the owner keeps theirs or takes the saved one
 
+Taking the saved copy restores its name, steps and schedule together.
+The unfinished step, source choices and prompt belong to the previous copy.
+
 ```quint
 pure def canKeepMine(b: Builder): bool = D::canChoose(b.draft)
 
 pure def keepMine(b: Builder): Builder = { ...b, draft: D::keepMine(b.draft) }
 
-pure def canTakeSaved(b: Builder, steps: List[T::Step]): bool = D::canChoose(b.draft) and not(Q::kept(b.save)) and T::shaped(steps)
+pure def canTakeSaved(b: Builder, steps: List[T::Step], name: int, when: S::When): bool =
+  D::canChoose(b.draft) and not(Q::kept(b.save)) and T::shaped(steps) and 0 <= name and name <= maxName and S::wellFormed(when)
 
-pure def takeSaved(b: Builder, steps: List[T::Step]): Builder =
-  { ...b, draft: D::takeSaved(b.draft), steps: steps, next: steps.foldl(b.next, (n, s) => if (s.id >= n) s.id + 1 else n),
+pure def takeSaved(b: Builder, steps: List[T::Step], name: int, when: S::When): Builder =
+  { ...b, draft: D::takeSaved(b.draft), steps: steps, name: name, when: when,
+    discarding: false, choices: { ...b.choices, status: R::Idle },
+    next: steps.foldl(b.next, (n, s) => if (s.id >= n) s.id + 1 else n),
     review: V::dismiss(V::revise(b.review)) }
 ```
 
 ### Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for
 
-A draft whose save is kept, or in conflict, cannot be discarded.
+A draft whose save is kept, or in conflict, cannot be discarded. The
+first tap keeps the fields intact. Confirmation clears the unfinished
+step, its sources and the prompt as well. A fresh schedule starts at
+the default time. An earlier field handle cannot edit the new draft.
 
 ```quint
 pure def canDiscard(b: Builder): bool =
   b.open and not(Q::kept(b.save)) and b.draft.sync != D::Conflicted and (b.steps.length() >= 1 or b.name >= 1 or b.workflow >= 1)
 
 pure def discard(b: Builder): Builder =
-  if (b.discarding) { ...changed(b.draft, b), steps: List(), name: 0, workflow: 0, version: 0, when: { ...b.when, preset: S::Manual, days: Set() } }
+  if (b.discarding) { ...changed(b.draft, b), steps: List(), name: 0, workflow: 0, version: 0,
+    when: initial.when, choices: { ...b.choices, status: R::Idle } }
   else { ...b, discarding: true }
 ```
 

@@ -61,7 +61,7 @@ account screen shows from the phone and the shell.
 
 The connection numbers each start and each stop, knows whether the start
 launched the agent or joined one already running, why the agent last went
-down, how many automatic starts were made since it was last up, who holds
+down, how many retries it has made in this recovery attempt, who holds
 it stopped, and the last check that it is alive.
 
 ```quint
@@ -73,7 +73,8 @@ type Why = NotYet | StartFailed | FoundDead | CannotStart | Cancelled | LeftRunn
 type Changer = SignInChange | KeyChange | UpdatePause
 type Outcome = Came | Crashed | KeptRecords | RefusedToStart
 type Effect =
-  Launch({ ticket: int, join: bool }) | Halt({ start: int, ticket: int }) | Held({ by: Changer })
+  Launch({ ticket: int, join: bool, explicit: bool }) | Halt({ start: int, ticket: int, temporary: bool })
+  | Held({ by: Changer })
   | Probe({ check: int }) | Kept | Unbind
 type Resident = {
   phase: Phase, why: Why, launch: int, owned: bool, tries: int, downAt: int,
@@ -98,12 +99,16 @@ pure val weight_halted = 20
 ### A start takes the next number and launches the agent, or joins the one the phone already runs
 
 A start forgets why the agent last went down, so the answer to it gives
-its own reason.
+its own reason. Only a start the owner requests when asked may lift a
+Stop for the current sign-in. Opening Alpha, retrying, clearing kept
+records and finishing a change all ask for an automatic start. If the
+phone still holds the owner's Stop, it refuses that request and Alpha
+offers Start agent. Joining a running agent needs no new start.
 
 ```quint
-pure def launched(found: bool, s: Resident): Moved =
+pure def launched(found: bool, explicit: bool, s: Resident): Moved =
   { state: { ...s, phase: Starting, why: NotYet, launch: s.launch + 1, owned: not(found) },
-    out: List(Launch({ ticket: s.launch + 1, join: found })) }
+    out: List(Launch({ ticket: s.launch + 1, join: found, explicit: explicit })) }
 
 pure def held(s: Resident): bool = s.forSignIn or s.forKey or s.forUpdate or s.erasing
 ```
@@ -113,7 +118,7 @@ pure def held(s: Resident): bool = s.forSignIn or s.forKey or s.forUpdate or s.e
 ```quint
 pure def canBoot(s: Resident): bool = s.phase == Down and not(held(s)) and s.why == NotYet
 
-pure def boot(s: Resident, found: bool): Moved = launched(found, { ...s, tries: 0 })
+pure def boot(s: Resident, found: bool): Moved = launched(found, false, { ...s, tries: 0 })
 ```
 
 ### The first start is made unless something holds the agent
@@ -127,7 +132,7 @@ pure val fair_boot = "weak"
 
 ### After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself
 
-The owner is asked after four automatic starts failed, after a start the
+The owner is asked after four automatic retries failed, after a start the
 phone refused for a reason another start cannot fix, and after cancelling
 a start.
 
@@ -142,7 +147,8 @@ pure def ownerIsAsked(s: Resident): bool = s.phase == Down and not(held(s)) and 
 
 pure def canStart(s: Resident, origin: O::Origin): bool = ownerIsAsked(s) and O::opens(origin)
 
-pure def start(s: Resident, found: bool, origin: O::Origin): Moved = launched(found, { ...s, tries: 0 })
+pure def start(s: Resident, found: bool, origin: O::Origin): Moved =
+  launched(found, canStart(s, origin), { ...s, tries: 0 })
 
 pure def lawTheAgentNeverStartsItself(origin: O::Origin): bool =
   not(canStart({ ...initial, why: CannotStart }, O::ByAgent)) and (canStart({ ...initial, why: CannotStart }, origin) iff O::opens(origin))
@@ -154,7 +160,12 @@ pure def lawTheAgentNeverStartsItself(origin: O::Origin): bool =
 pure def waitsForTheOwner(s: Resident): bool = s.phase == Down and gaveUp(s)
 
 pure def stepAnAgentWaitingForTheOwnerIsStartedOnlyByThem(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
-  (waitsForTheOwner(before) and launches(out)) implies via == "start"
+  ((waitsForTheOwner(before) and launches(out)) implies via == "start")
+    and (via == "start" implies (ownerIsAsked(before) and launches(out)))
+    and out.every(e => match e {
+      | Launch(l) => l.explicit iff (via == "start")
+      | _ => true
+    })
 ```
 
 ### A down agent always waits for something: its first start, a retry, the owner, or whatever holds it
@@ -189,12 +200,16 @@ pure def stepARefusedStartAsksTheOwner(before: Resident, via: str, after: Reside
 
 A start that joined an agent the phone was already running leaves it
 running. Cancelling names the start, so an older start is never
-cancelled.
+cancelled. A stop for a sign-in, key change or update is temporary.
+It leaves any separate Stop requested by the owner in force. Retrying
+an unconfirmed stop keeps its purpose. A stop requested to cancel an owned
+start or erase Alpha lasts until the owner starts it again. This includes
+a retry after erase overtakes a temporary stop.
 
 ```quint
 pure def stopping(why: Why, s: Resident): Moved =
   { state: { ...s, why: why, phase: Stopping, owned: false, halt: s.halt + 1, liveness: O::retire(s.liveness) },
-    out: List(Halt({ start: s.launch, ticket: s.halt + 1 }), Unbind) }
+    out: List(Halt({ start: s.launch, ticket: s.halt + 1, temporary: why == ForChange }), Unbind) }
 
 pure def canCancelStart(s: Resident, ticket: int): bool = s.phase == Starting and ticket == s.launch
 
@@ -219,13 +234,14 @@ pure def canHalted(s: Resident, ticket: int): bool = s.phase == Stopping and tic
 
 pure def halted(s: Resident, ticket: int, confirmed: bool, now: int): Moved =
   if (not(confirmed)) { state: { ...s, phase: Unstopped }, out: List() }
-  else if (s.why == ForChange and not(held(s))) launched(false, { ...s, tries: 0 })
+  else if (s.why == ForChange and not(held(s))) launched(false, false, { ...s, tries: 0 })
   else { state: { ...s, phase: Down, downAt: now }, out: heldFor(s) }
 
 pure def canRetryStop(s: Resident): bool = s.phase == Unstopped
 
 pure def retryStop(s: Resident): Moved =
-  { state: { ...s, phase: Stopping, halt: s.halt + 1 }, out: List(Halt({ start: s.launch, ticket: s.halt + 1 })) }
+  { state: { ...s, phase: Stopping, halt: s.halt + 1 },
+    out: List(Halt({ start: s.launch, ticket: s.halt + 1, temporary: s.why == ForChange and not(s.erasing) })) }
 
 pure def stepOnlyAConfirmedStopEndsStopping(before: Resident, via: str, after: Resident): bool =
   (before.phase == Stopping and after.phase != Stopping) implies (via == "halted" or via == "reopened")
@@ -249,6 +265,7 @@ pure def stepEveryStartTakesTheNextNumber(before: Resident, after: Resident, out
 pure def stepAStopNamesItsStart(before: Resident, after: Resident, out: List[Effect]): bool =
   out.every(e => match e {
     | Halt(h) => h.start == before.launch and h.ticket == before.halt + 1 and after.halt == h.ticket and after.phase == Stopping
+        and (h.temporary iff (after.why == ForChange and not(after.erasing)))
     | _ => true
   }) and (out.some(e => match e { | Halt(h) => true | _ => false }) or after.halt == before.halt)
 ```
@@ -335,10 +352,15 @@ pure def waitsForRetry(s: Resident): bool =
 
 pure def canRetry(s: Resident, now: int): bool = waitsForRetry(s) and due(s.downAt, s.tries, now)
 
-pure def retry(s: Resident, now: int): Moved = launched(false, { ...s, tries: s.tries + 1 })
+pure def retry(s: Resident, now: int): Moved = launched(false, false, { ...s, tries: s.tries + 1 })
 ```
 
-### Automatic starts are counted, and never more than four are made before the agent is up or the owner starts it
+### Each recovery attempt allows up to four automatic retries
+
+Only a retry after a failure advances the count. The first start leaves
+all four retries available. Coming up, joining a running agent or starting
+afresh after the owner acts, a review ends or a change completes resets
+the count.
 
 ```quint
 pure def alwaysAutomaticStartsAreBounded(s: Resident): bool = s.tries >= 0 and s.tries <= maxTries
@@ -357,7 +379,7 @@ pure def lawAStartComesDue(since: int, tries: int): bool =
   due(since, tries, since + 60000) and due(since, tries, since - 1) and not(due(since, tries, since))
 ```
 
-### A down agent with automatic starts left is started again
+### A down agent with retries left is started again
 
 ```quint
 pure def leadsToADownAgentIsStartedAgain(s: Resident, later: Resident): bool =
@@ -414,7 +436,7 @@ An agent that stops while a check is out takes no answer to it.
 pure def alwaysTheAgentIsCheckedOnlyWhileUp(s: Resident): bool = s.liveness.status == R::Loading implies s.phase == Up
 ```
 
-### The owner can be asked to start the agent after four automatic starts
+### The owner can be asked to start the agent after four automatic retries
 
 ```quint
 pure def sometimesTheOwnerIsAsked(s: Resident): bool = ownerIsAsked(s) and s.tries == maxTries
@@ -461,7 +483,7 @@ pure def sometimesRecoveringBeforeTheFirstRetry(s: Resident): bool =
 pure def canCleared(s: Resident): bool = s.phase == Review
 
 pure def cleared(s: Resident): Moved =
-  if (not(held(s))) launched(false, { ...s, tries: 0 })
+  if (not(held(s))) launched(false, false, { ...s, tries: 0 })
   else { state: { ...s, phase: Down, why: ForChange }, out: List() }
 
 pure def stepReviewEndsOnlyWhenTheRecordsAreArchivedOrErased(before: Resident, via: str, after: Resident): bool =
@@ -529,7 +551,7 @@ pure def canRelease(s: Resident, by: Changer): bool = holds(s, by)
 
 pure def release(s: Resident, by: Changer): Moved =
   val r = marked(false, by, s)
-  if (not(held(r)) and r.phase == Down and r.why == ForChange) launched(false, { ...r, tries: 0 })
+  if (not(held(r)) and r.phase == Down and r.why == ForChange) launched(false, false, { ...r, tries: 0 })
   else { state: r, out: List() }
 
 pure def stepAChangeEndsWithTheAgentStarted(before: Resident, via: str, after: Resident, out: List[Effect]): bool =

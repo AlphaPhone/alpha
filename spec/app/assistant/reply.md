@@ -232,6 +232,12 @@ pure def lawAReadyReplyWaitsAtMostTheBound(cue: Cue, navigation: bool, leftMs: i
 
 ### A failure refused before any output replaces the streamed text; any other failure is added after it
 
+A successful connection can still carry a failed turn. The standalone
+Assistant and the overlay check both the envelope and its reply before
+using any answer text. They show the reason without reading the failed
+answer aloud or repeating the request. A verified receipt for a finished
+action remains visible separately from the failure.
+
 The kinds are a refused credential, spent credits, a limit reached, a
 provider issue, a timeout, a missing capability, no provider, out of funds,
 and any other failure; a stop reads as any other. Out of funds is Cloud
@@ -375,7 +381,9 @@ pure def lawAReplyWithTextIsAnswered(units: int, untold: int): bool = units >= 1
 
 ### A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again
 
-Sign in offers Sign in, funding offers Manage plan, and retry offers Try
+Out of funds always offers Manage plan, even if the agent suggested a
+different fix. Otherwise sign in offers Sign in, funding offers Manage
+plan, and retry offers Try
 again, which puts the message back in the composer for the owner to send.
 A reply that names no fix offers Manage plan only for spent credits or
 out of funds. A limit reached answered live says "Try again in about …"
@@ -389,6 +397,15 @@ its Try again, goes when another message is sent, typed or spoken, and
 when another chat is shown; the reply read again keeps its plain notice.
 Nothing is sent again, bought or upgraded by itself.
 
+In the separate Assistant and the sheet, Try again restores the failed
+message, its original quote and its screenshots only to a free editor in
+that conversation. It cannot replace a newer draft. Restoring the editor
+does not send. Send with another screenshot is a new message, even if the
+words match the failed turn. A missing conversation after posting never
+redirects the message to another chat. If delivery is unknown, the owner
+is told to check this chat. A Stop button belongs to one turn and a late
+answer cannot replace its notice or end the next turn.
+
 In the native overlay an answer can fail even when the screen was
 available. Alpha names a provider, account or plan problem only when
 the agent returned that reason. It never shows raw provider diagnostics.
@@ -399,9 +416,21 @@ to check the conversation and offers no immediate replay.
 ```quint
 type Fix = NoFix | SignInFix | FundingFix | RetryFix
 
+pure def failedMessageRecallAllowed(refused: bool, sameTurn: bool, freeEditor: bool, knownOutcome: bool): bool =
+  refused and sameTurn and freeEditor and knownOutcome
+
+pure def lawUncertainOrStaleMessagesCannotDisplaceDrafts(refused: bool, sameTurn: bool, freeEditor: bool, knownOutcome: bool): bool =
+  (not(knownOutcome) or not(sameTurn) or not(freeEditor) or not(refused)) implies
+    not(failedMessageRecallAllowed(refused, sameTurn, freeEditor, knownOutcome))
+
 pure def managesPlan(kind: Failure): bool = kind == InsufficientCredits or kind == OutOfFunds
 
-pure def fixShown(fix: Fix, kind: Failure): bool = fix != NoFix or managesPlan(kind)
+pure def offeredFix(kind: Failure, fix: Fix): Fix =
+  if (kind == OutOfFunds or (fix == NoFix and managesPlan(kind))) FundingFix else fix
+
+pure def fixShown(fix: Fix, kind: Failure): bool = offeredFix(kind, fix) != NoFix
+
+pure def lawOutOfFundsOnlyOffersFunding(fix: Fix): bool = offeredFix(OutOfFunds, fix) == FundingFix
 
 pure def showsWait(kind: Failure, waitMs: int): bool = kind == LimitReached and waitMs >= 0
 
@@ -418,7 +447,7 @@ pure def lawHistoryShowsNoWait(kind: Failure): bool = not(showsWait(kind, -1))
 pure def lawAWaitIsAtLeastASecond(waitMs: int): bool = waitMs >= 0 implies waitSeconds(waitMs) >= 1
 
 pure def liveAddsToHistory(kind: Failure, fix: Fix, waitMs: int): bool =
-  showsWait(kind, waitMs) or not(fix == NoFix or (fix == FundingFix and managesPlan(kind)))
+  showsWait(kind, waitMs) or offeredFix(kind, fix) != offeredFix(kind, NoFix)
 
 pure def lawALiveWaitIsNeverLeftOut(fix: Fix, waitMs: int): bool =
   showsWait(LimitReached, waitMs) implies liveAddsToHistory(LimitReached, fix, waitMs)
@@ -430,9 +459,18 @@ pure def lawLiveOutOfFundsRepeatsItsReadAgainReply(waitMs: int): bool = not(live
 
 A reply read again from history is out of funds exactly when the agent
 stored Cloud's code with its failure, whichever code it is, as a live reply is.
+The stored failure kind on its own never names that outcome. An unknown
+kind, including an out-of-funds label without the code, reads as a
+generic failure.
 
 ```quint
 pure def readAgain(stored: Failure, coded: bool): Failure = if (coded) OutOfFunds else stored
+
+pure def historyFailure(stored: Failure, coded: bool): Failure =
+  readAgain(if (stored == OutOfFunds) OtherFailure else stored, coded)
+
+pure def lawOnlyCloudsCodeEstablishesOutOfFunds(stored: Failure, coded: bool): bool =
+  (historyFailure(stored, coded) == OutOfFunds) == coded
 
 pure def lawHistoryReadsCloudsCodeAsOutOfFunds(stored: Failure): bool = readAgain(stored, true) == OutOfFunds
 
@@ -463,19 +501,28 @@ pure def lawFundingIsNeverOnASettledReply(planned: PlanAction): bool = planned =
 
 The shell reads the reply a line at a time and knows whether it is inside
 a fence of three or more backticks or tildes. A recognized block is Maps
-markup, a map choice, a workflow block, a Calendar approval of exactly its
-approve and reject lines, or a calendar or email result. Any other bracket
+markup, a named choice, a workflow block, a Calendar approval of exactly its
+approve and reject lines, or a calendar or email result. A Browser card
+comes from a request to review a page, never from bracket text. Any other bracket
 tag is never a card: outside a fence it reads as text. A form block, a
 broken workflow block and a tool call the model wrote out as text in prose
 (from `<tool_call>` or `<function=` to its closing tag, never inside inline
 code) are hidden, never shown,
 copied or spoken raw. A call still open is held back while the reply
 streams, like any unclosed block, and a finished reply keeps it as text.
+A named choice has its own opening and closing lines. A complete question
+can offer several options, including the three actions on an Inbox thread.
+Only a settled reply can offer buttons. Each answer goes through the
+ordinary chat review rules. A choice never stands in for a confirmation
+that needs the owner to review a new action. In native chat, a label
+cannot turn a suggested answer into a request to read the screen, press
+a control or fill a field. The phone checks this before taking the answer.
+
 Nothing else is dropped, so the prose after a card is kept, and a reply
 left with nothing to show leaves no bubble.
 
 ```quint
-type CardOf = MapsCard | CalendarCard | EmailCard | WorkflowCard | ChoiceCard | BrowserCard
+type CardOf = MapsCard | CalendarCard | EmailCard | WorkflowCard | ChoiceCard
 type Line = Prose | FenceMark | Block({ card: CardOf }) | UnknownTag | FormBlock | BrokenBlock | ToolCallBlock
 type Piece = Text | Code | Card({ card: CardOf }) | Hidden
 

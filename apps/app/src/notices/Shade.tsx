@@ -60,20 +60,23 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
   const isOpen = forceOpen ?? (layers !== undefined && top(layers).id === shadeLayerId);
   const colState = col.state;
   const tapState = taps.state;
-  const showingQuestion = tapState !== undefined && tapState.review.showing && tapSnap.currentExcerpt !== undefined;
+  const excerpt = tapSnap.currentExcerpt;
+  const showingQuestion = excerpt !== undefined && colState !== undefined && tapState?.review.showing &&
+    tapState.excerpt.status === "Loaded" && tapState.excerpt.ticket === excerpt.ticket &&
+    tapState.waiting.token === excerpt.token && desk.available(excerpt.token, colState);
 
-  const questionDialog = showingQuestion && tapSnap.currentExcerpt ? (
+  const questionDialog = showingQuestion ? (
     <ConfirmDialog screen="withheld"
       open
       title="Ask Alpha about this notice"
       confirmLabel="Ask Alpha"
-      onConfirm={() => void runtime.runPromise(confirmNoticeQuestion(From.owner))}
-      onCancel={() => void runtime.runPromise(closeNoticeQuestion(From.owner))}
+      onConfirm={() => void runtime.runPromise(confirmNoticeQuestion(From.owner, excerpt))}
+      onCancel={() => void runtime.runPromise(closeNoticeQuestion(From.owner, excerpt))}
     >
       <div className="flex flex-col gap-1 text-sm" data-alpha-notice-excerpt="">
-        <p className="font-semibold">{tapSnap.currentExcerpt.appLabel}</p>
-        <p>{tapSnap.currentExcerpt.title}</p>
-        {tapSnap.currentExcerpt.text ? <p className="text-muted-foreground">{tapSnap.currentExcerpt.text}</p> : null}
+        <p className="font-semibold">{excerpt.appLabel}</p>
+        <p>{excerpt.title}</p>
+        {excerpt.text ? <p className="text-muted-foreground">{excerpt.text}</p> : null}
       </div>
     </ConfirmDialog>
   ) : null;
@@ -186,7 +189,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                         variant="ghost"
                         size="icon"
                         aria-label={`Dismiss ${row.title}`}
-                        onClick={() => void runtime.runPromise(dismissOwnRow(row.id, From.owner))}
+                        onClick={() => void runtime.runPromise(dismissOwnRow(row, From.owner))}
                       >
                         <X className="size-4" />
                       </Button>
@@ -196,14 +199,14 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
               </ListGroup>
             ) : null}
 
-            {colState.rows > 0 && !colState.locked ? (
+            {colState.rows > 0 && !colState.locked && shadeSnap.ticket === colState.listing.ticket ? (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs font-semibold text-muted-foreground">Other apps</span>
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => void runtime.runPromise(clearAllShadeRows(From.owner))}
+                    onClick={() => void runtime.runPromise(clearAllShadeRows(shadeSnap.ticket, From.owner))}
                   >
                     Clear all
                   </Button>
@@ -226,14 +229,16 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                               Open
                             </Button>
                           ) : null}
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`Ask Alpha about ${row.title}`}
-                            onClick={() => void runtime.runPromise(askAboutShadeRow(row, owner))}
-                          >
-                            <MessageSquare className="size-4" />
-                          </Button>
+                          {!row.secret ? (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Ask Alpha about ${row.title}`}
+                              onClick={() => void runtime.runPromise(askAboutShadeRow(row, owner))}
+                            >
+                              <MessageSquare className="size-4" />
+                            </Button>
+                          ) : null}
                           {row.clearable ? (
                             <Button
                               variant="ghost"
@@ -254,7 +259,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
               <EmptyState icon={<Bell className="size-6" />} title="No notifications" />
             ) : null}
 
-            {colState.kept > 0 ? (
+            {colState.kept > 0 && !colState.locked ? (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs font-semibold text-muted-foreground">History ({colState.kept})</span>
@@ -269,7 +274,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                 </div>
                 <ListGroup>
                   {shadeSnap.history.map((item) => (
-                    <ListRow key={`hist-${item.id}-${item.at}`} title={item.title} detail={item.appLabel} />
+                    <ListRow key={`hist-${item.ticket}-${item.id}`} title={item.title} detail={item.appLabel} />
                   ))}
                 </ListGroup>
               </div>

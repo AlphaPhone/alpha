@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import androidx.core.content.IntentCompat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -75,6 +76,40 @@ class AlphaIntentUriGrantsTest {
         AlphaIntentUriGrants.attachReadUris(intent, listOf(first, second))
         assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.grantFlags())
         assertEquals(listOf(first, second), intent.clipUris())
+    }
+
+    @Test
+    fun multipleShareSnapshotsOnlyTheMarkedStreamsAndGrantsReadOnly() {
+        val marked = MutableList(AlphaIntentUriGrants.MAX_SHARE_URIS) { Uri.parse("content://media/external/file/$it") }
+        val expected = marked.toList()
+        val intent = AlphaIntentUriGrants.buildShareMultipleIntent(marked, "application/pdf", "Files")
+        marked.clear()
+        assertEquals(Intent.ACTION_SEND_MULTIPLE, intent.action)
+        assertEquals("application/pdf", intent.type)
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags)
+        assertNull(intent.data)
+        assertEquals("Files", intent.clipData?.description?.label)
+        assertEquals(expected, intent.clipUris())
+        assertEquals(expected, IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        assertEquals("*/*", AlphaIntentUriGrants.buildShareMultipleIntent(expected.take(2), "", "Files").type)
+    }
+
+    @Test
+    fun multipleShareRejectsTheWholeSelectionWhenAnyStreamIsInvalid() {
+        val first = Uri.parse("content://ai.alphacompute.native.files.fileprovider/docs/one.pdf")
+        for (invalid in listOf(
+            emptyList(),
+            listOf(first, first),
+            listOf(first, Uri.parse("file:///docs/two.pdf")),
+            listOf(first, Uri.parse("https://example.invalid/two.pdf")),
+            listOf(first, Uri.parse("content:///two.pdf")),
+            listOf(first, Uri.parse("content://media")),
+            List(AlphaIntentUriGrants.MAX_SHARE_URIS + 1) { Uri.parse("content://media/external/file/$it") },
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                AlphaIntentUriGrants.buildShareMultipleIntent(invalid, "*/*", "Files")
+            }
+        }
     }
 
     @Test

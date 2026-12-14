@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.net.Uri;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -44,6 +45,7 @@ public final class AlphaNavigationService extends Service {
   final StopListener owner;
   final ComponentName rootComponent;
   final String authority = UUID.randomUUID().toString();
+  final NavigationOpenRequest open = new NavigationOpenRequest();
   String title, text;
   Session(String id, StopListener owner, ComponentName rootComponent, String title, String text) {
    this.id = id;
@@ -64,6 +66,30 @@ public final class AlphaNavigationService extends Service {
  private static String lastTitle = "", lastText = "";
 
  static String activeSession() { synchronized (lock) { return active == null ? null : active.id; } }
+
+ // spec/app/maps/index.md, "The notification of this journey opens Maps on its guidance, or stops it"
+ static boolean offerFromIntent(Intent intent) {
+  if (intent == null || !ACTION_SHOW_MAPS.equals(intent.getAction())) return false;
+  String authority = intent.getIdentifier();
+  intent.setAction(Intent.ACTION_MAIN).setIdentifier(null);
+  synchronized (lock) {
+   if (active == null || !active.authority.equals(authority)) return false;
+   active.open.offer(SystemClock.elapsedRealtime());
+   return true;
+  }
+ }
+
+ static String consumeShowMaps(StopListener owner) {
+  synchronized (lock) {
+   return active != null && active.owner == owner && active.open.consume(SystemClock.elapsedRealtime()) ? active.id : null;
+  }
+ }
+
+ static void clearShowMaps() {
+  synchronized (lock) {
+   if (active != null) active.open.clear();
+  }
+ }
 
  /** Instrumentation-visible state: active session, total terminal stops and last reason. */
  static String[] snapshot() {
@@ -133,15 +159,11 @@ public final class AlphaNavigationService extends Service {
    if (active == null || active.owner != owner) return false;
   }
   NotificationManager manager = context.getSystemService(NotificationManager.class);
-  ensureChannel(manager);
-  Notification notice = new Notification.Builder(context, CHANNEL)
-   .setSmallIcon(R.drawable.ic_navigation)
+  ensureChannel(context, manager);
+  Notification notice = navigationNotice(context, null)
    .setContentTitle(bounded(title).isEmpty() ? "Arrived" : bounded(title))
    .setContentText(bounded(text))
-   .setContentIntent(showMaps(context))
    .setAutoCancel(true)
-   .setCategory(Notification.CATEGORY_NAVIGATION)
-   .setVisibility(Notification.VISIBILITY_PUBLIC)
    .build();
   manager.notify(ARRIVAL_NOTIFICATION_ID, notice);
   return true;
@@ -265,33 +287,44 @@ public final class AlphaNavigationService extends Service {
   if (startId < 0) stopSelf(); else stopSelf(startId);
  }
 
- private static void ensureChannel(NotificationManager manager) {
-  if (manager.getNotificationChannel(CHANNEL) != null) return;
+ private static void ensureChannel(Context context, NotificationManager manager) {
   NotificationChannel channel = new NotificationChannel(CHANNEL, "Maps navigation", NotificationManager.IMPORTANCE_LOW);
   channel.setDescription("Shows the next turn while Maps navigation is running");
   channel.setShowBadge(false);
-  channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-  manager.createNotificationChannel(channel);
+  channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+  AlphaNotificationChannels.create(context, manager, channel);
  }
 
- /** Opens Maps in the launcher, as the ongoing notification's tap does. */
- private static PendingIntent showMaps(Context context) {
-  Intent open = new Intent(context, MainActivity.class).setAction(ACTION_SHOW_MAPS).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-  return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+ private static PendingIntent showMaps(Context context, Session session) {
+  Intent open = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+   .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+  if (session != null) open.setAction(ACTION_SHOW_MAPS).setIdentifier(session.authority);
+  return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE);
+ }
+
+ private static Notification.Builder navigationNotice(Context context, Session session) {
+  Notification redacted = new Notification.Builder(context, CHANNEL)
+   .setSmallIcon(R.drawable.ic_navigation)
+   .setContentTitle("Maps navigation")
+   .setCategory(Notification.CATEGORY_NAVIGATION)
+   .setShowWhen(false)
+   .build();
+  return new Notification.Builder(context, CHANNEL)
+   .setSmallIcon(R.drawable.ic_navigation)
+   .setCategory(Notification.CATEGORY_NAVIGATION)
+   .setVisibility(Notification.VISIBILITY_PRIVATE)
+   .setPublicVersion(redacted)
+   .setContentIntent(showMaps(context, session));
  }
 
  private Notification notification(Session session) {
-  ensureChannel(getSystemService(NotificationManager.class));
-  Notification.Builder notification = new Notification.Builder(this, CHANNEL)
-   .setSmallIcon(R.drawable.ic_navigation)
+  ensureChannel(this, getSystemService(NotificationManager.class));
+  Notification.Builder notification = navigationNotice(this, session)
    .setContentTitle(session == null || session.title.isEmpty() ? "Navigation" : session.title)
    .setContentText(session == null ? "" : session.text)
-   .setContentIntent(showMaps(this))
    .setOngoing(true)
    .setOnlyAlertOnce(true)
-   .setShowWhen(false)
-   .setCategory(Notification.CATEGORY_NAVIGATION)
-   .setVisibility(Notification.VISIBILITY_PUBLIC);
+   .setShowWhen(false);
   if (session != null) {
    // Extras do not distinguish PendingIntents. Keep an older notification's Stop
    // tied to its own admission even if another renderer reuses a public session id.

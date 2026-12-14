@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
@@ -233,8 +234,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                             onCloseThread = store::closeThread,
                             onRetry = ::requestRefresh,
                             onEarlier = {
-                                store.loadEarlier()
-                                requestRefresh()
+                                lifecycleScope.launch { store.loadEarlier(uiState, current = ::current) }
                             },
                             visible = isActivityResumed && ready && task.launches.pending == null,
                             onShown = { ids ->
@@ -253,7 +253,6 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                             },
                             onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
                             onDismissSendError = store::dismissSendError,
-                            onDismissDigest = store::dismissDigest,
                             onNewChatDialogChange = { open ->
                                 if (current()) {
                                     if (open) store.setNewChatDialogOpen(true)
@@ -431,7 +430,13 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         foregroundAppBar.setTopResumed(topResumed)
     }
 
-    override fun describeScreen(state: MessagesScreenFrame) = store.messagesScreenSurface(state, mounts)
+    override fun describeScreen(state: MessagesScreenFrame): ScreenSurface? {
+        val visit = access.verified
+        return store.messagesScreenSurface(state, mounts, refreshThread = ::requestRefresh) {
+            isActivityResumed && task.launches.pending == null &&
+                access.accepts(visit, state.state.draftOwner, transport.ownerSession.value)
+        }
+    }
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return

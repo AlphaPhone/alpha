@@ -12,6 +12,7 @@ import android.provider.ContactsContract.CommonDataKinds
 import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Data
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.util.Locale
 
 data class RawContactBaseRow(
@@ -68,9 +69,9 @@ object ContactsProviderMappers {
             val formatted = ContactsOrganizer.formatPhoneNumber(row.number)
             if (formatted.isEmpty()) continue
             val list = phonesByContact.getOrPut(row.contactId) { mutableListOf() }
-            val digits = ContactsOrganizer.digitsOnly(formatted)
+            val destination = ContactsOrganizer.dialableNumber(formatted)
             val alreadyPresent = list.any {
-                it.number == formatted || (digits.isNotEmpty() && ContactsOrganizer.digitsOnly(it.number) == digits)
+                it.number == formatted || (destination.isNotEmpty() && ContactsOrganizer.dialableNumber(it.number) == destination)
             }
             if (!alreadyPresent) {
                 list += ContactPhone(
@@ -560,7 +561,7 @@ object ContactsActionLauncher {
     fun messageNumber(context: Context, phoneNumber: String): Boolean {
         val dialable = ContactsOrganizer.dialableNumber(phoneNumber)
         if (dialable.isEmpty()) return false
-        val uri = Uri.parse("smsto:${Uri.encode(dialable)}")
+        val uri = "smsto:${Uri.encode(dialable)}".toUri()
         val targeted = Intent(Intent.ACTION_SENDTO, uri).apply {
             setPackage(NATIVE_MESSAGES_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -575,7 +576,7 @@ object ContactsActionLauncher {
     fun sendEmail(context: Context, emailAddress: String): Boolean {
         val clean = emailAddress.trim()
         if (clean.isEmpty()) return false
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(clean)}")).apply {
+        val intent = Intent(Intent.ACTION_SENDTO, "mailto:${Uri.encode(clean)}".toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return launchIfResolvable(context, intent)

@@ -254,6 +254,19 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
     }
 
     @Test
+    public void installedAppFactsUseTheRunningBuildAndDoNotClaimAnUpdateTime() throws Exception {
+        JSONObject status = AlphaHeadlessPhoneStatus.readPhoneStatusJson(org.robolectric.RuntimeEnvironment.getApplication());
+        assertNotNull(status);
+        JSONObject app = status.getJSONObject("app");
+        assertEquals(BuildConfig.VERSION_CODE, app.getInt("build"));
+        String name = BuildConfig.VERSION_NAME;
+        if (name == null || name.isBlank()) assertFalse(app.has("version"));
+        else assertEquals(name.trim(), app.getString("version"));
+        assertFalse(app.has("appUpdatedAt"));
+        assertFalse(app.has("installedAt"));
+    }
+
+    @Test
     public void phoneStatusHelpersAndTurnEnrichmentAttachStatusOnlyWhenNonSensitive() throws Exception {
         JSONObject battery = AlphaHeadlessPhoneStatus.buildBatteryJson(84, true, true, false);
         assertNotNull(battery);
@@ -271,8 +284,12 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         assertNull(AlphaHeadlessPhoneStatus.mapVolumeStream("voice_call"));
 
         assertEquals("light", AlphaHeadlessPhoneStatus.mapAppearance("Light"));
+        assertEquals("light", AlphaHeadlessPhoneStatus.mapAppearance("crisp-light"));
         assertEquals("system", AlphaHeadlessPhoneStatus.mapAppearance("{\"theme\":\"system\"}"));
+        assertEquals("system", AlphaHeadlessPhoneStatus.mapAppearance("material-you"));
         assertEquals("dark", AlphaHeadlessPhoneStatus.mapAppearance("alpha-ink"));
+        assertEquals("dark", AlphaHeadlessPhoneStatus.mapAppearance("ink-dark"));
+        assertEquals("dark", AlphaHeadlessPhoneStatus.mapAppearance("ink_dark"));
 
         JSONObject phoneStatus = new JSONObject()
             .put("battery", battery)

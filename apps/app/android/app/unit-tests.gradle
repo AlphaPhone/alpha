@@ -1,0 +1,24 @@
+import org.gradle.api.tasks.options.Option
+
+abstract class AlphaDebugTestReports extends Sync {
+    @Option(option = "tests", description = "Run the selected tests in both Android hosts")
+    void selectTests(List<String> patterns) {
+        ["testCoreDebugUnitTest", "testLauncherDebugUnitTest"].each { taskName ->
+            project.tasks.named(taskName, Test).configure { suite ->
+                patterns.each { suite.filter.includeTestsMatching(it) }
+                suite.outputs.upToDateWhen { false }
+                suite.outputs.doNotCacheIf("Run selected stories afresh") { true }
+            }
+        }
+    }
+}
+
+tasks.register("testDebugUnitTest", AlphaDebugTestReports) {
+    group = "verification"
+    description = "Verify both hosts and report Core stories. Launcher retains its own report with Core-only skips."
+    dependsOn("testCoreDebugUnitTest", "testLauncherDebugUnitTest")
+    from(layout.buildDirectory.dir("test-results/testCoreDebugUnitTest")) {
+        include "TEST-*.xml"
+    }
+    into(layout.buildDirectory.dir("test-results/testDebugUnitTest"))
+}

@@ -59,9 +59,20 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
     failSendMedia: false,
     ...initial,
   };
+  const first = 1_760_000_008_000;
+  const second = 1_760_000_010_000;
+  const unread = new Map([
+    [peerUuid, new Set([first, second])],
+    [groupId, new Set([1_760_000_005_000])],
+  ]);
   let nextSentIndex = 1;
   let nextEventSeq = 0;
   const events: Record<string, unknown>[] = [];
+
+  const pushEvent = (event: Record<string, unknown>) => {
+    events.push({ ...event, seq: ++nextEventSeq });
+    return nextEventSeq;
+  };
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -108,7 +119,7 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
           deviceName: state.deviceName,
           provisioningUri: state.provisioningUri,
           chatCount: 2,
-          unreadCount: 3,
+          unreadCount: Array.from(unread.values()).reduce((count, ids) => count + ids.size, 0),
           websocketConnected: state.connected,
           lastSyncAt: 1_760_000_000_000,
           error: null,
@@ -146,7 +157,7 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
               aci: peerUuid,
               lastMessage: "See you at 7",
               lastMessageAt: 1_760_000_010_000,
-              unreadCount: 2,
+              unreadCount: unread.get(peerUuid)?.size,
             },
             {
               id: groupId,
@@ -156,7 +167,7 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
               aci: null,
               lastMessage: "Ready to ship",
               lastMessageAt: 1_760_000_005_000,
-              unreadCount: 1,
+              unreadCount: unread.get(groupId)?.size,
             },
           ],
         });
@@ -169,14 +180,26 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
           chatId: peerUuid,
           messages: [
             {
-              id: "msg-in-1",
+              id: first,
+              messageId: "msg-in-0",
+              chatId: peerUuid,
+              senderId: peerUuid,
+              senderName: "Jordan",
+              direction: "inbound",
+              text: "Dinner?",
+              timestamp: first,
+              read: !unread.get(peerUuid)?.has(first),
+            },
+            {
+              id: second,
+              messageId: "msg-in-1",
               chatId: peerUuid,
               senderId: peerUuid,
               senderName: "Jordan",
               direction: "inbound",
               text: "See you at 7",
-              timestamp: 1_760_000_010_000,
-              read: false,
+              timestamp: second,
+              read: !unread.get(peerUuid)?.has(second),
               attachments: [
                 {
                   id: "att_photo_1",
@@ -191,7 +214,8 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
               ],
             },
             {
-              id: "msg-out-2",
+              id: 1_760_000_012_000,
+              messageId: "msg-out-2",
               chatId: peerUuid,
               senderId: state.aci ?? "self-aci",
               senderName: "You",
@@ -202,6 +226,26 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
             },
           ],
         });
+        return;
+      }
+
+      if (req.method === "POST" && reqUrl.pathname === "/read") {
+        const chatId = str(parsedBody?.chatId);
+        const ids = unread.get(chatId);
+        const target = parsedBody?.upTo;
+        const raw = typeof target === "number" ? String(target) : str(target);
+        const prefix = `${chatId}:last:`;
+        const cutoff = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+        const readUpTo = /^[0-9]+$/.test(cutoff) ? Number(cutoff) : 0;
+        if (!ids || !Number.isSafeInteger(readUpTo) || readUpTo <= 0) {
+          sendJson(400, { ok: false, code: "INVALID_ARGUMENT", error: "Invalid chat or read cutoff" });
+          return;
+        }
+        const before = ids.size;
+        for (const timestamp of ids) if (timestamp <= readUpTo) ids.delete(timestamp);
+        const marked = before - ids.size;
+        if (marked > 0) pushEvent({ type: "read", chatId, timestamp: readUpTo, unread: ids.size });
+        sendJson(200, { ok: true, chatId, readUpTo, marked, unread: ids.size });
         return;
       }
 
@@ -222,6 +266,7 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
             {
               chatId: peerUuid,
               chatTitle: "Jordan",
+              id: second,
               messageId: "msg-in-1",
               senderId: peerUuid,
               senderName: "Jordan",
@@ -346,11 +391,7 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
     setState(next) {
       Object.assign(state, next);
     },
-    pushEvent(event) {
-      nextEventSeq += 1;
-      events.push({ ...event, seq: nextEventSeq });
-      return nextEventSeq;
-    },
+    pushEvent,
     close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   };
 }

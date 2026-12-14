@@ -16,14 +16,14 @@ export type BrowserAddressBarProps = {
   /** The standalone control that returns from this address draft. */
   thinAddress?: { readonly revision: number; readonly clearRef: RefCallback<HTMLButtonElement> } & (
     { readonly returnTo: "browser-blank"; readonly tab: number }
-    | { readonly returnTo: "browser-page"; readonly visit: string; readonly fieldRef: RefCallback<HTMLInputElement>;
+    | { readonly returnTo: "browser-page" | "browser-failed"; readonly visit: string; readonly fieldRef: RefCallback<HTMLInputElement>;
       readonly cancelRef: RefCallback<HTMLButtonElement> });
 };
 
 /** The Browser's bar while its address is typed: the field, focused with what it held selected, and a way to stop. */
 export function BrowserAddressBar({ leading, value, onValueChange, onSubmit, onCancel, thinAddress }: BrowserAddressBarProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const loaded = thinAddress?.returnTo === "browser-page" ? thinAddress : undefined;
+  const loaded = thinAddress?.returnTo === "browser-blank" ? undefined : thinAddress;
   const fieldRef = loaded?.fieldRef;
   const attachInput = useCallback((input: HTMLInputElement | null) => {
     inputRef.current = input;

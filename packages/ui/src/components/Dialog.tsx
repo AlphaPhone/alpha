@@ -54,7 +54,9 @@ export function DialogContent({ closeLabel, closeButtonProps, container, overlay
     <DialogPrimitive.Portal container={surface.container}>
       <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
-        className={cn(dialogPanel, !placed && dialogKeyboard, companion && !placed && "bottom-4", closeLabel && "[&>h2]:pr-11", className)}
+        className={cn(dialogPanel, !placed && (companion
+          ? "bottom-4 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(8))]"
+          : dialogKeyboard), closeLabel && "[&>h2]:pr-11", className)}
         {...surface.contentProps}
         {...props}
         onEscapeKeyDown={(event) => {

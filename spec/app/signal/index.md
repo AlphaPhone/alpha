@@ -28,6 +28,12 @@ pure def signalShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawSignalChatsNeedTheLink(stage: str): bool = signalShowsChats(stage) implies stage == "Authenticated"
 ```
 
+In standalone Signal, a screen reader's **Show message actions** opens the
+same menu as a long press on that message. A regular tap leaves the menu
+closed. Deleted messages offer neither action. In a chat search, tapping a
+match or choosing **Return to conversation** leaves the search. Only a
+long press on a match with text offers **Copy message**.
+
 ### The split composer requires message text even when sending attachments
 
 The native composer asks for a caption before sending an attachment.
@@ -91,6 +97,42 @@ open chat again only when a newer message arrived.
 ```quint
 pure def signalChatBehind(listed: int, shown: int): bool = listed > shown
 pure def lawSignalReadsAgainOnlyForNewer(listed: int, shown: int): bool = signalChatBehind(listed, shown) implies listed > shown
+```
+
+### Marking through the displayed message leaves later arrivals unread
+
+**Mark listed chats read** acts on the unread, accepted chats in the
+current list. For each, use the positive message ID from that chat's
+displayed preview. Leave a chat without such a preview alone and tell
+the owner if any marks could not be made. After an account change,
+skip queued marks and discard the old result.
+
+The Android bridge marks incoming messages through the requested
+timestamp, inclusive. It accepts a positive timestamp or a list preview
+for that same chat. A missing, invalid or mismatched cutoff changes
+nothing. The reply identifies the chat and cutoff and counts both the messages
+newly marked and the unread messages left by that same update. Repeating
+a request without new arrivals marks nothing more. Sending a read
+receipt to the other person remains subject to the owner's privacy choice.
+
+```quint
+pure def signalMayMarkListed(sameChat: bool, message: int): bool =
+  sameChat and message > 0
+
+pure def lawSignalMarkNeedsMatchingPreview(sameChat: bool, message: int): bool =
+  (not(sameChat) or message <= 0) implies not(signalMayMarkListed(sameChat, message))
+
+pure def signalStillUnread(unread: bool, received: int, through: int): bool =
+  unread and (through <= 0 or received > through)
+
+pure def lawSignalReadKeepsLaterMessages(unread: bool, received: int, through: int): bool =
+  (through <= 0 or received > through) implies (signalStillUnread(unread, received, through) == unread)
+
+pure def lawSignalReadClearsThroughOnce(unread: bool, received: int, through: int): bool = {
+  val left = signalStillUnread(unread, received, through)
+  ((through > 0 and received <= through) implies not(left)) and
+    (signalStillUnread(left, received, through) == left)
+}
 ```
 
 ### A search goes to the agent once typing pauses, and clearing it shows the chats at once
@@ -308,10 +350,37 @@ conversation's history loads or shows a verification thread, no controls are off
 Syncing from the phone, sending, approving a proposal, unlinking, choosing
 attachments and AI reply generation use Signal's own owner controls.
 
+Reply quotes keep the quoted text and hide raw Signal service IDs.
+For an incoming group message without a name, the signed app can use a
+direct chat title already in its current list when the linked phone
+confirms that exactly one direct chat has that sender ID and title.
+A stale list, changed identity or ambiguous match keeps the fallback.
+Names stay local to this presentation. Stored messages do not change.
+
+When a new link loses its connection before the initial sync request,
+an empty account can retry on reconnect. The retry belongs to the same
+link, respects the 15-second limit and stops after confirmed dispatch
+or unlinking.
+
 **Sync from phone** is a manual request on a linked device. The broker
 requires the same active owner, session and connection. It limits requests
-to one attempt every 15 seconds. An accepted request confirms dispatch,
-not arrival of the contacts, groups, configuration or blocked list.
+to one attempt every 15 seconds. Acceptance confirms dispatch of requests
+for contacts, configuration and the blocked list. Signal reserves the old
+groups request type. Older incoming group records remain readable. Phone
+sync does not transfer conversation history.
+
+Within one bounded contact sync, complementary rows for one unambiguous
+Signal account ID may supply the inbox position, name and photo. A phone
+number alone cannot supply fields for that ID. Conflicting bindings and
+conflicting labels or pictures must not choose a winner by row order.
+Service IDs are never names. A later sync can remove a contact photo.
+
+A missing group context means a direct message. An invalid or repeated
+group context must be rejected before routing received messages, edits
+or linked-device copies. A read mirrored from a linked device may mark
+only the thread containing the unique incoming message for that sender
+and timestamp. Missing or ambiguous targets leave every thread alone.
+
 On a primary device or when the host lacks this route, Signal refreshes
 local chats and explains that phone sync is unavailable. A response from
 a retired account or chat visit cannot change the current view.

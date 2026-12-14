@@ -14,18 +14,20 @@ type ScreenReview = {
   readonly confirm?: Ref<HTMLButtonElement>;
 };
 
+type NoConfirmLink = { readonly "data-story"?: never; readonly "data-quint"?: never };
+
 type GoingAhead =
-  | {
+  | ({
     /** The words on the button that goes ahead. */
     confirmLabel: string | ReactElement;
     /** Called by the button that goes ahead; the parent then closes the dialog, at once or when the work is done. */
     onConfirm: () => void;
-  }
-  | {
+  } & (NoConfirmLink | { readonly "data-story": string; readonly "data-quint": string }))
+  | (NoConfirmLink & {
     /** Left out where nothing can be gone ahead with, as when what was asked about changed: only the button that backs out shows. */
     confirmLabel?: undefined;
     onConfirm?: undefined;
-  };
+  });
 
 export type ConfirmDialogProps = GoingAhead & {
   /** Whether the question is being asked; the parent keeps it. */
@@ -61,11 +63,15 @@ const confirmOverlay = cn(overlay, "z-alert", aboveDock);
 const confirmPanel = cn(sheetPanel, sheetKeyboard, aboveDock, sheetHandle, "z-alert overflow-y-auto border-t border-border/60 bg-popover px-6 pt-7.5 pb-[max(--spacing(11),var(--alpha-safe-bottom))] text-popover-foreground before:bg-muted-foreground/45 in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-5 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-5 dark:border-border");
 
 /** A question asked before something that matters is done, as an alert dialog in a bottom sheet: one button goes ahead, the other, focused first, backs out. */
-export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, loading = false, onConfirm, onCancel, container, withheld, screen = "reviewed", screenReview }: ConfirmDialogProps) {
+export function ConfirmDialog({
+  open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, loading = false,
+  onConfirm, onCancel, container, withheld, screen = "reviewed", screenReview, "data-story": story, "data-quint": action,
+}: ConfirmDialogProps) {
   const defaultContainer = usePortalContainer();
   const layerRef = useLayerRef("DialogLayer", screenReview?.ref);
   const privateReview = screenReview ? "" : undefined;
   const reviewedConfirm = screenReview?.confirm;
+  const confirmLink = { "data-story": story, "data-quint": action };
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && !loading) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
@@ -79,7 +85,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
               <Button variant="secondary" data-consequence="none" disabled={loading} data-alpha-thin-control={screenReview?.cancel.layer} ref={screenReview?.cancel.ref}>{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
             {confirmLabel === undefined ? null : (
-              <Button data-screen-withheld={reviewedConfirm ? undefined : privateReview} data-screen-observe-only={reviewedConfirm ? "" : undefined}
+              <Button {...confirmLink} data-screen-withheld={reviewedConfirm ? undefined : privateReview} data-screen-observe-only={reviewedConfirm ? "" : undefined}
                 data-alpha-thin-control={reviewedConfirm ? "" : undefined} ref={reviewedConfirm}
                 className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}
                 consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>

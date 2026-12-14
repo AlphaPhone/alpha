@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 import ai.eliza.plugins.signin.CredentialPolicy.Account;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
+import android.graphics.Rect;
 import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
@@ -37,6 +38,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
@@ -300,10 +302,10 @@ public final class AlphaKeyboardDictationTest {
         View panel = service.onCreateInputView();
         assertNotNull(panel);
 
-        TextView statusView = (TextView) ((ViewGroup) panel).getChildAt(1);
-        ViewGroup controls = (ViewGroup) ((ViewGroup) panel).getChildAt(2);
-        Button startButton = (Button) controls.getChildAt(0);
-        Button cancelButton = (Button) controls.getChildAt(1);
+        service.onStartInputView(passwordField, false);
+        TextView statusView = panel.findViewById(android.R.id.message);
+        Button startButton = panel.findViewById(android.R.id.button1);
+        Button cancelButton = panel.findViewById(android.R.id.button2);
         assertEquals("Voice typing is unavailable in this field.", statusView.getText().toString());
         assertEquals("Start", startButton.getText().toString());
         assertFalse(startButton.isEnabled());
@@ -313,6 +315,72 @@ public final class AlphaKeyboardDictationTest {
         service.onFinishInputView(true);
         service.onFinishInput();
         controller.destroy();
+    }
+
+    // spec/app/voice/index.md, "Story: Dictate into a field"
+    @Test
+    public void reopeningTheSameInputViewPermitsAFreshCaptureButNeverResumesAnOldOne() {
+        var controller = Robolectric.buildService(AlphaKeyboardDictationService.class).create();
+        try {
+            var service = controller.get();
+            EditorInfo field = new EditorInfo();
+            field.inputType = InputType.TYPE_CLASS_TEXT;
+            service.onStartInput(field, false);
+            service.onCreateInputView();
+            service.onStartInputView(field, false);
+            KeyboardDictationPolicy policy = ReflectionHelpers.getField(service, "policy");
+            long old = policy.start();
+            service.onStartInputView(field, true);
+            View replacement = service.onCreateInputView();
+            Button stop = replacement.findViewById(android.R.id.button1);
+            assertEquals("Stop", stop.getText().toString());
+            assertTrue(stop.isEnabled());
+            assertTrue(policy.stop(old));
+            service.onFinishInputView(false);
+            assertEquals(KeyboardDictationPolicy.State.CLOSED, policy.state());
+            assertFalse(stop.isEnabled());
+
+            service.onStartInputView(field, false);
+            assertEquals("Start", stop.getText().toString());
+            assertEquals(KeyboardDictationPolicy.State.READY, policy.state());
+            long fresh = policy.start();
+            assertTrue(policy.stop(fresh));
+            assertFalse(policy.finish(old, true, true));
+            assertTrue(policy.is(fresh, KeyboardDictationPolicy.State.TRANSCRIBING));
+            service.onStartInputView(new EditorInfo(), false);
+            assertEquals(KeyboardDictationPolicy.State.CLOSED, policy.state());
+            assertFalse(policy.finish(fresh, true, true));
+            assertFalse(stop.isEnabled());
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Dictate into a field"
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land-mdpi")
+    public void shortKeyboardKeepsBothControlsOnScreenWithLargeStatusText() {
+        var controller = Robolectric.buildService(AlphaKeyboardDictationService.class).create();
+        try {
+            ViewGroup panel = (ViewGroup) controller.get().onCreateInputView();
+            TextView status = panel.findViewById(android.R.id.message);
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, status.getAccessibilityLiveRegion());
+            status.setTextSize(30);
+            status.setText("Voice typing stopped.\nCheck your settings.\nTap Start to try again.");
+            panel.measure(View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(128, View.MeasureSpec.AT_MOST));
+            panel.layout(0, 0, panel.getMeasuredWidth(), panel.getMeasuredHeight());
+            for (int id : new int[]{android.R.id.button1, android.R.id.button2}) {
+                View button = panel.findViewById(id);
+                Rect bounds = new Rect();
+                button.getDrawingRect(bounds);
+                panel.offsetDescendantRectToMyCoords(button, bounds);
+                assertTrue(bounds.toString(), bounds.height() >= 48 && bounds.width() >= 48);
+                assertTrue(bounds.toString(), bounds.top >= 0 && bounds.bottom <= panel.getHeight());
+            }
+        } finally {
+            controller.destroy();
+        }
     }
 
     private static byte[] fakeWav() {

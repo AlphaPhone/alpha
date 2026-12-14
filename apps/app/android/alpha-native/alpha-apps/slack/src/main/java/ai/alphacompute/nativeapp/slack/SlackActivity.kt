@@ -99,7 +99,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             val observed = agentClient.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaCommsTheme {
-                    AlphaCoreWaitingScreen(onRetry = agentClient::connect)
+                    AlphaCoreWaitingScreen(agentClient)
                 }
                 return@setContent
             }

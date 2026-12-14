@@ -832,8 +832,8 @@ describe("Ask Alpha dock", () => {
     expect(Math.round(section()?.getBoundingClientRect().top ?? -1)).toBeGreaterThanOrEqual(0);
   });
 
-  it(`Message actions fit a 390-point phone (spec/app/assistant/chats.md, "Story: Reuse words from a message")`, async () => {
-    await openPhoneChat([
+  it(`Message actions fit a 390-point phone (spec/app/assistant/chats.md, "Story: Reuse words from a message"; spec/app/voice/output.md, "Story: Listen to a message, a note or a page")`, async () => {
+    const { world } = await openPhoneChat([
       { id: "m1", role: "user", text: "What is on my schedule?" },
       { id: "m2", role: "assistant", text: "You have lunch with Ana at 12:30." },
     ]);
@@ -852,6 +852,28 @@ describe("Ask Alpha dock", () => {
       scrolls: row.scrollWidth > row.clientWidth + 1,
       outside: items.filter((item) => item.getBoundingClientRect().right > right + 1).length,
     }).toEqual({ forkInRow: false, reply: true, copy: true, readAloud: true, scrolls: false, outside: 0 });
+
+    const story = 'spec/app/voice/output.md, "Story: Listen to a message, a note or a page"';
+    const read = menu.getByRole("menuitem", { name: "Read aloud", exact: true });
+    const stop = menu.getByRole("menuitem", { name: "Stop reading", exact: true });
+    await expect.element(read).toHaveAttribute("data-story", story);
+    await expect.element(read).toHaveAttribute("data-quint", "read");
+    const playing = Promise.withResolvers<void>();
+    world.voice.playbackHold = () => playing.promise;
+    try {
+      await read.click();
+      await expect.poll(() => world.voice.sounding.size).toBe(1);
+      expect(world.voice.played.map(({ text }) => text)).toEqual([expect.stringContaining("You have lunch with Ana")]);
+      await expect.element(stop).toHaveAttribute("data-story", story);
+      await expect.element(stop).toHaveAttribute("data-quint", "stop");
+      await expect.element(stop).toHaveFocus();
+      await stop.click();
+      await expect.poll(() => world.voice.sounding.size).toBe(0);
+      await expect.element(read).toHaveFocus();
+      await expect.element(read).toHaveAttribute("data-quint", "read");
+    } finally {
+      playing.resolve();
+    }
   });
 
   const openChatLog = async (prefix: string) => {

@@ -297,6 +297,8 @@ fun AlphaAppTheme(
     }
 
     CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides rememberAlphaTextDensity(),
+        LocalAlphaTextScaleApplied provides true,
         LocalAlphaColors provides semanticColors,
         LocalAlphaDarkTheme provides resolved.isDark,
     ) {

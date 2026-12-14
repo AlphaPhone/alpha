@@ -649,7 +649,10 @@
         "/api/v1/subscriptions/",
         "/api/v1/subscription/",
         "/api/v1/billing/",
-        "/api/v1/eliza/google/"
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/connect/initiate",
+        "/api/v1/eliza/google/disconnect"
       ],
       "allowedSecureStoreSlots": [],
       "assetsProfile": "thin",
@@ -666,8 +669,8 @@
     {
       "id": "os_settings",
       "applicationId": "ai.alphacompute.os.settings",
-      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm"],
-      "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"]
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", "/api/alpha/privacy/local-pii"],
+      "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"]
     },
     { "id": "native_contacts", "applicationId": "ai.alphacompute.native.contacts", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
     { "id": "native_browser", "applicationId": "ai.alphacompute.native.browser", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me"] },
@@ -683,7 +686,7 @@
     {
       "id": "native_calendar",
       "applicationId": "ai.alphacompute.native.calendar",
-      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar"],
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar", "/api/alpha/calendar/reminder-days", "/api/alpha/calendar/reopen-reminder"],
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"]
     },
     { "id": "native_clock", "applicationId": "ai.alphacompute.native.clock", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/alpha/clock"] },

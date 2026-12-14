@@ -73,6 +73,7 @@ export interface CalendarScene {
   /** While set, each read of `/api/lifeops/calendar/calendars` waits for its release, kept here in the order the reads came. */
   holdCalendars?: boolean;
   readonly heldCalendars: Array<() => void>;
+  onCalendarsHeld?: () => void;
   /** While set, each read of `/api/approvals` answers the list as it was when read, once released; the releases are kept here in the order the reads came, and how many answered. */
   holdApprovals?: boolean;
   readonly heldApprovals: Array<() => void>;
@@ -82,6 +83,7 @@ export interface CalendarScene {
   approvalsAnswered?: number;
   /** Every write the agent took, as `<method> <id>`, and the idempotency keys it took them under. */
   readonly writes: string[];
+  lastDelete?: { id: string; recurrenceScope: string | null };
   readonly keys: Map<string, FakeEvent>;
   /** A read answers 503, as an agent that is starting does. */
   down: boolean;
@@ -110,6 +112,8 @@ export interface CalendarScene {
   receiptsFail?: boolean;
   /** A read of the phone's creation receipts is taken and never answered. */
   receiptsSilent?: boolean;
+  holdCreationReceipts?: boolean;
+  readonly heldCreationReceipts: Array<() => void>;
   /** The plugin answers no deletion's inspection, as eliza's `CalendarPlugin.java` at the pin, which has no `inspectDeletion`, does. */
   withoutDeletions?: boolean;
   /** While set, the phone's own review of an agent action stays open until the release kept here. */
@@ -151,7 +155,7 @@ export function calendarScene(): CalendarScene {
   return {
     events: [], writes: [], keys: new Map(), down: false, stalled: false, queued: false,
     calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], phoneSaves: 0, granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
-    creations: new Map(), acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
+    creations: new Map(), heldCreationReceipts: [], acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
     control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [], heldInspectDeletion: [],
   };
@@ -347,7 +351,9 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
         if (scene.down || scene.calendarsDown) return Response.json({ error: "starting" }, { status: 503 });
         return Response.json({ calendars: calendarsOf(scene) });
       };
-      return heldWhile(scene.holdCalendars, scene.heldCalendars, answer);
+      const pending = heldWhile(scene.holdCalendars, scene.heldCalendars, answer);
+      if (scene.holdCalendars) scene.onCalendarsHeld?.();
+      return pending;
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== `${base}/events`) return;
@@ -380,6 +386,7 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
         if (!event) return Response.json({ code: "CALENDAR_EVENT_NOT_FOUND" }, { status: 404 });
         if (url.searchParams.get("expectedProviderVersion") !== etag(event)) return Response.json({ code: "CALENDAR_TARGET_CHANGED" }, { status: 409 });
         if (scene.managedGoogle === true && event.provider === "google") return refused(url.searchParams.get("cancellationMode") === "decline_invitation" ? "ANSWERS" : "DELETES");
+        scene.lastDelete = { id: event.id, recurrenceScope: url.searchParams.get("recurrenceScope") };
         scene.writes.push(`delete ${event.id}`);
         if (url.searchParams.get("cancellationMode") === "decline_invitation") {
           event.attendees = event.attendees.map((attendee) => (attendee.self ? { ...attendee, responseStatus: "declined" } : attendee));
@@ -417,6 +424,7 @@ interface Creations {
   executeAgent(input: { operation: unknown; operationId: string }): Promise<{ status: string; result?: unknown }>;
   cancelAgent(input: { operationId: string }): Promise<{ status: string }>;
   requestWorkflowReadAccess(): Promise<{ status: string }>;
+  workflowCalendars(): Promise<{ status: string; calendars?: unknown }>;
   readWorkflowRange(input: { calendarIds: readonly string[]; start: string; end: string; timeZone: string; maximumEvents: number }): Promise<{ status: string; events?: unknown }>;
   availabilitySources(input: { timeZone: string }): Promise<{ status: string; timeZone?: string; calendars?: unknown }>;
   readAvailability(input: { calendars: ReadonlyArray<{ id: string; revision: string }>; start: string; end: string; timeZone: string }): Promise<{ status: string; freshness?: string; events?: unknown }>;
@@ -426,7 +434,7 @@ interface Creations {
 /** The phone's calls: what eliza's definition lists, which eliza checks against the compiled plugin, then the calls it does not name yet. */
 type PhoneCalendar = Omit<AndroidCalendarPlugin, "save"> & Creations;
 const CREATION_CALLS = Object.keys({
-  saveOptions: true, pendingCreations: true, acknowledgeCreation: true, executeAgent: true, cancelAgent: true, requestWorkflowReadAccess: true, readWorkflowRange: true, availabilitySources: true, readAvailability: true, prepareAgentSource: true,
+  saveOptions: true, pendingCreations: true, acknowledgeCreation: true, executeAgent: true, cancelAgent: true, requestWorkflowReadAccess: true, workflowCalendars: true, readWorkflowRange: true, availabilitySources: true, readAvailability: true, prepareAgentSource: true,
 } satisfies Record<Exclude<keyof Creations, "save">, true>) as ReadonlyArray<Exclude<keyof Creations, "save">>;
 
 /** Matches `CalendarCreationStore.identity` in `ai.eliza.plugins.calendar`: lowercase UUIDv4 only. */
@@ -521,10 +529,10 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       if (event.allDay && (event.timeZone !== "UTC" || event.end <= event.begin || event.begin % 86_400_000 !== 0 || event.end % 86_400_000 !== 0)) return Promise.reject(rejection("Invalid all-day event"));
       return create(event, creationId, event.allDay, Boolean(event.rrule), separateCreation);
     },
-    pendingCreations: () => scene.receiptsSilent ? new Promise(() => {}) : scene.receiptsFail ? Promise.reject(rejection("Creation receipts could not be read")) : Promise.resolve({
+    pendingCreations: () => scene.receiptsSilent ? new Promise(() => {}) : scene.receiptsFail ? Promise.reject(rejection("Creation receipts could not be read")) : Promise.resolve(heldWhile(scene.holdCreationReceipts, scene.heldCreationReceipts, () => ({
       status: reads() ? "ready" : "permission-required",
       creations: [...scene.creations].filter(([creationId]) => !scene.acknowledgedCreations.has(creationId)).map(([creationId, status]) => ({ creationId, status })),
-    }),
+    }))),
     acknowledgeCreation({ creationId, resolution }) {
       if (!reads()) return Promise.resolve({ status: "permission-required" });
       const status = scene.creations.get(creationId);
@@ -573,6 +581,13 @@ export function elizaCalendar(scene: CalendarScene): Faked {
     requestWorkflowReadAccess() {
       scene.asked += 1;
       return Promise.resolve({ status: reads() ? "granted" : "denied" });
+    },
+    workflowCalendars() {
+      if (!reads()) return Promise.resolve({ status: "permission-required" });
+      if (!inFront()) return Promise.resolve({ status: "unavailable" });
+      return Promise.resolve({ status: "ready", calendars: scene.calendars.map((row) => ({
+        id: idOf(row.id), name: row.name ?? "", sourceRevision: sourceRevisionOf(row),
+      })) });
     },
     readWorkflowRange({ calendarIds, start, end, maximumEvents }) {
       scene.eventReads.push(`readWorkflowRange ${calendarIds.join(",")}`);

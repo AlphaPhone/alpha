@@ -118,7 +118,7 @@ public final class SignalProtoWire {
     /** Signal SyncMessage.Request types from SignalService.proto. */
     public static final int SYNC_REQUEST_UNKNOWN = 0;
     public static final int SYNC_REQUEST_CONTACTS = 1;
-    public static final int SYNC_REQUEST_GROUPS = 2;
+    // Request type 2 (GROUPS) is reserved. Continue to accept legacy inbound group records.
     public static final int SYNC_REQUEST_BLOCKED = 3;
     public static final int SYNC_REQUEST_CONFIGURATION = 4;
     public static final int SYNC_REQUEST_KEYS = 5;
@@ -181,10 +181,21 @@ public final class SignalProtoWire {
         int expireTimer,
         boolean blocked,
         int inboxPosition,
-        boolean archived
+        boolean archived,
+        boolean hasInboxPosition,
+        SignalThumbnail thumbnail
     ) {
         public ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked) {
-            this(aci, number, name, expireTimer, blocked, 0, false);
+            this(aci, number, name, expireTimer, blocked, 0, false, false, null);
+        }
+
+        public ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked,
+                              int inboxPosition, boolean archived) {
+            this(aci, number, name, expireTimer, blocked, inboxPosition, archived, inboxPosition >= 0, null);
+        }
+
+        private ContactDetails withThumbnail(SignalThumbnail value) {
+            return new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, value);
         }
     }
 
@@ -197,8 +208,18 @@ public final class SignalProtoWire {
         int expireTimer,
         boolean blocked,
         int inboxPosition,
-        boolean archived
+        boolean archived,
+        SignalThumbnail thumbnail
     ) {
+        public GroupDetails(byte[] id, String name, List<String> members, boolean active, int expireTimer,
+                            boolean blocked, int inboxPosition, boolean archived) {
+            this(id, name, members, active, expireTimer, blocked, inboxPosition, archived, null);
+        }
+
+        private GroupDetails withThumbnail(SignalThumbnail value) {
+            return new GroupDetails(id, name, members, active, expireTimer, blocked, inboxPosition, archived, value);
+        }
+
         public GroupDetails {
             id = id == null ? null : Arrays.copyOf(id, id.length);
             members = members == null ? List.of() : List.copyOf(members);
@@ -1007,15 +1028,13 @@ public final class SignalProtoWire {
                     }
                 }
                 case 15 -> {
-                    if (wire == WIRE_LENGTH_DELIMITED) {
-                        GroupV2Context gv2 = decodeGroupV2Context(reader.readBytes());
-                        if (gv2 != null) {
-                            groupMasterKey = gv2.masterKey;
-                            groupRevision = gv2.revision;
-                        }
-                    } else {
-                        reader.skip(wire);
+                    // Only an absent group context may fall back to the direct conversation.
+                    if (wire != WIRE_LENGTH_DELIMITED || groupMasterKey != null) {
+                        throw new IOException("Invalid or repeated Signal group context");
                     }
+                    GroupV2Context gv2 = decodeGroupV2Context(reader.readBytes());
+                    groupMasterKey = gv2.masterKey;
+                    groupRevision = gv2.revision;
                 }
                 case 16 -> {
                     if (wire == WIRE_LENGTH_DELIMITED) {
@@ -1113,7 +1132,10 @@ public final class SignalProtoWire {
             int tag = (int) reader.readVarint();
             int field = tag >>> 3;
             int wire = tag & 0x07;
-            if (field == 1 && wire == WIRE_LENGTH_DELIMITED) {
+            if (field == 1) {
+                if (wire != WIRE_LENGTH_DELIMITED || masterKey != null) {
+                    throw new IOException("Invalid or repeated Signal group identity");
+                }
                 masterKey = reader.readBytes();
             } else if (field == 2 && wire == WIRE_VARINT) {
                 revision = (int) reader.readVarint();
@@ -1121,7 +1143,10 @@ public final class SignalProtoWire {
                 reader.skip(wire);
             }
         }
-        return masterKey == null ? null : new GroupV2Context(masterKey, revision);
+        if (masterKey == null || masterKey.length != SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+            throw new IOException("Missing or invalid Signal group identity");
+        }
+        return new GroupV2Context(masterKey, revision);
     }
 
     private static final class SyncPayload {
@@ -1220,6 +1245,7 @@ public final class SignalProtoWire {
             return List.of();
         }
         List<ContactDetails> out = new ArrayList<>();
+        int remainingImages = 64;
         ProtoReader reader = new ProtoReader(streamBytes);
         while (reader.hasNext() && out.size() < maxContacts) {
             long entryLen = reader.readVarint();
@@ -1228,15 +1254,18 @@ public final class SignalProtoWire {
             }
             byte[] entryBytes = reader.readExact((int) entryLen);
             DecodedContactDetails parsed = decodeSingleContactDetails(entryBytes);
-            if (parsed.avatarLength > 0) {
-                if (parsed.avatarLength > reader.remaining()) {
-                    break;
-                }
-                reader.skipExact(parsed.avatarLength);
+            int length = parsed.avatarLength;
+            if (length > reader.remaining()) break;
+            SignalThumbnail thumbnail = null;
+            if (length > 0 && length <= SignalThumbnail.MAX_SOURCE_BYTES && remainingImages > 0) {
+                remainingImages--;
+                thumbnail = SignalThumbnail.decode(reader.readExact(length));
+            } else if (length > 0) {
+                reader.skipExact(length);
             }
             if ((parsed.details.aci() != null && !parsed.details.aci().isBlank())
                 || (parsed.details.number() != null && !parsed.details.number().isBlank())) {
-                out.add(parsed.details);
+                out.add(thumbnail == null ? parsed.details : parsed.details.withThumbnail(thumbnail));
             }
         }
         return List.copyOf(out);
@@ -1252,6 +1281,7 @@ public final class SignalProtoWire {
         int expireTimer = 0;
         boolean blocked = false;
         int inboxPosition = 0;
+        boolean hasInboxPosition = false;
         boolean archived = false;
         int avatarLength = 0;
 
@@ -1273,7 +1303,18 @@ public final class SignalProtoWire {
                 case 7 -> blocked = readVarintOrSkip(reader, wire) != 0L;
                 case 8 -> expireTimer = Math.max(0, (int) readVarintOrSkip(reader, wire));
                 case 9 -> aci = readStringOrSkip(reader, wire);
-                case 10 -> inboxPosition = Math.max(0, (int) readVarintOrSkip(reader, wire));
+                case 10 -> {
+                    // Signal Android starts at zero. An omitted field can be just an address-book contact.
+                    if (wire == WIRE_VARINT) {
+                        long position = reader.readVarint();
+                        if (position >= 0 && position <= 0xffff_ffffL) {
+                            inboxPosition = (int) Math.min(position, Integer.MAX_VALUE);
+                            hasInboxPosition = true;
+                        }
+                    } else {
+                        reader.skip(wire);
+                    }
+                }
                 case 11 -> archived = readVarintOrSkip(reader, wire) != 0L;
                 case 13 -> aciBinary = readBytesOrSkip(reader, wire);
                 default -> reader.skip(wire);
@@ -1286,7 +1327,7 @@ public final class SignalProtoWire {
             }
         }
         return new DecodedContactDetails(
-            new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived),
+            new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, null),
             avatarLength
         );
     }
@@ -1299,6 +1340,7 @@ public final class SignalProtoWire {
             return List.of();
         }
         List<GroupDetails> out = new ArrayList<>();
+        int remainingImages = 64;
         ProtoReader reader = new ProtoReader(streamBytes);
         while (reader.hasNext() && out.size() < maxGroups) {
             long entryLen = reader.readVarint();
@@ -1307,14 +1349,17 @@ public final class SignalProtoWire {
             }
             byte[] entryBytes = reader.readExact((int) entryLen);
             DecodedGroupDetails parsed = decodeSingleGroupDetails(entryBytes);
-            if (parsed.avatarLength > 0) {
-                if (parsed.avatarLength > reader.remaining()) {
-                    break;
-                }
-                reader.skipExact(parsed.avatarLength);
+            int length = parsed.avatarLength;
+            if (length > reader.remaining()) break;
+            SignalThumbnail thumbnail = null;
+            if (length > 0 && length <= SignalThumbnail.MAX_SOURCE_BYTES && remainingImages > 0) {
+                remainingImages--;
+                thumbnail = SignalThumbnail.decode(reader.readExact(length));
+            } else if (length > 0) {
+                reader.skipExact(length);
             }
             if (parsed.details.id() != null && parsed.details.id().length > 0) {
-                out.add(parsed.details);
+                out.add(thumbnail == null ? parsed.details : parsed.details.withThumbnail(thumbnail));
             }
         }
         return List.copyOf(out);
@@ -1433,9 +1478,8 @@ public final class SignalProtoWire {
             int wire = tag & 0x07;
             if (field == 2 && wire == WIRE_VARINT) {
                 long raw = reader.readVarint();
-                if (raw > 0L && raw <= Integer.MAX_VALUE) {
-                    length = (int) raw;
-                }
+                if (raw < 0L || raw > Integer.MAX_VALUE) throw new IOException("Invalid inline image length");
+                length = (int) raw;
             } else {
                 reader.skip(wire);
             }

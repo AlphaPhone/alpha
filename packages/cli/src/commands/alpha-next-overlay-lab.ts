@@ -237,7 +237,10 @@ function labDevice(adb: Adb, avd: string) {
   }
   function tap(host: string, bounds: string, expectedWindow?: string, beforeInput?: () => void) {
     const { x, y, window, covered } = tapTarget(host, bounds, expectedWindow);
-    if (covered) throw new LabFailure("The keyboard covers the control. No tap was sent");
+    if (covered) {
+      const label = host === SETTINGS ? "See screen" : host === SHEET ? "sheet" : "voice";
+      throw new LabFailure("The keyboard covers the " + label + " control. No tap was sent");
+    }
     beforeInput?.();
     shell("input", "tap", String(x), String(y));
     return window;
@@ -245,6 +248,21 @@ function labDevice(adb: Adb, avd: string) {
   function control(host: string, label: string) {
     const xml = shell('f=$(mktemp /data/local/tmp/alpha-overlay.XXXXXX) || exit 1; trap \'rm -f "$f"\' EXIT; uiautomator dump "$f" >/dev/null && cat "$f"');
     return findControl(xml, host, label);
+  }
+  async function consentControl(enabled: boolean) {
+    const windowId = focusedWindow()?.[0];
+    if (!windowId) throw new LabFailure("Missing Settings window");
+    const row = control(SETTINGS, "See screen");
+    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    const target = () => tapTarget(SETTINGS, row.bounds, windowId);
+    if (target().covered && row.checked !== String(enabled)) {
+      await waitFor(target, current => !current.covered, "The keyboard covers the See screen control. No tap was sent");
+      verifyDevice();
+      live();
+      const fresh = control(SETTINGS, "See screen");
+      requireEvidence(fresh.checked === row.checked && fresh.bounds === row.bounds, "See screen changed while the keyboard closed");
+    }
+    return { row, windowId };
   }
   function assist(activity: string) {
     live();
@@ -280,31 +298,22 @@ function labDevice(adb: Adb, avd: string) {
     await focused(host);
     await waitFor(live, state => state.mode !== "SHEET" && state.sheet === "none", "Sheet remained mounted after Back");
   }
-  async function capture(settled: Readout, clock: string, expectedWindow: string | undefined) {
+  async function capture(settled: Readout, expectedWindow: string | undefined) {
     verifyScreenshotAction(settled, settled);
     const window = tap(SHEET, settled.capture, expectedWindow, () => verifyScreenshotAction(live(), settled));
     const next = await waitFor(live, state => state.attachments !== "0" || state.screenshotChoice?.startsWith("["),
-      "Explicit screenshot or screenshot choice missing");
-    if (next.attachments === "0") {
-      const choice = next.screenshotChoice;
-      verifyScreenshotAction(next, settled, choice);
-      await sleepMs(650);
-      verifyDevice();
-      verifyScreenshotAction(live(), settled, choice);
-      const top = shell("dumpsys", "activity", "activities").match(/topResumedActivity=[^\n]* u0 ([\w.]+)\//)?.[1];
-      requireEvidence(top === clock, "Clock changed before choosing screenshot");
-      tap(SHEET, choice, window, () => verifyScreenshotAction(live(), settled, choice));
-    }
+      "A single Screen tap did not attach a screenshot");
+    requireEvidence(!next.screenshotChoice?.startsWith("["), "Screen opened an access menu instead of attaching a screenshot");
     return window;
   }
-  return { shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture };
+  return { shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture };
 }
 
-function verifyScreenshotAction(state: Readout, original: Readout, choice?: string): void {
+function verifyScreenshotAction(state: Readout, original: Readout): void {
   if (state.residentServing !== "true" || !/^[1-9]\d*$/.test(state.servingEpoch)) {
     throw new MissingPrerequisite("A serving resident agent is required to attach a screenshot");
   }
-  const current = choice === undefined ? state.capture === original.capture : state.screenshotChoice === choice;
+  const current = state.capture === original.capture && !state.screenshotChoice?.startsWith("[");
   requireEvidence(current && state.mode === "SHEET" && state.seeScreen === "true"
     && state.screenCurrent === "true" && state.screenOwned === "false" && state.captureEnabled === "true"
     && state.composerBusy === "false" && state.attachments === "0" && state.composerRevision === original.composerRevision
@@ -327,7 +336,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
   const adb = execute ?? ((...args) => execFileSync(path.join(resolveAndroidSdkRoot(), "platform-tools/adb"),
     ["-s", serial, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 4_194_304, stdio: ["ignore", "pipe", "pipe"] }));
   const {
-    shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, open, closeIdleSheet, dismiss, capture,
+    shell, assist, verifyDevice, focus, live, on, focused, launcher, components, launch, settleOverlay, tap, control, consentControl, open, closeIdleSheet, dismiss, capture,
   } = labDevice(adb, avd);
   let staged: { window: string; revision: string } | undefined;
   async function tapOverlay(key: OverlayKey, host = SHEET, read = live) {
@@ -340,7 +349,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         && settled.voiceListening === "false" && settled.voiceSpeaking === "false", "Clock or the idle sheet changed");
     }
     if (key === "capture") {
-      const window = await capture(settled, clock, windowId);
+      const window = await capture(settled, windowId);
       staged = { window, revision: String(BigInt(settled.composerRevision) + 1n) };
     } else if (key === "remove") {
       if (!staged || settled.attachments !== "1" || settled.composerRevision !== staged.revision) {
@@ -421,13 +430,11 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     verifyDevice();
     live();
     await launch(SETTINGS, true);
-    const row = control(SETTINGS, "See screen");
-    requireEvidence(["true", "false"].includes(row.checked), "See screen must expose its checked state");
+    const { row, windowId } = await consentControl(enabled);
     if (!changed) requireEvidence(row.checked === String(original), "Settings and the overlay disagree on initial consent");
     if (row.checked !== String(enabled)) {
       live();
-      changed = true;
-      tap(SETTINGS, row.bounds);
+      tap(SETTINGS, row.bounds, windowId, () => { changed = true; });
       await sleepMs(250);
       requireEvidence(control(SETTINGS, "See screen").checked === String(enabled), "See screen did not change");
     }
@@ -467,7 +474,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         await consent(true);
         await verifyScreen(NOTES, true);
         await verifyScreen(clock, true);
-        return "Owned and external windows matched, explicit attachment staged and removed without sending";
+        return "Owned and external windows matched, one Screen tap staged a screenshot and removal sent nothing";
       });
     } finally {
       const restore = original;
@@ -483,12 +490,8 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
     if (steps.every(step => step.status === "passed")) await check("voice-cross-app", async () => {
       if (live().residentServing !== "true") throw new MissingPrerequisite("Resident agent is not serving");
       for (const pkg of [ASSISTANT, CORE]) {
-        const dump = shell("dumpsys", "package", pkg);
-        const ipcProblem = agentIpcIssue(pkg, dump);
-        if (ipcProblem) throw new MissingPrerequisite(ipcProblem);
-        if (!/android\.permission\.RECORD_AUDIO: granted=true/.test(dump)) {
-          throw new MissingPrerequisite("Microphone permission required for " + pkg);
-        }
+        const problem = agentIpcIssue(pkg, shell("dumpsys", "package", pkg), { requireMicrophone: true });
+        if (problem) throw new MissingPrerequisite(problem);
       }
       await launch(ASSISTANT);
       const talk = control(ASSISTANT, "Talk");

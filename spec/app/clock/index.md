@@ -29,9 +29,18 @@ defaults to Alarms when none is saved. A request for a specific tab
 opens that tab. Clock keeps device-only data separate from the active
 account. The initial state below describes the renderer.
 
+Returning from Home or rotating the phone keeps the unfinished alarm,
+snooze choice, timer setup or Add city search in the same native Clock
+task. A ringtone choice applies only to the alarm draft that opened the
+picker. Changing storage or losing the selected account session ends
+these visits. After the process ends, Clock restores saved records and
+the selected tab for the storage it opens. Unfinished work stays in
+memory only.
+
 Ask Alpha names the current native tab or editor. **New alarm** opens a
-draft even when the list is empty. The owner opens an existing alarm for
-editing. Before filling **Alarm label** or **Timer label**, Ask Alpha
+draft even when the list is empty. Ask Alpha can open an existing alarm
+for editing from its fully visible row. Before filling **Alarm label**
+or **Timer label**, Ask Alpha
 shows the proposed text for the owner's approval, even when the label is
 empty. Ask Alpha can step the time in either draft. In an alarm draft it
 can switch AM or PM, toggle vibration and choose a visible repeat preset.
@@ -80,6 +89,11 @@ pure val timerIdValues = Set(0, 1, 2)
 A completed Ask Alpha view for a Clock tab selects it under this rule.
 When the Android system overlay opens the standalone Clock, the signed
 handoff names the tab and Clock acknowledges opening it after selecting it.
+Clock refuses an unknown route or a request while the alarm editor,
+timer creator or city picker is open. It makes that decision before
+switching from device storage to the account. The handoff must still
+belong to the verified session when the account opens. Ringing alarms
+and timers keep their own delivery path.
 
 ```quint
 pure def canSelectTab(s: ClockView, tab: Tab): bool = s.sheet == NoSheet and tab != s.tab
@@ -88,6 +102,8 @@ pure def selectTab(s: ClockView, tab: Tab): ClockView = { ...s, tab: tab }
 ```
 
 ### One sheet opens at a time, and editing an alarm requires a positive alarm id
+
+An alert covering the sheet also blocks its dismissal controls.
 
 ```quint
 pure def validSheet(sheet: Sheet): bool = match sheet {
@@ -100,20 +116,28 @@ pure def canOpenSheet(s: ClockView, sheet: Sheet): bool =
 
 pure def openSheet(s: ClockView, sheet: Sheet): ClockView = { ...s, sheet: sheet }
 
-pure def canCloseSheet(s: ClockView): bool = s.sheet != NoSheet
+pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
+
+pure def canCloseSheet(s: ClockView): bool =
+  s.sheet != NoSheet and not(hasAlert(s.ringingAlarm, s.ringingTimer))
 
 pure def closeSheet(s: ClockView): ClockView = { ...s, sheet: NoSheet }
 ```
 
 ### Back closes an open sheet before leaving Clock
 
+Back closes the visible sheet. While an alert covers it, Clock handles
+Back without changing the alert, the sheet or its tab.
+
 ```quint
 pure def canBack(s: ClockView): bool = s.sheet != NoSheet
 
-pure def back(s: ClockView): ClockView = { ...s, sheet: NoSheet }
+pure def back(s: ClockView): ClockView =
+  if (canCloseSheet(s)) closeSheet(s) else s
 
 pure def stepBackClosesSheet(before: ClockView, via: str, after: ClockView): bool =
-  via == "back" implies (before.sheet != NoSheet and after.sheet == NoSheet)
+  (via == "back" or via == "closeSheet") implies (before.sheet != NoSheet and
+    (if (hasAlert(before.ringingAlarm, before.ringingTimer)) after == before else after == { ...before, sheet: NoSheet }))
 ```
 
 ### An edit-alarm sheet always names a positive alarm id
@@ -129,16 +153,40 @@ pure def alwaysValidEditAlarmSheet(s: ClockView): bool = validSheet(s.sheet)
 > to silence only the current ring. Restarting the phone while an alarm is
 > ringing should let it ring again if the deadline just passed.
 
-On the split phone, boot restores an enabled alarm due in the last ten
-minutes, including one interrupted by the restart. An older interrupted
-one-time alarm stays off. A repeating alarm takes its next local occurrence.
+On the split phone, restarting the phone or updating Clock restores an
+enabled alarm due in the last ten minutes, including an interrupted ring
+after a snooze. An older interrupted one-time alarm stays off. A repeating
+alarm takes its next local occurrence.
 A change of time zone preserves a snooze deadline. The phone checks the
 current account before opening its alarm store. Device alarms work even
 when the resident agent is stopped.
 
 Android keeps the next enabled alarm and each running timer while Clock is closed.
-Pausing, editing, deleting and dismissing update those native deadlines. Tapping a
-posted notification opens its Clock tab and selects the matching ringing alert within its kind. If an alarm has priority, a tapped timer opens after the alarm settles. Clock shows when Android notification
+Pausing, editing, deleting and dismissing update those native deadlines.
+Android's next alarm shortcut opens only the enabled alarm's own Clock
+store, with the same account check. Scheduling another alarm cannot
+redirect the shortcut to another store.
+Tapping a posted notification selects the matching ringing alert within its kind.
+It opens that tab unless an editor or picker is already open in the same
+store. Back cannot cancel an editor or picker hidden by a ring. It
+returns on its original tab when the alerts settle.
+If an alarm has priority, a tapped timer opens after the alarm settles.
+
+In standalone Clock, **Dismiss** and **Snooze** for an alarm, or **Dismiss**
+and **+1 min** for a timer, stay visible above Ask Alpha alongside **Mute**.
+Each has its own touch target at least 48 dp wide and tall. On a short
+screen the actions sit side by side. A long label scrolls with the time while
+the actions stay in place, including with enlarged or right-to-left text.
+
+**Mute** stops sound and vibration for the displayed occurrence and becomes
+**Muted**. It leaves the saved sound and the other actions alone. A waiting
+timer cannot take over a ringing alarm or make a muted alarm sound again.
+When the alarm ends the next timer can sound even if the two share a numeric
+ID. The phone verifies the current account and the stored occurrence before
+presenting an alarm or playing its sound. A delayed start cannot revive a
+dismissed occurrence or show another account's alert.
+
+Clock shows when Android notification
 or exact alarm access limits delivery. Standalone Clock refreshes its exact alarm
 access indicator on opening and returning from settings. Timer ticks and agent
 reads keep that indicator without asking Android again. The scheduler checks
@@ -160,16 +208,22 @@ pure def lawAlarmRingPriority(s: ClockView, alarmId: AlarmId, timerId: TimerId):
 ### Syncing ringing alerts updates playback and clears mute when a new ring starts or all rings end
 
 ```quint
-pure def hasAlert(alarmId: AlarmId, timerId: TimerId): bool = alarmId > 0 or timerId > 0
-
 pure def canSyncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): bool =
   alarmId >= 0 and timerId >= 0 and (alarmId != s.ringingAlarm or timerId != s.ringingTimer)
 
 pure def syncAlerts(s: ClockView, alarmId: AlarmId, timerId: TimerId): ClockView =
   val ringing = hasAlert(alarmId, timerId)
-  val freshRing = (alarmId > 0 and alarmId != s.ringingAlarm) or (timerId > 0 and timerId != s.ringingTimer)
-  val nextMuted = if (not(ringing) or freshRing) false else s.muted
-  { ...s, ringingAlarm: alarmId, ringingTimer: timerId, muted: nextMuted, soundOn: ringing and not(nextMuted) }
+  val updated = { ...s, ringingAlarm: alarmId, ringingTimer: timerId }
+  val nextMuted = ringing and s.muted and activeAlert(updated) == activeAlert(s)
+  { ...updated, muted: nextMuted, soundOn: ringing and not(nextMuted) }
+
+pure def lawWaitingTimerDoesNotWakeMutedAlarm(s: ClockView, timerId: TimerId): bool =
+  (s.ringingAlarm > 0 and s.muted and timerId >= 0) implies
+    syncAlerts(s, s.ringingAlarm, timerId).muted
+
+pure def lawTimerTakingOverFromAlarmStartsAudible(s: ClockView, timerId: TimerId): bool =
+  (s.ringingAlarm > 0 and timerId > 0) implies
+    syncAlerts(s, 0, timerId).soundOn
 ```
 
 ### Muting silences alert audio while keeping the alert visible

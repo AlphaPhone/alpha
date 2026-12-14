@@ -31,6 +31,7 @@ export function SettingsAndroidRow({ target, channel, title, icon, reading, star
   return (
     <ListRow
       title={title}
+      data-screen-label={reading && !props["aria-label"] ? title : undefined}
       detail={reading ? <SettingsReading reading={reading} /> : undefined}
       leading={icon}
       trailing={same(starting, target, channel) ? <Spinner size="sm" label="Opening" /> : onAndroid ? <ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" /> : null}

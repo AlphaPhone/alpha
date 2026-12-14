@@ -10,6 +10,11 @@ import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.account.GoogleDriveAccess
+import ai.alphacompute.os.settings.account.GoogleStep
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.GoogleAccountLink
 import ai.alphacompute.os.settings.account.SignInAccountInfo
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
@@ -43,9 +49,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mail
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -79,8 +83,12 @@ internal fun PlanSwitchDialog(
     review: PlanSwitchReview?,
     onDecision: (PlanSwitchReview, Boolean) -> Unit,
     onLeave: () -> Unit,
+    onEnter: () -> Unit = {},
 ) {
-    LifecycleResumeEffect(Unit) { onPauseOrDispose { onLeave() } }
+    LifecycleResumeEffect(Unit) {
+        onEnter()
+        onPauseOrDispose { onLeave() }
+    }
     review ?: return
     val due = formatCents(review.dueNowCents, review.offer.currency)
     val starts = if (review.direction == SubscriptionControl.DOWNGRADE) {
@@ -118,15 +126,25 @@ fun AccountBillingScreen(
     onCancelSubscription: () -> Unit,
     onKeepSubscription: () -> Unit,
     onRedeemCode: (String) -> Unit,
-    onCopyReferralCode: (String) -> Unit,
-    onShareReferralCode: (String) -> Unit,
+    onCopyReferralCode: () -> Unit,
+    onShareReferralCode: () -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onConnectGoogle: (GoogleDriveAccess?, SignInAccountInfo) -> Unit,
     onDisconnectGoogle: (String) -> Unit,
     onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) -> Unit,
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
+    driveFocusRequest: Int? = null,
+    onDriveFocusHandled: (Int) -> Unit = {},
 ) {
+    val list = rememberLazyListState()
+    LaunchedEffect(driveFocusRequest, state.loaded, state.isSignedIn) {
+        val request = driveFocusRequest ?: return@LaunchedEffect
+        if (!state.loaded) return@LaunchedEffect
+        // Google accounts follows the profile. Never launch consent from a navigation request.
+        if (state.isSignedIn) list.scrollToItem(1)
+        onDriveFocusHandled(request)
+    }
     val anyBusy = state.loading || state.busyAction != null
     var showSignOutConfirm by remember(state.signIn, anyBusy) { mutableStateOf(false) }
     var showCancelSubConfirm by remember(state.signIn, state.plan, anyBusy) { mutableStateOf(false) }
@@ -201,7 +219,7 @@ fun AccountBillingScreen(
             onDismissRequest = { disconnectTarget = null },
             title = { Text("Disconnect Google account?") },
             text = {
-                Text("Remove ${account.email} from Alpha Cloud? Inbox and Calendar sync for this account will stop.")
+                Text("Disconnect ${account.email} from Alpha Cloud? Alpha will lose access to this account’s Google services.")
             },
             confirmButton = {
                 TextButton(
@@ -210,6 +228,7 @@ fun AccountBillingScreen(
                         disconnectTarget = null
                         onDisconnectGoogle(grantId)
                     },
+                    enabled = state.canEditGoogle && account.canDisconnect && state.googleAccounts.singleOrNull { it.grantId == account.grantId } == account,
                 ) {
                     Text("Disconnect", color = MaterialTheme.colorScheme.error)
                 }
@@ -224,6 +243,7 @@ fun AccountBillingScreen(
 
     AndroidSettingsScaffold(
         title = "Account & billing",
+        listState = list,
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh, enabled = !anyBusy) {
@@ -541,6 +561,129 @@ fun AccountBillingScreen(
         }
 
         if (state.isSignedIn) {
+            item(key = "google_header") { SettingsSectionHeader(title = "Google accounts") }
+            item(key = "google_group") {
+                SettingsCardGroup {
+                    state.googleAccounts.forEach { account ->
+                        item {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.padding(end = 8.dp)) {
+                                        Text(account.email, style = MaterialTheme.typography.titleMedium)
+                                        account.permissionLines.forEach { line ->
+                                            Text(line, style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { disconnectTarget = account },
+                                        enabled = state.canEditGoogle && account.canDisconnect,
+                                    ) { Text("Disconnect", color = MaterialTheme.colorScheme.error) }
+                                }
+                                GoogleError(state, GoogleStep.DISCONNECT, account.grantId)
+                            }
+                        }
+                    }
+                    when {
+                        state.googleLeaseUpgradeNeeded -> item {
+                            SettingsActionRow(
+                                title = "Verify Alpha sign-in", leadingIcon = Icons.Rounded.VerifiedUser,
+                                enabled = !anyBusy && state.platformConnected, showChevron = true,
+                                onClick = onUpgradeGoogleMailLease,
+                            )
+                            GoogleError(state, GoogleStep.VERIFY)
+                        }
+                        state.awaitingGoogleReturn -> item {
+                            SettingsActionRow(
+                                title = "Check accounts", summary = "Finish connecting in your browser first.",
+                                leadingIcon = Icons.Rounded.Refresh, enabled = !anyBusy && state.platformConnected,
+                                onClick = onRefresh,
+                            )
+                        }
+                        !state.googleAccountsKnown || !state.platformConnected ||
+                            !state.signIn.signedIn || state.signIn.credentialId.isNullOrBlank() -> item {
+                            SettingsActionRow(
+                                title = if (state.loading) "Checking Google accounts…" else "Check Google accounts",
+                                leadingIcon = Icons.Rounded.Refresh, enabled = !anyBusy, onClick = onRefresh,
+                            )
+                        }
+                        else -> {
+                            item {
+                                SettingsActionRow(
+                                    title = if (state.googleAccounts.isEmpty()) "Connect Gmail & Calendar" else "Gmail & Calendar",
+                                    summary = "Read, manage and send mail. Read and edit events.",
+                                    leadingIcon = Icons.Rounded.Mail, showChevron = true,
+                                    enabled = state.canConnectGoogle,
+                                    onClick = { onConnectGoogle(null, state.signIn) },
+                                )
+                                GoogleError(state, GoogleStep.MAIL)
+                            }
+                            item {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                                    Text("Google Drive", style = MaterialTheme.typography.titleMedium)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { onConnectGoogle(GoogleDriveAccess.READ, state.signIn) },
+                                            enabled = state.canConnectGoogle,
+                                            modifier = Modifier.semantics { contentDescription = "Read Drive files" },
+                                        ) { Text("Read only") }
+                                        OutlinedButton(
+                                            onClick = { onConnectGoogle(GoogleDriveAccess.MANAGE, state.signIn) },
+                                            enabled = state.canConnectGoogle,
+                                            modifier = Modifier.semantics { contentDescription = "Read and manage Drive files" },
+                                        ) { Text("Read and manage") }
+                                    }
+                                    GoogleError(state, GoogleStep.DRIVE)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "google_agent_header") { SettingsSectionHeader(title = "Alpha permissions") }
+            item(key = "google_agent_access") {
+                SettingsCardGroup {
+                    item {
+                        SettingsSwitchRow(
+                            title = "Gmail changes",
+                            titleModifier = Modifier.semantics { contentDescription = "Allow Alpha Gmail changes" },
+                            checked = state.agentGmailChangesAllowed, enabled = state.canEditGoogle,
+                            leadingIcon = Icons.Rounded.Mail,
+                            onCheckedChange = { enabled ->
+                                onUpdateGoogleConsent(enabled, state.agentCalendarEditsAllowed, state.agentDriveChangesAllowed, state.signIn)
+                            },
+                        )
+                    }
+                    item {
+                        SettingsSwitchRow(
+                            title = "Calendar edits",
+                            titleModifier = Modifier.semantics { contentDescription = "Allow Alpha Calendar edits" },
+                            checked = state.agentCalendarEditsAllowed, enabled = state.canEditGoogle,
+                            leadingIcon = Icons.Rounded.CalendarMonth,
+                            onCheckedChange = { enabled ->
+                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, enabled, state.agentDriveChangesAllowed, state.signIn)
+                            },
+                        )
+                    }
+                    item {
+                        SettingsSwitchRow(
+                            title = "Drive changes",
+                            titleModifier = Modifier.semantics { contentDescription = "Allow Alpha Drive changes" },
+                            checked = state.agentDriveChangesAllowed, enabled = state.canEditGoogle,
+                            leadingIcon = Icons.Rounded.Folder,
+                            onCheckedChange = { enabled ->
+                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, state.agentCalendarEditsAllowed, enabled, state.signIn)
+                            },
+                        )
+                        GoogleError(state, GoogleStep.CONSENT)
+                    }
+                }
+            }
+
             item(key = "billing_header") {
                 SettingsSectionHeader(title = "Plan & billing")
             }
@@ -597,6 +740,7 @@ fun AccountBillingScreen(
                                 )
                             }
 
+                            plan?.personalComputeLabel?.let { Text(it) }
                             if (plan?.planSource == "grant" && plan.subscriptionId != null && plan.subscriptionPlanName != null) {
                                 Text(
                                     text = "Paid subscription: ${plan.subscriptionPlanName}",
@@ -606,6 +750,7 @@ fun AccountBillingScreen(
                             }
 
                             state.checkoutNotice?.let { Text(it) }
+                            state.codeNotice?.let { Text(it) }
                             val usagePct = plan?.usagePercent
                             if (usagePct != null) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -630,7 +775,7 @@ fun AccountBillingScreen(
                                 if (state.hasBillingCustomer) {
                                     Button(
                                         onClick = onOpenBillingPortal,
-                                        enabled = !anyBusy && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
+                                        enabled = !anyBusy && !state.codePending && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -695,6 +840,7 @@ fun AccountBillingScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val redeemInputIssue = state.codeIssue(redeemInput, redeem = true)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -702,6 +848,7 @@ fun AccountBillingScreen(
                             ) {
                                 OutlinedTextField(
                                     value = redeemInput,
+                                    isError = redeemInputIssue != null,
                                     onValueChange = { redeemInput = it },
                                     placeholder = { Text("XXXX-XXXX-XXXX") },
                                     singleLine = true,
@@ -714,11 +861,12 @@ fun AccountBillingScreen(
                                         redeemInput = ""
                                         onRedeemCode(code)
                                     },
-                                    enabled = !anyBusy && redeemInput.isNotBlank(),
+                                    enabled = state.canSubmitCode && redeemInput.isNotBlank() && redeemInputIssue == null,
                                 ) {
                                     Text("Redeem")
                                 }
                             }
+                            redeemInputIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
@@ -748,7 +896,7 @@ fun AccountBillingScreen(
                                         .filter { it.isNotBlank() }
                                         .joinToString(" - "),
                                     leadingIcon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                                    enabled = state.checkoutPendingUntil == null,
+                                    enabled = !anyBusy && !state.codePending && !state.awaitingBillingPageReturn && state.checkoutPendingUntil == null,
                                     showChevron = invoice.hostedInvoiceUrl != null,
                                     onClick = invoice.hostedInvoiceUrl?.let { url ->
                                         { onOpenInvoice(url) }
@@ -808,7 +956,8 @@ fun AccountBillingScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     OutlinedButton(
-                                        onClick = { onCopyReferralCode(referral.code) },
+                                        onClick = onCopyReferralCode,
+                                        enabled = state.canUseCodes,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -820,7 +969,8 @@ fun AccountBillingScreen(
                                         Text("Copy")
                                     }
                                     Button(
-                                        onClick = { onShareReferralCode(referral.code) },
+                                        onClick = onShareReferralCode,
+                                        enabled = state.canUseCodes,
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
@@ -856,6 +1006,7 @@ fun AccountBillingScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val referralInputIssue = state.codeIssue(referralInput, redeem = false)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -863,6 +1014,7 @@ fun AccountBillingScreen(
                             ) {
                                 OutlinedTextField(
                                     value = referralInput,
+                                    isError = referralInputIssue != null,
                                     onValueChange = { referralInput = it },
                                     placeholder = { Text("Referral code") },
                                     singleLine = true,
@@ -875,242 +1027,13 @@ fun AccountBillingScreen(
                                         referralInput = ""
                                         onApplyReferralCode(code)
                                     },
-                                    enabled = !anyBusy && referralInput.isNotBlank(),
+                                    enabled = state.canSubmitCode && referralInput.isNotBlank() && referralInputIssue == null,
                                 ) {
                                     Text("Apply")
                                 }
                             }
+                            referralInputIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
-                    }
-                }
-            }
-
-            item(key = "google_header") {
-                val googleHeading = if (state.googleAccounts.isEmpty()) {
-                    "Google accounts"
-                } else {
-                    "Google accounts (${state.googleAccounts.size} connected)"
-                }
-                SettingsSectionHeader(title = googleHeading)
-            }
-
-            if (state.awaitingGoogleReturn) {
-                item(key = "google_awaiting_banner") {
-                    SettingsCardGroup {
-                        item {
-                            SettingsActionRow(
-                                title = "Finish connecting Google in your browser",
-                                summary = "Tap Check accounts after approving access.",
-                                leadingIcon = Icons.Rounded.Refresh,
-                                onClick = onRefresh,
-                                trailingContent = {
-                                    OutlinedButton(
-                                        onClick = onRefresh,
-                                        enabled = !anyBusy,
-                                    ) {
-                                        Text("Check accounts")
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (state.googleLeaseUpgradeNeeded) {
-                item(key = "google_lease_banner") {
-                    SettingsCardGroup {
-                        item {
-                            SettingsActionRow(
-                                title = "Verify sign-in for Google mail",
-                                summary = "Confirm your Alpha sign-in once to list connected Google accounts.",
-                                leadingIcon = Icons.Rounded.VerifiedUser,
-                                onClick = onUpgradeGoogleMailLease,
-                                trailingContent = {
-                                    Button(
-                                        onClick = onUpgradeGoogleMailLease,
-                                        enabled = !anyBusy,
-                                    ) {
-                                        Text("Verify")
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "google_group") {
-                SettingsCardGroup {
-                    if (state.googleAccounts.isEmpty()) {
-                        item {
-                            SettingsActionRow(
-                                title = "No Google account connected",
-                                summary = "Connect Google to unlock native Inbox and Calendar sync.",
-                                leadingIcon = Icons.Rounded.Mail,
-                                trailingContent = {
-                                    StatusPill(label = "Not linked", tone = StatusTone.Neutral)
-                                },
-                            )
-                        }
-                    } else {
-                        state.googleAccounts.forEach { account ->
-                            item {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = account.email,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (account.linkedAt.isNotBlank()) {
-                                                Text(
-                                                    text = "Linked ${account.linkedAt.take(10)}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                        OutlinedButton(
-                                            onClick = { disconnectTarget = account },
-                                            enabled = !anyBusy && account.grantId.isNotBlank(),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.LinkOff,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Disconnect")
-                                        }
-                                    }
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (account.canReadMail) {
-                                            StatusPill(label = "Gmail read", tone = StatusTone.Ok)
-                                        }
-                                        if (account.canModifyMail) {
-                                            StatusPill(label = "Gmail manage", tone = StatusTone.Active)
-                                        }
-                                        if (account.canSendMail) {
-                                            StatusPill(label = "Gmail send", tone = StatusTone.Active)
-                                        }
-                                        if (account.canUseCalendar) {
-                                            StatusPill(label = "Calendar", tone = StatusTone.Ok)
-                                        }
-                                        if (account.canReadDrive) {
-                                            StatusPill(
-                                                label = if (account.canManageDrive) "Drive manage" else "Drive read",
-                                                tone = if (account.canManageDrive) StatusTone.Active else StatusTone.Ok,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                        ) {
-                            Button(
-                                onClick = { onConnectGoogle(null, state.signIn) },
-                                enabled = !anyBusy,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PersonAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    if (state.googleAccounts.isEmpty()) {
-                                        "Connect Google account"
-                                    } else {
-                                        "Add another Google account"
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("Connect Google Drive", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Choose what to request from Google. You control Alpha’s ability to make changes separately.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { onConnectGoogle(GoogleDriveAccess.READ, state.signIn) },
-                                    enabled = !anyBusy && state.platformConnected,
-                                ) { Text("Read Drive files") }
-                                OutlinedButton(
-                                    onClick = { onConnectGoogle(GoogleDriveAccess.MANAGE, state.signIn) },
-                                    enabled = !anyBusy && state.platformConnected,
-                                ) { Text("Read and manage Drive files") }
-                            }
-                        }
-                    }
-
-                    item {
-                        SettingsSwitchRow(
-                            title = "Allow Alpha Gmail changes",
-                            summary = "Let Alpha draft, archive, or label emails when asked.",
-                            checked = state.agentGmailChangesAllowed,
-                            enabled = !anyBusy && state.loaded && state.platformConnected,
-                            leadingIcon = Icons.Rounded.Mail,
-                            onCheckedChange = { enabled ->
-                                onUpdateGoogleConsent(enabled, state.agentCalendarEditsAllowed, state.agentDriveChangesAllowed, state.signIn)
-                            },
-                        )
-                    }
-
-                    item {
-                        SettingsSwitchRow(
-                            title = "Allow Alpha Calendar edits",
-                            summary = "Let Alpha create or update Google Calendar events.",
-                            checked = state.agentCalendarEditsAllowed,
-                            enabled = !anyBusy && state.loaded && state.platformConnected,
-                            leadingIcon = Icons.Rounded.CalendarMonth,
-                            onCheckedChange = { enabled ->
-                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, enabled, state.agentDriveChangesAllowed, state.signIn)
-                            },
-                        )
-                    }
-                    item {
-                        SettingsSwitchRow(
-                            title = "Allow Alpha Drive changes",
-                            summary = "Allow Alpha to request edits to files on connected Google Drive accounts.",
-                            checked = state.agentDriveChangesAllowed,
-                            enabled = !anyBusy && state.loaded && state.platformConnected && state.signIn.signedIn,
-                            leadingIcon = Icons.Rounded.Folder,
-                            onCheckedChange = { enabled ->
-                                onUpdateGoogleConsent(state.agentGmailChangesAllowed, state.agentCalendarEditsAllowed, enabled, state.signIn)
-                            },
-                        )
                     }
                 }
             }
@@ -1127,4 +1050,15 @@ fun AccountBillingScreen(
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
+}
+
+@Composable
+private fun GoogleError(state: AccountBillingUiState, step: GoogleStep, grant: String? = null) {
+    val problem = state.googleError?.takeIf { it.step == step && it.grantId == grant } ?: return
+    val inset = if (step == GoogleStep.DRIVE || step == GoogleStep.DISCONNECT) 0.dp else 18.dp
+    Text(
+        problem.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 8.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }

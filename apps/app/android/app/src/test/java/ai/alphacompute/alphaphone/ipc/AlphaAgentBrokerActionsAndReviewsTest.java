@@ -74,6 +74,7 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
         AtomicReference<String> unaryClientId = new AtomicReference<>("");
         AtomicReference<String> streamClientId = new AtomicReference<>("");
         AtomicReference<JSONObject> streamTurnBody = new AtomicReference<>();
+        AtomicReference<String> streamData = new AtomicReference<>();
         CountDownLatch drivePrepareHit = new CountDownLatch(1);
         CountDownLatch unaryBrowserReview = new CountDownLatch(1);
         CountDownLatch streamBrowserReview = new CountDownLatch(1);
@@ -146,12 +147,14 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
                                     .put("type", "done")
                                     .put("text", "Open this doc?")
                                     .put("actionResults", new JSONArray().put(browserOpen)) + "\n\n";
-                            String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n"
+                            streamData.set(sse);
+                            String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200)
+                                .put("headers", new JSONObject().put("content-type", "text/event-stream")) + "\n"
                                 + new JSONObject()
                                     .put("id", id)
                                     .put("stream", "chunk")
                                     .put("dataBase64", Base64.getEncoder().encodeToString(sse.getBytes(StandardCharsets.UTF_8))) + "\n"
-                                + new JSONObject().put("id", id).put("stream", "end") + "\n";
+                                + new JSONObject().put("id", id).put("stream", "complete") + "\n";
                             return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8));
                         }
                         return responseLine(id, 200, "{}");
@@ -234,23 +237,7 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
             );
             assertTrue(unaryDone.await(5, TimeUnit.SECONDS));
 
-            CountDownLatch streamDone = new CountDownLatch(1);
-            service.executeStreamForTest(
-                "ipc-assistant-1",
-                "call-stream-drive-browser",
-                "POST",
-                "/api/conversations/" + CONV_ID + "/messages/stream",
-                "{\"text\":\"Check Drive and open doc\"}".getBytes(StandardCharsets.UTF_8),
-                "{}",
-                new IAlphaStreamCallback.Stub() {
-                    @Override public void onHead(String callId, long index, int status, String headersJson) {}
-                    @Override public void onChunk(String callId, long index, byte[] data) {}
-                    @Override public void onEnd(String callId, String kind, String code) {
-                        streamDone.countDown();
-                    }
-                }
-            );
-            assertTrue(streamDone.await(5, TimeUnit.SECONDS));
+            assertBrowserStream(service, "call-stream-drive-browser", "Check Drive and open doc", streamData);
 
             JSONObject sentStreamBody = streamTurnBody.get();
             assertNotNull(sentStreamBody);
@@ -259,23 +246,7 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
 
             streamTurnBody.set(null);
             liveSession.set(new AlphaAgentService.Session(1L, "owner-broker-2"));
-            CountDownLatch switchedOwnerStreamDone = new CountDownLatch(1);
-            service.executeStreamForTest(
-                "ipc-assistant-1",
-                "call-stream-switched-owner",
-                "POST",
-                "/api/conversations/" + CONV_ID + "/messages/stream",
-                "{\"text\":\"Check Drive after account switch\"}".getBytes(StandardCharsets.UTF_8),
-                "{}",
-                new IAlphaStreamCallback.Stub() {
-                    @Override public void onHead(String callId, long index, int status, String headersJson) {}
-                    @Override public void onChunk(String callId, long index, byte[] data) {}
-                    @Override public void onEnd(String callId, String kind, String code) {
-                        switchedOwnerStreamDone.countDown();
-                    }
-                }
-            );
-            assertTrue(switchedOwnerStreamDone.await(5, TimeUnit.SECONDS));
+            assertBrowserStream(service, "call-stream-switched-owner", "Check Drive after account switch", streamData);
             JSONObject switchedBody = streamTurnBody.get();
             assertNotNull(switchedBody);
             JSONObject switchedMeta = switchedBody.optJSONObject("metadata");
@@ -345,6 +316,32 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
             controller.destroy();
             channel.retire(1L);
         }
+    }
+
+    private static void assertBrowserStream(
+        AlphaAgentBrokerService service, String id, String prompt, AtomicReference<String> streamData
+    ) throws Exception {
+        streamData.set(null);
+        var events = new CopyOnWriteArrayList<List<?>>();
+        var done = new CountDownLatch(1);
+        service.executeStreamForTest(
+            "ipc-assistant-1", id, "POST", "/api/conversations/" + CONV_ID + "/messages/stream",
+            new JSONObject().put("text", prompt).toString().getBytes(StandardCharsets.UTF_8), "{}",
+            new IAlphaStreamCallback.Stub() {
+                @Override public void onHead(String callId, long index, int status, String headersJson) {
+                    events.add(List.of(callId, index, status));
+                }
+                @Override public void onChunk(String callId, long index, byte[] data) {
+                    events.add(List.of(callId, index, new String(data, StandardCharsets.UTF_8)));
+                }
+                @Override public void onEnd(String callId, String kind, String code) {
+                    events.add(List.of(callId, kind, code));
+                    done.countDown();
+                }
+            });
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+        assertNotNull(streamData.get());
+        assertEquals(List.of(List.of(id, 1L, 200), List.of(id, 2L, streamData.get()), List.of(id, "end", "")), events);
     }
 
     private static InputStream responseLine(String id, int status, String body) throws Exception {

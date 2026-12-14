@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.workflows
 
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.time.Instant
 import java.time.ZoneId
 
@@ -360,12 +361,18 @@ object WorkflowsJsonCodec {
         return root.bool("ok") == true && root.obj("result")?.str("status") == "success"
     }
 
-    fun taskFired(json: String?) = (WJsonParser.parse(json) as? WJson.Obj)?.obj("fire")?.str("kind") == "fired"
+    fun taskFired(json: String?, taskId: String): Boolean {
+        val fire = (WJsonParser.parse(json) as? WJson.Obj)?.obj("fire") ?: return false
+        return fire.str("kind") == "fired" && fire.obj("task")?.str("taskId") == taskId
+    }
 
-    fun confirmsTaskChange(json: String?, taskId: String, verb: String): Boolean {
-        val task = (WJsonParser.parse(json) as? WJson.Obj)?.obj("task") ?: return false
-        return task.str("taskId") == taskId &&
-            task.obj("state")?.str("status") == (if (verb == "skip") "skipped" else "scheduled")
+    internal fun taskChangeResult(response: BrokerResponseFrame?, taskId: String, change: TaskChange): TaskChangeResult {
+        val body = WJsonParser.parse(response?.bodyJson) as? WJson.Obj ?: return TaskChangeResult.UNCONFIRMED
+        if (response?.status == 409 && body.str("error") == "not_applicable") return TaskChangeResult.NOT_APPLICABLE
+        val task = body.obj("task") ?: return TaskChangeResult.UNCONFIRMED
+        return if (response?.isSuccess == true && task.str("taskId") == taskId && task.obj("state")?.str("status") == change.resultStatus) {
+            TaskChangeResult.APPLIED
+        } else TaskChangeResult.UNCONFIRMED
     }
 
     fun encodeRunBody(submissionId: String, expectedVersionId: String): String =
@@ -501,7 +508,7 @@ object WorkflowsJsonCodec {
         val id = obj.str("taskId")?.takeIf { it.isNotBlank() } ?: return null
         val prompt = obj.str("promptInstructions")?.takeIf { it.isNotBlank() } ?: id
         val stateObj = obj.obj("state")
-        val status = stateObj?.str("status")?.lowercase() ?: "scheduled"
+        val status = stateObj?.str("status")?.lowercase().orEmpty()
         val triggerObj = obj.obj("trigger")
         val tKind = triggerObj?.str("kind") ?: "manual"
         val cronExpr = triggerObj?.str("expression")
@@ -517,7 +524,7 @@ object WorkflowsJsonCodec {
             name = prompt,
             description = obj.str("kind").orEmpty(),
             instructions = prompt,
-            enabled = status == "scheduled" && tKind != "manual",
+            enabled = TaskState.from(status).open && (tKind == "cron" || tKind == "once"),
             scheduleSummary = scheduleLabel,
             cronExpression = cronExpr,
             scheduledAtIso = atIso,

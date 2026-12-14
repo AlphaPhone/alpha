@@ -1206,6 +1206,8 @@ function PhotosReady({
     ? scanReturn : null;
   const photosLayer = cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer
     ?? (clearFilterSurface ? photosGridLayer : scan.state?.open ? undefined : retainedScan?.layer) : selectionLayers[cancelStage];
+  const needsAccess = standalone && ordinaryLibrary && opened === 0 && photosLayer === undefined
+    && state.tab === "Library" && state.album === 0 && state.filter === "Everything" && !unlocked(state);
   const gridBack = gridLayer && origin && index >= 0 && origin.tab === state.tab && origin.album === state.album
     ? {
       layer: gridLayer,
@@ -1229,7 +1231,7 @@ function PhotosReady({
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
         data-alpha-thin-layer={photosLayer}
-        data-alpha-thin-describe={albumLayer || photosLayer === photoScanReturnLayer ? "" : undefined}
+        data-alpha-thin-describe={albumLayer || photosLayer === photoScanReturnLayer || photosLayer === "photos-library-grid" ? "" : undefined}
         data-alpha-photos-unfiltered-read={clearFilterSurface && state.filter === "Everything" ? state.library.ticket : undefined}
         data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}
@@ -1249,6 +1251,7 @@ function PhotosReady({
             start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !secure && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
+          data-alpha-thin-layer={needsAccess ? "photos-access" : undefined} data-alpha-thin-describe="notice"
           data-alpha-photos-empty={(clearFilterSurface && state.filter === "Everything") || (albumVisit !== undefined && albumLayer !== undefined) ? "" : undefined}
           icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={emptyTitle} />}
         {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title="Couldn’t load">

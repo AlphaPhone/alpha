@@ -215,6 +215,7 @@ export interface Board {
   hold(text: string): void
   /** Mark a send waiting for the new conversation to be made under `ticket`. */
   queueSend(ticket: number): void
+  heldQuestion: { readonly hold: number; readonly question: string; readonly route: number; readonly page: number; readonly line: Line } | undefined
   /** The text a send in hand carries, the last text sent, and the make ticket of a send waiting for its conversation. */
   outgoing: string
   lastSent: string
@@ -618,6 +619,7 @@ export const talk = Layer.effect(Talk, effect {
     type: (text) => board.change({ typed: text }),
     hold: (text) => { board.outgoing = text },
     queueSend: (ticket) => { board.sendWhenMade = ticket },
+    heldQuestion: undefined,
     outgoing: "",
     lastSent: "",
     lastPost: undefined,
@@ -806,6 +808,7 @@ export const talk = Layer.effect(Talk, effect {
     board.draftSeat = next
     board.createdChat = undefined
     board.phoneDrafts = undefined
+    board.heldQuestion = undefined
     board.outgoing = ""
     board.lastSent = ""
     board.lastPost = undefined

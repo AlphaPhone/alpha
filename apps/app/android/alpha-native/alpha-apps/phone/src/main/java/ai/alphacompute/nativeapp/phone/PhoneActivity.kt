@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -99,7 +100,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         when (notice) {
             RecentsNotice.ALLOW -> {
                 callLogAsked = true
-                getPreferences(MODE_PRIVATE).edit().putBoolean(LOG_ASKED, true).apply()
+                getPreferences(MODE_PRIVATE).edit { putBoolean(LOG_ASKED, true) }
                 permissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
             }
             RecentsNotice.SETTINGS -> startActivity(
@@ -228,7 +229,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         onDialBackspace = store::backspaceDial,
                         onDialClear = store::clearDial,
                         onStartCall = { phoneNumber, displayName ->
-                            if (isActivityResumed && store.uiState.value === uiState) {
+                            if (isActivityResumed && store.canCallFromScreen(uiState, phoneNumber, displayName)) {
                                 voicemailPlayer.stop()
                                 store.updateVoicemailPlayback(voicemailPlayer.pollState())
                                 store.startCall(phoneNumber, displayName)
@@ -393,11 +394,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
             if (pendingOpen.waitForRead()) requestRefresh()
             return
         }
-        if (tab != null) store.selectTab(tab)
         if (dialing) {
-            val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
-            store.openDialIntent(intent.action, intent.data?.scheme, rawNumber)
-        }
+            val data = intent.data
+            store.openDialIntent(intent.action, data?.scheme, data?.encodedSchemeSpecificPart, data?.encodedFragment != null)
+        } else if (tab != null) store.selectTab(tab)
     }
 
     companion object {

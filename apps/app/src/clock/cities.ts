@@ -1,4 +1,6 @@
 // spec/app/clock/world.md, "Story: Track times around the world"
+import type { WorldCityRecord } from "@repo/launcher-records";
+import { maxCities } from "../../gen/app__clock__world.ts";
 
 /** One selectable world city in the World Clock catalog. */
 export interface CityEntry {
@@ -165,18 +167,72 @@ export function cityById(id: number): CityEntry | undefined {
   return byId.get(id);
 }
 
-/**
- * Find the first catalog city matching an IANA timezone or city name.
- * @throws {never}
- */
-export function findCityMatch(timeZone: string, city?: string): CityEntry | undefined {
-  const cleanCity = city?.trim().toLowerCase() ?? "";
-  if (cleanCity !== "") {
-    const exact = WORLD_CITIES.find((entry) => entry.city.toLowerCase() === cleanCity && entry.timeZone === timeZone);
-    if (exact) return exact;
+// spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"
+const byPlace = new Map<string, number>(WORLD_CITIES.map((entry) => [entry.timeZone + "|" + entry.city.toLowerCase(), entry.id]));
+
+function knownCity(row: WorldCityRecord): number | undefined {
+  return byPlace.get(row.timeZone + "|" + row.city.trim().toLowerCase());
+}
+
+/** @throws {never} */
+export function sameCities(current: readonly number[], expected: readonly number[]): boolean {
+  return current.length === expected.length && current.every((id, index) => id === expected[index]);
+}
+
+function pinned(rows: readonly WorldCityRecord[]): number[] {
+  const ids = new Set<number>();
+  for (const row of rows) {
+    const id = knownCity(row);
+    if (id !== undefined) ids.add(id);
   }
-  return WORLD_CITIES.find((entry) => entry.timeZone === timeZone)
-    ?? (cleanCity !== "" ? WORLD_CITIES.find((entry) => entry.city.toLowerCase() === cleanCity) : undefined);
+  return [...ids];
+}
+
+/** @throws {never} */
+export function worldChanged(kept: readonly WorldCityRecord[], cities: readonly number[]): boolean {
+  return !sameCities(cities, pinned(kept));
+}
+
+/** @throws {never} */
+export function mergedCities(kept: readonly WorldCityRecord[], cities: readonly number[], incoming: readonly WorldCityRecord[]): number[] | undefined {
+  if (incoming.length > maxCities) return undefined;
+  const remote = pinned(incoming);
+  const before = pinned(kept);
+  if (sameCities(cities, before)) return remote;
+  const next = cities.filter((id) => !before.includes(id) || remote.includes(id));
+  for (const id of remote) if (!before.includes(id) && !next.includes(id)) next.push(id);
+  return next.length + incoming.length - remote.length <= maxCities ? next : undefined;
+}
+
+/** @throws {never} */
+export function wireCities(kept: readonly WorldCityRecord[], cities: readonly number[]): WorldCityRecord[] | undefined {
+  const rows = new Map<number, WorldCityRecord>();
+  for (const row of kept) {
+    const id = knownCity(row);
+    if (id !== undefined) {
+      if (rows.has(id)) return undefined;
+      rows.set(id, row);
+    }
+  }
+  const requested: WorldCityRecord[] = [];
+  for (const id of cities) {
+    const entry = cityById(id);
+    if (entry === undefined) return undefined;
+    requested.push(rows.get(id) ?? { ...entry, id: "city-" + id, order: 0 });
+  }
+  const retained = new Set(cities);
+  const next: WorldCityRecord[] = [];
+  for (const row of kept) {
+    const id = knownCity(row);
+    if (id === undefined) next.push(row);
+    else if (retained.has(id)) {
+      const moved = requested.shift();
+      if (moved !== undefined) next.push(moved);
+    }
+  }
+  next.push(...requested);
+  if (next.length > maxCities || new Set(next.map((row) => row.id)).size !== next.length) return undefined;
+  return next.map((row, order) => ({ ...row, order }));
 }
 
 /** Filter catalog cities by city name, country/region, or timezone substring. */

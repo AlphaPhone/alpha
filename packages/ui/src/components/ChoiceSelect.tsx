@@ -27,10 +27,8 @@ interface ChoiceField {
   readonly choose: (choice: Choice) => void;
 }
 
-type ChoiceFill = { readonly kind: "refused" } | { readonly kind: "started"; readonly selected: () => boolean };
-
 const choiceFields = new WeakMap<HTMLButtonElement, ChoiceField>();
-const choiceReadbacks = new WeakMap<HTMLButtonElement, () => boolean>();
+const choiceReadbacks = new WeakMap<HTMLButtonElement, (anchor: Element) => boolean>();
 
 const choiceWords = (label: string) => label.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -49,22 +47,35 @@ function choiceIsDrawn(trigger: HTMLButtonElement | null, owner: object, choice:
   return drawn?.owner === owner && drawn.value === choice.value && choiceNamed(drawn.choices, choice.label)?.value === choice.value;
 }
 
-/** The mounted option's readback in the same owner chooser after it returns. @throws {never} */
-export function choiceOptionReadback(element: HTMLElement): (() => boolean) | undefined {
+/** Checks the chosen or retained value back in the original draft. @throws {never} */
+export function choiceOptionReadback(element: HTMLElement): ((anchor: Element) => boolean) | undefined {
   return element instanceof HTMLButtonElement ? choiceReadbacks.get(element) : undefined;
 }
 
-/** Selects the one enabled choice named in a closed chooser through its owner. Checks the committed selection after rendering. @throws {never} */
-export function fillNamedChoice(element: HTMLElement, label: string): ChoiceFill | undefined {
+/** Identifies a mounted chooser and verifies its own dialog came to the front after a press. @throws {never} */
+export function closedChoice(element: HTMLElement) {
+  if (!(element instanceof HTMLButtonElement) || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return undefined;
+  const field = choiceFields.get(element);
+  if (field === undefined) return undefined;
+  return {
+    owner: field.owner,
+    opened: (front: Element | undefined) => front !== undefined && front.isConnected && front.matches("[data-alpha-choice-dialog][data-state='open']")
+      && element.isConnected && choiceFields.get(element)?.owner === field.owner && element.getAttribute("aria-expanded") === "true"
+      && front.id !== "" && element.getAttribute("aria-controls") === front.id && element.ownerDocument.getElementById(front.id) === front,
+  };
+}
+
+/** Prepares one enabled choice for its owner. Null refuses an invalid selection, undefined leaves other fields alone. @throws {never} */
+export function prepareNamedChoice(element: HTMLElement, label: string) {
   if (!(element instanceof HTMLButtonElement)) return undefined;
   const field = choiceFields.get(element);
   if (field === undefined) return undefined;
   const choice = choiceNamed(field.choices, label);
-  if (choice === undefined || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return { kind: "refused" };
-  field.choose(choice);
+  if (choice === undefined || !element.isConnected || element.disabled || element.getAttribute("aria-expanded") !== "false") return null;
   return {
-    kind: "started",
-    selected: () => choiceIsDrawn(element, field.owner, choice),
+    apply: () => field.choose(choice),
+    confirmed: () => choiceIsDrawn(element, field.owner, choice),
+    waitForReadback: true as const,
   };
 }
 
@@ -116,6 +127,16 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
       if (triggerRef.current === trigger) triggerRef.current = null;
     };
   }, [ownerRef, value, choices, choose]);
+  const returnControl = (choice: Choice | undefined) => thin && choice ? {
+    "data-alpha-thin-control": thin.returnLayer,
+    "data-screen-fully-visible": "",
+    ref: (node: HTMLButtonElement | null) => {
+      if (node === null) return;
+      const readback = (anchor: Element) => anchor.contains(triggerRef.current) && choiceIsDrawn(triggerRef.current, ownerRef, choice);
+      choiceReadbacks.set(node, readback);
+      return () => { if (choiceReadbacks.get(node) === readback) choiceReadbacks.delete(node); };
+    },
+  } : undefined;
   const readKeys = (event: KeyboardEvent) => {
     const next = keyText(event, typedRef.current);
     if (next !== undefined) typedRef.current = next;
@@ -161,6 +182,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
       </DialogTrigger>
       <DialogContent withAskAlpha aria-describedby={undefined} closeLabel={`Close ${label}`} data-alpha-choice-dialog=""
         data-alpha-thin-layer={thin?.layer}
+        closeButtonProps={returnControl(selected)}
         className="overflow-hidden"
         onOpenAutoFocus={(event) => {
           const start = enabledButtons()[available.findIndex((choice) => choice === first)];
@@ -169,18 +191,12 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
           focus(start);
         }}>
         <DialogTitle className="shrink-0">{label}</DialogTitle>
-        <div ref={listRef} role="listbox" aria-label={`${label} options`} data-alpha-choice-list="" onKeyDown={optionKeys}
+        <div ref={listRef} role="listbox" aria-label={`${label} options`} data-alpha-choice-list="" data-screen-scrollport="" onKeyDown={optionKeys}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {choices.map((choice) => (
             <DialogClose key={choice.value} asChild>
               <button type="button" role="option" aria-selected={choice.value === value} disabled={choice.disabled}
-                data-alpha-thin-control={thin?.returnLayer}
-                ref={thin === undefined ? undefined : (node) => {
-                  if (node === null) return;
-                  const readback = () => choiceIsDrawn(triggerRef.current, ownerRef, choice);
-                  choiceReadbacks.set(node, readback);
-                  return () => { if (choiceReadbacks.get(node) === readback) choiceReadbacks.delete(node); };
-                }}
+                {...(returnControl(choice) ?? { "data-screen-fully-visible": "" })}
                 tabIndex={choice === first ? 0 : -1}
                 className={cn(floatingRow, "w-full justify-between text-left focus:bg-accent disabled:opacity-50")}
                 onClick={() => choose(choice)}>

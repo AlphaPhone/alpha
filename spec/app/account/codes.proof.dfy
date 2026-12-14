@@ -23,6 +23,18 @@ lemma lawAnUnknownRedemptionIsNeverSentUnderANewNumber_ensures(code: string)
   assert code in lost.unknown;
 }
 
+lemma lawAnUnknownReferralIsNeverSentUnderANewNumber_ensures(code: string)
+  ensures (lawAnUnknownReferralIsNeverSentUnderANewNumber(code) == true)
+{
+  var sent := applyReferral(bind(initial, "first-device-credential"), code, 1, app__account__outside_Origin.ByOwner, false).state;
+  reveal Std.Collections.Seq.Filter();
+  var lost := planAnswered(referralApplied(sent, sent.apply.id, Applied.CodeUnknown).state);
+  var interrupted := planAnswered(restart(sent).state);
+  assert sent.apply.outcome.Sent?;
+  assert code in lost.unknown;
+  assert code in interrupted.unknown;
+}
+
 lemma referralApplied_ensures(c: Codes, attempt: int, result: Applied)
   ensures (inv(c) ==> canReferralApplied(c, attempt) ==> alwaysAnUnknownOutcomeKeepsItsCode(referralApplied(c, attempt, result).state))
   ensures (inv(c) ==> canReferralApplied(c, attempt) ==> stepAnUnknownCodeIsNeverSentAgain(c, referralApplied(c, attempt, result).state, referralApplied(c, attempt, result).out))
@@ -52,6 +64,11 @@ lemma restart_ensures(c: Codes)
     assert forall y :: y in once ==> y in after.state.unknown;
     assert c.apply.outcome.Sent? ==> c.applyCode in after.state.unknown;
   }
+}
+
+lemma lawOnlyTheCurrentOwnerCanShare_ensures(c: Codes, authority: string, ticket: int, origin: app__account__outside_Origin, foreground: bool)
+  ensures (lawOnlyTheCurrentOwnerCanShare(c, authority, ticket, origin, foreground) == true)
+{
 }
 
 lemma lawTheSameCredentialDoesNotRebind_ensures(before: Codes)

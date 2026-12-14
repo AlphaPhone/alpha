@@ -86,7 +86,7 @@ function SignalChatsHeader({
   onOpenAlpha,
   onOpenNewGroup,
   onOpenLinkedDevices,
-  onMarkAllRead,
+  onMarkListedRead,
   onOpenSettings,
 }: {
   readonly ownerName: string;
@@ -96,7 +96,7 @@ function SignalChatsHeader({
   readonly onOpenAlpha: () => void;
   readonly onOpenNewGroup: () => void;
   readonly onOpenLinkedDevices: () => void;
-  readonly onMarkAllRead: () => void;
+  readonly onMarkListedRead: () => void;
   readonly onOpenSettings: () => void;
 }) {
   return (
@@ -144,9 +144,9 @@ function SignalChatsHeader({
             <Laptop aria-hidden className="size-4" />
             Linked devices
           </MenuItem>
-          <MenuItem onSelect={onMarkAllRead}>
+          <MenuItem onSelect={onMarkListedRead}>
             <CheckCheck aria-hidden className="size-4" />
-            Mark all read
+            Mark listed chats read
           </MenuItem>
           <MenuItem onSelect={onOpenSettings}>
             <Settings aria-hidden className="size-4" />
@@ -379,7 +379,7 @@ export function SignalChatsView({
         onOpenAlpha={onOpenAlpha}
         onOpenNewGroup={onOpenNewGroup}
         onOpenLinkedDevices={onOpenLinkedDevices}
-        onMarkAllRead={() => runDesk((desk) => desk.markAllRead())}
+        onMarkListedRead={() => runDesk((desk) => desk.markListedRead())}
         onOpenSettings={onOpenSettings}
       />
 

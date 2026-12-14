@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
@@ -58,6 +59,127 @@ public final class AlphaOverlayReviewQueueTest {
             from(AlphaOverlayChatClient.ConversationSummary.class, chat(id, room)), from(List.class, List.of()));
     }
 
+    private static void showSavedMessages(AlphaFloatingOverlayController overlay, AlphaOverlayChatClient.StoredMessage... rows) {
+        callInstanceMethod(overlay, "requestChatSwitch",
+            from(AlphaOverlayChatClient.ConversationSummary.class, chat("one", "room")), from(List.class, List.of(rows)));
+    }
+
+    // spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"
+    @Test public void onlyTheLatestSavedQuestionInThisVisitCanSubmitAndOnlyOnce() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var owner = new AlphaAgentService.Session(5, "owner");
+            var serving = new AtomicReference<>(owner);
+            var overlay = new AlphaFloatingOverlayController(activity.get(), serving::get);
+            reopenSheetOverlay(overlay, activity.get());
+            var client = overlay.chatClientForTest();
+            client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
+            try {
+                View root = getField(overlay, "rootView");
+                EditText editor = getField(overlay, "inputField");
+                var first = new AlphaOverlayChatClient.StoredMessage("1", false,
+                    "Coffee?\n[CHOICE:maps-share id=coffee]\nCoffee please=Coffee\nNo coffee=Skip coffee\n[/CHOICE]", 1, null);
+                var next = new AlphaOverlayChatClient.StoredMessage("2", true, "What about lunch?", 2, null);
+                var last = new AlphaOverlayChatClient.StoredMessage("3", false,
+                    "Lunch?\n[CHOICE:maps-share id=lunch]\nLunch please=Lunch\nNo lunch=Skip lunch\n[/CHOICE]", 3, null);
+                showSavedMessages(overlay, first, next);
+                assertFalse(findTextView(root, "Coffee").isEnabled());
+                showSavedMessages(overlay, first, next, last);
+                var older = findTextView(root, "Coffee");
+                var original = findTextView(root, "Lunch");
+                assertFalse(older.isEnabled());
+                assertTrue(original.isEnabled());
+                older.performClick();
+                assertFalse(overlay.isTurnInFlight());
+
+                callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class,
+                    AlphaFloatingOverlayController.Mode.SHEET));
+                assertFalse(original.isAttachedToWindow());
+                original.performClick();
+                assertFalse(overlay.isTurnInFlight());
+                var current = findTextView(root, "Lunch");
+                assertTrue(current.isEnabled());
+                serving.set(new AlphaAgentService.Session(5, "other"));
+                current.performClick();
+                assertFalse(overlay.isTurnInFlight());
+                assertEquals("", editor.getText().toString());
+                serving.set(owner);
+                assertTrue(current.performClick());
+                assertTrue(overlay.isTurnInFlight());
+                assertNotNull(findTextView(root, "Lunch please"));
+                assertFalse(current.isEnabled());
+                callInstanceMethod(overlay, "cancelActiveTurnAndResetUi");
+                showSavedMessages(overlay, last);
+                assertFalse(findTextView(root, "Lunch").isEnabled());
+                var otherOption = findTextView(root, "Skip lunch");
+                assertFalse(otherOption.isEnabled());
+                otherOption.performClick();
+                assertFalse(overlay.isTurnInFlight());
+                var thread = new AlphaOverlayChatClient.StoredMessage("4", false,
+                    "[CHOICE:inbox-thread-lunch id=lunch]\nreply=Reply to Alex\nsnooze=Snooze\narchive=Archive\n[/CHOICE]", 4, null);
+                showSavedMessages(overlay, thread);
+                var archive = findTextView(root, "Archive");
+                assertTrue(archive.isEnabled());
+                assertEquals(LinearLayout.VERTICAL, ((LinearLayout) archive.getParent()).getOrientation());
+                assertEquals(Math.round(48 * root.getResources().getDisplayMetrics().density), archive.getMinHeight());
+                showSavedMessages(overlay, first);
+                assertTrue(findTextView(root, "Coffee").isEnabled());
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test public void unfinishedQuestionsAndBusyOrRefusedAnswersLeaveTheComposerAndQuestionUntouched() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = new AlphaFloatingOverlayController(activity.get(), () -> new AlphaAgentService.Session(5, "owner"));
+            reopenSheetOverlay(overlay, activity.get());
+            var client = overlay.chatClientForTest();
+            client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
+            try {
+                View root = getField(overlay, "rootView");
+                EditText editor = getField(overlay, "inputField");
+                client.activateConversation(chat("one", "room"), 5);
+                String reply = "Choose\n[CHOICE:maps-share id=travel]\nHide Ask Alpha=Hide\nWalk there=Walk\n[/CHOICE]";
+                overlay.beginAssistantTurnForTest();
+                overlay.onAssistantDelta(reply);
+                shadowOf(Looper.getMainLooper()).idle();
+                var partial = findTextView(root, "Walk");
+                assertFalse(partial.isEnabled());
+                overlay.onAssistantDone(reply, false);
+                shadowOf(Looper.getMainLooper()).idle();
+                partial.performClick();
+                assertFalse(overlay.isTurnInFlight());
+                var walk = findTextView(root, "Walk");
+                assertTrue(walk.isEnabled());
+                editor.setText("  Unsent words  ");
+                editor.setSelection(2, 8);
+                assertFalse(walk.isEnabled());
+                walk.performClick();
+                assertEquals("  Unsent words  ", editor.getText().toString());
+                assertEquals(2, editor.getSelectionStart());
+                assertEquals(8, editor.getSelectionEnd());
+                editor.setText("");
+                overlay.onProposalReview("Review?", "Details", "Continue", "Cancel", ignored -> {});
+                shadowOf(Looper.getMainLooper()).idle();
+                assertFalse(walk.isEnabled());
+                walk.performClick();
+                assertFalse(overlay.isTurnInFlight());
+                assertEquals("", editor.getText().toString());
+                assertTrue(findTextView(getField(overlay, "screenReviewRow"), "Cancel").performClick());
+                assertTrue(findTextView(root, "Hide").performClick());
+                assertFalse(overlay.isTurnInFlight());
+                assertEquals("", editor.getText().toString());
+                assertTrue(walk.isEnabled());
+                assertTrue(walk.performClick());
+                assertTrue(overlay.isTurnInFlight());
+                assertNotNull(findTextView(root, "Walk there"));
+            } finally {
+                client.close();
+            }
+        }
+    }
+
     @Test public void anUnsentDraftAndSelectionStayWithOnlyTheirExactRoomOwnerAndEpoch() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             var serving = new AtomicReference<>(new AlphaAgentService.Session(5, "owner"));
@@ -92,6 +214,215 @@ public final class AlphaOverlayReviewQueueTest {
                 assertEquals("one", client.activeConversationId());
             }
             client.close();
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test public void residentCalendarAnswerStaysWithTheOldQuestionWithoutReopeningSpeakingOrReplacingADraft() {
+        for (String scenario : List.of("later", "collapsed", "detached", "empty", "other-owner", "session", "chat", "hidden", "locked", "changed")) {
+            try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+                var host = activity.get();
+                var users = shadowOf(host.getSystemService(android.os.UserManager.class));
+                users.setUserForeground(true);
+                users.setUserUnlocked(true);
+                users.setIsSystemUser(true);
+                shadowOf(host.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+                var lock = shadowOf(host.getSystemService(android.app.KeyguardManager.class));
+                lock.setKeyguardLocked(false);
+                lock.setIsDeviceLocked(false);
+                var owner = new AlphaAgentService.Session(5, "owner");
+                var serving = new AtomicReference<>(owner);
+                var overlay = new AlphaFloatingOverlayController(host, serving::get);
+                reopenSheetOverlay(overlay, host);
+                AlphaOverlayChatClient client = getField(overlay, "chatClient");
+                try {
+                    client.activateConversation(chat("one", "room"), 5);
+                    java.util.concurrent.atomic.AtomicLong epoch = getField(overlay, "uiTurnEpoch");
+                    epoch.incrementAndGet();
+                    setField(overlay, "turnInFlight", true);
+                    callInstanceMethod(overlay, "appendMessageBubble", from(boolean.class, true), from(String.class, "Am I free?"));
+                    var receive = overlay.captureCalendarAnswer(owner, "one", scenario.equals("changed") ? "Different" : "Am I free?");
+                    assertNotNull(receive);
+                    overlay.onAssistantDone(scenario.equals("empty") ? "" : "Choose calendars", false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    ViewGroup rows = getField(overlay, "messagesList");
+                    View question = rows.getChildAt(rows.getChildCount() - 1);
+                    overlay.beginAssistantTurnForTest();
+                    overlay.onAssistantDone("Other answer", false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    EditText editor = getField(overlay, "inputField");
+                    editor.setText("Unsent draft");
+                    switch (scenario) {
+                        case "collapsed" -> {
+                            setField(overlay, "fallbackServiceHost", host);
+                            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+                            overlay.collapseSheet();
+                            assertSame(rows, getField(overlay, "messagesList"));
+                        }
+                        case "detached" -> {
+                            overlay.collapseSheet();
+                            assertNull(getField(overlay, "messagesList"));
+                        }
+                        case "other-owner" -> serving.set(new AlphaAgentService.Session(5, "other"));
+                        case "session" -> serving.set(new AlphaAgentService.Session(6, "owner"));
+                        case "chat" -> client.activateConversation(chat("two", "other-room"), 5);
+                        case "hidden" -> setField(overlay, "protectedForeground", true);
+                        case "locked" -> lock.setKeyguardLocked(true);
+                    }
+                    var mode = overlay.currentMode();
+                    receive.accept("No conflicts");
+                    receive.accept("Duplicate");
+                    shadowOf(Looper.getMainLooper()).idle();
+                    boolean retained = List.of("later", "collapsed", "empty").contains(scenario);
+                    assertEquals(scenario, retained, findTextView(question, "No conflicts") != null);
+                    assertNull(findTextView(rows.getChildAt(rows.getChildCount() - 1), "No conflicts"));
+                    assertNull(findTextView(rows, "Duplicate"));
+                    assertEquals(mode, overlay.currentMode());
+                    assertEquals("Unsent draft", editor.getText().toString());
+                    assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+                } finally {
+                    org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+                    lock.setKeyguardLocked(false);
+                    client.close();
+                }
+            }
+        }
+    }
+
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    @Test public void delayedEmailReviewStaysAfterItsOwnReplyOrRequestWhenTheReplyWasEmpty() {
+        for (String reply : List.of("Email prepared", "")) {
+            try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+                var overlay = mountedSheetOverlay(activity.get());
+                AlphaOverlayChatClient client = getField(overlay, "chatClient");
+                client.activateConversation(chat("one", "room"), 5);
+                var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, null);
+                client.setReviewCoordinatorForTest(coordinator);
+                try {
+                    overlay.beginAssistantTurnForTest();
+                    ViewGroup rows = getField(overlay, "messagesList");
+                    if (reply.isEmpty()) {
+                        callInstanceMethod(overlay, "appendMessageBubble", from(boolean.class, true), from(String.class, "Write an email"));
+                    }
+                    var offered = client.conversationReviews(() -> true);
+                    overlay.onAssistantDone(reply, false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    View anchor = rows.getChildAt(rows.getChildCount() - 1);
+                    assertNotNull(anchor);
+                    overlay.beginAssistantTurnForTest();
+                    overlay.onAssistantDone("Unrelated reply", false);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    View later = rows.getChildAt(rows.getChildCount() - 1);
+                    var draft = new AlphaHeadlessReviewCoordinator.EmailDraft("request", List.of("a@example.com"),
+                        List.of(), "Lunch", "Noon");
+                    assertTrue(coordinator.presentEmailDraft(draft, offered));
+                    shadowOf(Looper.getMainLooper()).idle();
+                    View card = getField(overlay, "screenReviewRow");
+                    assertNotNull(card);
+                    assertEquals(rows.indexOfChild(anchor) + 1, rows.indexOfChild(card));
+                    assertTrue(rows.indexOfChild(card) < rows.indexOfChild(later));
+                } finally {
+                    client.close();
+                }
+            }
+        }
+    }
+
+    // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+    // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+    @Test public void emailAfterAHostChangeKeepsItsReplyAndDoesNotPullTheReaderToALaterTurn() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var host = activity.get();
+            var overlay = mountedSheetOverlay(host);
+            setField(overlay, "activeWindowType", android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            var coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, null);
+            client.setReviewCoordinatorForTest(coordinator);
+            var main = shadowOf(Looper.getMainLooper());
+            try {
+                client.activateConversation(chat("one", "room"), 5);
+                overlay.beginAssistantTurnForTest();
+                var offered = client.conversationReviews(() -> true);
+                var reply = new AlphaOverlayChatClient.StreamedReply("Draft an email");
+                client.consumeEventObject(new JSONObject().put("type", "delta").put("text", "Draft ready"), reply, null, false);
+                main.idle();
+                overlay.onAccessibilityDisconnected();
+                main.idle();
+                reopenSheetOverlay(overlay, host);
+                assertNull(getField(overlay, "activeAssistantBubble"));
+                var values = new JSONObject().put("mode", "local-compose").put("targetId", "inbox")
+                    .put("emailDraft", new JSONObject().put("requestMessageId", "mail").put("subject", "Lunch"));
+                var action = new JSONObject().put("action", "INBOX_COMPOSE_EMAIL").put("data", new JSONObject().put("values", values));
+                client.consumeEventObject(new JSONObject().put("type", "done").put("actionResults", new JSONArray().put(action)),
+                    reply, null, false);
+                overlay.onAssistantDone(reply.words.toString(), false);
+                main.idle();
+                ViewGroup rows = getField(overlay, "messagesList");
+                View anchor = rows.getChildAt(rows.getChildCount() - 1);
+                assertNotNull(findTextView(anchor, "Draft ready"));
+                overlay.beginAssistantTurnForTest();
+                overlay.onAssistantDone("Later reply", false);
+                main.idle();
+                View later = rows.getChildAt(rows.getChildCount() - 1);
+                assertNotNull(findTextView(later, "Later reply"));
+
+                View transcript = getField(overlay, "messagesScroll");
+                int size = Math.round(320 * host.getResources().getDisplayMetrics().density);
+                anchor.setMinimumHeight(size * 2);
+                later.setMinimumHeight(size * 2);
+                Runnable layout = () -> {
+                    rows.forceLayout();
+                    transcript.forceLayout();
+                    int exact = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+                    transcript.measure(exact, exact);
+                    transcript.layout(0, 0, size, size);
+                };
+                layout.run();
+                assertTrue(transcript.getScrollY() > size);
+                int reading = size / 2;
+                transcript.scrollTo(0, reading);
+                assertTrue(coordinator.presentEmailDraft(reply.pendingEmailDraft, offered));
+                main.idle();
+                layout.run();
+                View card = getField(overlay, "screenReviewRow");
+                assertNotNull(card);
+                assertEquals(rows.indexOfChild(anchor) + 1, rows.indexOfChild(card));
+                assertTrue(rows.indexOfChild(card) < rows.indexOfChild(later));
+                assertEquals(reading, transcript.getScrollY());
+                assertTrue(findTextView(card, "Cancel").performClick());
+                assertFalse(coordinator.presentEmailDraft(reply.pendingEmailDraft, offered));
+                main.idle();
+                assertNull(getField(overlay, "screenReviewRow"));
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    @Test public void contactLookupCannotCarryAnEmailAcrossAReturnToTheSameChatOrResidentChange() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var overlay = mountedSheetOverlay(activity.get());
+            AlphaOverlayChatClient client = getField(overlay, "chatClient");
+            client.activateConversation(chat("one", "room"), 5);
+            var coordinator = new AlphaHeadlessReviewCoordinator(true, query -> {
+                client.adoptConversation("other");
+                client.activateConversation(chat("one", "room"), 5);
+                return null;
+            }, null, null);
+            client.setReviewCoordinatorForTest(coordinator);
+            try {
+                var draft = new AlphaHeadlessReviewCoordinator.EmailDraft("request", List.of(),
+                    List.of("Jordan"), "Lunch", "Noon");
+                assertFalse(coordinator.presentEmailDraft(draft, client.conversationReviews(() -> true)));
+                var retired = client.conversationReviews(() -> true);
+                client.invalidateResident();
+                assertFalse(retired.isCurrent());
+                assertTrue(coordinator.captureSnapshot(false).summaries().isEmpty());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertNull(getField(overlay, "screenReviewRow"));
+            } finally {
+                client.close();
+            }
         }
     }
 
@@ -482,7 +813,8 @@ public final class AlphaOverlayReviewQueueTest {
                 )));
 
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> batchOne =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(3, batchOne.size());
@@ -531,7 +863,8 @@ public final class AlphaOverlayReviewQueueTest {
                 browserChoices::add
             );
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> repollSameSession =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertTrue(repollSameSession.isEmpty());
@@ -557,7 +890,8 @@ public final class AlphaOverlayReviewQueueTest {
                 freshBrowserAfterReopen::add
             );
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> resurfacedPoll =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(1, resurfacedPoll.size());
@@ -580,7 +914,8 @@ public final class AlphaOverlayReviewQueueTest {
                     new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
                 )));
             List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> freshDevicePoll =
-                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview,
+                    AlphaHeadlessDeviceActionClientTest.calendarTurn(client, rpc, serverProposals.get()));
             shadowOf(Looper.getMainLooper()).idle();
 
             assertEquals(1, freshDevicePoll.size());
@@ -595,12 +930,18 @@ public final class AlphaOverlayReviewQueueTest {
 
     @Test
     public void newChatClearsAndSuppressesStaleTrackedReviewsWithoutSilentlyApproving() {
-        var activity = Robolectric.buildActivity(Activity.class).setup();
-        AlphaFloatingOverlayController overlay = AlphaFloatingOverlayController.shared(activity.get());
-        reopenSheetOverlay(overlay, activity.get());
-        AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
-        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var serving = new AlphaAgentService.Session(5, "owner");
+            var overlay = new AlphaFloatingOverlayController(activity.get(), () -> serving);
+            reopenSheetOverlay(overlay, activity.get());
+            try (AlphaOverlayChatClient client = getField(overlay, "chatClient")) {
+                client.activateConversation(chat("conv-calendar-1", "room-calendar"), serving.epoch());
+                exerciseTrackedReviewSwitch(overlay, client);
+            }
+        }
+    }
 
+    private static void exerciseTrackedReviewSwitch(AlphaFloatingOverlayController overlay, AlphaOverlayChatClient chatClient) {
         List<Boolean> staleChoices = new ArrayList<>();
         overlay.onTrackedProposalReview(
             "rev-cal-stale",
@@ -615,9 +956,16 @@ public final class AlphaOverlayReviewQueueTest {
         assertEquals("rev-cal-stale", getField(overlay, "pendingReviewId"));
         assertNotNull(getField(overlay, "screenReviewRow"));
 
+        assertEquals("conv-calendar-1", chatClient.activeConversationId());
+        assertTrue(overlay.isRootVisible());
+        assertTrue("A tracked proposal alone must allow a conversation switch",
+            Boolean.TRUE.equals(callInstanceMethod(overlay, "canChangeChat")));
+        assertEquals(0, ((EditText) getField(overlay, "inputField")).length());
+        assertEquals(0, overlay.pendingAttachmentCount());
         startGuardedChat(overlay);
         shadowOf(Looper.getMainLooper()).idle();
 
+        assertEquals("New chat must actually leave the old conversation", "", chatClient.activeConversationId());
         assertNull(getField(overlay, "pendingReviewId"));
         assertNull(getField(overlay, "screenReviewRow"));
         assertEquals(1, staleChoices.size());
@@ -654,11 +1002,11 @@ public final class AlphaOverlayReviewQueueTest {
         assertNotNull(getField(overlay, "screenReviewRow"));
         assertTrue(freshNewChatChoices.isEmpty());
 
-        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
-        callInstanceMethod(overlay, "clearSuppressedReviewsForConversation",
-            org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class, "conv-calendar-1"));
-        callInstanceMethod(overlay, "clearSheetMessagesForSwitch");
+        chooseSavedChat(overlay, "conv-calendar-1", "room-calendar");
         shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("conv-calendar-1", chatClient.activeConversationId());
+        assertEquals(1, freshNewChatChoices.size());
+        assertNull(freshNewChatChoices.get(0));
 
         List<Boolean> restoredOwnerChoices = new ArrayList<>();
         overlay.onTrackedProposalReview(

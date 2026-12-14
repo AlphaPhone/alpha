@@ -1,9 +1,12 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
+import ai.alphacompute.nativeipc.LinuxCliSetupResult
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
@@ -19,6 +22,9 @@ import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
 import ai.alphacompute.os.settings.byok.ProviderKeysController
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.device.LocalPiiStartup
+import ai.alphacompute.os.settings.device.LocalPiiVisit
+import ai.alphacompute.os.settings.device.localPiiPreference
 import ai.alphacompute.os.settings.notifications.BridgeCrossAppNotificationsAdapter
 import ai.alphacompute.os.settings.notifications.CrossAppNotificationsController
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
@@ -37,6 +43,7 @@ import ai.alphacompute.os.settings.vault.AndroidPasswordSystemAdapter
 import ai.alphacompute.os.settings.vault.PasswordVaultController
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import ai.alphacompute.os.settings.vault.VaultCredentialDraft
+import ai.alphacompute.os.settings.vault.VaultRow
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -47,8 +54,14 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,7 +101,6 @@ object AlphaSettingsRoute {
     }
 }
 
-/** Builds sensitive ClipData entries so Android hides token-bearing snippets from clipboard overlays. */
 object SensitiveClipboard {
     const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
 
@@ -98,6 +110,30 @@ object SensitiveClipboard {
         } else {
             EXTRA_IS_SENSITIVE_COMPAT
         }
+
+    internal fun setupCopyFeedback(copied: Boolean): String =
+        if (copied) "Copied Debian setup command. Paste in Linux Terminal."
+        else "Could not copy the Debian setup command."
+
+    internal suspend fun copySetup(
+        current: () -> Boolean,
+        prepare: suspend () -> LinuxCliSetupResult,
+        write: (String) -> Boolean,
+    ): String? {
+        if (!current()) return null
+        val result = try {
+            prepare()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (!current()) return null
+        val command = result?.command
+        if (result?.ok != true || command.isNullOrBlank()) return "Unable to prepare Debian setup command."
+        return setupCopyFeedback(runCatching { write(command) }.getOrDefault(false))
+    }
 
     fun copySensitiveText(context: Context, label: String, secretText: String): Boolean {
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
@@ -158,6 +194,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private var copySetupJob: Job? = null
 
     val uiState: StateFlow<AlphaOsUiState> = client.state
+    private val localPiiStartup = LocalPiiStartup()
     internal val residentSession = platformBridge.residentSession
     val accountState: StateFlow<AccountBillingUiState> = accountController.state
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
@@ -211,6 +248,15 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun setExecutionMode(mode: PhoneUseExecutionMode) = client.setExecutionMode(mode)
 
     fun setAccessibilityEnabled(enabled: Boolean) = client.setAccessibilityEnabled(enabled)
+
+    internal fun localPiiVisit(scope: CoroutineScope, owner: ResidentSession?, current: () -> Boolean) =
+        LocalPiiVisit(
+            scope, owner,
+            current = { owner === residentSession.value && current() && AlphaCrossAppIntents.isUnlocked(appContext) },
+            startup = localPiiStartup,
+            preference = { token, choice -> localPiiPreference(appContext, token, choice) },
+            request = { session, method, path, body -> platformBridge.agentRequest(session, method, path, body) },
+        )
 
     fun setSeeScreenEnabled(enabled: Boolean) {
         _seeScreenEnabled.value = AlphaThemeProvider.persistSeeScreenEnabled(
@@ -291,43 +337,42 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshLinuxBridgeStatus() = client.refreshLinuxBridgeStatus()
 
-    fun setLinuxBridgeEnabled(enabled: Boolean) {
+    internal fun retireLinuxSetupCopy() {
+        copySetupJob?.cancel()
+        copySetupJob = null
         _linuxClipboardFeedback.value = null
+    }
+
+    fun setLinuxBridgeEnabled(enabled: Boolean) {
+        retireLinuxSetupCopy()
         if (enabled) client.startLinuxBridge() else client.stopLinuxBridge()
     }
 
     fun rotateLinuxBridgeToken() {
-        _linuxClipboardFeedback.value = null
+        retireLinuxSetupCopy()
         client.rotateLinuxBridgeToken()
     }
 
-    fun copyLinuxBridgeSetupCommand() {
-        if (copySetupJob?.isActive == true) return
+    internal fun copyLinuxBridgeSetupCommand(current: () -> Boolean) {
+        if (copySetupJob?.isActive == true || !current()) return
+        _linuxClipboardFeedback.value = null
         copySetupJob = viewModelScope.launch {
-            val result = client.prepareLinuxBridgeSetupCommand()
-            val command = result.command
-            if (!result.ok || command.isNullOrBlank()) {
-                _linuxClipboardFeedback.value = result.errorMessage ?: "Unable to prepare Debian setup command."
-                return@launch
+            val feedback = SensitiveClipboard.copySetup(
+                current = { current() && AlphaCrossAppIntents.isUnlocked(appContext) },
+                prepare = client::prepareLinuxBridgeSetupCommand,
+            ) { command ->
+                val label = UUID.randomUUID().toString()
+                SensitiveClipboard.copySensitiveText(appContext, label, command) &&
+                    label == appContext.getSystemService(ClipboardManager::class.java)?.primaryClipDescription?.label?.toString()
             }
-            val copied = runCatching {
-                SensitiveClipboard.copySensitiveText(
-                    context = getApplication(),
-                    label = "Alpha Linux CLI setup",
-                    secretText = command,
-                )
-            }.getOrDefault(false)
-            _linuxClipboardFeedback.value = if (copied) {
-                "Copied Debian setup command (sensitive clipboard hidden). Paste in Linux Terminal."
-            } else {
-                "Clipboard service unavailable."
-            }
+            if (current()) _linuxClipboardFeedback.value = feedback
         }
     }
 
     fun refreshAccountBilling() = accountController.refresh(force = true)
 
     fun onSettingsResumed() {
+        client.refreshAppearance()
         _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
         viewModelScope.launch(Dispatchers.IO) {
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
@@ -337,7 +382,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
 
-    fun upgradeGoogleMailLease() = accountController.upgradeGoogleMailLease()
+    fun upgradeGoogleMailLease(reviewed: SignInAccountInfo, current: () -> Boolean) =
+        accountController.upgradeGoogleMailLease(reviewed, unlocked(current))
 
     fun openAccountSignIn() = accountController.openSignIn()
 
@@ -357,6 +403,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun decidePlanSwitch(review: PlanSwitchReview, confirm: Boolean) = accountController.decidePlanSwitch(review, confirm)
 
+    fun enterBilling() = accountController.enterBilling()
+
     fun leaveBilling() = accountController.leaveBilling()
 
     fun openBillingPortal(reviewed: AccountBillingUiState) = accountController.openBillingPortal(reviewed)
@@ -367,38 +415,45 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun keepSubscription(reviewed: AccountBillingUiState) = accountController.keepSubscription(reviewed)
 
-    fun redeemSubscriptionCode(code: String) = accountController.redeemCode(code)
+    private fun unlocked(current: () -> Boolean) = { current() && AlphaCrossAppIntents.isUnlocked(appContext) }
 
-    fun applyReferralCode(code: String) = accountController.applyReferralCode(code)
+    fun redeemSubscriptionCode(code: String, reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.redeemCode(code, reviewed, unlocked(current))
 
-    fun copyReferralCode(code: String) {
-        runCatching {
-            val clipboard = appContext.getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText("Alpha referral code", code))
+    fun applyReferralCode(code: String, reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.applyReferralCode(code, reviewed, unlocked(current))
+
+    fun copyReferralCode(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.useReferral(reviewed, unlocked(current)) { code ->
+            val clipboard = appContext.getSystemService(ClipboardManager::class.java) ?: return@useReferral false
+            val label = UUID.randomUUID().toString()
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, code))
+            clipboard.primaryClipDescription?.label?.toString() == label
         }
-    }
 
-    fun shareReferralCode(code: String) {
-        val send = Intent(Intent.ACTION_SEND)
-            .setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Alpha Phone referral code")
-            .putExtra(Intent.EXTRA_TEXT, "Use my Alpha Phone referral code: $code")
-        val chooser = Intent.createChooser(send, "Share referral code")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { appContext.startActivity(chooser) }
-    }
+    fun shareReferralCode(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.useReferral(reviewed, unlocked(current)) { code ->
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "Alpha Phone referral code")
+                .putExtra(Intent.EXTRA_TEXT, "Use my Alpha Phone referral code: $code")
+            val chooser = Intent.createChooser(send, "Share referral code")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(chooser)
+            true
+        }
 
-    fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo) =
-        accountController.connectGoogleAccount(drive, reviewed)
+    fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo, current: () -> Boolean) =
+        accountController.connectGoogleAccount(drive, reviewed, unlocked(current))
 
     fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
 
     fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
         accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
 
-    fun refreshSystemUpdates() = updatesController.refresh()
+    fun refreshSystemUpdates(): Deferred<SystemUpdatesUiState?>? = updatesController.refresh()
 
-    suspend fun observeSystemUpdates() = updatesController.observeWhileVisible()
+    suspend fun observeSystemUpdates(checkOnEntry: () -> Boolean) = updatesController.observeWhileVisible(checkOnEntry)
 
     fun continueCoreUpdate(id: String, launch: (String) -> Unit) = updatesController.continueInAndroid(id, launch)
 
@@ -410,7 +465,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun openUpdateInstallPermission() = updatesController.openInstallPermissionSettings()
 
-    fun openAndroidSystemUpdate() = updatesController.openAndroidSystemUpdate()
+    fun openAndroidSystemUpdate(shown: SystemUpdatesUiState, current: () -> Boolean) =
+        updatesController.openAndroidSystemUpdate(shown, current)
 
     fun requestRebootConfirmation() = updatesController.requestRebootConfirmation()
 
@@ -420,34 +476,48 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshPasswordVaultStatus() = vaultController.refreshStatus()
 
-    fun onVaultUnlockAuthenticated() = vaultController.onUnlockAuthenticated()
+    fun onVaultUnlockAuthenticated(current: () -> Boolean) {
+        val owner = residentSession.value
+        val signedIn = accountState.value.signIn.signedIn
+        val credentialId = accountState.value.signIn.credentialId
+        vaultController.onUnlockAuthenticated(
+            session = {
+                val live = accountState.value.signIn
+                owner === residentSession.value && live.signedIn == signedIn && live.credentialId == credentialId
+            },
+            current = current,
+        )
+    }
+
+    fun vaultVisible(visit: Long): Boolean = vaultController.visible(visit)
 
     fun onVaultAuthFailed(reason: String) = vaultController.onAuthenticationFailed(reason)
 
     fun lockPasswordVault() = vaultController.lockVault()
 
-    fun onVaultRevealAuthenticated(entryId: String) = vaultController.onRevealAuthenticated(entryId)
+    fun onVaultRevealAuthenticated(row: VaultRow) = vaultController.onRevealAuthenticated(row)
 
     fun hideRevealedVaultPassword(entryId: String) = vaultController.hideRevealedPassword(entryId)
 
-    fun copyVaultPassword(entryId: String) = vaultController.copyPassword(entryId)
+    fun copyVaultPassword(entryId: String, revision: Int, visit: Long) =
+        vaultController.copyPassword(entryId, revision, visit)
 
     fun updateVaultSearchQuery(query: String) = vaultController.updateSearchQuery(query)
 
     fun openNewVaultEntry() = vaultController.openNewEntryEditor()
 
-    fun openEditVaultEntry(entryId: String) = vaultController.openEditEntryEditor(entryId)
+    fun openEditVaultEntry(row: VaultRow, authenticated: Boolean) = vaultController.openEditEntryEditor(row, authenticated)
 
     fun updateVaultDraft(transform: (VaultCredentialDraft) -> VaultCredentialDraft) =
         vaultController.updateEditorDraft(transform)
 
     fun generateVaultPassword() = vaultController.generatePasswordIntoDraft()
 
-    fun saveVaultDraft() = vaultController.saveEditorDraft()
+    fun saveVaultDraft(visit: Long) = vaultController.saveEditorDraft(visit)
 
     fun dismissVaultEditor() = vaultController.dismissEditor()
 
-    fun deleteVaultEntry(entryId: String) = vaultController.deleteEntry(entryId)
+    fun deleteVaultEntry(row: VaultRow) = vaultController.deleteEntry(row)
 
     fun openAutofillSettings(preferProton: Boolean) = vaultController.openAutofillSettings(preferProton)
 

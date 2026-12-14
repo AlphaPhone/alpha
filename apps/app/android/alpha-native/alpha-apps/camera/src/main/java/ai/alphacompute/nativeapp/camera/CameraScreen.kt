@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.camera
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import android.graphics.Bitmap
+import android.view.ViewOutlineProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Timer
@@ -145,6 +147,7 @@ fun CameraScreen(
     onCancelExternalCapture: () -> Unit,
     onDismissStatus: () -> Unit,
     onClearFocus: () -> Unit,
+    onAgentDecision: ((Boolean) -> Unit)? = null,
 ) {
     if (!uiState.hasCameraPermission) {
         CameraPermissionScreen(
@@ -207,6 +210,8 @@ fun CameraScreen(
                 AndroidView(
                     factory = { ctx ->
                         PreviewView(ctx).apply {
+                            outlineProvider = ViewOutlineProvider.BOUNDS
+                            clipToOutline = true
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                             onPreviewViewReady(this)
@@ -287,7 +292,7 @@ fun CameraScreen(
                         )
                     }
                     val savedPdf = uiState.lastSavedPdfUri
-                    if (savedPdf != null && !uiState.launchMode.isExternalCapture && !uiState.launchMode.isSecure) {
+                    if (savedPdf != null && uiState.canOpenSavedPdf(savedPdf)) {
                         Surface(
                             onClick = { onOpenSavedPdf(savedPdf) },
                             shape = CircleShape,
@@ -300,6 +305,28 @@ fun CameraScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             )
+                        }
+                    }
+                }
+            }
+
+            // spec/app/camera/index.md, "The owner is shown the request only over a live viewfinder, and approves or declines it"
+            if (onAgentDecision != null) {
+                key(onAgentDecision) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                        color = CameraPanel,
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            val lens = if (uiState.lens == CameraLens.FRONT) "front" else "back"
+                            Text("Let Alpha take a photo with the $lens camera?", color = CameraForeground)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { onAgentDecision(false) }) {
+                                    Text("Decline", color = CameraForeground)
+                                }
+                                Button(onClick = { onAgentDecision(true) }) { Text("Take photo") }
+                            }
                         }
                     }
                 }
@@ -513,7 +540,7 @@ private fun CameraTopChromeBar(
                             .background(CameraRecordShutter),
                     )
                     Text(
-                        text = CameraFormatters.formatRecordingDuration(uiState.recordingElapsedSec),
+                        text = uiState.recordingTimeLeft?.let { "${uiState.recordingLabel}\n$it" } ?: uiState.recordingLabel,
                         color = CameraForeground,
                         style = TextStyle(
                             fontSize = 14.sp,
@@ -728,9 +755,9 @@ private fun CameraOgControlDeck(
                             },
                             shape = RoundedCornerShape(10.dp),
                         )
-                        .clickable(enabled = !uiState.isRecordingVideo, onClick = onOpenGallery)
+                        .clickable(enabled = uiState.canOpenGallery(uiState.lastCapturedMedia), onClick = onOpenGallery)
                         .semantics {
-                            contentDescription = CAMERA_OPEN_GALLERY_LABEL
+                            contentDescription = uiState.lastCapturedMedia?.description ?: CAMERA_OPEN_GALLERY_LABEL
                             role = Role.Button
                         },
                     contentAlignment = Alignment.Center,
@@ -738,14 +765,14 @@ private fun CameraOgControlDeck(
                     if (lastThumbnail != null) {
                         Image(
                             bitmap = lastThumbnail.asImageBitmap(),
-                            contentDescription = "Latest photo",
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = "Photos",
+                            imageVector = if (uiState.lastCapturedMedia?.isVideo == true) Icons.Rounded.Videocam else Icons.Rounded.PhotoLibrary,
+                            contentDescription = null,
                             tint = CameraForeground.copy(alpha = 0.55f),
                             modifier = Modifier.size(22.dp),
                         )
@@ -758,7 +785,8 @@ private fun CameraOgControlDeck(
             ShutterButton(
                 mode = uiState.mode,
                 isRecording = uiState.isRecordingVideo,
-                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf,
+                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf ||
+                    (uiState.isRecordingVideo && !uiState.canStopVideo),
                 countdownActive = uiState.countdownRemainingSec != null,
                 onClick = onTriggerShutter,
             )

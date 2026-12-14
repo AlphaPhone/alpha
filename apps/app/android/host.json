@@ -86,6 +86,7 @@
     { "root": "consumer", "path": "android/app/browser.gradle" },
     { "root": "consumer", "path": "android/app/hosted-digest.gradle" },
     { "root": "consumer", "path": "android/app/signal.gradle" },
+    { "root": "consumer", "path": "android/app/unit-tests.gradle" },
     { "root": "consumer", "path": "android/app/voice.gradle" }
   ],
   "agent": {

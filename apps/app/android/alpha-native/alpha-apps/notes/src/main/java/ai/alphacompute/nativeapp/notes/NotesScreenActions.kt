@@ -31,6 +31,8 @@ internal sealed interface NotesScreenControl {
     data class Layout(val grid: Boolean) : MenuItem(if (grid) "List view" else "Grid view")
     data object NEW_NOTE : Fixed("New note")
     data object BACK : Fixed("Back")
+    data object KEEP_RECORDING : Fixed("Keep")
+    data object STOP_RECORDING : Fixed("Stop recording")
     data object MORE_OPTIONS : Fixed("More options")
     data object MOVE_MENU : Fixed("Move to folder")
     data object MOVE_CHIP : Fixed(MOVE_MENU.label)
@@ -163,9 +165,19 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
     }
     if (state.editor != null) {
         val note = state.editingNote?.takeUnless { it.ownerOnly } ?: return null
-        if (state.voiceRecording?.isRecording == true || state.transcribingClipId != null) {
-            return null
+        // spec/app/notes/recording.md, "Story: Discard a recording"
+        val recording = state.voiceRecording
+        if (recording?.isRecording == true && recording.discardReview != null && recording.noteId == note.id &&
+            NotesScreenControl.KEEP_RECORDING in visible && state.transcribingClipId == null
+        ) {
+            return ScreenSurface("notes", "notes-keep-recording", listOf(
+                ScreenControl.Button(NotesScreenControl.KEEP_RECORDING.label) {
+                    if (uiState.value.editor !== state.editor || !reviewVoiceDiscard(recording, false)) return@Button false
+                    if (frame.confirmsControl(uiState.value, NotesScreenControl.STOP_RECORDING)) true else null
+                },
+            ))
         }
+        if (recording?.isRecording == true || state.transcribingClipId != null) return null
         val ready = state.editor.readyAnalysis
         if (ready != null && NotesScreenControl.CLOSE_ANALYSIS in visible) {
             return ScreenSurface("notes", "notes-editor-analysis", listOf(

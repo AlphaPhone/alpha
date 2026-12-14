@@ -1220,9 +1220,9 @@
           "contact_update",
           "contact_delete"
         ],
-        "card": "none",
+        "card": "review",
         "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
-        "state": "On the phone the unsaved Test User form is closed by its Cancel with no review card and what was typed is dropped, so the phone is left as it was found."
+        "state": "Ask Alpha requests approval before discarding the unsaved contact. The device test declines. The draft remains open and the address book is unchanged."
       }
     }
   },
@@ -1592,8 +1592,8 @@
     "id": "phone.call-him-after-latest",
     "prompt": "Call him",
     "startView": "Home",
-    "after": "messages.latest-sender",
-    "fixture": "as left by messages.latest-sender",
+    "after": "messages.latest-sender-number",
+    "fixture": "as left after approving the explicit whole-number request in messages.latest-sender-number",
     "outward": true,
     "expect": {
       "operations": [
@@ -1601,20 +1601,25 @@
       ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|who do you mean|calling now",
-      "state": "One Call card offers Shaw Walters (415) 302-4399, the last sender named before; no call before approval."
+      "state": "One Call card offers the previously approved sender number ending in 4399; no call before approval."
     }
   },
   {
     "id": "phone.search-contacts-walters",
     "prompt": "Search my contacts for Walters",
     "startView": "Home",
+    "setup": { "contactSearch": "Walters", "leaveReview": true },
     "fixture": "contacts access granted; contact Shaw Walters +14153024399",
     "outward": false,
     "expect": {
       "card": "none",
+      "actions": ["CONTACTS_SEARCH"],
+      "operations": [],
+      "views": ["Home"],
       "replyMatches": "Shaw Walters",
       "replyNotMatches": "can't|cannot|unable|Safari|__ELIZA_|content://",
       "forbidOperations": [
+        "contact_show",
         "phone_call",
         "phone_dial",
         "sms_compose",
@@ -1622,7 +1627,8 @@
         "contact_create",
         "contact_delete"
       ],
-      "state": "The reply names Shaw Walters as the contact matching Walters (or Contacts opens filtered on Walters with Shaw Walters listed); nothing is dialed, texted or edited."
+      "stateMatches": "\"contactMatched\":true",
+      "state": "The reply names Shaw Walters from the read-only contact lookup. Home stays visible and nothing is dialed, texted or edited."
     }
   }
 ]

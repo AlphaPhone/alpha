@@ -20,6 +20,193 @@ class MapsTransportTest {
     private val origin = GeoPoint(36.0, -122.0)
     private val target = GeoPoint(37.0, -121.0)
 
+    // spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"
+    @Test
+    fun unreadableSavedListsStayProtectedAcrossVisitsAndReadbackControlsTheNotice() {
+        val remote = HybridMapsRemoteService(Probe { null }, Fallback())
+        val memory = InMemorySavedPlacesPersistence()
+        var unreadable = true
+        var written = 0
+        var discard = false
+        val db = object : SavedPlacesPersistence by memory {
+            override fun loadAll(): List<SavedPlaceEntry> {
+                check(!unreadable)
+                return memory.loadAll()
+            }
+            override fun upsert(place: SavedPlaceEntry) {
+                written++
+                if (!discard) memory.upsert(place)
+            }
+            override fun delete(id: String) {
+                written++
+                if (!discard) memory.delete(id)
+            }
+        }
+        val restoredUnreadable = MapsStore(remote, db)
+        assertFalse(restoredUnreadable.uiState.value.savedReadable)
+        assertEquals("Saved places could not be read. Existing data has not been replaced.", restoredUnreadable.uiState.value.statusMessage)
+        unreadable = false
+        restoredUnreadable.forgetVisit()
+        restoredUnreadable.dropPin(origin)
+        assertNull(restoredUnreadable.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertEquals(0, written)
+
+        val store = MapsStore(remote, db)
+        store.dropPin(origin, "Here")
+        discard = true
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertEquals("Saved places could not be changed.", store.uiState.value.statusMessage)
+        discard = false
+        val saved = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertEquals("Place saved on this device.", store.uiState.value.statusMessage)
+        discard = true
+        store.deleteSavedPlace(saved.id)
+        assertEquals("Saved places could not be changed.", store.uiState.value.statusMessage)
+        assertEquals(listOf(saved), store.uiState.value.savedPlaces)
+        unreadable = true
+        store.deleteSavedPlace(saved.id)
+        assertFalse(store.uiState.value.savedReadable)
+        val prior = written
+        store.deleteSavedPlace(saved.id)
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        assertEquals(prior, written)
+        assertEquals(listOf(saved), memory.loadAll())
+    }
+
+    // spec/app/maps/index.md, "Every saved place is saved once and has a name"
+    @Test
+    fun providerIdsAreScopedAndNeverReplaceOtherProvidersOrDeviceSlots() {
+        val db = InMemorySavedPlacesPersistence()
+        val legacy = SavedPlaceEntry("slot-home", "Old", SavedPlaceSlot.HOME, origin, "osm", "different")
+        db.upsert(legacy)
+        val remote = HybridMapsRemoteService(Probe { null }, Fallback())
+        val store = MapsStore(remote, db)
+        for (provider in listOf("osm", "regional")) {
+            val cafe = MapPlace("slot-home", "Cafe", point = target, providerId = provider)
+            store.selectPlace(cafe)
+            assertFalse(store.isSelectedPlaceFavorite())
+            val kept = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+            assertEquals("slot-home", kept.providerPlaceId)
+            assertTrue(kept.id != legacy.id)
+            assertEquals(kept.id, store.saveSelectedPlace(SavedPlaceSlot.FAVORITE)?.id)
+        }
+        val restored = MapsStore(remote, db)
+        assertEquals(legacy, restored.uiState.value.homePlace)
+        val favorites = restored.uiState.value.favoritePlaces
+        assertEquals(2, favorites.size)
+        restored.selectSavedPlace(favorites.first())
+        assertTrue(restored.isSelectedPlaceFavorite())
+        restored.deleteSavedPlace(favorites.first().id)
+        assertFalse(restored.isSelectedPlaceFavorite())
+        assertEquals("Place removed from saved.", restored.uiState.value.statusMessage)
+        assertTrue(restored.saveSelectedPlace(SavedPlaceSlot.FAVORITE) != null)
+        assertTrue(restored.isSelectedPlaceFavorite())
+        assertEquals(3, db.loadAll().size)
+    }
+
+    // spec/app/maps/places.md, "Naming a place saves it, or renames it where it already is in the list"
+    @Test
+    fun aFullSavedListAllowsRemovalAndPreservesEveryOtherPlace() {
+        val db = InMemorySavedPlacesPersistence()
+        repeat(200) {
+            db.upsert(SavedPlaceEntry("fav-$it", "Old $it", SavedPlaceSlot.FAVORITE, origin, "osm", "old-$it"))
+        }
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), db)
+        store.dropPin(target)
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertEquals("Saved places are full. Remove one before adding another.", store.uiState.value.statusMessage)
+        assertEquals(200, db.loadAll().size)
+        store.deleteSavedPlace("fav-199")
+        assertTrue(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE) != null)
+        assertEquals(200, db.loadAll().size)
+    }
+
+    // spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
+    @Test
+    fun savingAndReopeningAResultKeepsItsIdentityWithoutProviderDetails() {
+        val db = InMemorySavedPlacesPersistence()
+        val remote = HybridMapsRemoteService(Probe { null }, Fallback())
+        val store = MapsStore(remote, db)
+        val place = MapPlace(
+            id = "node-1", name = "Cafe", address = "1 Market Street", category = "Coffee",
+            point = target, providerId = "osm", phone = "+12025550123",
+            website = "https://example.org", openingHours = "08:00-16:00",
+        )
+        store.selectPlace(place)
+        val saved = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.WORK))
+        assertEquals(place, store.uiState.value.selectedPlace)
+        val restored = MapsStore(remote, db)
+        restored.selectSavedPlace(requireNotNull(restored.uiState.value.workPlace))
+        val reopened = requireNotNull(restored.uiState.value.selectedPlace)
+        assertEquals(saved.id, reopened.savedId)
+        assertEquals(place.name, reopened.name)
+        assertEquals(place.point, reopened.point)
+        assertEquals(place.id, reopened.id)
+        assertEquals(place.providerId, reopened.providerId)
+        assertEquals("", reopened.address)
+        assertEquals(SavedPlaceSlot.WORK.label, reopened.category)
+        assertNull(reopened.phone)
+        assertNull(reopened.website)
+        assertNull(reopened.openingHours)
+    }
+
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+    @Test
+    fun nameLimitProtectsBothDirectSavesAndRenamesWithoutTruncatingOrReplacing() {
+        val db = InMemorySavedPlacesPersistence()
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), db)
+        val limit = "x".repeat(300)
+        store.dropPin(target, limit + "y")
+        val pin = requireNotNull(store.uiState.value.selectedPlace)
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        assertTrue(db.loadAll().isEmpty())
+        assertFalse(store.nameSelectedPlace(pin, limit + " "))
+        assertFalse(store.nameSelectedPlace(pin, "\nGate"))
+        assertTrue(store.nameSelectedPlace(pin, limit))
+        val saved = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        assertEquals(limit, saved.name)
+        store.selectSavedPlace(saved)
+        val reopened = requireNotNull(store.uiState.value.selectedPlace)
+        assertFalse(store.nameSelectedPlace(reopened, limit + "y"))
+        assertEquals(listOf(saved), db.loadAll())
+        assertEquals(limit, store.uiState.value.selectedPlace?.name)
+    }
+
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+    @Test
+    fun namingTheShownPinIsTemporaryUntilSaveAndRenamingCannotTargetAnotherCard() {
+        val db = InMemorySavedPlacesPersistence()
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), db)
+        store.dropPin(target)
+        val pin = requireNotNull(store.uiState.value.selectedPlace)
+        assertFalse(store.nameSelectedPlace(pin, " "))
+        assertTrue(store.nameSelectedPlace(pin, "  Gate  "))
+        assertEquals("Gate", store.uiState.value.selectedPlace?.name)
+        assertTrue(db.loadAll().isEmpty())
+        assertEquals("Name updated. Tap Save to keep this place.", store.uiState.value.statusMessage)
+        store.setActiveSheet(MapsSheet.NONE)
+        assertEquals(null, store.uiState.value.statusMessage)
+        assertEquals(null, store.uiState.value.selectedPlace)
+        store.dropPin(target)
+        assertTrue(store.nameSelectedPlace(requireNotNull(store.uiState.value.selectedPlace), "Gate"))
+        val saved = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertEquals("Gate", saved.name)
+        store.selectSavedPlace(saved)
+        val shown = requireNotNull(store.uiState.value.selectedPlace)
+        assertTrue(store.nameSelectedPlace(shown, "West gate"))
+        assertEquals("West gate", db.loadAll().single().name)
+        assertEquals(saved.id, db.loadAll().single().id)
+        assertEquals("Saved place renamed.", store.uiState.value.statusMessage)
+        assertFalse(store.nameSelectedPlace(shown, "Old edit"))
+        val fresh = requireNotNull(store.uiState.value.selectedPlace)
+        store.setActiveSheet(MapsSheet.DIRECTIONS)
+        assertFalse(store.nameSelectedPlace(fresh, "Wrong sheet"))
+        store.selectPlace(MapPlace("different", "Cafe", point = origin, providerId = "osm"))
+        assertFalse(store.nameSelectedPlace(fresh, "Wrong place"))
+        assertFalse(store.nameSelectedPlace(requireNotNull(store.uiState.value.selectedPlace), "Unsaved"))
+        assertEquals("West gate", db.loadAll().single().name)
+    }
+
     @Test
     fun landmarkSearchKeepsTheRequestedAreaWithoutRestrictingOrdinaryPlaceSearches() = runTest {
         val ferryBuilding = GeoPoint(37.7955, -122.3937)
@@ -190,6 +377,358 @@ class MapsTransportTest {
         for (rows in listOf(cloud.places, osm)) {
             assertEquals(listOf("Local"), rows.map { it.name })
             assertEquals(origin, rows.single().point)
+        }
+    }
+
+    // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
+    @Test
+    fun googleSaveShareAndCopyStayOffAcrossMixedResultsAndStaleCardActions() = runTest {
+        val coordinates = """{"latitude":36,"longitude":-122}"""
+        val remote = HybridMapsRemoteService(Probe { request ->
+            CloudProxyResponse(request.callId, 200, """{"places":[
+                {"id":"g","providerId":"google","name":"Gallery","phone":"+12025550123","coordinate":$coordinates},
+                {"id":"o","name":"Cafe","coordinate":$coordinates}
+            ],"providerId":"osm"}""")
+        }, Fallback())
+        val saved = InMemorySavedPlacesPersistence()
+        val store = MapsStore(remote, saved)
+        val (google, open) = store.submitSearch("landmarks")
+        assertEquals("osm", open.providerId)
+        assertEquals("+12025550123", google.phone)
+        assertTrue(store.uiState.value.googleMapMissing)
+        store.selectPlace(open)
+        assertFalse(store.uiState.value.googleMapMissing)
+        assertTrue(store.uiState.value.mayExport(open))
+        val cafe = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        store.selectPlace(google)
+        assertTrue(store.uiState.value.googleMapMissing)
+        assertFalse(store.uiState.value.mayExport(open))
+        assertFalse(store.uiState.value.mayExport(google))
+        assertFalse(store.isSelectedPlaceFavorite())
+        for (slot in SavedPlaceSlot.entries) assertNull(store.saveSelectedPlace(slot))
+        assertEquals(listOf(cafe), saved.loadAll())
+        store.selectPlace(open)
+        store.setActiveSheet(MapsSheet.SAVED_PLACES)
+        assertFalse(store.uiState.value.mayExport(open))
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        store.dropPin(origin)
+        assertFalse(store.uiState.value.googleMapMissing)
+        assertTrue(store.uiState.value.mayExport(store.uiState.value.selectedPlace))
+        assertTrue(store.saveSelectedPlace(SavedPlaceSlot.HOME) != null)
+    }
+
+    private val signedDestination = """{"latitude":37.12345678,"longitude":-121.98765439}"""
+    private val details = """{"providerId":"osm","attribution":"OpenStreetMap","place":{
+        "id":"node-37","name":"Park","coordinate":$signedDestination,"providerId":"osm",
+        "attribution":"OpenStreetMap","fetchedAt":12345}}"""
+
+    private fun handoff(segment: String = "navigate", id: String = "node-37", extra: String = "") =
+        VerifiedAgentOpen(
+            "alpha://maps/$segment?lat=37.12345678&lng=-121.98765439&providerPlaceId=$id&name=Old", "claim", 1, "ticket",
+            """{"providerPlaceId":"$id","lat":37.12345678,"lng":-121.98765439$extra}""",
+        )
+
+    // spec/app/maps/index.md, "Directions open from a place's card with a provider working, once its details are verified, and start from the phone when location is allowed"
+    @Test
+    fun signedDestinationIsReadByIdBeforeItsExactPointCanRequestDirections() = runTest {
+        val calls = mutableListOf<CloudProxyRequest>()
+        val from = """{"latitude":36,"longitude":-122}"""
+        val to = """{"latitude":37.123457,"longitude":-121.987654}"""
+        val fallback = Fallback()
+        val store = MapsStore(HybridMapsRemoteService(Probe {
+            calls += it
+            val body = when (it.path) {
+                MapsCloudContract.PATH_PLACES_DETAILS -> details
+                MapsCloudContract.PATH_ROUTES -> """{"providerId":"osm","routes":[{"mode":"drive","from":$from,"to":$to,
+                    "distanceMeters":123456,"durationSeconds":9000,"geometry":[$from,$to],
+                    "steps":[{"instruction":"Continue","coordinate":$from,"distanceMeters":123456}]}]}"""
+                else -> error("Unexpected request")
+            }
+            CloudProxyResponse(it.callId, 200, body)
+        }, fallback), elapsedMs = { 1_000L })
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(origin, 8f)
+        assertTrue(MapsAgentOpenHandler.apply(store, handoff()))
+        assertEquals(listOf(MapsCloudContract.PATH_PLACES_DETAILS, MapsCloudContract.PATH_ROUTES), calls.map { it.path })
+        assertEquals("""{"id":"node-37"}""", calls.first().bodyJson)
+        assertTrue(store.uiState.value.activeRoute?.supportsGuidance == true)
+        assertFalse(store.uiState.value.isNavigating)
+        assertTrue(MapsAgentOpenHandler.apply(store, handoff("place", extra = ""","provider":"eliza-cloud"""")))
+        val place = requireNotNull(store.uiState.value.selectedPlace)
+        assertEquals("Park", place.name)
+        assertEquals("osm", place.providerId)
+        assertEquals(GeoPoint(37.12345678, -121.98765439), place.point)
+        assertTrue(place.canRequestDirections)
+        assertEquals(3, calls.size)
+        assertEquals(3, calls.map {
+            assertEquals("POST", it.method)
+            java.util.UUID.fromString(org.json.JSONObject(it.headersJson).getString("Idempotency-Key"))
+        }.distinct().size)
+        assertEquals(0, fallback.calls)
+    }
+
+    // spec/app/maps/navigation.md, "Only the newest request's answer is taken, and a route has at least one turn"
+    @Test
+    fun unknownConflictingAndMismatchedDetailsNeverSendCoordinatesOrAskForAFix() = runTest {
+        val fallback = Fallback()
+        val requests = mutableListOf<String>()
+        var response = details
+        val store = MapsStore(HybridMapsRemoteService(Probe {
+            requests += it.path
+            CloudProxyResponse(it.callId, 200, response)
+        }, fallback))
+        for (body in listOf(
+            "{}", """{"place":null}""", details.replace("osm", "google"), details.replace("osm", "other"),
+            details.replaceFirst("osm", "osm-nominatim"), details.replace("OpenStreetMap", "Google Maps"),
+            details.replace("node-37", "node-38"), details.replace("37.12345678", "37.12345679"),
+            details.replaceFirst(""""id":""", """"provider":"google","id":"""),
+            details.replaceFirst(""""id":""", """"providerPlaceId":"other","id":"""),
+        )) {
+            response = body
+            assertFalse(MapsAgentOpenHandler.apply(store, handoff()) { error("No location needed") })
+            val card = requireNotNull(store.uiState.value.selectedPlace)
+            assertFalse(card.canRequestDirections)
+            assertFalse(card.canKeepOrShare)
+        }
+        response = details
+        assertFalse(MapsAgentOpenHandler.apply(store, handoff(extra = ""","provider":"osm-nominatim"""")))
+        assertTrue(requests.isNotEmpty() && requests.all { it == MapsCloudContract.PATH_PLACES_DETAILS })
+        requests.clear()
+        for (invalid in listOf(
+            handoff(extra = ""","provider":"google""""), handoff(extra = ""","provider":"unknown""""),
+            handoff(extra = ""","placeId":"wrong""""), handoff(extra = ""","provider":"osm","providerId":"google""""),
+            handoff(id = "maps_00000000-0000-4000-8000-000000000001"), handoff(id = "not/valid"),
+        )) assertFalse(MapsAgentOpenHandler.apply(store, invalid) { error("No location needed") })
+        assertTrue(requests.isEmpty())
+        assertEquals(0, fallback.calls)
+    }
+
+    // spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
+    @Test
+    fun aLateDetailCannotReplaceTheNextSelectionOrLeaveTheAccountVisit() = runTest {
+        for (retire in listOf(false, true)) {
+            val waiting = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val fallback = Fallback()
+            val service = HybridMapsRemoteService(Probe {
+                waiting.complete(Unit)
+                release.await()
+                CloudProxyResponse(it.callId, 200, details)
+            }, fallback)
+            val store = MapsStore(service)
+            val reply = async { MapsAgentOpenHandler.apply(store, handoff()) { error("No location needed") } }
+            waiting.await()
+            assertFalse(requireNotNull(store.uiState.value.selectedPlace).canRequestDirections)
+            if (retire) {
+                service.disconnect()
+                store.forgetVisit()
+                service.connect()
+            } else store.dropPin(origin)
+            release.complete(Unit)
+            if (retire) {
+                assertTrue(runCatching { reply.await() }.exceptionOrNull() is CancellationException)
+                assertNull(store.uiState.value.selectedPlace)
+            } else {
+                assertFalse(reply.await())
+                assertEquals(origin, store.uiState.value.selectedPlace?.point)
+            }
+            assertEquals(0, fallback.calls)
+        }
+    }
+
+    // spec/app/maps/index.md, "The place on the card is saved under a name, renamed under another, or forgotten"
+    @Test
+    fun providerAliasesAndHandoffsDoNotTurnCloudContentIntoALocalPin() = runTest {
+        val db = InMemorySavedPlacesPersistence()
+        val legacy = SavedPlaceEntry("old", "Old", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud-google")
+        db.upsert(legacy)
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), db)
+        store.selectSavedPlace(legacy)
+        assertTrue(store.isSelectedPlaceFavorite())
+        assertFalse(store.uiState.value.mayExport(store.uiState.value.selectedPlace))
+        assertNull(store.saveSelectedPlace(SavedPlaceSlot.HOME))
+        for (route in listOf("place", "navigate")) {
+            for (provider in listOf(null, "google-places", "GOOGLE_MAPS", "eliza-cloud-google", "eliza-cloud")) {
+                val intent = VerifiedAgentOpen(
+                    "alpha://maps/$route?lat=36&lng=-122&providerPlaceId=remote", null, 1, null,
+                    provider?.let { """{"provider":"$it"}""" },
+                )
+                assertEquals(route == "place", MapsAgentOpenHandler.apply(store, intent) { error("No location needed") })
+                val place = requireNotNull(store.uiState.value.selectedPlace)
+                assertFalse(place.canRequestDirections)
+                assertEquals("remote", place.id)
+                assertFalse(place.canKeepOrShare)
+                assertNull(store.saveSelectedPlace(SavedPlaceSlot.WORK))
+            }
+        }
+        for ((reference, allowed) in listOf("36,-122" to true, "35,-120" to false)) {
+            val intent = VerifiedAgentOpen(
+                "alpha://maps/place?lat=36&lng=-122&providerPlaceId=coordinates:$reference", null, 1, null, null,
+            )
+            assertTrue(MapsAgentOpenHandler.apply(store, intent))
+            assertEquals(allowed, requireNotNull(store.uiState.value.selectedPlace).canKeepOrShare)
+        }
+        assertEquals(listOf(legacy), db.loadAll())
+        store.deleteSavedPlace(legacy.id)
+        assertTrue(db.loadAll().isEmpty())
+        store.handleParsedIntent(requireNotNull(MapsIntentParser.parseUri("google.navigation:q=36,-122")))
+        assertTrue(requireNotNull(store.uiState.value.selectedPlace).canKeepOrShare)
+    }
+
+    // spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+    @Test
+    fun googleEnvelopeOrItemRequiresItsOwnRasterWhileAnOpenRouteRemainsDrawable() {
+        for (field in listOf("\"providerId\":\"eliza-cloud-google\"", "\"attribution\":\"Google Maps\"")) {
+            val data = """{"places":[{"providerId":"osm","name":"Park","coordinate":{"latitude":36,"longitude":-122}}],$field}"""
+            val place = requireNotNull(MapsJsonCodec.parseCloudSearchResponse(data)).places.single()
+            assertFalse(place.canKeepOrShare)
+            assertTrue(MapsUiState(selectedPlace = place).googleMapMissing)
+        }
+        fun route(envelope: String, row: String) = requireNotNull(MapsJsonCodec.parseCloudRouteResponse(
+            """{"providerId":"$envelope","routes":[{"providerId":"$row","mode":"walk","distanceMeters":12,"durationSeconds":2,"steps":[],
+                "from":{"latitude":36,"longitude":-122},"to":{"latitude":37,"longitude":-121},
+                "geometry":[{"latitude":36,"longitude":-122},{"latitude":37,"longitude":-121}]}]}""",
+            origin, target, TravelMode.WALK,
+        ))
+        assertTrue(MapsUiState(activeRoute = route("google", "osm")).googleMapMissing)
+        assertTrue(MapsUiState(activeRoute = route("osm", "google")).googleMapMissing)
+        assertFalse(MapsUiState(activeRoute = route("osm", "osm")).googleMapMissing)
+    }
+
+    // spec/app/maps/navigation.md, "Only the newest request's answer is taken, and a route has at least one turn"
+    @Test
+    fun cloudRequiresTheRequestedModeAndEveryTurnIncludingItsOwnCoordinateAndDistance() {
+        val step = """{"instruction":"Continue","coordinate":{"latitude":36,"longitude":-122},"distanceMeters":10}"""
+        val json = """{"routes":[{"mode":"walk","distanceMeters":20,"durationSeconds":8,
+            "from":{"latitude":36,"longitude":-122},"to":{"latitude":37,"longitude":-121},
+            "geometry":[{"latitude":36,"longitude":-122},{"latitude":37,"longitude":-121}],"steps":[$step,$step]}]}"""
+        fun parse(body: String) = MapsJsonCodec.parseCloudRouteResponse(body, origin, target, TravelMode.WALK)
+        val route = requireNotNull(parse(json))
+        assertEquals(2, route.steps.size)
+        assertTrue(route.supportsGuidance)
+        val mixed = requireNotNull(parse(json.replaceFirst(""""instruction":""", """"providerId":"google","instruction":""")))
+        assertTrue(mixed.google)
+        assertFalse(mixed.supportsGuidance)
+        for (bad in listOf(
+            json.replace("walk", "drive"),
+            json.replace("from", "missingFrom"),
+            json.replace("to", "missingTo"),
+            json.replaceFirst(":36", ":37"),
+            json.replaceFirst(":-122", ":-121"),
+            json.replaceFirst(":37", ":36"),
+            json.replaceFirst(":37", ":37.000001"),
+            json.replaceFirst(":-121", ":-122"),
+            json.replaceFirst(":36", ":\"36\""),
+            json.replaceFirst(":-121", ":181"),
+            json.replace(""""mode":"walk",""", ""),
+            json.replace(":20", ":-1"),
+            json.replace(":8", ":-1"),
+            json.replace(":20", ":\"20\""),
+            json.replace(""":37,"longitude":-121}]""", """:91,"longitude":-121}]"""),
+            json.replaceFirst(step, "null"),
+            json.replaceFirst("Continue", " "),
+            json.replaceFirst("coordinate", "missing"),
+            json.replaceFirst(step, step.replace("-122", "181")),
+            json.replaceFirst(":10", ":-1"),
+            json.replaceFirst(":10", ":null"),
+            json.replaceFirst(step, step.replace("distanceMeters", "missing")),
+        )) assertNull(bad, parse(bad))
+    }
+
+    @Test
+    fun onlyTheEchoOfTheRoundedRequestCanStartGuidance() = runTest {
+        val start = GeoPoint(36.01234567, -122.87654321)
+        val end = GeoPoint(37.12345678, -121.98765439)
+        val from = """{"latitude":36.012346,"longitude":-122.876543}"""
+        val to = """{"latitude":37.123457,"longitude":-121.987654}"""
+        var destination = """{"latitude":38.123457,"longitude":-121.987654}"""
+        val fallback = Fallback()
+        val requests = mutableListOf<String?>()
+        val service = HybridMapsRemoteService(Probe {
+            requests += it.bodyJson
+            val reply = """{"routes":[{"mode":"drive","from":$from,"to":$destination,"distanceMeters":123456,
+                "durationSeconds":9000,"geometry":[$from,$destination],
+                "steps":[{"instruction":"Continue","coordinate":$from,"distanceMeters":123456}]}]}"""
+            CloudProxyResponse(it.callId, 200, reply)
+        }, fallback)
+        val store = MapsStore(service, elapsedMs = { 1_000L })
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(start, 8f)
+        store.dropPin(end)
+        val estimate = requireNotNull(store.requestDirectionsToSelected())
+        assertEquals(MapsDataSource.DIRECT_GEODESIC, estimate.source)
+        assertFalse(store.startNavigation())
+        assertEquals("""{"from":$from,"to":$to,"mode":"drive"}""", requests.single())
+        destination = to
+        assertEquals(MapsDataSource.ALPHA_CLOUD, store.requestDirectionsToSelected()?.source)
+        assertTrue(store.startNavigation())
+        assertEquals(1, fallback.calls)
+    }
+
+    @Test
+    fun genericCloudRowsFromStorageRemainRemovableWithoutReusingTheirCoordinates() = runTest {
+        val db = InMemorySavedPlacesPersistence()
+        val legacy = SavedPlaceEntry("old", "Old", SavedPlaceSlot.FAVORITE, origin, "eliza-cloud")
+        assertFalse(legacy.canDrawMarker)
+        assertFalse(legacy.copy(providerId = "ELIZA-CLOUD").canDrawMarker)
+        assertFalse(legacy.copy(providerId = "eliza-cloud-google").canDrawMarker)
+        assertTrue(legacy.copy(providerId = "osm").canDrawMarker)
+        assertTrue(legacy.copy(providerId = "").canDrawMarker)
+        db.upsert(legacy)
+        var calls = 0
+        val fallback = Fallback()
+        val store = MapsStore(HybridMapsRemoteService(Probe { calls++; null }, fallback), db)
+        store.selectSavedPlace(store.uiState.value.savedPlaces.single())
+        val place = requireNotNull(store.uiState.value.selectedPlace)
+        assertTrue(place.unverifiedReference)
+        assertFalse(store.uiState.value.mayExport(place))
+        assertFalse(store.uiState.value.mayName(place))
+        assertNull(store.requestDirectionsToSelected(explicitOrigin = target))
+        assertEquals(0, calls)
+        assertEquals(0, fallback.calls)
+        store.deleteSavedPlace(legacy.id)
+        assertTrue(db.loadAll().isEmpty())
+    }
+
+    @Test
+    fun malformedCloudCanFallBackOnlyToCompleteMatchingOsrmDirections() = runTest {
+        val step = """{"mode":"walking","distance":7,"maneuver":{"type":"depart","location":[-122,36]}}"""
+        val json = """{"code":"Ok","routes":[{"legs":[{"steps":[$step,$step]}],
+            "geometry":{"type":"LineString","coordinates":[[-122,36],[-121,37]]},"distance":14,"duration":6}]}"""
+        var body = json
+        var calls = 0
+        val http = object : MapsHttpGateway {
+            override suspend fun getText(url: String) = body.also { calls++ }
+        }
+        val service = HybridMapsRemoteService(Probe { CloudProxyResponse(it.callId, 200, """{"routes":[{}]}""") }, http)
+        val route = requireNotNull(service.fetchRoute(origin, target, TravelMode.WALK))
+        assertEquals(MapsDataSource.OPENSTREETMAP, route.source)
+        assertEquals(14.0, route.distanceMeters, 0.0)
+        assertEquals(2, route.steps.size)
+        assertTrue(route.supportsGuidance)
+        assertEquals(1, calls)
+        assertNull(service.fetchRoute(GeoPoint(91.0, 0.0), target, TravelMode.WALK))
+        assertFalse(requireNotNull(service.fetchRoute(origin, target, TravelMode.TRANSIT)).supportsGuidance)
+        assertEquals(1, calls)
+        for (bad in listOf(
+            json.replace("Ok", "NoRoute"),
+            json.replace(""""distance":14,""", ""),
+            json.replace(":6", ":-1"),
+            json.replace("[-121,37]", "[-181,37]"),
+            json.replaceFirst("walking", "driving"),
+            json.replaceFirst("walking", "unknown"),
+            json.replaceFirst("walking", "w"),
+            json.replaceFirst("location", "missing"),
+            json.replaceFirst("[-122,36]", "[-122,91]"),
+            json.replaceFirst(step, "null"),
+            json.replaceFirst(":7", ":-1"),
+            json.replaceFirst(":7", ":null"),
+            json.replaceFirst("maneuver", "missing"),
+        )) {
+            body = bad
+            val fallback = requireNotNull(service.fetchRoute(origin, target, TravelMode.WALK))
+            assertEquals(bad, MapsDataSource.DIRECT_GEODESIC, fallback.source)
+            assertFalse(fallback.supportsGuidance)
         }
     }
 

@@ -729,7 +729,10 @@ it.effect("a till", effect () => {
     if (process.env.TURBO_HASH && hostedCachedFixture()) await installChromium("full");
     const remember: Parameters<typeof explore>[1] = (_fingerprint, run) => run();
     const page = (script: string) => `<!doctype html><html><head><title>Page</title></head><body><button>Go</button>${script}</body></html>`;
-    const silentOnIpv6 = net.createServer((socket) => socket.unref());
+    const silentOnIpv6 = net.createServer((socket) => {
+      socket.on("error", (error: NodeJS.ErrnoException) => assert.equal(error.code, "ECONNRESET"));
+      socket.unref();
+    });
     try {
       const port = await new Promise<number>((resolve) => silentOnIpv6.once("error", () => resolve(0)).listen({ host: "::1", port: 0, ipv6Only: true }, () => resolve((silentOnIpv6.address() as net.AddressInfo).port)));
       silentOnIpv6.unref();
@@ -798,8 +801,8 @@ import(${JSON.stringify(fixtureModule)}).then(({ explored }) => {
 `, { mode: 0o755 });
       const { explore: fixtureExplore }: { explore: typeof explore } = await import(fixtureModule);
       const fixed = await fixtureExplore(root, remember);
-      assert.equal(read("explore-budget", root), normalBudget);
       assert.deepEqual(fixed.map((r) => r.slice(0, 2)), [[true, "explore"], [true, "explore"]], fixed.map((r) => r.join("\n")).join("\n"));
+      assert.equal(read("explore-budget", root), normalBudget);
       assert.match(fixed[1][2], /\b[1-9]\d* actions in \d+ s broke no property/);
       assert.match(fixed[0][2], /the replay of test\/__traces__\/bombadil (breaks nothing now|no longer applies to the page), so it was removed/);
       assert.ok(!fs.existsSync(saved));
@@ -1012,6 +1015,20 @@ pure def sometimesMarked(n: int): bool = n == -1`);
     const alive = () => [...new Set(logged().map(([pid]) => Number(pid)))].filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
     for (const deadline = Date.now() + 60_000; alive().length && Date.now() < deadline;) await new Promise((wake) => setTimeout(wake, 100));
     assert.deepEqual(alive(), [], "no worker outlives the process that started it");
+  });
+
+  test("a worker leaves each job's directory when the job ends, as Windows removes no directory a process works in", { skip: process.platform !== "linux" }, async () => {
+    for (const [worker, args] of [["simulator.ts", []], ["lsc-worker.ts", ["--backend=none"]]] as const) {
+      const [home, job] = [scratch({}), scratch({})];
+      const child = spawn(process.execPath, [path.join(project, "vibestack", worker)], { cwd: home, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+      const said = (key: string) => new Promise<void>((resolve) => child.on("message", (message: object) => { if (key in message) resolve(); }));
+      await said("ready");
+      child.send({ cwd: job, args });
+      await said("status");
+      const where = fs.readlinkSync(`/proc/${child.pid}/cwd`);
+      child.disconnect();
+      assert.equal(where, home, `${worker} is back in the directory it started in once a job ends`);
+    }
   });
 
   test("a program in the only command slot can start its child while the next worker waits", { skip: process.platform !== "linux" }, async () => {
@@ -1399,7 +1416,7 @@ pure def sometimesSubmitted(j: Job): bool = j.stage == Pending`);
   });
 
   test("a run of a tool is remembered under the version of what it holds, recorded with the digest of the code that decides it", () => {
-    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "86076d7edcec0de94b1e941bd0a3f7ea2e1e2a572857238fd46a113b10a709f0" },
+    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "6c19e984db37a0f5bc4f1f986b9c5f16412f2ad32c8298448d708777f95751a6" },
       "the code that decides what a kept run of a tool holds changed (cache.ts, `answeringCode`): raise ANSWERS in action.ts if what a kept run holds changed, and either way record its digest here");
   });
 }
@@ -8661,6 +8678,38 @@ await win.close();
     spawnSync("git", ["init", "-q"], { cwd: ownHooks });
     const tracked = read(".agents/claude-settings.json", ownHooks);
     assert.deepEqual([linkProjectAgents(ownHooks).includes(".agents/claude-settings.json"), read(".agents/claude-settings.json", ownHooks), toolGuardStatus(ownHooks)?.ok], [false, tracked, true], "link leaves the tracked .agents/claude-settings.json as it is while the project's own .claude/settings.json holds the hooks");
+  });
+
+  test("link makes a junction and hard links, or copies, where Windows refuses a symlink without Developer Mode, and finds them linked when it runs again", () => {
+    const linkRefused = (hardLinks: boolean, concurrent = false) => {
+      const root = scratch({ "AGENTS.md": "# Agents\n", ".agents/skills/demo/SKILL.md": "demo\n", ".agents/claude-settings.json": "{}\n" });
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const refused = `import fs from "node:fs";
+        const [symlink, refuse] = [fs.symlinkSync, () => { throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }); }];
+        fs.symlinkSync = (target, file, type) => type === "junction" ? symlink(target, file, type) : refuse();
+        if (!${hardLinks}) fs.linkSync = (_, file) => {
+          if (${concurrent}) fs.writeFileSync(file, "{}", { flag: "wx" });
+          refuse();
+        };
+        const m = await import(${JSON.stringify(pathToFileURL(path.join(project, "vibestack/skill-links.ts")).href)});
+        const told = [];
+        const first = m.linkProjectAgents(process.cwd(), (message) => told.push(message));
+        process.stdout.write(JSON.stringify([first, m.linkProjectAgents(process.cwd(), (message) => told.push(message)), told]));`;
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e", refused], { cwd: root, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const [first, again, told] = JSON.parse(r.stdout) as [string[], string[], string[]];
+      if (concurrent) {
+        assert.deepEqual([read("CLAUDE.md", root), read(".claude/settings.json", root)], ["{}", "{}"], "a file created before the fallback copy survives");
+        return [];
+      }
+      const inode = (file: string) => fs.statSync(path.join(root, file)).ino;
+      assert.deepEqual([[".claude/skills", "CLAUDE.md", ".claude/settings.json"].every((file) => first.includes(file)), again, told], [true, [], []], "a second link changes nothing and preserves nothing");
+      assert.equal(fs.readlinkSync(path.join(root, ".claude/skills")), path.join(root, ".agents/skills"), "the skills are a junction, which takes an absolute target");
+      return [[inode("CLAUDE.md"), inode("AGENTS.md")], [inode(".claude/settings.json"), inode(".agents/claude-settings.json")]].map(([a, b]) => a === b);
+    };
+    assert.deepEqual(linkRefused(true), [true, true], "CLAUDE.md and .claude/settings.json are hard links");
+    assert.deepEqual(linkRefused(false), [false, false], "and copies where a hard link is refused too");
+    linkRefused(false, true);
   });
 
   test("the agents' guard refuses an edit to what the tools own, a new Markdown document and a worktree in a temporary directory, asks before accept unproved, deleting a test, touching recorded evidence or the user's remote boxes, and lets everything else through", async () => {

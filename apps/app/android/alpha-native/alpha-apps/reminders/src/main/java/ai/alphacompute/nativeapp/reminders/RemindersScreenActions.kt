@@ -53,9 +53,13 @@ internal val reminderAlertChoices = listOf(
     AlertChoice(60, "1 hour before"),
 )
 
-internal class ReminderEditorChoice(val label: String, val applyTo: (ReminderEditorDraft) -> ReminderEditorDraft)
+internal class ReminderEditorChoice(
+    val label: String,
+    val controlLabel: String = label,
+    val applyTo: (ReminderEditorDraft) -> ReminderEditorDraft,
+)
 
-internal fun ReminderEditorPage.fixedChoices(): List<ReminderEditorChoice> = when (this) {
+internal fun ReminderEditorPage.choices(lists: List<ReminderList>): List<ReminderEditorChoice> = when (this) {
     ReminderEditorPage.REPEAT -> ReminderRecurrence.entries.map { recurrence ->
         ReminderEditorChoice(recurrence.ogLabel) { it.copy(recurrence = recurrence) }
     }
@@ -65,7 +69,10 @@ internal fun ReminderEditorPage.fixedChoices(): List<ReminderEditorChoice> = whe
     ReminderEditorPage.PRIORITY -> ReminderPriority.entries.map { priority ->
         ReminderEditorChoice(priority.label) { it.copy(priority = priority) }
     }
-    ReminderEditorPage.LIST, ReminderEditorPage.FORM -> emptyList()
+    ReminderEditorPage.LIST -> lists.mapIndexed { index, list ->
+        ReminderEditorChoice(list.name, "Select list in position ${index + 1}") { it.copy(listId = list.id) }
+    }
+    ReminderEditorPage.FORM -> emptyList()
 }
 
 internal enum class RemindersCover { FILTERS, OWNER }
@@ -215,27 +222,34 @@ internal fun RemindersStore.remindersScreenSurface(
                     confirm { sameDraft(it.state) && it.state.editorPage == page && REMINDERS_BACK_LABEL in it.visibleControls }
                 }
             }
-            if (draft.editingItemId == null) "reminders-editor" else "reminders-edit-editor"
+            if (draft.editingItemId == null) state.editorPage.layer else "reminders-edit-editor"
         } else {
             button(REMINDERS_BACK_LABEL) {
                 setEditorPage(ReminderEditorPage.FORM)
                 confirm { sameDraft(it.state) && it.state.editorPage == ReminderEditorPage.FORM && REMINDERS_BACK_LABEL in it.visibleControls }
             }
-            if (draft.dueDate != null || state.editorPage == ReminderEditorPage.PRIORITY) {
-                for (choice in state.editorPage.fixedChoices()) {
-                    button(choice.label) {
-                        if (uiState.value !== state) return@button false
-                        val expected = choice.applyTo(draft)
+            val available = when (state.editorPage) {
+                ReminderEditorPage.LIST -> !state.isSyncing && REMINDERS_BACK_LABEL in frame.visibleControls
+                ReminderEditorPage.PRIORITY -> true
+                ReminderEditorPage.REPEAT, ReminderEditorPage.ALERT -> draft.dueDate != null
+                ReminderEditorPage.FORM -> false
+            }
+            if (available) {
+                for (choice in state.editorPage.choices(state.lists)) {
+                    button(choice.controlLabel) {
+                        if (!sourceCurrent() || uiState.value !== state) return@button false
+                        val expected = draft.edited(choice.applyTo)
                         updateEditorDraft(choice.applyTo)
                         setEditorPage(ReminderEditorPage.FORM)
                         confirm {
-                            it.state.editorDraft == expected && it.state.editorPage == ReminderEditorPage.FORM &&
+                            it.state.editorDraft == expected && it.state.lists == state.lists &&
+                                it.state.editorPage == ReminderEditorPage.FORM &&
                                 REMINDERS_BACK_LABEL in it.visibleControls
                         }
                     }
                 }
             }
-            "reminders-editor-${state.editorPage.name.lowercase()}"
+            state.editorPage.layer
         }
     } else if (state.sortMenuOpen) {
         val closed = state.copy(sortMenuOpen = false)
@@ -356,6 +370,17 @@ internal fun RemindersStore.remindersScreenSurface(
             field(REMINDERS_QUICK_ADD_LABEL) { value ->
                 updateQuickTitle(value)
                 confirm { sameList(it.state) && it.state.quickTitle == value && REMINDERS_QUICK_ADD_LABEL in it.visibleControls }
+            }
+            for (day in QuickReminderDay.entries) {
+                if (day.label !in frame.visibleControls) continue
+                controls += ScreenControl.Toggle(day.label, day == state.quickPreset) {
+                    if (!sourceCurrent() || uiState.value !== state || frame.today != editorToday()) return@Toggle false
+                    val next = day.toggled(state.quickPreset)
+                    updateQuickPreset(next)
+                    confirm {
+                        it.state == state.copy(quickPreset = next) && it.today == frame.today && day.label in it.visibleControls
+                    }
+                }
             }
             "reminders-list"
         }

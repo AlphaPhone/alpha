@@ -166,8 +166,10 @@ describe("Calendar story specifications", () => {
     expect(Option.isSome(ownerOneKept) ? ownerOneKept.value.title : undefined).toBe("Owner one draft");
     expect(Option.isNone(ownerTwoKept)).toBe(true);
 
-    await runtime.runPromise(Editor.Machine.use((m) => m.send({ type: "ownerChanged", owner: 1 })));
-    await runtime.runPromise(startForm({ type: "newEvent", day: today + 1 }, today + 1));
+    const returned = await waitState(alpha, runtime, Editor.Machine, (s) => s.owner === 1 && s.banner === "Available");
+    expect(returned.draft).toEqual(beforeSwitch.draft);
+    expect(returned.parked).toEqual([]);
+    await runtime.runPromise(Editor.Machine.use((m) => m.send({ type: "restore", revision: returned.revision })));
     await runtime.runPromise(typed({ ...blank(today + 1, world.now), title: "In-flight save" }, { type: "editTitle", blank: false }));
     await until(alpha, runtime, Editor.Machine, (s) => s.receipts.status !== "Loading");
     world.calendar.stalled = true;

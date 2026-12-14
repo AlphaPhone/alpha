@@ -6,8 +6,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.net.Uri
 import android.provider.BlockedNumberContract
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import java.util.Locale
 
 data class RawVoicemailRow(
@@ -348,7 +349,7 @@ class AndroidBlockedNumbersStore(context: Context) : BlockedNumbersStore {
     }
 
     private fun saveLocalBlockedNumbers(entries: List<BlockedNumberEntry>) {
-        prefs.edit().putString(KEY_LOCAL_BLOCKED, PhoneBlockingUtils.serializeLocalBlocked(entries)).apply()
+        prefs.edit { putString(KEY_LOCAL_BLOCKED, PhoneBlockingUtils.serializeLocalBlocked(entries)) }
     }
 
     companion object {
@@ -479,7 +480,7 @@ class VoicemailAudioPlayer(context: Context) {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
-                setDataSource(appContext, Uri.parse(contentUri))
+                setDataSource(appContext, contentUri.toUri())
                 prepare()
                 if (seekPositionMs > 0L) {
                     seekTo(seekPositionMs.toInt())

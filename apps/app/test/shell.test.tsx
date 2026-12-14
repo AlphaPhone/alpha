@@ -12,6 +12,7 @@ import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { Effect } from "effect";
 
+await Promise.all(every.map((mount) => mount.load()));
 underAct();
 afterEach(closeAll);
 

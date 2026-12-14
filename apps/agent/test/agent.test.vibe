@@ -121,6 +121,8 @@ describe("Build the pack only from the pinned eliza", () => {
     const registered = built.actions.map(({ name }) => name)
     const { actions, plugins } = policy()
     const host = hostFile()
+    expect(host.privacy).toEqual({ secretSwap: true, piiSwap: true })
+    expect(host.retention).toEqual({ days: 7, maxRowsPerRoom: 500, intervalMinutes: 60 })
     expect({ plugins: [...built.plugins].sort(), productPlugin: built.productPlugin, localInference: built.localInference, worker: /^[a-f0-9]{64}$/.test(built.workflowWorkerSha256 ?? "") })
       .toEqual({ plugins: [...packedPlugins].sort(), productPlugin: productPluginName, localInference: true, worker: true })
     const listedRoutes = listed()
@@ -153,6 +155,7 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
       { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
       { method: "POST", path: "/api/alpha-runtime/drive-review", stream: false, maxBodyBytes: 1024 },
+      { method: "POST", path: "/api/client-devices/upgrade", stream: false, maxBodyBytes: 1024 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
@@ -161,6 +164,12 @@ describe("Build the pack only from the pinned eliza", () => {
       phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information", snapshotId: 1,
     })) }
     const nativeGate = defineRoutes(native)
+    const upgrade = { method: "POST", target: "/api/client-devices/upgrade", streamed: false,
+      body: encoder.encode(JSON.stringify({ registrationRevision: "0".repeat(64), addedCapabilities: ["system.controls.v1"], ownerConfirmed: true })) }
+    expect(listed().some(({ path }) => path === upgrade.target)).toBe(false)
+    expect([gate.admit(upgrade).tag, nativeGate.admit(upgrade).tag,
+      nativeGate.admit({ ...upgrade, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     const driveReview = { ...namedControl, target: "/api/alpha-runtime/drive-review" }
     expect([gate.admit(driveReview).tag, nativeGate.admit(driveReview).tag,
       nativeGate.admit({ ...driveReview, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])
@@ -281,6 +290,9 @@ describe("Run Alpha's agent on the phone", () => {
 
       const createdAlarm = try promise(() => call(first, "POST", "/api/alpha/clock/alarms", { hour: 7, minute: 30, label: "Wake up" }))
       const createdReminder = try promise(() => call(first, "POST", "/api/alpha/reminders/items", { title: "Buy heron seed", dueDate: "2026-11-25" }))
+      const dated = try promise(() => call(first, "POST", "/api/alpha/reminders/items", { id: "dated-reminder", title: "Check the nest", dueDate: "2026-11-25" }))
+      const removed = try promise(() => call(first, "DELETE", "/api/alpha/reminders/items/dated-reminder?idempotencyKey=e2dc83a0-8008-5ca8-9ec7-547afb635780"))
+      try Effect.try(() => expect([dated.status, removed.status]).toEqual([201, 200]))
       const title = "Route admission check"
       const routine = try promise(() => call(first, "POST", "/api/personal-assistant/routines", { title, idempotencyKey: "route-admission", times: ["14:20"] }))
       const listing = try promise(() => call(first, "GET", "/api/scheduled-tasks?ownerVisibleOnly=1"))
@@ -376,6 +388,7 @@ describe("Run Alpha's agent on the phone", () => {
       expect(fullText).toContain("You said: Which word?")
       expect(keptClock.body).toContain("Wake up")
       expect(keptReminders.body).toContain("Buy heron seed")
+      expect(keptReminders.body).not.toContain("Check the nest")
     })
     const refused = try Effect.try(() => run.place("refused"))
     const worker = { workflowWorker: { ...(try promise(() => pinnedWorker())), sha256: "0".repeat(64) } }
@@ -387,6 +400,15 @@ describe("Run Alpha's agent on the phone", () => {
 
 schema WalletStanding { custody: string; canHold: boolean; accounts: Schema.Unknown[] }
 schema TaskStorage { taskStorage: string }
+
+error SlackTurnFailed { message: string }
+
+effect function slackCheck<A>(check: () => A) {
+  return try Effect.try({
+    try: check,
+    catch: (cause) => new SlackTurnFailed({ message: cause instanceof Error ? cause.stack ?? cause.message : String(cause) }),
+  })
+}
 
 schema SlackConsent { authorizeUrl: string }
 schema SlackSeed { ts: string }
@@ -400,24 +422,21 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
     const slack = try acquireRelease(promise(() => startSlackProvider()), (provider) => promise(() => provider.stop()))
     const system = "You are the owner's Slack assistant."
-    const phone = try Effect.try(() => run.place("phone"))
+    const phone = try slackCheck(() => run.place("phone"))
+    const launch = try promise(async () => launchFor(run.cloud, run.key, phone, {
+      workflowWorker: await pinnedWorker(), character: { name: "Alpha", system, bio: [] }, timeZone: "UTC",
+    }))
     const agent = try acquireRelease(
-      promise(async () => {
-        const launch = await launchFor(run.cloud, run.key, phone, {
-          workflowWorker: await pinnedWorker(), character: { name: "Alpha", system, bio: [] }, timeZone: "UTC",
-        })
-        const running = startPhoneAgent(launch, phone, run.cloud, run.key, taskStorageKey(), { preload: slackNetwork(slack.origin) })
-        await ready(running)
-        return running
-      }),
+      slackCheck(() => startPhoneAgent(launch, phone, run.cloud, run.key, taskStorageKey(), { preload: slackNetwork(slack.origin) })),
       (running) => promise(() => running.stop()),
     )
+    try promise(() => ready(agent))
     const connect = effect (team?: string) => {
       const start = try promise(() => call(agent, "POST", "/api/slack/oauth/start", {}))
       const { authorizeUrl } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackConsent))(start.body)
       const grant = try tryPromise(() => consentToSlack(slack.origin, authorizeUrl, team))
       const connected = try promise(() => call(agent, "POST", "/api/slack/oauth/complete", grant))
-      try Effect.try(() => expect([start.status, connected.status], connected.body).toEqual([200, 200]))
+      try slackCheck(() => expect([start.status, connected.status], connected.body).toEqual([200, 200]))
     }
     try connect()
 
@@ -430,17 +449,24 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     try seed("D01MAYA", "U01OWNER", outgoing)
     try seed("C01GENERAL", "U03DEVON", publicPost)
     const marked = try promise(() => call(agent, "POST", "/api/slack/accounts/T01ALPHA/conversations/D01MAYA/mark", { ts }))
-    try Effect.try(() => expect(marked.status, marked.body).toBe(200))
+    try slackCheck(() => expect(marked.status, marked.body).toBe(200))
     const today = new Date(Number(ts) * 1000).toISOString().slice(0, 10)
 
     const runtime = client(agent)
     const controller = new TurnController(runtime)
     const { conversation } = try Schema.decodeUnknownEffect(Created)(try promise(() => runtime.request("/api/conversations", { title: "Ask Alpha about Slack" })))
     try promise(() => controller.bind(conversation))
-    const ask = effect (prompt: string, replies: readonly Reply[], timeZone = "UTC") => {
+    const ask = effect (prompt: string, replies: readonly Reply[], timeZone = "UTC", badges = false) => {
       for (const reply of replies) try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", { body: { prompt, system, reply } }))
-      const answer = try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone } } }, { stream: { onPreview: () => {} } }))
-      return answer.kind === "Replied" ? answer.reply : { text: answer.kind, actionResults: [] }
+      const observation = { view: "home", revision: 1, sensitive: false, timeZone }
+      const screen = { view: "home", revision: 1, text: "Home", truncated: false,
+        controls: [{ role: "button", label: "Messages", value: "8 unread" }, { role: "button", label: "Slack", value: "2 unread" }] }
+      const answer = try promise(() => controller.send({ text: prompt, metadata: { observation, ...(badges ? { screen } : {}) } }, { stream: { onPreview: () => {} } }))
+      if (answer.kind !== "Replied") {
+        const code = answer.kind === "AgentFailed" ? answer.code : answer.kind === "NotAccepted" ? answer.refusal?.code : undefined
+        throw new SlackTurnFailed({ message: [prompt, answer.kind, code].filter(Boolean).join(" — ") })
+      }
+      return answer.reply
     }
     const search = (query: string, descriptionIncludes: string): readonly Reply[] =>
       deferredTool("SLACK_SEARCH_MESSAGES", { query, limit: 20 }, descriptionIncludes)
@@ -449,17 +475,37 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const posts = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/chat.postMessage"))
 
     const todayQuery = "to:me on:" + today
-    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [...search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
+    const missed: Reply = { kind: "text", parts: ["[answer] I cannot access Slack from Home."] }
+    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [
+      missed, ...search("to:me on:today", "to:me on:YYYY-MM-DD"),
+      { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] },
+    ], "UTC", true)
     const calls = try heard()
     const firstEvidence = JSON.stringify(calls)
     const examined = (try reads()).requests.map(({ body }) => body)
-    try Effect.try(() => {
+    try slackCheck(() => {
       const returned = calls.flatMap((call) => call.filter(({ role }) => role === "tool").map(({ content }) => content))
       expect(examined, JSON.stringify({ calls: calls.length, returned, who })).toEqual([expect.objectContaining({ query: todayQuery })])
       expect(firstEvidence.includes(incoming), JSON.stringify({ calls: calls.length, returned, who })).toBe(true)
       expect(firstEvidence).toContain("Maya Chen")
       expect([outgoing, publicPost, "Grabbing coffee and joining in 5."].every((text) => !firstEvidence.includes(text))).toBe(true)
+      expect(firstEvidence).toContain("8 unread")
+      expect(firstEvidence).toContain("No matching search ran.")
+      expect(who).not.toContain("cannot access")
       expect(who).toContain("Maya Chen sent you a direct message today.")
+    })
+
+    const retry = try ask("Did I receive any Slack DMs today?", [
+      missed,
+      { kind: "text", parts: ["[answer] The badge says two."] },
+    ], "UTC", true)
+    const afterRetry = try heard()
+    const readsAfterRetry = try reads()
+    try slackCheck(() => {
+      expect(retry.text).toContain("verify your Slack messages")
+      expect(retry.actionResults).toEqual([])
+      expect(afterRetry.length - calls.length).toBe(2)
+      expect(readsAfterRetry.requests).toHaveLength(1)
     })
 
     const since = new Date(Number(ts) * 1000 - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
@@ -471,7 +517,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     ])
     const recapEvidence = JSON.stringify(try heard())
     const searches = (try reads()).requests.map(({ body }) => body)
-    try Effect.try(() => {
+    try slackCheck(() => {
       expect(recapEvidence).toContain(outgoing)
       expect(recapEvidence).toContain(incoming)
       expect(recap).toContain("you shared the agenda and Maya confirmed the review moved to Friday")
@@ -485,9 +531,9 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const waiting = try promise(() => call(agent, "GET", "/api/slack/drafts"))
     const { drafts } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackReviews))(waiting.body)
     const [draft] = drafts
-    const beforeReview = (try posts()).requests
-    try Effect.try(() => expect({ drafts, beforeReview }).toEqual({
-      drafts: [expect.objectContaining({ destination: "Camilla", text: "hello", phase: "open" })], beforeReview: [],
+    const beforeReview = (try posts()).requests.length
+    try slackCheck(() => expect({ drafts, beforeReview }).toEqual({
+      drafts: [expect.objectContaining({ destination: "Camilla", text: "hello", phase: "open" })], beforeReview: 0,
     }))
     if (draft === undefined) return
     const approve = () => call(agent, "POST", "/api/slack/drafts/" + draft.id + "/approve", { revision: draft.revision })
@@ -495,7 +541,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const sent = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackPosted))(approved.body)
     try promise(approve)
     const afterReview = (try posts()).requests.map(({ body }) => body)
-    try Effect.try(() => expect({ sent: sent.phase, writes: afterReview }).toEqual({
+    try slackCheck(() => expect({ sent: sent.phase, writes: afterReview }).toEqual({
       sent: "sent", writes: [expect.objectContaining({ channel: draft.channel, text: "hello" })],
     }))
 
@@ -508,7 +554,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     ])
     const windowSearch = (try reads()).requests.at(-1)?.body
     const windowEvidence = JSON.stringify(window.actionResults.find(({ action }) => action === "SLACK_SEARCH_MESSAGES")?.data ?? {})
-    try Effect.try(() => {
+    try slackCheck(() => {
       expect(windowSearch).toMatchObject({ query: "to:me on:2024-10-27" })
       expect(windowEvidence).toContain("Grabbing coffee and joining in 5.")
       expect(windowEvidence).not.toContain("Let us align on the messaging rollout.")
@@ -532,7 +578,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const { automation } = try Schema.decodeUnknownEffect(SlackRecapSaved)(saved)
     const trigger = `/api/triggers/${automation.id}`
     const recorded = try promise(() => call(agent, "GET", trigger))
-    try Effect.try(() => expect(answerOf(recorded.status, recorded.body)).toMatchObject({ status: 200, body: {
+    try slackCheck(() => expect(answerOf(recorded.status, recorded.body)).toMatchObject({ status: 200, body: {
       trigger: { program: "communications-recap-v1", deliveryConversationId: conversation.id, timezone: zone, enabled: true },
     } }))
 
@@ -550,7 +596,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const { messages } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackRecapHistory))(history.body)
     const report = messages.at(-1)
     const newPosts = (try posts()).requests.length - afterReview.length
-    try Effect.try(() => {
+    try slackCheck(() => {
       expect(answerOf(executed.status, executed.body)).toEqual({ status: 200, body: { ok: true, result: { status: "success" } } })
       expect(searched.map(({ body }) => body)).toEqual(Array.from({ length: 2 }, () =>
         expect.objectContaining({ query: expect.stringMatching(/^after:\d{4}-\d{2}-\d{2} before:\d{4}-\d{2}-\d{2}$/u) })))

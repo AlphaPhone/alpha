@@ -85,6 +85,7 @@ lemma create_ensures(s: Timers, durationMs: int, autoStart: bool, at: int)
   ensures (inv(s) ==> canCreate(s, durationMs, at) ==> alwaysUniqueTimerIds(create(s, durationMs, autoStart, at)))
   ensures (inv(s) ==> canCreate(s, durationMs, at) ==> alwaysBoundedTimers(create(s, durationMs, autoStart, at)))
   ensures (inv(s) ==> canCreate(s, durationMs, at) ==> stepPausePreservesRemaining(s, "create", create(s, durationMs, autoStart, at)))
+  ensures (inv(s) ==> canCreate(s, durationMs, at) ==> stepExtensionsKeepDuration(s, "create", create(s, durationMs, autoStart, at)))
   ensures (inv(s) ==> canCreate(s, durationMs, at) ==> stepFinishNeverEarly(s, "create", create(s, durationMs, autoStart, at)))
 {
   if inv(s) && canCreate(s, durationMs, at) {
@@ -100,6 +101,7 @@ lemma start_ensures(s: Timers, id: int, at: int)
   ensures (inv(s) ==> canStart(s, id, at) ==> alwaysUniqueTimerIds(start(s, id, at)))
   ensures (inv(s) ==> canStart(s, id, at) ==> alwaysBoundedTimers(start(s, id, at)))
   ensures (inv(s) ==> canStart(s, id, at) ==> stepPausePreservesRemaining(s, "start", start(s, id, at)))
+  ensures (inv(s) ==> canStart(s, id, at) ==> stepExtensionsKeepDuration(s, "start", start(s, id, at)))
   ensures (inv(s) ==> canStart(s, id, at) ==> stepFinishNeverEarly(s, "start", start(s, id, at)))
 {
   if inv(s) && canStart(s, id, at) {
@@ -114,6 +116,7 @@ lemma pause_ensures(s: Timers, id: int, now: int)
   ensures (inv(s) ==> canPause(s, id, now) ==> alwaysUniqueTimerIds(pause(s, id, now)))
   ensures (inv(s) ==> canPause(s, id, now) ==> alwaysBoundedTimers(pause(s, id, now)))
   ensures (inv(s) ==> canPause(s, id, now) ==> stepPausePreservesRemaining(s, "pause", pause(s, id, now)))
+  ensures (inv(s) ==> canPause(s, id, now) ==> stepExtensionsKeepDuration(s, "pause", pause(s, id, now)))
   ensures (inv(s) ==> canPause(s, id, now) ==> stepFinishNeverEarly(s, "pause", pause(s, id, now)))
 {
   if inv(s) && canPause(s, id, now) {
@@ -153,6 +156,7 @@ lemma resume_ensures(s: Timers, id: int, at: int)
   ensures (inv(s) ==> canResume(s, id, at) ==> alwaysUniqueTimerIds(resume(s, id, at)))
   ensures (inv(s) ==> canResume(s, id, at) ==> alwaysBoundedTimers(resume(s, id, at)))
   ensures (inv(s) ==> canResume(s, id, at) ==> stepPausePreservesRemaining(s, "resume", resume(s, id, at)))
+  ensures (inv(s) ==> canResume(s, id, at) ==> stepExtensionsKeepDuration(s, "resume", resume(s, id, at)))
   ensures (inv(s) ==> canResume(s, id, at) ==> stepFinishNeverEarly(s, "resume", resume(s, id, at)))
 {
   if inv(s) && canResume(s, id, at) {
@@ -170,10 +174,39 @@ lemma addTime_ensures(s: Timers, id: int, deltaMs: int, at: int)
   ensures (inv(s) ==> canAddTime(s, id, deltaMs, at) ==> alwaysUniqueTimerIds(addTime(s, id, deltaMs, at)))
   ensures (inv(s) ==> canAddTime(s, id, deltaMs, at) ==> alwaysBoundedTimers(addTime(s, id, deltaMs, at)))
   ensures (inv(s) ==> canAddTime(s, id, deltaMs, at) ==> stepPausePreservesRemaining(s, "addTime", addTime(s, id, deltaMs, at)))
+  ensures (inv(s) ==> canAddTime(s, id, deltaMs, at) ==> stepExtensionsKeepDuration(s, "addTime", addTime(s, id, deltaMs, at)))
   ensures (inv(s) ==> canAddTime(s, id, deltaMs, at) ==> stepFinishNeverEarly(s, "addTime", addTime(s, id, deltaMs, at)))
 {
   if inv(s) && canAddTime(s, id, deltaMs, at) {
-    MapPreservesUnique(s.items, addTime(s, id, deltaMs, at).items);
+    UniqueToDistinct(s.items);
+    var idx :| 0 <= idx < |s.items| && s.items[idx].id == id;
+    TimerOfMatches(s.items, id, idx);
+    var after := addTime(s, id, deltaMs, at);
+    MapPreservesUnique(s.items, after.items);
+    forall k | 0 <= k < |after.items| ensures validTimer(after.items[k]) && after.items[k].id <= after.issued {
+      assert s.items[k] in s.items;
+      if k == idx {
+        assert !s.items[k].status.Ready?;
+      } else {
+        assert s.items[k].id != id;
+        assert after.items[k] == s.items[k];
+      }
+    }
+    forall t | t in after.items
+      ensures exists b :: b in s.items && b.id == t.id && b.durationMs == t.durationMs && (b == t || t.remainingMs > b.remainingMs)
+    {
+      var k :| 0 <= k < |after.items| && after.items[k] == t;
+      var b := s.items[k];
+      assert b in s.items;
+      assert validTimer(b);
+      if b.id == id {
+        assert k == idx;
+        assert !b.status.Ready?;
+        assert b.status.Running? || b.status.Paused? || (b.status.Ringing? && b.remainingMs == 0);
+      }
+      assert b.id == t.id && b.durationMs == t.durationMs;
+      assert b == t || t.remainingMs > b.remainingMs;
+    }
   }
 }
 
@@ -184,6 +217,7 @@ lemma finish_ensures(s: Timers, id: int, now: int)
   ensures (inv(s) ==> canFinish(s, id, now) ==> alwaysUniqueTimerIds(finish(s, id, now)))
   ensures (inv(s) ==> canFinish(s, id, now) ==> alwaysBoundedTimers(finish(s, id, now)))
   ensures (inv(s) ==> canFinish(s, id, now) ==> stepPausePreservesRemaining(s, "finish", finish(s, id, now)))
+  ensures (inv(s) ==> canFinish(s, id, now) ==> stepExtensionsKeepDuration(s, "finish", finish(s, id, now)))
   ensures (inv(s) ==> canFinish(s, id, now) ==> stepFinishNeverEarly(s, "finish", finish(s, id, now)))
 {
   if inv(s) && canFinish(s, id, now) {
@@ -223,6 +257,7 @@ lemma dismiss_ensures(s: Timers, id: int)
   ensures (inv(s) ==> canDismiss(s, id) ==> alwaysUniqueTimerIds(dismiss(s, id)))
   ensures (inv(s) ==> canDismiss(s, id) ==> alwaysBoundedTimers(dismiss(s, id)))
   ensures (inv(s) ==> canDismiss(s, id) ==> stepPausePreservesRemaining(s, "dismiss", dismiss(s, id)))
+  ensures (inv(s) ==> canDismiss(s, id) ==> stepExtensionsKeepDuration(s, "dismiss", dismiss(s, id)))
   ensures (inv(s) ==> canDismiss(s, id) ==> stepFinishNeverEarly(s, "dismiss", dismiss(s, id)))
 {
   if inv(s) && canDismiss(s, id) {
@@ -237,6 +272,7 @@ lemma reset_ensures(s: Timers, id: int)
   ensures (inv(s) ==> canReset(s, id) ==> alwaysUniqueTimerIds(reset(s, id)))
   ensures (inv(s) ==> canReset(s, id) ==> alwaysBoundedTimers(reset(s, id)))
   ensures (inv(s) ==> canReset(s, id) ==> stepPausePreservesRemaining(s, "reset", reset(s, id)))
+  ensures (inv(s) ==> canReset(s, id) ==> stepExtensionsKeepDuration(s, "reset", reset(s, id)))
   ensures (inv(s) ==> canReset(s, id) ==> stepFinishNeverEarly(s, "reset", reset(s, id)))
 {
   if inv(s) && canReset(s, id) {
@@ -251,6 +287,7 @@ lemma remove_ensures(s: Timers, id: int)
   ensures (inv(s) ==> canRemove(s, id) ==> alwaysUniqueTimerIds(remove(s, id)))
   ensures (inv(s) ==> canRemove(s, id) ==> alwaysBoundedTimers(remove(s, id)))
   ensures (inv(s) ==> canRemove(s, id) ==> stepPausePreservesRemaining(s, "remove", remove(s, id)))
+  ensures (inv(s) ==> canRemove(s, id) ==> stepExtensionsKeepDuration(s, "remove", remove(s, id)))
   ensures (inv(s) ==> canRemove(s, id) ==> stepFinishNeverEarly(s, "remove", remove(s, id)))
 {
   if inv(s) && canRemove(s, id) {
@@ -269,6 +306,7 @@ lemma reopen_ensures(s: Timers, now: int)
   ensures (inv(s) ==> canReopen(s, now) ==> alwaysUniqueTimerIds(reopen(s, now)))
   ensures (inv(s) ==> canReopen(s, now) ==> alwaysBoundedTimers(reopen(s, now)))
   ensures (inv(s) ==> canReopen(s, now) ==> stepPausePreservesRemaining(s, "reopen", reopen(s, now)))
+  ensures (inv(s) ==> canReopen(s, now) ==> stepExtensionsKeepDuration(s, "reopen", reopen(s, now)))
   ensures (inv(s) ==> canReopen(s, now) ==> stepFinishNeverEarly(s, "reopen", reopen(s, now)))
 {
   if inv(s) && canReopen(s, now) {

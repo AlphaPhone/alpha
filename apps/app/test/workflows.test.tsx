@@ -25,7 +25,7 @@ import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
 import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
@@ -308,7 +308,7 @@ describe("Workflows", () => {
     expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("Couldn’t tell whether Phone Messages changed");
   });
 
-  it('Keeps the saved schedule while editing prompt instructions (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule")', async () => {
+  it('Keeps the saved schedule while editing prompt instructions (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = scene();
     const existing = [
       { id: "single-prompt", displayName: "Call reminder", triggerType: "once", scheduledAtIso: "2027-02-08T14:15:00.000Z" },
@@ -350,13 +350,20 @@ describe("Workflows", () => {
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
     await chooseMenu("More automation actions", "Edit prompt");
     await fill("Instructions", "One more update.");
+    const editor = seeScreen(document);
+    const time = editor?.controls.find(({ control }) => control.role === "field" && control.label === "Time" && !control.disabled);
+    if (!time) throw new Error("The automation editor offered no Time field");
+    expect(time.control.value).toBeUndefined();
+    expect(editor?.text).not.toContain("America/Los_Angeles");
+    await drawn(() => expect(fillElement(time.element, "17:31")).toBe(true));
+    await until(alpha, area, Automations, (state) => state.when.hour === 17 && state.when.minute === 31);
     await press("Review");
     const current = world.workflows.prompts.get("weekly-prompt");
     if (!current) throw new Error("No weekly prompt");
     world.workflows.prompts.set("weekly-prompt", { ...current, revision: 4, instructions: "Changed in another session." });
     await pressOnTop("Save changes");
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome === "Refused");
-    expect(world.workflows.promptEdits.at(-1)).toMatchObject({ expectedRevision: 3 });
+    expect(world.workflows.promptEdits.at(-1)).toMatchObject({ expectedRevision: 3, cronExpression: "31 17 * * 0,6" });
     expect(world.workflows.prompts.get("weekly-prompt")?.instructions).toBe("Changed in another session.");
   });
 
@@ -1092,8 +1099,15 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
 
     await press("Reopen");
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.status === "Scheduled");
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    expect(seeScreen(document)?.controls.map(({ element }) => element)).toContain(button("Run now"));
     await press("Run now");
     expect(button("Confirm Run now")).toBeDefined();
+    const waiting = seeScreen(document);
+    const available = waiting?.controls.map(({ element }) => element);
+    expect(available).toContain(button("Back"));
+    expect(available).not.toContain(button("Confirm Run now"));
+    expect(waiting?.text).not.toContain("Run now?");
     const actionsBeforeRefresh = [...world.workflows.taskActions];
     const parentRead = Promise.withResolvers<void>();
     const parentAnswer = Promise.withResolvers<void>();

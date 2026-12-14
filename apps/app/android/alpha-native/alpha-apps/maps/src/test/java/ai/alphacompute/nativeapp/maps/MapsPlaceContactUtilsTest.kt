@@ -40,8 +40,10 @@ class MapsPlaceContactUtilsTest {
         }
         listOf("+1 (415) 555-0199 ext. 22", "+1 415-555-0199;ext=5", "+14155550199x44").forEach {
             assertEquals("+14155550199", MapsPlaceContactUtils.sanitizeDialablePhone(it))
+            assertEquals(true, MapsPlaceContactUtils.placeNumber(it)?.mainOnly)
         }
-        listOf("555/789", "555#33", "555+33", "555;33", "*123", "555,123", "555\n555",
+        assertEquals(false, MapsPlaceContactUtils.placeNumber("555-1234")?.mainOnly)
+        listOf("\n555", "555\t", " ".repeat(94) + "555", "555 x12345678901", "555/789", "555#33", "555+33", "555;33", "*123", "555,123", "555\n555",
             "555 or 333", "41555501014155550100").forEach {
             assertNull(it, MapsPlaceContactUtils.sanitizeDialablePhone(it))
         }

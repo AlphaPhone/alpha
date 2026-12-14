@@ -50,7 +50,16 @@ public final class SignalDeviceSync {
     static final long COOLDOWN_NS = TimeUnit.SECONDS.toNanos(15);
     public static final long TIMEOUT_NS = TimeUnit.SECONDS.toNanos(25);
     private boolean sending;
+    private boolean requested;
     private Long lastAttempt;
+
+    synchronized boolean requested() {
+        return requested;
+    }
+
+    synchronized long remainingCooldown(long now) {
+        return lastAttempt == null ? 0L : Math.max(0L, COOLDOWN_NS - (now - lastAttempt));
+    }
 
     Result request(
         SignalEncryptedStore.AccountState account,
@@ -64,7 +73,7 @@ public final class SignalDeviceSync {
         if (!connected) return Result.OFFLINE;
         if (!current.getAsBoolean()) return Result.STALE;
         synchronized (this) {
-            if (sending || (lastAttempt != null && now - lastAttempt < COOLDOWN_NS)) return Result.BUSY;
+            if (sending || remainingCooldown(now) > 0L) return Result.BUSY;
             lastAttempt = now;
             sending = true;
         }
@@ -76,7 +85,11 @@ public final class SignalDeviceSync {
                 if (!sender.send(type, timestamp++)) confirmed = false;
             }
             if (!current.getAsBoolean()) return Result.STALE;
-            return confirmed ? Result.REQUESTED : Result.UNCONFIRMED;
+            if (!confirmed) return Result.UNCONFIRMED;
+            synchronized (this) {
+                requested = true;
+            }
+            return Result.REQUESTED;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return Result.STALE;

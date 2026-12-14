@@ -980,6 +980,7 @@ function FilesToolsMenu({
  * @model spec/app/files/index.md
  */
 export function Files({ runtime, alpha }: FilesProps) {
+  const standalone = useStandaloneAppSurface();
   const { state, cause, can, send } = useMachine(runtime);
   const scan = useScan(runtime);
   const previewing = usePreview(runtime, previewCovers).state;
@@ -998,7 +999,11 @@ export function Files({ runtime, alpha }: FilesProps) {
   if (shown === "Unsupported") return <div className={frame}>{header("Files")}<EmptyState icon={<HardDrive className="size-11" />} title="Storage unavailable" role="alert" className={filesEmpty} />{scanner}</div>;
   if (shown === "NotAsked" || shown === "NoAccess") {
     const allow = owner({ type: "allow" }) ? () => tell({ type: "allow" }) : undefined;
-    return <div className={frame}>{header("Files")}<EmptyState icon={<FolderLock className="size-11" />} title="Allow all files access" className={filesEmpty}>{allow && <Button onClick={allow}>{shown === "NotAsked" ? "Allow" : "Open Settings"}</Button>}</EmptyState>{scanner}</div>;
+    return <div className={frame}>{header("Files")}
+      <EmptyState icon={<FolderLock className="size-11" />} title="Allow all files access" className={filesEmpty}
+        data-alpha-thin-layer={standalone ? "files-access" : undefined} data-alpha-thin-describe="notice">
+        {allow && <Button onClick={allow}>{shown === "NotAsked" ? "Allow" : "Open Settings"}</Button>}
+      </EmptyState>{scanner}</div>;
   }
   const bindTrash = (homeVisit: string, move: TrashNavigation): RefCallback<HTMLButtonElement> => (element) => element === null ? undefined
     : bindTrashNavigation({ element, move, runtime, homeVisit });

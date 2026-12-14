@@ -12,6 +12,7 @@ import {
   collectOwnerFiles,
   computeOwnerFastStamps,
   computeOwnerFingerprint,
+  EXE_SUFFIX,
   findBinaryIn,
   probeToolVersion,
 } from "./shared.ts";
@@ -1517,7 +1518,7 @@ async function replaySwiftOwner(req: ReplayRequest): Promise<StageOutcome> {
   if ("immediate" in prep) return prep.immediate;
 
   const mainPath = path.join(prep.workDir, "ReplayMain.swift");
-  const binPath = path.join(prep.workDir, "replay_bin");
+  const binPath = path.join(prep.workDir, `replay_bin${EXE_SUFFIX}`);
   writeWhole(mainPath, buildSwiftReplayRunner(prep.spec));
 
   const comp = await runNativeExecOutcome({
@@ -1601,7 +1602,7 @@ async function testSwiftOwner(req: TestRequest): Promise<StageOutcome | undefine
       const bridgeFile = path.join(req.ownerDir, "gen", `${base}Bridge.swift`);
       if (!fs.existsSync(bridgeFile)) return undefined;
       const runnerFile = path.join(workDir, `Run_${base}.swift`);
-      const binFile = path.join(workDir, `run_${base}`);
+      const binFile = path.join(workDir, `run_${base}${EXE_SUFFIX}`);
       writeWhole(
         runnerFile,
         `import Foundation\n@main struct RunSelfTest { static func main() { do { try ${base}SelfTests.runAll() } catch { fputs("\\(error)\\n", stderr); exit(1) } } }\n`,

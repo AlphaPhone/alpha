@@ -101,7 +101,7 @@ const restartCleared = effect {
   if (launch === undefined || !(try activityInFront) || (try owner()) !== launch.owner) return
   const host = (try Agent).life
   const current = host.status() catch () => undefined
-  if (current?.state === "stopped" && current.epoch === launch.epoch && (try activityInFront)) try ignore(host.start())
+  if (current?.state === "stopped" && current.epoch === launch.epoch && (try activityInFront)) try ignore(host.start("recovery"))
 }
 
 function carry(result: Records.Effect): Job<Records.Event, Ports, []> {

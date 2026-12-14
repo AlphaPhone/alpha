@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -50,15 +51,54 @@ public class AlphaAgentNoticeMountTest {
 
  private static AlphaAgentNoticeMount mounted(Phone phone) { return new AlphaAgentNoticeMount(phone, phone.failures::add); }
 
+ private static void show(AlphaAgentNoticeMount shade, String owner) {
+  shade.follow(owner, false);
+  shade.settle();
+ }
+
+ @Test public void returningBeforeTheWorkerRunsStillRetiresEarlierTapReceipts() {
+  for (String away : new String[] { null, B }) {
+   Phone phone = new Phone();
+   var shade = mounted(phone);
+   show(shade, A);
+   var old = shade.admitted();
+   assertEquals(A, old.owner());
+   assertFalse(shade.follow(A, false));
+   assertSame(old, shade.admitted());
+   shade.follow(away, away == null);
+   shade.follow(A, false);
+   assertEquals(null, shade.admitted());
+   shade.settle();
+   assertEquals(List.of("mount " + A, "retire mount " + A, "retire " + A, "mount " + A), phone.steps);
+   assertEquals(A, shade.admitted().owner());
+   assertFalse(old.equals(shade.admitted()));
+  }
+ }
+
+ @Test public void anExpiryStillRevokesOldTapsIfTheSameAccountHasAlreadyRenewed() {
+  Phone phone = new Phone();
+  var shade = mounted(phone);
+  show(shade, A);
+  phone.failRetirements = 1;
+  assertTrue(shade.follow(A, true));
+  shade.settle();
+  assertEquals(null, shade.admitted());
+  assertEquals(List.of("mount " + A, "retire mount " + A), phone.steps);
+  assertEquals(1, phone.failures.size());
+  shade.settle();
+  assertEquals(List.of("mount " + A, "retire mount " + A, "retire " + A, "mount " + A), phone.steps);
+  assertEquals(A, shade.admitted().owner());
+ }
+
  @Test public void anotherAccountIsShownOnlyAfterEveryNoticeOfTheFirstIsDown() {
   Phone phone = new Phone();
   AlphaAgentNoticeMount shade = mounted(phone);
-  shade.settle(A);
-  shade.settle(A);
-  shade.settle(B);
+  show(shade, A);
+  show(shade, A);
+  show(shade, B);
   assertEquals(List.of("mount " + A, "retire mount " + A, "retire " + A, "mount " + B), phone.steps);
   assertEquals(B, phone.shown);
-  shade.settle(null);
+  show(shade, null);
   assertEquals(List.of("mount " + A, "retire mount " + A, "retire " + A, "mount " + B, "retire mount " + B, "retire " + B), phone.steps);
   assertEquals(null, phone.shown);
  }
@@ -66,15 +106,15 @@ public class AlphaAgentNoticeMountTest {
  @Test public void aFailedRetirementKeepsTheNextAccountWaitingUntilItIsTriedAgain() {
   Phone phone = new Phone();
   AlphaAgentNoticeMount shade = mounted(phone);
-  shade.settle(A);
+  show(shade, A);
   phone.failProjectionRetirements = 1;
   phone.failRetirements = 1;
-  shade.settle(B);
+  show(shade, B);
   assertEquals(List.of("mount " + A, "retire mount " + A), phone.steps);
   assertEquals(A, phone.shown);
-  shade.settle(B);
+  show(shade, B);
   assertEquals(List.of("mount " + A, "retire mount " + A), phone.steps);
-  shade.settle(B);
+  show(shade, B);
   assertEquals(List.of("mount " + A, "retire mount " + A, "retire " + A, "mount " + B), phone.steps);
   assertEquals(2, phone.failures.size());
  }
@@ -83,14 +123,14 @@ public class AlphaAgentNoticeMountTest {
   Phone phone = new Phone();
   AlphaAgentNoticeMount shade = mounted(phone);
   phone.failMounts = 1;
-  shade.settle(A);
+  show(shade, A);
   assertEquals(List.of(), phone.steps);
-  shade.settle(A);
+  show(shade, A);
   assertEquals(List.of("mount " + A), phone.steps);
   assertEquals(1, phone.failures.size());
   phone.reconnect = true;
-  shade.settle(A);
-  shade.settle(A);
+  show(shade, A);
+  show(shade, A);
   assertEquals(List.of("mount " + A, "retry connection " + A), phone.steps);
   assertEquals(A, phone.shown);
  }
@@ -98,11 +138,11 @@ public class AlphaAgentNoticeMountTest {
  @Test public void aStartTakesDownWhatAnAccountNoLongerSignedInLeft() {
   Phone phone = new Phone();
   phone.shown = A;
-  mounted(phone).settle(null);
+  show(mounted(phone), null);
   assertEquals(List.of("retire " + A), phone.steps);
   assertEquals(null, phone.shown);
   phone.shown = A;
-  mounted(phone).settle(B);
+  show(mounted(phone), B);
   assertEquals(List.of("retire " + A, "retire " + A, "mount " + B), phone.steps);
  }
 

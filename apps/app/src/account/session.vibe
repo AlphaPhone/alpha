@@ -10,8 +10,8 @@ import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
-import { Cloud, Device, registered } from "../platform/index.vibe"
-import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { Cloud, Device, accountInvalidations, isAndroidNative, native, removeAndroidCredential } from "../platform/index.vibe"
+import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, storeKey, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, authorityOf, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { resetBillingFor } from "./billing.vibe"
 import { AccountClock, nowMillis } from "./clock.vibe"
@@ -106,6 +106,7 @@ effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | Acc
   return { type: "signInStored", ticket, ok: true, revoked, endsAt, authority: authorityOf(pending) }
 }
 
+// spec/app/account/session.md, "Story: Sign out"
 effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
   const session = try Session.Machine
   if (!Session.canSignedOut(try session.get(), ticket)) return { type: "signedOut", ticket, removed: false }
@@ -114,9 +115,19 @@ effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | Acco
   let removed = true
   if (bridge !== undefined) {
     removed = effect {
+      const { account } = try timeout(tryPromise(() => bridge.status({ environment: productionEnvironment })), "8 seconds")
+      const state = try session.get()
+      const identity = shelf.snapshot().identity
+      if (!Session.canSignedOut(state, ticket) || identity === undefined || identity.id !== state.account
+        || authorityOf(identity) !== state.authority) return false
+      if (account.kind === "signedOut") return true
+      if (!account.credentialId.trim() || authorityOf(account) !== state.authority) return false
+      if (isAndroidNative()) return try removeAndroidCredential(account.credentialId)
       const after = try timeout(tryPromise(() => bridge.signOut({ environment: productionEnvironment })), "8 seconds")
       return after.kind === "signedOut"
     } catch () => false
+  } else if (native()) {
+    removed = false
   } else {
     const cloud = try Cloud
     try ignore(timeout(tryPromise(() => cloud.client.revokeSelf()), "5 seconds"))
@@ -172,6 +183,8 @@ function sessionTimers(state: Session.Session) {
     : []
 }
 
+// spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
+const sessionVersion = 1
 const adoptOfflineSignIn = started(effect {
   const device = try Device
   const session = try Session.Machine
@@ -184,6 +197,10 @@ const adoptOfflineSignIn = started(effect {
     return Session.canAdopt(state) && auth.step === "Closed" && pending === undefined
   }
   const check = effect {
+    const before = try session.get()
+    if (before.work === "Resting" && before.store.status === "Loading") {
+      try Stream.runHead(Stream.filter(session.changes, (state) => state.store.status !== "Loading" || state.work !== "Resting"))
+    }
     if (!(try canAdopt)) return
     const check = (try session.get()).store.ticket
     const status = try readSignInStatus()
@@ -192,18 +209,21 @@ const adoptOfflineSignIn = started(effect {
     const state = try session.get()
     const next = identityFromSignInAccount(status.value.account)
     if (next === undefined) {
-      if (registered("ElizaSignIn") && state.account > 0 && state.known) {
+      if (state.account > 0 || !state.known) {
         try contained(session.send({ type: "adopt" }), "adopt external sign-out")
       }
       return
     }
-    if (state.account !== next.id || state.authority !== authorityOf(next)) {
+    if (!state.known || state.account !== next.id || state.authority !== authorityOf(next)) {
       try contained(session.send({ type: "adopt" }), "adopt offline sign-in")
     }
   }
   const onResume = Stream.filter(device.visible, (shown) => shown)
   const onSettled = shelf.signInEvent()
-  try Stream.runForEach(Stream.merge(onResume, onSettled), () => check)
+  const invalidated = accountInvalidations(storeKey(Session.Machine.key, sessionVersion))
+  const refused = Stream.filter(Stream.changes(Stream.map(session.changes, (state) =>
+    state.work === "Resting" && state.trouble === "NotSignedOut")), (failed) => failed)
+  try Stream.runForEach(Stream.merge(Stream.merge(onResume, onSettled), Stream.merge(invalidated, refused)), () => check)
 }, "offline sign-in adoption")
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
@@ -230,7 +250,7 @@ const sessionBoundary = Layer.effect(Session.Machine, effect {
 
 /** Account session machine managing custody, agent hold on change/sign-out, and offline sign-in adoption. */
 export const sessionMachine = Layer.provide(sessionBoundary, together(
-  reacting({ ...Session, stored: storedSession }, { keep: 1, open: [{ type: "restart" }], carry: carrySession, timers: sessionTimers }),
+  reacting({ ...Session, stored: storedSession }, { keep: sessionVersion, open: [{ type: "restart" }], carry: carrySession, timers: sessionTimers }),
   adoptOfflineSignIn,
 ))
 

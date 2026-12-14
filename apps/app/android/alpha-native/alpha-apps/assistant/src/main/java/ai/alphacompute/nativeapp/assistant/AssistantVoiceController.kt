@@ -1,23 +1,21 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.SpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
 enum class VoiceCaptureMode {
     IDLE,
+    STOPPED,
     PREPARING,
     LISTENING_SPEECH_API,
     MANUAL_FALLBACK,
@@ -49,6 +47,7 @@ enum class VoiceUiPhase {
 }
 
 interface AssistantVoiceBridge {
+    val hasPendingCapture: Boolean get() = false
     fun hasMicPermission(): Boolean
     fun isRecognizerAvailable(): Boolean
     fun beginCapture(
@@ -65,7 +64,7 @@ interface AssistantVoiceBridge {
         onAudioEnded: () -> Unit = {},
     ): VoiceCaptureMode = beginCapture(onPartial, onFinal, onEnded)
     fun endCapture()
-    fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         endCapture()
         return null
     }
@@ -84,19 +83,7 @@ class NoOpVoiceBridge : AssistantVoiceBridge {
     override fun release() = Unit
 }
 
-interface AssistantSpeechOutput {
-    fun speak(
-        utteranceId: String,
-        text: String,
-        onDone: () -> Unit = {},
-        onError: () -> Unit = {},
-    )
-    /** True only if no queued or playing speech can still be heard. */
-    fun stop(): Boolean
-    fun release()
-}
-
-class NoOpSpeechOutput : AssistantSpeechOutput {
+class NoOpSpeechOutput : SpeechOutput {
     override fun speak(
         utteranceId: String,
         text: String,
@@ -120,6 +107,8 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
     private var recognizer: SpeechRecognizer? = null
     private var finalizer: VoiceFinalizer? = null
     private var outgoing: VoiceFinalizer.Ticket? = null
+
+    override val hasPendingCapture: Boolean get() = recognizer != null && finalizer != null
 
     override fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -197,11 +186,11 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         return if (active) VoiceCaptureMode.PREPARING else VoiceCaptureMode.MANUAL_FALLBACK
     }
 
-    override fun finishForHandoff(): VoiceFinalizer.Ticket? {
+    override fun finishForHandoff(onUnclaimed: (String?) -> Unit): VoiceFinalizer.Ticket? {
         val capture = finalizer ?: return null
         recognizer = null
         finalizer = null
-        return capture.detach().also { outgoing = it }
+        return capture.detach { onUnclaimed(it) }.also { outgoing = it }
     }
 
     override fun endCapture() {
@@ -218,165 +207,6 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         outgoing?.releaseHost()
         outgoing = null
         endCapture()
-    }
-}
-
-class AndroidTextToSpeechOutput(context: Context, private val voiceAllowed: () -> Boolean) : AssistantSpeechOutput {
-    private val appContext = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var engine: TextToSpeech? = null
-    private var isReady = false
-    private var isReleased = false
-    private var pendingRequest: PendingSpeech? = null
-    private var activeRequest: PendingSpeech? = null
-    private var needsStop = false
-
-    private data class PendingSpeech(
-        val utteranceId: String,
-        val text: String,
-        val onDone: () -> Unit,
-        val onError: () -> Unit,
-    )
-
-    init {
-        prewarm()
-    }
-
-    fun prewarm() {
-        if (isReleased || engine != null) return
-        ensureEngineInitialized()
-    }
-
-    override fun speak(
-        utteranceId: String,
-        text: String,
-        onDone: () -> Unit,
-        onError: () -> Unit,
-    ) {
-        if (isReleased || needsStop) {
-            onError()
-            return
-        }
-        val cleanText = text.trim()
-        if (cleanText.isEmpty()) {
-            onDone()
-            return
-        }
-        val request = PendingSpeech(utteranceId, cleanText, onDone, onError)
-        val current = engine
-        if (current != null && isReady) {
-            dispatchSpeak(current, request)
-            return
-        }
-        val superseded = pendingRequest
-        pendingRequest = request
-        superseded?.onError?.invoke()
-        if (current == null && !ensureEngineInitialized()) {
-            val failed = pendingRequest
-            pendingRequest = null
-            failed?.onError?.invoke()
-        }
-    }
-
-    private fun ensureEngineInitialized(): Boolean {
-        if (isReleased) return false
-        if (engine != null) return true
-        var created: TextToSpeech? = null
-        created = runCatching {
-            TextToSpeech(appContext) { status ->
-                mainHandler.post {
-                    val tts = created ?: return@post
-                    if (isReleased) {
-                        runCatching { tts.shutdown() }
-                        return@post
-                    }
-                    if (status == TextToSpeech.SUCCESS) {
-                        runCatching { tts.language = Locale.getDefault() }
-                        tts.setOnUtteranceProgressListener(
-                            object : UtteranceProgressListener() {
-                                override fun onStart(id: String?) = Unit
-
-                                private fun ended(id: String?, played: Boolean) {
-                                    mainHandler.post report@{
-                                        if (isReleased || engine !== tts) return@report
-                                        val active = activeRequest ?: return@report
-                                        if (active.utteranceId != id) return@report
-                                        activeRequest = null
-                                        if (played) active.onDone() else active.onError()
-                                    }
-                                }
-
-                                override fun onDone(id: String?) = ended(id, true)
-
-                                override fun onStop(id: String?, interrupted: Boolean) = ended(id, false)
-
-                                @Suppress("OVERRIDE_DEPRECATION")
-                                @Deprecated("Deprecated in Java")
-                                override fun onError(id: String?) = ended(id, false)
-
-                                override fun onError(id: String?, errorCode: Int) = ended(id, false)
-                            },
-                        )
-                        isReady = true
-                        val next = pendingRequest
-                        pendingRequest = null
-                        if (next != null) {
-                            dispatchSpeak(tts, next)
-                        }
-                    } else {
-                        if (engine === tts) {
-                            engine = null
-                        }
-                        isReady = false
-                        runCatching { tts.shutdown() }
-                        val failed = pendingRequest
-                        pendingRequest = null
-                        failed?.onError?.invoke()
-                    }
-                }
-            }
-        }.getOrNull()
-        if (created == null) {
-            return false
-        }
-        engine = created
-        return true
-    }
-
-    private fun dispatchSpeak(tts: TextToSpeech, request: PendingSpeech) {
-        if (isReleased || tts !== engine || !voiceAllowed()) {
-            request.onError()
-            return
-        }
-        activeRequest = request
-        needsStop = true
-        val status = runCatching {
-            tts.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.utteranceId)
-        }.getOrDefault(TextToSpeech.ERROR)
-        if (status != TextToSpeech.SUCCESS && activeRequest === request) {
-            activeRequest = null
-            request.onError()
-        }
-    }
-
-    override fun stop(): Boolean {
-        pendingRequest = null
-        activeRequest = null
-        if (!needsStop) return true
-        if (!runCatching { engine?.stop() == TextToSpeech.SUCCESS }.getOrDefault(false)) return false
-        needsStop = false
-        return true
-    }
-
-    override fun release() {
-        isReleased = true
-        pendingRequest = null
-        activeRequest = null
-        val current = engine
-        engine = null
-        isReady = false
-        runCatching { current?.stop() }
-        runCatching { current?.shutdown() }
     }
 }
 

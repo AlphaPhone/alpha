@@ -84,6 +84,7 @@ internal fun LocalAiScreen(
     onDeleteModel: (modelId: String) -> Unit,
     onUnload: () -> Unit,
     onAdoptPreStaged: () -> Unit,
+    modifier: Modifier = Modifier,
     refreshModifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
@@ -91,6 +92,7 @@ internal fun LocalAiScreen(
     SideEffect { confirmation.drawnPrompt = prompt }
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.LOCAL_AI_TITLE,
+        modifier = modifier,
         onNavigateBack = onBack,
         listState = list,
         actions = {

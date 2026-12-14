@@ -91,6 +91,9 @@ class SignalUiDeSlopTest {
         assertFalse(requestedPaths.any { it.contains("/api/alpha/signal/sync") })
         assertEquals(listOf("Alice"), store.uiState.value.chats.map { it.title })
         assertEquals("Sync requested from your phone.", store.uiState.value.statusMessage)
+        assertTrue(store.refreshChats(isBackgroundPoll = true))
+        assertNull(store.uiState.value.statusMessage)
+        assertEquals(listOf("Alice"), store.uiState.value.chats.map { it.title })
         assertNull(store.uiState.value.errorBanner)
 
         val prior = store.uiState.value.chats

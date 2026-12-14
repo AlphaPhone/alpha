@@ -28,6 +28,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -52,6 +56,7 @@ public final class AppFunctionsBridge {
     public static final int MAX_PARAMETERS_PER_FUNCTION = 16;
 
     private static final long DEFAULT_TIMEOUT_MS = 10_000L;
+    private static final int DISCOVERY_PAGE_SIZE = MAX_FUNCTIONS_PER_APP * 2;
     private static final int MAX_RESULT_ARRAY_ITEMS = 64;
     private static final Pattern FUNCTION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_.:/-]{1,160}$");
     private static final String SYSTEM_METADATA_PACKAGE = "android";
@@ -177,7 +182,7 @@ public final class AppFunctionsBridge {
         int apiLevel();
         boolean isAvailable();
         List<Map<String, Object>> queryMetadataDocuments(String targetPackage) throws Exception;
-        Boolean checkFunctionEnabled(String targetPackage, String functionId);
+        CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId);
         ExecutionOutcome executeFunction(
             String targetPackage,
             String functionId,
@@ -219,29 +224,40 @@ public final class AppFunctionsBridge {
         }
         try {
             List<Map<String, Object>> docs = backend.queryMetadataDocuments(pkg);
-            List<FunctionSchema> parsed = new ArrayList<>();
-            if (docs != null) {
-                for (Map<String, Object> doc : docs) {
-                    if (parsed.size() >= MAX_FUNCTIONS_PER_APP) break;
-                    FunctionSchema schema = parseMetadataRecord(doc, pkg);
-                    if (schema == null) continue;
-                    if (AlphaControlPolicy.isBlockedTarget(schema.packageName, null)) continue;
-                    Boolean liveEnabled = backend.checkFunctionEnabled(schema.packageName, schema.functionId);
-                    boolean effectiveEnabled = liveEnabled != null ? liveEnabled : schema.enabled;
-                    if (!effectiveEnabled) continue;
-                    parsed.add(new FunctionSchema(
-                        schema.functionId,
-                        schema.packageName,
-                        schema.displayName,
-                        schema.description,
-                        schema.schemaCategory,
-                        schema.schemaName,
-                        true,
-                        schema.parameterNames
-                    ));
-                }
+            if (docs == null) return DiscoveryOutcome.refused("APP_FUNCTIONS_FAILED", api, pkg);
+            Map<FunctionSchema, CompletableFuture<Boolean>> checks = new LinkedHashMap<>();
+            for (Map<String, Object> doc : docs) {
+                if (checks.size() >= DISCOVERY_PAGE_SIZE) break;
+                FunctionSchema schema = parseMetadataRecord(doc, pkg);
+                if (schema == null || AlphaControlPolicy.isBlockedTarget(schema.packageName, null)) continue;
+                checks.put(schema, backend.checkFunctionEnabledAsync(schema.packageName, schema.functionId));
             }
+            CompletableFuture.allOf(checks.values().toArray(new CompletableFuture<?>[0]))
+                .get(Math.min(timeoutMs, 2_000L), TimeUnit.MILLISECONDS);
+            List<FunctionSchema> parsed = new ArrayList<>();
+            boolean unknown = docs.size() > DISCOVERY_PAGE_SIZE;
+            for (Map.Entry<FunctionSchema, CompletableFuture<Boolean>> check : checks.entrySet()) {
+                Boolean enabled = check.getValue().getNow(null);
+                if (enabled == null) unknown = true;
+                if (!Boolean.TRUE.equals(enabled)) continue;
+                FunctionSchema schema = check.getKey();
+                parsed.add(new FunctionSchema(
+                    schema.functionId,
+                    schema.packageName,
+                    schema.displayName,
+                    schema.description,
+                    schema.schemaCategory,
+                    schema.schemaName,
+                    true,
+                    schema.parameterNames
+                ));
+                if (parsed.size() == MAX_FUNCTIONS_PER_APP) break;
+            }
+            if (unknown && parsed.isEmpty()) return DiscoveryOutcome.refused("APP_FUNCTIONS_FAILED", api, pkg);
             return DiscoveryOutcome.success(api, pkg, parsed);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return DiscoveryOutcome.refused("APP_FUNCTIONS_FAILED", api, pkg);
         } catch (SecurityException denied) {
             return DiscoveryOutcome.refused("APP_FUNCTIONS_DENIED", api, pkg);
         } catch (Exception failed) {
@@ -251,6 +267,11 @@ public final class AppFunctionsBridge {
 
     /** Validate and execute a single typed AppFunction call on a non-blocked target package. */
     public ExecutionOutcome execute(String packageName, String functionId, JSONObject rawParameters) {
+        return execute(packageName, functionId, rawParameters, () -> true);
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    ExecutionOutcome execute(String packageName, String functionId, JSONObject rawParameters, BooleanSupplier current) {
         if (!isAvailable()) {
             return ExecutionOutcome.refused("APP_FUNCTIONS_UNAVAILABLE");
         }
@@ -266,12 +287,20 @@ public final class AppFunctionsBridge {
         if (validatedParams == null) {
             return ExecutionOutcome.refused("INVALID_PARAMETERS");
         }
-        Boolean liveEnabled = backend.checkFunctionEnabled(pkg, fnId);
-        if (Boolean.FALSE.equals(liveEnabled)) {
-            return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
-        }
         try {
+            Boolean enabled = backend.checkFunctionEnabledAsync(pkg, fnId)
+                .get(Math.min(timeoutMs, 2_000L), TimeUnit.MILLISECONDS);
+            if (enabled == null) return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
+            if (!enabled) return ExecutionOutcome.refused("APP_FUNCTION_DISABLED");
+            if (Thread.currentThread().isInterrupted()) return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
+            if (!current.getAsBoolean()) return ExecutionOutcome.refused("STALE_SNAPSHOT");
+            if (Thread.currentThread().isInterrupted()) return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
             return backend.executeFunction(pkg, fnId, validatedParams, timeoutMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return ExecutionOutcome.refused("APP_FUNCTION_CANCELLED");
+        } catch (java.util.concurrent.ExecutionException | TimeoutException unavailable) {
+            return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
         } catch (SecurityException denied) {
             return ExecutionOutcome.refused("APP_FUNCTION_DENIED");
         } catch (RuntimeException failed) {
@@ -457,6 +486,32 @@ public final class AppFunctionsBridge {
         return map;
     }
 
+    // spec/app/control/index.md, "Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix"
+    private static Object primitiveResult(int count, IntFunction<Object> read) throws JSONException {
+        if (count == 1) return checkedPrimitive(read.apply(0));
+        JSONArray items = new JSONArray();
+        for (int i = 0; i < Math.min(count, MAX_RESULT_ARRAY_ITEMS); i++) {
+            items.put(checkedPrimitive(read.apply(i)));
+        }
+        return items;
+    }
+
+    private static Object checkedPrimitive(Object value) throws JSONException {
+        if (value instanceof Double number && !Double.isFinite(number)) {
+            throw new JSONException("Invalid AppFunction number");
+        }
+        return value;
+    }
+
+    static <T> DocumentView[] wrapDocuments(T[] raw, Function<T, DocumentView> wrap) {
+        if (raw == null) return null;
+        DocumentView[] documents = new DocumentView[Math.min(raw.length, MAX_RESULT_ARRAY_ITEMS)];
+        for (int i = 0; i < documents.length; i++) {
+            if (raw[i] != null) documents[i] = wrap.apply(raw[i]);
+        }
+        return documents;
+    }
+
     static JSONObject documentViewToJson(DocumentView doc, int depth) throws JSONException {
         JSONObject obj = new JSONObject();
         if (doc == null || depth > 3) return obj;
@@ -479,17 +534,17 @@ public final class AppFunctionsBridge {
             }
             long[] longs = doc.longArray(prop);
             if (longs != null && longs.length > 0) {
-                obj.put(prop, longs.length == 1 ? longs[0] : new JSONArray(longs));
+                obj.put(prop, primitiveResult(longs.length, i -> longs[i]));
                 continue;
             }
             double[] doubles = doc.doubleArray(prop);
             if (doubles != null && doubles.length > 0) {
-                obj.put(prop, doubles.length == 1 ? doubles[0] : new JSONArray(doubles));
+                obj.put(prop, primitiveResult(doubles.length, i -> doubles[i]));
                 continue;
             }
             boolean[] bools = doc.booleanArray(prop);
             if (bools != null && bools.length > 0) {
-                obj.put(prop, bools.length == 1 ? bools[0] : new JSONArray(bools));
+                obj.put(prop, primitiveResult(bools.length, i -> bools[i]));
                 continue;
             }
             DocumentView[] nestedDocs = doc.documentArray(prop);
@@ -548,8 +603,8 @@ public final class AppFunctionsBridge {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            return null;
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -563,6 +618,17 @@ public final class AppFunctionsBridge {
         }
     }
 
+    static <T> T awaitSession(CompletableFuture<T> future, long timeoutMs, Consumer<T> close) throws Exception {
+        try {
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException | InterruptedException abandoned) {
+            future.thenAccept(session -> {
+                if (session != null) close.accept(session);
+            });
+            throw abandoned;
+        }
+    }
+
     /**
      * Real Android 16+/17 (API 36/37) backend isolated in a nested class so API &lt; 36 runtimes
      * never load API 36 classes.
@@ -570,7 +636,7 @@ public final class AppFunctionsBridge {
     @android.annotation.TargetApi(MIN_APP_FUNCTIONS_API)
     private static final class Api36Backend implements Backend {
         private final Context appContext;
-        private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        private static final ExecutorService CALLBACKS = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "alpha-appfunctions");
             thread.setDaemon(true);
             return thread;
@@ -598,24 +664,21 @@ public final class AppFunctionsBridge {
         public List<Map<String, Object>> queryMetadataDocuments(String targetPackage) throws Exception {
             AppSearchManager searchManager = appContext.getSystemService(AppSearchManager.class);
             if (searchManager == null) {
-                return Collections.emptyList();
+                throw new IllegalStateException("AppSearch unavailable");
             }
             CompletableFuture<GlobalSearchSession> sessionFuture = new CompletableFuture<>();
-            searchManager.createGlobalSearchSession(ioExecutor, (AppSearchResult<GlobalSearchSession> res) -> {
+            searchManager.createGlobalSearchSession(CALLBACKS, (AppSearchResult<GlobalSearchSession> res) -> {
                 if (res != null && res.isSuccess() && res.getResultValue() != null) {
                     sessionFuture.complete(res.getResultValue());
                 } else {
-                    sessionFuture.complete(null);
+                    sessionFuture.completeExceptionally(new IllegalStateException("AppSearch session unavailable"));
                 }
             });
-            GlobalSearchSession session = sessionFuture.get(5, TimeUnit.SECONDS);
-            if (session == null) {
-                return Collections.emptyList();
-            }
+            GlobalSearchSession session = awaitSession(sessionFuture, 5_000L, GlobalSearchSession::close);
             try {
                 SearchSpec.Builder specBuilder = new SearchSpec.Builder()
                     .addFilterPackageNames(SYSTEM_METADATA_PACKAGE)
-                    .setResultCountPerPage(MAX_FUNCTIONS_PER_APP * 2);
+                    .setResultCountPerPage(DISCOVERY_PAGE_SIZE);
                 if (targetPackage != null && !targetPackage.isEmpty()) {
                     specBuilder.addFilterSchemas(
                         STATIC_METADATA_SCHEMA,
@@ -626,20 +689,22 @@ public final class AppFunctionsBridge {
                 }
                 SearchResults results = session.search("", specBuilder.build());
                 try {
-                    CompletableFuture<List<SearchResult>> pageFuture = new CompletableFuture<>();
-                    results.getNextPage(ioExecutor, (AppSearchResult<List<SearchResult>> page) -> {
-                        if (page != null && page.isSuccess() && page.getResultValue() != null) {
-                            pageFuture.complete(page.getResultValue());
-                        } else {
-                            pageFuture.complete(Collections.emptyList());
-                        }
-                    });
-                    List<SearchResult> rows = pageFuture.get(5, TimeUnit.SECONDS);
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     List<Map<String, Object>> records = new ArrayList<>();
-                    for (SearchResult row : rows) {
-                        GenericDocument doc = row.getGenericDocument();
-                        if (doc != null) {
-                            records.add(extractDocumentMap(doc));
+                    while (records.size() <= DISCOVERY_PAGE_SIZE) {
+                        CompletableFuture<List<SearchResult>> pageFuture = new CompletableFuture<>();
+                        results.getNextPage(CALLBACKS, (AppSearchResult<List<SearchResult>> page) -> {
+                            if (page != null && page.isSuccess() && page.getResultValue() != null) {
+                                pageFuture.complete(page.getResultValue());
+                            } else {
+                                pageFuture.completeExceptionally(new IllegalStateException("AppSearch page unavailable"));
+                            }
+                        });
+                        List<SearchResult> rows = pageFuture.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                        if (rows.isEmpty()) break;
+                        for (SearchResult row : rows) {
+                            records.add(extractDocumentMap(row.getGenericDocument()));
+                            if (records.size() > DISCOVERY_PAGE_SIZE) break;
                         }
                     }
                     return records;
@@ -652,15 +717,15 @@ public final class AppFunctionsBridge {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
             AppFunctionManager manager = appContext.getSystemService(AppFunctionManager.class);
-            if (manager == null) return null;
+            if (manager == null) return CompletableFuture.completedFuture(null);
             CompletableFuture<Boolean> future = new CompletableFuture<>();
             try {
                 manager.isAppFunctionEnabled(
                     functionId,
                     targetPackage,
-                    ioExecutor,
+                    CALLBACKS,
                     new OutcomeReceiver<Boolean, Exception>() {
                         @Override
                         public void onResult(Boolean result) {
@@ -673,10 +738,10 @@ public final class AppFunctionsBridge {
                         }
                     }
                 );
-                return future.get(2, TimeUnit.SECONDS);
-            } catch (Exception ignored) {
-                return null;
+            } catch (RuntimeException unavailable) {
+                future.complete(null);
             }
+            return future;
         }
 
         @Override
@@ -698,7 +763,7 @@ public final class AppFunctionsBridge {
             CompletableFuture<ExecutionOutcome> future = new CompletableFuture<>();
             manager.executeAppFunction(
                 request,
-                ioExecutor,
+                CALLBACKS,
                 signal,
                 new OutcomeReceiver<ExecuteAppFunctionResponse, AppFunctionException>() {
                     @Override
@@ -794,13 +859,7 @@ public final class AppFunctionsBridge {
 
                 @Override
                 public DocumentView[] documentArray(String prop) {
-                    GenericDocument[] raw = doc.getPropertyDocumentArray(prop);
-                    if (raw == null) return null;
-                    DocumentView[] wrapped = new DocumentView[raw.length];
-                    for (int i = 0; i < raw.length; i++) {
-                        wrapped[i] = raw[i] == null ? null : wrapGenericDocument(raw[i]);
-                    }
-                    return wrapped;
+                    return wrapDocuments(doc.getPropertyDocumentArray(prop), Api36Backend::wrapGenericDocument);
                 }
             };
         }

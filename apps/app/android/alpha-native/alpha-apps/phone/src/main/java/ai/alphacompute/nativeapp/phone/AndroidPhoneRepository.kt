@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.ipc.AlphaDialHandoff
 import android.Manifest
 import android.app.role.RoleManager
 import android.annotation.SuppressLint
@@ -755,7 +756,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome {
-        val dialable = phoneNumber.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        val dialable = AlphaDialHandoff.dialText(phoneNumber)
         if (dialable.isEmpty()) return CallPlaceOutcome.FAILED
         val uri = Uri.fromParts("tel", dialable, null)
 

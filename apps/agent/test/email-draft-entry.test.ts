@@ -5,6 +5,43 @@ import { entrySource } from "../src/main.vibe";
 import { withInboxReads } from "../src/plugins/inbox.vibe";
 
 describe("agent pack entry inbox wrapper", () => {
+  it("bounds reply candidates to preview evidence without claiming a reply or changing the read (spec/agent/index.md, \"Inbox reads today's incoming mail or important reply candidates through the connected account\")", async () => {
+    const data = { messages: [{ from: "Robin", subject: "Permit", snippet: "Submit the form by Monday." }] };
+    const mail = { success: true, text: "Robin - Permit", data };
+    const refusal = { success: false, text: "Read access unavailable." };
+    const calls: unknown[] = [];
+    let connected = true;
+    const plugin: AgentPlugin = {
+      name: "@elizaos/plugin-inbox", description: "Inbox",
+      actions: [{
+        name: "INBOX_READ", description: "Read mail", validate: () => Promise.resolve(true),
+        handler: (_runtime, _message, _state, options) => {
+          calls.push(options?.parameters);
+          return Promise.resolve(connected ? mail : refusal);
+        },
+      }],
+    };
+    const read = withInboxReads(plugin).actions?.[0];
+    if (!read) throw new Error("Missing Inbox read");
+    const ask = (parameters: Record<string, string | number>) => read.handler(undefined as never, undefined as never, undefined, { parameters });
+    const candidates = { purpose: "reply-needed", limit: 9, account: "one" };
+    const result = await ask(candidates);
+    expect(result.text).toContain("Up to 9 results for important Inbox reply candidates.");
+    expect(result.text).toContain("From the Gmail previews");
+    expect(result.text).toContain("Do not infer that a reply is required");
+    expect(result.text).toContain("did not check Sent");
+    expect(result.text).toContain(mail.text);
+    expect(result.data).toBe(data);
+    expect(result.userFacingText).toBeUndefined();
+    expect(result.turnComplete).toBeUndefined();
+    const sent = { limit: 5, query: "in:sent" };
+    expect(await ask(sent)).toBe(mail);
+    connected = false;
+    expect(await ask(candidates)).toBe(refusal);
+    const bounded = { ...candidates, query: "in:inbox is:important" };
+    expect(calls).toEqual([bounded, sent, bounded]);
+  });
+
   it("wraps @elizaos/plugin-inbox with withInboxReads while keeping INBOX_COMPOSE_EMAIL identity and draft data intact", async () => {
     const source = entrySource(
       ["@elizaos/plugin-inbox", "@elizaos/plugin-workflow"],

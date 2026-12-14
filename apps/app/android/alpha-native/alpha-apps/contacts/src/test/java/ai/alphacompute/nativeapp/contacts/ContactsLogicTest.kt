@@ -21,6 +21,32 @@ import org.junit.Test
 
 class ContactsLogicTest {
 
+    // spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else"
+    @Test
+    fun detailSharesActionsOnlyForOneUnambiguousDestinationOfThatKind() {
+        val phone = ContactPhone("5550101")
+        val email = ContactEmail("one@example.invalid")
+        val card = ContactRecord("one", displayName = "Ada", phones = listOf(phone), emails = listOf(email))
+        assertEquals(phone.number, card.singlePhone)
+        assertEquals(email.address, card.singleEmail)
+
+        val numbers = card.copy(phones = listOf(phone, ContactPhone("5550102")))
+        assertNull(numbers.singlePhone)
+        assertEquals(phone.number, numbers.primaryPhone)
+        assertEquals(email.address, numbers.singleEmail)
+        val addresses = card.copy(emails = listOf(email, ContactEmail("two@example.invalid")))
+        assertNull(addresses.singleEmail)
+        assertEquals(email.address, addresses.primaryEmail)
+        assertEquals(phone.number, addresses.singlePhone)
+
+        assertNull(card.copy(phones = listOf(phone, phone)).singlePhone)
+        assertNull(card.copy(emails = listOf(email, email)).singleEmail)
+        assertNull(card.copy(phones = listOf(ContactPhone(" "))).singlePhone)
+        assertNull(card.copy(emails = listOf(ContactEmail(" "))).singleEmail)
+        assertNull(card.copy(phones = emptyList()).singlePhone)
+        assertNull(card.copy(emails = emptyList()).singleEmail)
+    }
+
     private class FakeContactsProvider(
         var perms: ContactsPermissionsSnapshot = ContactsPermissionsSnapshot(
             readContacts = true,
@@ -102,6 +128,25 @@ class ContactsLogicTest {
         grantedEmpty.refreshFromSystemProvider()
         assertTrue(grantedEmpty.uiState.value.contacts.isEmpty())
         assertEquals(ContactsDataSource.SYSTEM_PROVIDER, grantedEmpty.uiState.value.dataSource)
+    }
+
+    // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"
+    @Test
+    fun contactFormattingCannotTurnAnExtensionIntoAnotherSavedDestination() {
+        val numbers = listOf("41555501 ext. 23", "4155550123", "+1 415 555 0100;ext=2", "555+123", "555,123")
+        val contact = ContactsProviderMappers.assembleContacts(
+            baseRows = listOf(RawContactBaseRow("10", "lk-10", "Ada", false)),
+            phoneRows = numbers.map { RawContactPhoneRow("10", it, PhoneKind.MOBILE.androidType) },
+            emailRows = emptyList(),
+            orgRows = emptyList(),
+            notesByContactId = emptyMap(),
+            addressesByContactId = emptyMap(),
+        ).single()
+        assertEquals(numbers.size, contact.phones.size)
+        assertEquals(numbers.first(), contact.phones.first().number)
+        assertEquals(listOf("", "4155550123", "", "", ""), contact.phones.map { ContactsOrganizer.dialableNumber(it.number) })
+        assertEquals("*67#", ContactsOrganizer.dialableNumber("*67#"))
+        assertEquals("", ContactsOrganizer.dialableNumber("1".repeat(41)))
     }
 
     @Test

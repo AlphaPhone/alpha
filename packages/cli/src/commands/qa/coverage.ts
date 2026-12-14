@@ -20,7 +20,7 @@ export interface Seen {
   readonly report: string;
   /** For a pass, the checks of the state the case asks for that the lever left to a person: a pass with any proves what was said and done, not what the phone holds. */
   readonly unjudged?: readonly string[];
-  /** Local runs: how many of the case's fixture clauses the lever did not set up. */
+  /** How many fixture requirements the lever left unverified. */
   readonly unmet?: number;
   /** Device runs: the Alpha version it ran on. */
   readonly alphaVersion?: string;
@@ -147,20 +147,23 @@ function latest(files: readonly string[], device: boolean, problems: string[]): 
       const version = text(result.alphaVersion) || text(report.alphaVersion);
       const status = text(result.status);
       const left = status === "pass" ? unjudged(list(result.checks).map(record).map((check) => ({ name: text(check.name), verdict: text(check.verdict) }))) : [];
-      found.set(id, { status, at, report: file, ...(left.length === 0 ? {} : { unjudged: left }), ...(device ? (version === "" ? {} : { alphaVersion: version }) : { unmet }) });
+      found.set(id, { status, at, report: file, ...(left.length === 0 ? {} : { unjudged: left }), ...(device && version !== "" ? { alphaVersion: version } : {}), ...(!device || unmet > 0 ? { unmet } : {}) });
     }
   }
   return found;
 }
 
+const setupPass = (seen: Seen | undefined) => seen?.status === "pass" && !seen.unmet;
+
 /** Whether `seen` is a pass that judged everything its case asks for, the state included. */
-export const judgedPass = (seen: Seen | undefined) => seen?.status === "pass" && seen.unjudged === undefined;
+export const judgedPass = (seen: Seen | undefined) => setupPass(seen) && seen?.unjudged === undefined;
 
 function coveredBy(cases: readonly CaseCoverage[]): LineCoverage["covered"] {
   if (cases.length === 0) return "open";
   if (cases.every((one) => judgedPass(one.device))) return "device";
   if (cases.every((one) => judgedPass(one.local))) return "local";
-  return cases.every((one) => one.local?.status === "pass" || one.device?.status === "pass") ? "unjudged" : "open";
+  if (!cases.every((one) => setupPass(one.local) || setupPass(one.device))) return "open";
+  return cases.some((one) => !judgedPass(one.local) && !judgedPass(one.device)) ? "unjudged" : "open";
 }
 
 /** Map each line of `qaList` to the cases of the matrix in `matrixDir` that serve it, with each case's latest result in `local` and `device` reports. */
@@ -204,8 +207,9 @@ export function coverageLines(found: Coverage): string[] {
   const width = Math.max(0, ...found.lines.flatMap((line) => line.cases.map((one) => one.id.length)));
   const marks = { device: "✓", local: "~", unjudged: "◦", open: "•" } as const;
   const passed = (cases: readonly CaseCoverage[], where: "local" | "device") => {
-    const open = cases.filter((one) => one[where]?.status === "pass" && !judgedPass(one[where])).length;
-    return `${String(cases.filter((one) => judgedPass(one[where])).length)}/${String(cases.length)}${open === 0 ? "" : ` +${String(open)} state unjudged`}`;
+    const open = cases.filter((one) => setupPass(one[where]) && !judgedPass(one[where])).length;
+    const unmet = cases.filter((one) => one[where]?.status === "pass" && one[where]?.unmet).length;
+    return `${String(cases.filter((one) => judgedPass(one[where])).length)}/${String(cases.length)}${open === 0 ? "" : ` +${String(open)} state unjudged`}${unmet === 0 ? "" : ` +${String(unmet)} setup unmet`}`;
   };
   const out: string[] = [];
   let section = "";

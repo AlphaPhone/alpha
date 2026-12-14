@@ -1038,18 +1038,10 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
   const slot = try tryPromise(() => slotFor([origin, offered.agentId, offered.agentId]))
   const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
   if (!/^[a-f0-9]{64}$/.test(key) || !(try tryPromise(current))) return undefined
-  const capabilities = [screenControlCapability]
-  const headers = { "x-eliza-device-id": offered.agentId, "x-eliza-device-key": key, "x-eliza-device-capabilities": capabilities.join(",") }
+  const headers = { "x-eliza-device-id": offered.agentId, "x-eliza-device-key": key, "x-eliza-device-capabilities": screenControlCapability }
   const ownerContext = () => runtime.request(`${prefix}/context`, undefined, headers)
-  let raw = tryPromise(ownerContext) catch (failure) => failure.cause instanceof RuntimeRequestError && failure.cause.status === 401 ? undefined : null
-  if (raw === null) return undefined
-  if (raw === undefined) {
-    if (!(try tryPromise(current))) return undefined
-    const registered = try Schema.decodeUnknownEffect(registration)(try tryPromise(() =>
-      runtime.request(`${prefix}/register`, { label: "Alpha Phone", capabilities }, headers)))
-    if (registered.installationId !== offered.agentId) return undefined
-    raw = try tryPromise(ownerContext)
-  }
+  const raw = tryPromise(ownerContext) catch () => undefined
+  if (raw === undefined) return undefined
   const confirmed = try Schema.decodeUnknownEffect(context)(raw)
   if (confirmed.agentId !== offered.agentId || confirmed.installationId !== offered.agentId
     || confirmed.subjectUserId !== offered.identityId || !(try tryPromise(current))) return undefined

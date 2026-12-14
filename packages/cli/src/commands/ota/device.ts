@@ -2,13 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type LauncherRow, launcherManifestUrl, launcherReleases, osManifestUrl, readChannelManifest } from "./channel.ts";
-import { adb, inspectApk, listConnectedDevices } from "./emulator.ts";
+import { adb, inspectApk, installedApkVariant, listConnectedDevices } from "./emulator.ts";
 
 const PACKAGE = "ai.alphacompute.alphaphone";
 const SYSTEM_UPDATER = "ai.eliza.systemupdater";
 
-/** The launcher as Android has it installed on the phone. */
+/** The launcher or Headless Core as Android has it installed on the phone. */
 export interface InstalledLauncher {
+  readonly variant: Awaited<ReturnType<typeof installedApkVariant>>;
   readonly versionCode: number;
   readonly signerSha256: string;
   readonly sha256: string;
@@ -23,6 +24,8 @@ export interface InstalledLauncher {
 
 /** Where the installed launcher stands against what the channel serves now. */
 export type LauncherVerdict =
+  | { readonly kind: "unknown-variant" }
+  | { readonly kind: "no-compatible-variant" }
   | { readonly kind: "channel-unreadable"; readonly error: string }
   | { readonly kind: "other-signer"; readonly channelVersionCode: number; readonly channelSignerSha256: string }
   | { readonly kind: "update-offered"; readonly channelVersionCode: number }
@@ -93,6 +96,7 @@ async function readInstalledLauncher(serial: string): Promise<InstalledLauncher>
     const apk = inspectApk(local);
     const preinstalled = /Hidden system packages:[\s\S]*?versionCode=(\d+)/.exec(dump)?.[1];
     return {
+      variant: await installedApkVariant(local),
       versionCode: apk.versionCode,
       signerSha256: apk.signerSha256,
       sha256: apk.sha256,
@@ -107,16 +111,17 @@ async function readInstalledLauncher(serial: string): Promise<InstalledLauncher>
 }
 
 function launcherVerdict(installed: InstalledLauncher, rows: readonly LauncherRow[]): LauncherVerdict {
-  const launchers = rows.filter((row) => row.variant === "launcher");
-  const mine = launchers.find((row) => row.signerSha256 === installed.signerSha256);
+  if (installed.variant === "unknown") return { kind: "unknown-variant" };
+  const compatible = rows.filter((row) => row.variant === installed.variant);
+  const mine = compatible.find((row) => row.signerSha256 === installed.signerSha256);
   if (mine !== undefined) {
     if (mine.versionCode > installed.versionCode) return { kind: "update-offered", channelVersionCode: mine.versionCode };
     if (mine.versionCode < installed.versionCode) return { kind: "ahead", channelVersionCode: mine.versionCode };
     return { kind: "current", channelVersionCode: mine.versionCode, sameArtifact: mine.sha256 === installed.sha256 };
   }
-  const newest = launchers.toSorted((a, b) => b.versionCode - a.versionCode)[0];
+  const newest = compatible.toSorted((a, b) => b.versionCode - a.versionCode)[0];
   return newest === undefined
-    ? { kind: "channel-unreadable", error: "the manifest offers no launcher release" }
+    ? { kind: "no-compatible-variant" }
     : { kind: "other-signer", channelVersionCode: newest.versionCode, channelSignerSha256: newest.signerSha256 };
 }
 
@@ -126,18 +131,29 @@ function launcherSummary(installed: InstalledLauncher, verdict: LauncherVerdict)
     ? "without a prompt (INSTALL_SELF_UPDATES granted)"
     : `with Android's confirmation unless Alpha is its own installer (installer of record: ${installed.installer})`;
   switch (verdict.kind) {
+    case "unknown-variant":
+      return { standing: "fail", summary: `Could not identify the installed Alpha app variant for ${mine}.` };
+    case "no-compatible-variant":
+      return { standing: "fail", summary: `The channel has no ${installed.variant} release for ${mine}.` };
     case "channel-unreadable":
-      return { standing: "fail", summary: `${mine}: the launcher channel could not be read (${verdict.error})` };
+      return { standing: "fail", summary: `${mine}: the app channel could not be read (${verdict.error})` };
     case "other-signer": {
       const base = installed.preinstalledVersionCode === null
         ? "Check whether Android lists Alpha as a system app. Back up the app data before replacing a user-installed Alpha with the signed release APK. Uninstalling clears its app data. A system Alpha with this signer needs an image containing the release APK."
         : `Its preinstalled copy (v${installed.preinstalledVersionCode}) has the same signer, as Android requires of an update to a system app, so only an image whose preinstalled Alpha is signed by the channel's key puts this phone back on the channel.`;
       return {
         standing: "fail",
-        summary: `${mine} takes no launcher update: the channel's v${verdict.channelVersionCode} is signed ${short(verdict.channelSignerSha256)}, and Android refuses an update signed by another key. ${base}`,
+        summary: `${mine} takes no ${installed.variant} update: the channel's v${verdict.channelVersionCode} is signed ${short(verdict.channelSignerSha256)}, and Android refuses an update signed by another key. ${base}`,
       };
     }
     case "update-offered":
+      if (installed.variant === "core") {
+        const offer = `${mine} matches Core v${verdict.channelVersionCode}. This does not check companion apps.`;
+        if (!installed.selfUpdatePermission) {
+          return { standing: "warn", summary: `${offer} Silent installation is unverified. Core cannot display Android's confirmation.` };
+        }
+        return { standing: "pass", summary: `${offer} Android granted self-update permission.` };
+      }
       return { standing: "pass", summary: `${mine} is on the channel and is offered v${verdict.channelVersionCode}, ${how}` };
     case "current":
       return {
@@ -206,9 +222,9 @@ function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly stand
   const mine = `${installed.fingerprint} (boot state ${installed.verifiedBootState || "unknown"})`;
   switch (verdict.kind) {
     case "no-updater":
-      return { standing: "warn", summary: `${mine} carries no Alpha system updater, so it takes no OS update over the air` };
+      return { standing: "fail", summary: `${mine} has no Alpha system updater installed.` };
     case "updater-disabled":
-      return { standing: "warn", summary: `${mine} was built with its system updater switched off, so it reads no OS channel; only flashing an enrolled image changes that` };
+      return { standing: "fail", summary: `${mine} has no active Alpha system updater. Check enrollment for this build.` };
     case "other-channel":
       return { standing: "warn", summary: `${mine} is enrolled in a different OS channel (${verdict.manifestUrl || "no manifest"})` };
     case "channel-unreadable":
@@ -228,21 +244,30 @@ function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly stand
   }
 }
 
+/** Compares the installed app with the same variant and signer in the public feed. */
+export function launcherReport(installed: InstalledLauncher, manifest: Awaited<ReturnType<typeof readChannelManifest>>): DeviceOtaReport["launcher"] {
+  const releases = manifest.parsed === undefined ? { error: manifest.error ?? "unreadable" } : launcherReleases(manifest.parsed);
+  const verdict: LauncherVerdict = releases.rows === undefined
+    ? { kind: "channel-unreadable", error: releases.error ?? "unreadable" }
+    : launcherVerdict(installed, releases.rows);
+  return { manifestUrl: launcherManifestUrl, installed, verdict, ...launcherSummary(installed, verdict) };
+}
+
+/** An installed updater may be disabled even when a newer public OS image exists. */
+export async function osReportForDevice(installed: InstalledOs, manifestUrl: string): Promise<DeviceOtaReport["os"]> {
+  const verdict = await osVerdict(installed, manifestUrl);
+  return { manifestUrl, installed, verdict, ...osSummary(installed, verdict) };
+}
+
 /** Reads a connected phone, without changing it, and says whether it can take what each update channel serves now. */
 export async function runOtaDevice(options: { readonly rootDir: string; readonly serial?: string | undefined }): Promise<DeviceOtaReport> {
   const connected = await listConnectedDevices();
   const serial = options.serial ?? (connected.length === 1 ? connected[0] : undefined);
   if (serial === undefined) throw new Error(`Pass --serial <id>: adb reports ${connected.length} connected devices`);
   const installed = await readInstalledLauncher(serial);
-  const manifest = await readChannelManifest("launcher", launcherManifestUrl);
-  const releases = manifest.parsed === undefined ? { error: manifest.error ?? "unreadable" } : launcherReleases(manifest.parsed);
-  const verdict: LauncherVerdict = releases.rows === undefined
-    ? { kind: "channel-unreadable", error: releases.error ?? "unreadable" }
-    : launcherVerdict(installed, releases.rows);
-  const launcher = { manifestUrl: launcherManifestUrl, installed, verdict, ...launcherSummary(installed, verdict) };
+  const launcher = launcherReport(installed, await readChannelManifest("launcher", launcherManifestUrl));
   const system = await readInstalledOs(serial);
   const channelUrl = osManifestUrl(options.rootDir, system.manifestUrl);
-  const systemVerdict = await osVerdict(system, channelUrl);
-  const osReport = { manifestUrl: channelUrl, installed: system, verdict: systemVerdict, ...osSummary(system, systemVerdict) };
+  const osReport = await osReportForDevice(system, channelUrl);
   return { ok: launcher.standing !== "fail" && osReport.standing !== "fail", serial, launcher, os: osReport };
 }

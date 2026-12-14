@@ -38,6 +38,7 @@ import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import { bindDirect, deviceReceipts } from "./review-support.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
@@ -91,8 +92,7 @@ async function askingBeside(world: ReturnType<typeof scene>) {
 
 /** The Browser opened from Home with Ask Alpha mounted beside it, once its tabs are read back. */
 async function browserBeside(world: ReturnType<typeof scene>) {
-  const { alpha } = await open(world, only("home", "assistant", "view:Browser"));
-  const runtime = browser.runtime(alpha);
+  const { alpha, runtime } = await askingBeside(world);
   await press("Browser");
   await until(alpha, runtime, Tabs, (s) => s.hydrated);
   return { alpha, runtime };
@@ -235,7 +235,7 @@ async function openHydratedPhoneBrowser() {
 describe("The Browser on a phone", () => {
   it("Opens the saved Library (spec/app/browser/library.md, \"Story: Keep bookmarks\"; spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/address.md, \"Story: Go where I typed\")", async () => {
     const { alpha, runtime, world } = await openHydratedPhoneBrowser();
-    // spec/app/browser/address.md, "A tab with no page says \"Search or address\" in its bar, a private tab as a normal one, and only the private mark tells them apart"
+    // spec/app/browser/address.md, "A tab with no page says "Search or address" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     expect(button(/^Edit address/)?.textContent).toBe("Edit addressSearch or address");
     await press(/^Edit address/);
     await until(alpha, runtime, Library, (s) => s.read.status === "Loaded");
@@ -538,18 +538,20 @@ describe("The Browser on a phone", () => {
       return Promise.resolve({ readingToken: "on-device-review" });
     };
     const { alpha, runtime } = await browserBeside(world);
-    await goSecure(alpha, runtime, "https://example.test/article", kind);
+    const { tab } = await goSecure(alpha, runtime, "https://example.test/article", kind);
     placeNative();
     const readPage = async () => {
       await press("Menu");
-      await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
+      await until(alpha, runtime, Tabs, (state) => state.layer === "Menu" && state.selected === tab);
+      await runtime.runPromise(reviewPage(tab, "OnPhone"));
     };
     const speaking = assistant.runtime(alpha);
     const cancellations = () => world.browser.calls.filter((call) => call === "cancelReading").length;
     await readPage();
-    await drawn(() => vi.waitFor(() => expect(world.voice.spokenPages).toHaveLength(1)));
+    await until(alpha, speaking, Speaker, (state) => state.text === "Page" && state.stage === "Silent" && !state.retiring);
+    expect(speaking.runSync(Speaker.use((machine) => machine.get())).outcome).toBe("Finished");
     await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
-    await until(alpha, speaking, Speaker, (state) => state.stage === "Silent" && !state.retiring);
+    expect(world.voice.spokenPages).toHaveLength(1);
     if (kind === "private") expect(world.browser.saved.history).not.toContain("https://example.test/article");
     expect(world.voice.spoken).toEqual([]);
     const requestId: unknown = expect.any(String);
@@ -747,7 +749,7 @@ describe("The Browser on a phone", () => {
     // spec/app/browser/shared.md, "Story: Tell normal tabs from private tabs"
     await until(alpha, runtime, Tabs, (s) => s.open.length === 2 && s.privates.length === 1 && s.layer === "Address");
     expect(document.querySelector("[aria-label='Address suggestions']")?.textContent).not.toContain("/on-device-agents");
-    // spec/app/browser/address.md, "A tab with no page says \"Search or address\" in its bar, a private tab as a normal one, and only the private mark tells them apart"
+    // spec/app/browser/address.md, "A tab with no page says "Search or address" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     await press("Cancel editing");
     await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
     expect([button(/^Edit address/)?.textContent, Boolean(button(/^Edit address/)?.querySelector("[aria-label='Private tab']"))]).toEqual(["Edit addressSearch or address", true]);
@@ -858,9 +860,18 @@ describe("The Browser on a phone", () => {
   });
 
   it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
-    const running = await askingOnBrowser();
-    const { alpha, runtime, world } = running;
+    const world = { ...scene(), phone: true, image: true };
+    const edit = textReview(world.notes.owner, "edit-blank-address", { type: "screen_press", label: "Edit address" });
+    world.telephony.textReview = edit;
+    const running = await askingOnBrowser(world);
+    const { alpha, runtime } = running;
     layOutNativePage(new DOMRect(0, 64, 412, 700));
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    world.ask.nextReplyChunks = ["Opening the address editor."];
+    world.ask.nextActions = () => bindDirect(world, edit);
+    await ask(running, "Press Edit address");
+    await deviceReceipts(alpha, edit).toContainEqual(expect.objectContaining({ operationId: edit.proposal.id, outcome: "applied" }));
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Address");
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown");

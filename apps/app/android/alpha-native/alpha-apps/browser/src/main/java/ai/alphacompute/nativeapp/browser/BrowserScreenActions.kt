@@ -46,6 +46,12 @@ internal data class RetainedPage(val view: Any, val navigation: Long)
 
 internal fun openTabLabel(position: Int) = "Open tab in position $position"
 
+internal fun closeTabLabel(position: Int, title: String, current: Boolean, privateTab: Boolean) = when {
+    current -> "Close current tab"
+    privateTab -> "Close private tab $position"
+    else -> "Close tab $position, $title"
+}
+
 internal data class TabCard(val position: Int, val tab: BrowserTab, val page: RetainedPage)
 
 class BrowserScreenFrame internal constructor(
@@ -76,11 +82,11 @@ internal class BrowserScreenFrames(
         return awaitDraw(state, null)
     }
 
-    suspend fun awaitSelection(state: BrowserUiState, card: TabCard): Boolean? {
-        if (state.activeTab !== card.tab || state.activeSheet != BrowserSheet.NONE ||
-            state.isEditingOmnibox || state.findState.active || retainedPage(card.tab) != card.page
+    suspend fun awaitSelection(state: BrowserUiState, tab: BrowserTab, page: RetainedPage): Boolean? {
+        if (state.activeTab !== tab || state.activeSheet != BrowserSheet.NONE ||
+            state.isEditingOmnibox || state.findState.active || retainedPage(tab) != page
         ) return null
-        return awaitDraw(state, card.page)?.takeIf { retainedPage(card.tab) == card.page }
+        return awaitDraw(state, page)?.takeIf { retainedPage(tab) == page }
     }
 
     private suspend fun awaitDraw(state: BrowserUiState, page: RetainedPage?): Boolean? {
@@ -293,20 +299,20 @@ internal fun BrowserStore.browserScreenSurface(
             val section = frame.state.librarySection
             val layer = if (section == BrowserSheet.HISTORY) BrowserScreenLayer.HISTORY else BrowserScreenLayer.BOOKMARKS
             add(sheetButton(BROWSER_LIBRARY, layer, section))
-            if (frame.state.tabs.size < MAX_BROWSER_TABS) add(newTabButton())
+            add(newTabButton())
             if (frame.visit.committed != null) {
                 add(layerButton(BROWSER_FIND, BrowserScreenLayer.FIND) { openFindInPage() })
             }
         }
         BrowserScreenLayer.TABS -> buildList {
             add(sheetButton(BROWSER_BACK_TO_PAGE, uncovered, BrowserSheet.NONE))
-            if (frame.state.tabs.size < MAX_BROWSER_TABS) add(newTabButton())
+            add(newTabButton())
             for (card in frame.cards) {
                 add(ScreenControl.Button(openTabLabel(card.position)) {
                     if (!current()) return@Button false
                     selectTab(card.tab.id)
                     val selected = uiState.value
-                    frames.awaitSelection(selected, card)?.takeIf { uiState.value === selected }
+                    frames.awaitSelection(selected, card.tab, card.page)?.takeIf { uiState.value === selected }
                 })
             }
         }

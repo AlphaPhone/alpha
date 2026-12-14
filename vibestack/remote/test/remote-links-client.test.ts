@@ -4,24 +4,33 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EXIT_UNAVAILABLE } from "../machine.ts";
 import { parseRemoteProject, requirementsFor } from "../project.ts";
-import { boxFor, finish, git, jobKey, laptopFor, read, registerCleanup, sleep, startRun, text, until, write } from "./helpers.ts";
+import { boxFor, git, jobKey, laptopFor, read, registerCleanup, sleep, startRun, text, until, write } from "./helpers.ts";
 
 registerCleanup();
 
 describe("run links: client and transport", () => {
-  it.concurrent("stops a check that has written nothing for its stallMinutes though the runner wrote about it meanwhile: only the command's own output is its progress", async () => {
-    const { dir, home, request, advance, worktree } = boxFor("echo started; sleep 200; touch late");
+  it("stops a check that has written nothing for its stallMinutes though the runner wrote about it meanwhile: only the command's own output is its progress", async () => {
+    const { dir, home, bare, request, worktree } = boxFor("echo started; sleep 200; touch late");
+    write(dir, "a.txt", "b\n");
+    git(dir, "commit", "-qam", "next");
+    const state = git(dir, "rev-parse", "HEAD"), ref = "refs/vs/k/incoming/2";
+    const move = await startRun(home, "quiet-2", { ...request, state, tree: git(dir, "rev-parse", "HEAD^{tree}"), argv: ["true"], job: jobKey("e2") });
+    await until(() => move.find("need"), "the second runner to request the new files");
+    git(dir, "push", "-q", bare, `${state}:${ref}`);
+
     const project = parseRemoteProject({ setup: [], include: [], node: process.versions.node, commands: { check: { stallMinutes: 0.15 } } }, "vibestack.json: remote", "strict");
     const check = await startRun(home, "quiet-1", { ...request, script: "check", needs: requirementsFor([project], "check"), job: jobKey("e1") });
     await until(() => (text(check.frames()).includes("started") ? true : undefined), "the check to start");
     // Half a stall window in, another command moves the worktree to other files: the runner tells the check's client.
     await sleep(4_000);
-    const state = advance({ "a.txt": "b\n" });
-    await finish(home, "quiet-2", { ...request, state, tree: git(dir, "rev-parse", "HEAD^{tree}"), argv: ["true"] });
+    move.send({ t: "pushed", state, ref }, 2);
+    const moved = await until(() => move.find("exit"), "the second command to finish");
+    move.send({ t: "bye" }, 3);
     const exit = await until(() => check.find("exit"), "the exit frame", 240_000);
     const record = exit.frame.t === "exit" ? exit.frame.record : null;
     check.send({ t: "bye" }, 2);
-    await check.closed;
+    await Promise.all([move.closed, check.closed]);
+    expect(moved.frame.t === "exit" && moved.frame.record.exitCode).toBe(0);
     const told = text(check.frames(), "err");
     expect(told).toContain("[remote] another command moved this worktree to other files on the box");
     expect(told).toContain("[remote] stopped: nothing written and under 1 s of CPU used in 0 minutes; a longer wait is remote.commands.check.stallMinutes");

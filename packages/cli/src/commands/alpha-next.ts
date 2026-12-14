@@ -287,7 +287,7 @@ export const alphaNextCommand = defineCommand({
     },
     serial: {
       kind: "string",
-      description: "Target ADB device serial for emulator-e2e, walkthrough, or pixel-deploy",
+      description: "Target ADB device serial for emulator-e2e, walkthrough, or pixel-deploy. Pixel dry-runs inspect hardware only with an explicit serial.",
     },
     timeout: {
       kind: "string",

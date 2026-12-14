@@ -36,7 +36,7 @@ function recover(how: Activity.Recovery): Job<Activity.Event, Agent | Activity.M
     if (seen !== "NeedsRetry" || recorded.attempt.outcome === "Sent" || Records.phoneMustRestart(recorded)) return { type: "recoveryReported", connection: seen } as const
     const starting = (try Activity.Machine).send(observed("Starting"), From.phone) catch () => undefined
     if (starting === undefined) return { type: "recoveryReported", connection: "Starting" } as const
-    const answered = host.start() catch () => undefined
+    const answered = host.start("owner") catch () => undefined
     return { type: "recoveryReported", connection: connection(answered) } as const
   }, failed, From.phone)
 }

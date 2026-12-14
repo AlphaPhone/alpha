@@ -5,12 +5,10 @@ import { Machine as Drafts } from "../../gen/app__inbox__drafts.effect.vibe"
 import * as Message from "../../gen/app__inbox__message.effect.vibe"
 import type { Effect as Out, Event } from "../../gen/app__inbox__message.effect.vibe"
 import * as Marking from "../../gen/app__inbox__marking.effect.vibe"
-import type { Effect as MarkOut, Event as MarkEvent } from "../../gen/app__inbox__marking.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Preferences, loadsImages } from "../../gen/app__settings__preferences.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
-import type { Actor } from "../../gen/app__inbox__access.ts"
 import { MailContextRefused } from "@elizaos/plugin-inbox-client"
 import { Agent } from "../platform/index.vibe"
 import { InboxBrowserLinks } from "../platform/index.vibe"
@@ -19,9 +17,8 @@ import type { InboxAttachmentFiles } from "../platform/index.vibe"
 import { say, type Said } from "../notices/index.vibe"
 import { MailQuestions, reviewMail, sourceOf, type MailQuestion } from "./mail-context.vibe"
 import { Cloud } from "../platform/index.vibe"
-import type { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, contained, following, hearing, reacting, run, started, stream, together, migratedStore, type SentBy } from "../runtime/index.vibe"
-import { Mail, asked, body, faultOf, relabel, revisionOf } from "./gmail.vibe"
+import { type Job, answer, contained, hearing, reacting, run, started, stream, together, migratedStore } from "../runtime/index.vibe"
+import { Mail, asked, body, faultOf, revisionOf } from "./gmail.vibe"
 import { backFromDraft } from "./composer.vibe"
 import { InboxAhead, aheadKey, bodyPart } from "./ahead.vibe"
 import { ownerChanges } from "./mailbox.vibe"
@@ -204,24 +201,6 @@ function carry(fx: Out): Job<Event, Cloud | Agent | MailQuestions | Mail | Inbox
   }
 }
 
-// spec/app/inbox/marking.md, "The answer to the mark in flight ends it; a reply that does not match the mark asked, or none, leaves it unconfirmed, and the owner is told to refresh before trying again"
-effect function marked(attempt: number, account: number, message: number, unread: boolean): MarkEvent!!(Attempts | Cloud | Mail) {
-  const ledger = try Mail
-  const generation = ledger.generation(account)
-  const ended = try relabel(attempt, account, message, unread ? "mark-unread" : "mark-read")
-  if (ended.done && ledger.generation(account) === generation) try ledger.relabelled(message, unread)
-  return { type: "marked", attempt, done: ended.done, matches: ended.known, expired: ended.expired }
-}
-
-function carryMark(fx: MarkOut): Job<MarkEvent, Cloud | Mail | Inbox.Machine, SentBy<Actor>> {
-  return match (fx) {
-    when { tag: "MarkMessage", let attempt, let account, let message, let unread }:
-      answer(`mark ${attempt}`, marked(attempt, account, message, unread), { type: "markLost", attempt }, From.world);
-    // spec/app/inbox/marking.md, "The owner's own mark that finds the cloud sign-in expired has the accounts checked again"
-    when { tag: "CheckAccounts" }: run("check", effect { try ignore((try Inbox.Machine).send({ type: "checkAccess" })) }, From.world);
-  }
-}
-
 // spec/app/inbox/message.md, "Closing the message, losing read access to its account, a new cloud session, or a restart leaves nothing open and no read that could still answer"
 const access = started(effect {
   const list = try Inbox.Machine
@@ -252,13 +231,7 @@ const access = started(effect {
   })
 }, "the grant of the message open")
 
-const sessions = together(
-  hearing(ownerChanges, Message.Machine, (): Event => ({ type: "sessionChanged" })),
-  hearing(ownerChanges, Marking.Machine, (): MarkEvent => ({ type: "sessionChanged" }), From.world),
-)
-
-// spec/app/inbox/marking.md, "A list read afresh lets unconfirmed marks be tried again, and the owner can put the message away"
-const afresh = following(Inbox.Machine, (list) => (list.list.status === "Loaded" && !list.saved ? list.list.ticket : 0), Marking.Machine, (ticket): MarkEvent | undefined => (ticket === 0 ? undefined : { type: "refreshed" }), From.world)
+const sessions = hearing(ownerChanges, Message.Machine, (): Event => ({ type: "sessionChanged" }))
 
 // spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
 const openedUnread = started(effect {
@@ -314,10 +287,9 @@ function stored(key: string, start = Message.initial) {
 }
 
 const viewing = reacting({ ...Message, stored }, { keep: 1, open: [{ type: "restart" }], carry })
-const marking = reacting(Marking, { keep: 1, open: [{ type: "restart" }, From.world], carry: carryMark })
 
 /** A message opened from the list, and its marks: kept across restarts, read through the owner's cloud, and told what the list knows of access. */
-export const reading = together(viewing, marking, access, sessions, afresh, openedUnread, threadPosition, threadPages, attachmentPreviews, forgetPreview)
+export const reading = together(viewing, access, sessions, openedUnread, threadPosition, threadPages, attachmentPreviews, forgetPreview)
 
 // spec/app/home/cards.md, "The unread mail card opens Inbox without a search or message open"
 /** The previous Inbox reader and search, to put away only when their Home card opens a new Inbox visit. */

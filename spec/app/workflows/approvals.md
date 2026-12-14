@@ -115,6 +115,16 @@ pure def decide(a: Approvals, approve: bool, now: int): Moved =
 
 ### The agent's answer shows what it took: approved, denied, or not applied because the asking moved on
 
+Closing the review or leaving Workflows before the answer is sent cancels
+that review. After dispatch, the signed-in visit still receives the answer
+for that exact request. A confirmed answer stays settled even if an older
+list or run history arrives later. It cannot close a newer review or remove
+a replacement request. A change of account retires the previous visit.
+
+If the reply is lost, only a fresh read started after the loss can show
+that the same request is still waiting. The owner must review it again.
+Reading the request never sends an answer.
+
 ```quint
 pure def canDecisionAnswered(a: Approvals, id: int): bool = A::canConclude(a.decision, id)
 

@@ -12,7 +12,7 @@ import { placedCity, removeCity, type Event as WorldClockEvent, type WorldClock 
 import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { bindScreenControlVisit, claimScreenPress, layerVisit, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { StandaloneView } from "../surface.ts";
-import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
+import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, sameCities, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatLocalHero } from "./time.ts";
 import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
@@ -28,10 +28,6 @@ const dayTone = { day: "bg-warn/15 text-warn", night: "bg-info/15 text-info" } a
 const closeAddCity = { type: "closeSheet" } as const;
 const cityMenuLayer = "clock-city-options";
 const worldLayer = "clock-world";
-
-function sameCities(current: readonly number[], expected: readonly number[]) {
-  return current.length === expected.length && current.every((id, index) => id === expected[index]);
-}
 
 function worldAnchor(pane: HTMLElement | null) {
   return pane?.closest(`[data-alpha-thin-layer='${worldLayer}']`);

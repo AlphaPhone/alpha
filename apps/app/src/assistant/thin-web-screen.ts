@@ -1,8 +1,10 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
-import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
+import { choiceOptionReadback, closedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
+import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
+import { onImageCheck } from "../shell/index.vibe";
 import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
@@ -25,17 +27,19 @@ type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = {
   readonly capture: DestinationReadback;
   readonly source?: string | object;
-  readonly settlement?: "local-draft" | "read";
+  readonly settlement?: "local-draft" | "read" | "layout";
   readonly alternateLayer?: string;
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
+  | { readonly kind: "openChoice"; readonly choice: NonNullable<ReturnType<typeof closedChoice>> }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation }
   | { readonly kind: "cameraCapture"; readonly binding: CameraCaptureBinding }
   | { readonly kind: "cameraReturn"; readonly binding: CameraReturnBinding };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
-type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
+type ThinControl = SeenControl & { readonly choice?: ReturnType<typeof closedChoice> };
+type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly ThinControl[] };
 type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root"> };
 type Readback = {
   readonly id: string;
@@ -44,6 +48,7 @@ type Readback = {
     | { readonly kind: "applied"; readonly visit: ScreenVisit };
 };
 
+export const automationDraftLayer = "workflows-automation-draft";
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const rowSelector = "[data-alpha-thin-row]";
@@ -128,22 +133,32 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
   const layer = anchor?.getAttribute(layerMarker);
   if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
+  if (anchor.getAttribute(descriptionMarker) === "notice" && !screenFullyVisible(anchor)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
   const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
-  const controls = seen.controls.filter(({ element, near }) => {
+  const visible = seen.controls.filter(({ element, near }) => {
     if (!near || !anchor.contains(element) || !element.hasAttribute(controlMarker) || isScreenTargetProtected(element)) return false;
     const row = element.closest(rowSelector);
     if (row !== null && !screenFullyVisible(row)) return false;
     if (listbox === undefined) return true;
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
-  }).slice(0, maxControls);
-  return { seen, anchor, layer, ...(visit === undefined ? {} : { visit }), controls };
+  });
+  const controls = layer !== "clock-alarm-draft" || seen.partial ? visible : visible.flatMap((field): ThinControl[] => {
+    const { control, element } = field;
+    if (control.role !== "field" || control.disabled || control.consequence !== undefined || field.sharedLabel !== undefined
+      || screenObserveOnly(element) || screenControlVisit(element) === false) return [field];
+    const choice = closedChoice(element);
+    if (!choice || seen.controls.some((other) => other !== field && (other.sharedLabel ?? other.control.label) === control.label)) return [field];
+    return [field, { ...field, choice, control: { role: "button", label: control.label } }];
+  });
+  return { seen, anchor, layer, ...(visit === undefined ? {} : { visit }), controls: controls.slice(0, maxControls) };
 }
 
-function actionOf({ control, element }: SeenControl, ownerReview: boolean): Action | undefined {
+function actionOf({ control, element, choice }: ThinControl, ownerReview: boolean): Action | undefined {
   if (screenObserveOnly(element) || screenControlRun(control, ownerReview) !== "ControlRunsNow") return undefined;
+  if (choice !== undefined) return { kind: "openChoice", choice };
   if (control.role === "field") {
     const visit = screenControlVisit(element);
     return visit !== false ? { kind: "fill", value: control.value, visit } : undefined;
@@ -172,6 +187,7 @@ function preparedConsequence(view: string, layer: string, label: string): "destr
 }
 
 function sameAction(one: Action, other: Action): boolean {
+  if (one.kind === "openChoice") return other.kind === one.kind && other.choice.owner === one.choice.owner;
   if (one.kind === "cameraCapture") return other.kind === one.kind && other.binding.visit === one.binding.visit;
   if (one.kind === "confirmation" || one.kind === "cameraReturn") return other.kind === one.kind && other.binding.witness === one.binding.witness;
   if (one.kind === "navigation") {
@@ -188,6 +204,7 @@ function sameAction(one: Action, other: Action): boolean {
 }
 
 function pressedOn(screen: Displayed, press: Press, from: Displayed): boolean {
+  if (press.kind === "openChoice") return press.choice.opened(screen.seen.root);
   if (press.kind === "navigation") {
     return (screen.layer === press.layer || screen.layer === press.destination?.alternateLayer) && (press.witness === null
       || (screen.anchor === from.anchor && screen.anchor.getAttribute(readinessMarker) === press.witness));
@@ -205,6 +222,10 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "workflows" && layer === automationDraftLayer
+    && ((role === "field" && (label === "Name" || label === "Instructions" || label === "Time"))
+      || (role === "button" && label === "Cancel"))) return "destructive";
+  if (view === "contacts" && (layer === "contacts-new" || layer === "contacts-edit") && role === "button" && label === "Cancel") return "destructive";
   if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
   if (view === "notes" && layer === "notes-checklist-draft" && role === "button"
     && (label === "Back to notes" || label === "Turn into text")) return "destructive";
@@ -331,13 +352,46 @@ function buildThinRead(
   return { capture, response };
 }
 
+/** Retire old offers synchronously and withhold controls until the latest provisioning check succeeds. */
+function watchThinView(node: HTMLElement, view: View, host: Window, leave: () => void) {
+  const wireView = view.toLowerCase();
+  let checking: (() => void) | undefined;
+  const current = () => {
+    if (!node.isConnected || node.dataset.alphaView !== view || node.ownerDocument.visibilityState !== "visible") return undefined;
+    const display = shown(node, wireView);
+    return checking === undefined || display?.layer === `${wireView}-image-unavailable` ? display : undefined;
+  };
+  const recheck = (change: Event) => {
+    leave();
+    checking?.();
+    checking = onImageCheck(change, (image, contacts) => {
+      if (available({ ...initial, image, contacts }, view)) checking = undefined;
+    });
+  };
+  const imageOnly = !available(initial, view);
+  let visible = node.ownerDocument.visibilityState === "visible";
+  const onVisibility = (change: Event) => {
+    const wasVisible = visible;
+    visible = node.ownerDocument.visibilityState === "visible";
+    if (imageOnly && visible && !wasVisible) recheck(change);
+    else leave();
+  };
+  node.ownerDocument.addEventListener("visibilitychange", onVisibility);
+  if (imageOnly) host.addEventListener("alpha-image-provisioning", recheck);
+  const close = () => {
+    node.ownerDocument.removeEventListener("visibilitychange", onVisibility);
+    host.removeEventListener("alpha-image-provisioning", recheck);
+    checking?.();
+  };
+  return { current, close };
+}
+
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
-export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
+export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
   const wireView = view.toLowerCase();
   if (!host || (wireView !== "wallet" && screenWithheld(wireView))) return undefined;
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
-  const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
   let offered: Capture | undefined;
   let cameraCapture: { readonly id: string; readonly descriptor: CameraCaptureDescriptor; readonly current: () => CameraCaptureDescriptor | undefined } | undefined;
@@ -354,6 +408,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   const observer = new MutationObserver(retireChanged);
   const retire = () => { offered = undefined; observer.takeRecords(); };
   const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; cameraCapture = undefined; };
+  const { current, close } = watchThinView(node, view, host, leave);
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
     matchesVisit(screen, capture.displayed)
     && host.performance.now() < capture.expires;
@@ -381,8 +436,6 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "aria-readonly", "aria-selected", "data-alpha-draft", "data-alpha-draft-revision",
       "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker, "data-screen-observe-only",
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder", "readonly"] });
-  node.ownerDocument.addEventListener("visibilitychange", leave);
-
   const bridge: ThinWebScreenBridge = {
     read() {
       leave();
@@ -402,12 +455,12 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       if (!capture || !target || target.ownerReview !== (reviewed === true)) return "refused";
       retire();
       const screen = current();
-      const live = screen?.controls.find(({ element }) => element === target.seen.element);
+      const live = screen?.controls.find(({ element, control }) => element === target.seen.element && control.role === target.seen.control.role);
       const action = live && actionOf(live, target.ownerReview);
       if (!screen || !live || !action || !sameVisit(screen, capture)
         || (isMessageComposer(wireView, screen.layer) && !composerControl(wireView, live))
         || (target.ownerReview && draftValues(screen) !== capture.draft)
-        || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
+        || live.control.label !== target.seen.control.label
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "cameraCapture" || action.kind === "cameraReturn") return "refused";
       if (action.kind === "fill") {
@@ -433,10 +486,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           }
           return confirmReadback(id, (latest) => fieldIsCurrent(latest) && owned.confirmed());
         }
-        const filled = flushSync(() => fillNamedChoice(live.element, value) ?? fillElement(live.element, value));
-        if (typeof filled === "boolean") return filled ? confirmReadback(id, fieldIsCurrent) : "refused";
-        if (filled.kind === "refused") return "refused";
-        return confirmReadback(id, (latest) => fieldIsCurrent(latest) && filled.selected());
+        return flushSync(() => fillElement(live.element, value)) ? confirmReadback(id, fieldIsCurrent) : "refused";
       }
       if (value !== undefined) return "refused";
       if (action.kind === "confirmation") {
@@ -478,7 +528,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const arrived = destination?.();
       if (destination !== undefined && arrived === undefined) return "refused";
       flushSync(() => pressElement(live.element));
-      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true)
+      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.(latest.anchor) ?? true)
         && (arrived?.(latest.anchor) ?? true),
         action.kind === "navigation" && (action.witness !== null || action.destination?.settlement !== undefined) ? 4_000 : undefined);
     },
@@ -578,7 +628,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   return () => {
     leave();
     observer.disconnect();
-    node.ownerDocument.removeEventListener("visibilitychange", leave);
+    close();
     if (surface.alphaThinScreen === bridge) delete surface.alphaThinScreen;
   };
 }

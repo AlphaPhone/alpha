@@ -367,9 +367,25 @@ export async function checkoutSource(at: SourcePin, source = process.env.ALPHA_E
   if (managedSeed) carryBranch(at, managedSeed, upstream);
 }
 
+/** Isolates tool timestamps from other installs and requires generation after the pin’s best-effort install hook. */
+export async function installPinned(root: string, target: "shared" | "pack" | "seeded-pack") {
+  const args = ["install", "--frozen-lockfile", "--package-import-method=copy"];
+  if (target === "shared") {
+    await run(root, "pnpm", ...args, "--prefer-offline");
+  } else {
+    const env = target === "seeded-pack" ? { VIBESTACK_SKIP_PREPARE: "1" } : {};
+    try {
+      await runWithEnv(root, env, "pnpm", ...args, "--offline");
+    } catch {
+      await runWithEnv(root, env, "pnpm", ...args, "--prefer-offline");
+    }
+  }
+  if (target !== "seeded-pack") await run(root, "pnpm", "gen");
+}
+
 async function buildBase(at: Checkout) {
   await checkoutSource(at);
-  await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
+  await installPinned(at.root, "shared");
   const basePackages = ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"];
   await run(at.root, "pnpm", "-r", ...basePackages.flatMap((name) => ["--filter", `@elizaos/${name}`]), "run", "build");
   fs.rmSync(at.bundle, { recursive: true, force: true });

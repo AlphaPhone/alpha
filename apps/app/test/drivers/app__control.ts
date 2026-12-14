@@ -285,10 +285,16 @@ function projectState(state: ControlState): ObservedControlView {
   };
 }
 
+function discoveryResult(pending: CoordinatorSnapshot["pending"]) {
+  return pending?.op.type === "app_functions_discover"
+    ? { result: { packageName: pending.expectedPackage, functions: [] } }
+    : {};
+}
+
 function observeScreen(
   coordinator: CoordinatorLike,
   seen: { readonly snapId: number; readonly appId: number; readonly targetKind: TargetKind; readonly protection: ScreenProtection },
-  detail: Record<string, unknown>,
+  pending?: CoordinatorPending,
 ): ControlEffect[] | null {
   const moved = coordinator.observe({
     tier: coordinator.readState().tier,
@@ -297,7 +303,11 @@ function observeScreen(
     activityName: "",
     protection: seen.protection,
     windowCount: 1,
-    ...detail,
+    nodes: [{
+      nodeId: "n1", role: "field", hintText: "Fixture name", editable: true, clickable: true,
+      bounds: { left: 10, top: 10, right: 100, bottom: 40 },
+    }],
+    ...(pending ? { readbackOpId: pending.opId, ...discoveryResult(pending) } : {}),
   }, 0);
   return moved.ok ? moved.effects.map(specEffectOf) : null;
 }
@@ -321,12 +331,7 @@ export const driver: Driver<ObservedControlView> = {
       }
       case "observe": {
         if (by !== "Phone" || event.appId < 0) return "refused";
-        const out = observeScreen(coordinator, event, {
-          nodes: [{
-            nodeId: "n1", role: "field", hintText: "Fixture name", editable: true, clickable: true,
-            bounds: { left: 10, top: 10, right: 100, bottom: 40 },
-          }],
-        });
+        const out = observeScreen(coordinator, event);
         if (out === null) return "refused";
         entry.out = out;
         return "accepted";
@@ -335,7 +340,7 @@ export const driver: Driver<ObservedControlView> = {
         const current = coordinator.readState();
         if (by !== "Phone" || event.appId < 0 || current.pending?.opId !== event.opId || event.snapId <= current.pending.boundSnapId
           || current.pending.op.type === "ui_click" || current.pending.op.type === "ui_set_text") return "refused";
-        const out = observeScreen(coordinator, event, { nodes: [], readbackOpId: event.opId });
+        const out = observeScreen(coordinator, event, current.pending);
         if (out === null) return "refused";
         entry.out = out;
         return "accepted";
@@ -367,15 +372,16 @@ export const driver: Driver<ObservedControlView> = {
       }
       case "finish": {
         if (by !== "Phone" || event.readbackSnapId < 0) return "refused";
-        const pending = coordinator.readState().pending?.op.type;
-        const text = pending === "ui_set_text";
-        const named = pending === "ui_click";
+        const pending = coordinator.readState().pending;
+        const text = pending?.op.type === "ui_set_text";
+        const named = pending?.op.type === "ui_click";
         const witness = text ? "textVerified" : "pressAccepted";
         const uncertainty = text ? "TEXT_FILL_UNCONFIRMED" : "NAMED_PRESS_UNCONFIRMED";
         const moved = coordinator.recordReceipt({
           opId: event.opId,
           outcome: OUTCOME_TO_WIRE[event.verdict],
           postSnapshotId: event.readbackSnapId,
+          ...(event.verdict === "OutcomeDone" ? discoveryResult(pending) : {}),
           ...(event.verdict === "OutcomeDone" && event.targetVerified && (text || named) ? { [witness]: true } : {}),
           ...(event.verdict === "OutcomeUnconfirmed" ? { refusalCode: uncertainty } : {}),
         }, 0);

@@ -182,12 +182,13 @@ function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, onOverlayC
       />
     );
   }
+  const openSearch = drive.can({ type: "openSearch" }, "Owner") ? () => void drive.send({ type: "openSearch" }, From.owner) : undefined;
   if (d.drawerView !== "NoDrawerView") {
     return (
       <DriveSubfolderTopBar
         title={drawerTitles[d.drawerView]}
         onBack={() => { if (drive.can({ type: "selectTab", tab: d.tab }, "Owner")) void drive.send({ type: "selectTab", tab: d.tab }, From.owner); }}
-        onOpenSearch={drive.can({ type: "openSearch" }, "Owner") ? () => void drive.send({ type: "openSearch" }, From.owner) : undefined}
+        onOpenSearch={openSearch}
       />
     );
   }
@@ -201,7 +202,7 @@ function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, onOverlayC
             void drive.send({ type: "navigateUp" }, From.owner);
           }
         }}
-        onOpenSearch={drive.can({ type: "openSearch" }, "Owner") ? () => void drive.send({ type: "openSearch" }, From.owner) : undefined}
+        onOpenSearch={openSearch}
       />
     );
   }
@@ -209,7 +210,7 @@ function DriveTopChrome({ runtime, d, listSummaries, selectedFileIds, onOverlayC
     <DriveTopBar
       account={active}
       onOpenDrawer={() => { if (drive.can({ type: "openDrawer" }, "Owner")) void drive.send({ type: "openDrawer" }, From.owner); }}
-      onOpenSearch={() => { if (drive.can({ type: "openSearch" }, "Owner")) void drive.send({ type: "openSearch" }, From.owner); }}
+      onOpenSearch={openSearch}
       onOpenAccountSwitcher={() => onOverlayChange({ kind: "accountSwitcher" })}
     />
   );

@@ -39,6 +39,34 @@ public final class AlphaAgentServiceAutoWakeTest {
     }
 
     @Test
+    public void onlyVerifiedCloudSignOutAddsTheDisplayHint() throws Exception {
+        String caller = "ai.alphacompute.native.signal";
+        var status = new org.json.JSONObject().put("available", true).put("state", "stopped");
+        AlphaAgentService.describeSignIn(status, caller, () -> true);
+        assertEquals(Boolean.TRUE, status.opt("signInRequired"));
+        assertEquals(3, status.length());
+        AlphaAgentService.describeSignIn(status, caller, () -> false);
+        assertFalse(status.has("signInRequired"));
+        AlphaAgentService.describeSignIn(status, caller, () -> { throw new IllegalStateException(); });
+        assertFalse(status.has("signInRequired"));
+        AlphaAgentService.describeSignIn(status.put("ownerScope", "unexpected"), caller, () -> true);
+        assertFalse(status.has("signInRequired"));
+        status.remove("ownerScope");
+        AlphaAgentService.describeSignIn(status, "other", () -> true);
+        assertFalse(status.has("signInRequired"));
+        for (String state : new String[]{"starting", "running", "unavailable", "failed"}) {
+            AlphaAgentService.describeSignIn(status.put("state", state), caller, () -> true);
+            assertFalse(status.has("signInRequired"));
+        }
+        AlphaAgentService.describeSignIn(status.put("failure", "config"), caller, () -> true);
+        assertFalse(status.has("signInRequired"));
+        AlphaAgentService.describeSignIn(status.put("failure", "credential"), "ai.alphacompute.native.files", () -> true);
+        assertTrue(status.has("signInRequired"));
+        AlphaAgentService.describeSignIn(status.put("available", false), caller, () -> true);
+        assertFalse(status.has("signInRequired"));
+    }
+
+    @Test
     public void shouldAutoStartOnEnsureEnforcesAllSafetyGates() {
         assertTrue(AlphaAgentService.shouldAutoStartOnEnsure("stopped", true, false, false, true, false));
         assertTrue(AlphaAgentService.shouldAutoStartOnEnsure("stopped", true, false, false, false, true));

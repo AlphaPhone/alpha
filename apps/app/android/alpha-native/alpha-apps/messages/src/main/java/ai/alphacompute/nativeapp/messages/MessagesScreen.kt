@@ -10,6 +10,8 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEntrySheet
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
+import ai.alphacompute.nativeapp.common.ui.ownerComposerPadding
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -34,9 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,7 +59,6 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.outlined.Person
@@ -82,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -97,6 +96,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -105,7 +105,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -138,7 +137,6 @@ internal fun MessagesScreen(
     onRequestReplyDraft: () -> Unit = {},
     onDismissReplyDraftStatus: () -> Unit = {},
     onDismissSendError: () -> Unit = {},
-    onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
     onNewChatDraftChange: (NewChatField, String) -> NewChatDraft?,
     onAttachSheetChange: (Boolean) -> Unit,
@@ -157,7 +155,6 @@ internal fun MessagesScreen(
             onEarlier = onEarlier,
             onRetry = onRetry,
             onOpenDraft = { if (it.isEmpty()) onNewChatDialogChange(true) else onStartChat("", it, "") },
-            onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
             onRequestPermissions = onRequestPermissions,
         )
@@ -167,7 +164,7 @@ internal fun MessagesScreen(
             visible = visible && uiState.newChatDraft == null && uiState.dataSource == MessagesDataSource.SYSTEM_TELEPHONY,
             onShown = onShown,
             noticeAnchor = uiState.noticeAnchor,
-            hasEarlier = uiState.earlierMessages,
+            pageState = uiState,
             onEarlier = onEarlier,
             status = { MessageReadStatus(uiState, onRetry) },
             readVisit = uiState.readConversationVisit,
@@ -229,13 +226,18 @@ private fun ConversationListScreen(
     onRetry: () -> Unit,
     onEarlier: () -> Unit,
     onOpenDraft: (String) -> Unit,
-    onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
     onRequestPermissions: () -> Unit,
 ) {
     val view = LocalView.current
     val list = rememberLazyListState()
     val layout = remember(view, list) { MessageListLayout(view, list) }
+    val page = remember(uiState, layout) {
+        DrawnMessagePage(EarlierPage.CONVERSATIONS, list, uiState) {
+            layout.attached && view.isAttachedToWindow && view.isShown &&
+                layout.viewport?.takeIf { it.isAttached }?.boundsInWindow()?.isEmpty == false
+        }
+    }
     fun report() {
         if (layout.attached) mounts.list(DrawnMessageList(layout.mount, uiState.searchQuery))
     }
@@ -250,11 +252,6 @@ private fun ConversationListScreen(
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
     }
-    val digestSubtitle = remember(uiState.threads, uiState.digestDismissed, uiState.unreadTotal) {
-        if (uiState.digestDismissed) null
-        else MessagesOrganizer.buildGroupedNotificationSummary(uiState.threads, uiState.unreadTotal)
-    }
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -315,6 +312,8 @@ private fun ConversationListScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
+                .messagePage(page, mounts)
                 .onGloballyPositioned { layout.viewport = it },
             contentPadding = PaddingValues(top = 6.dp, bottom = 168.dp),
         ) {
@@ -341,52 +340,6 @@ private fun ConversationListScreen(
                             )
                             TextButton(onClick = onRequestPermissions) {
                                 Text("Allow")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (digestSubtitle != null && uiState.searchQuery.isBlank()) {
-                item(key = "notification-digest") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Notifications,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = digestSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = onDismissDigest,
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Dismiss summary",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
                             }
                         }
                     }
@@ -458,8 +411,10 @@ private fun ConversationListScreen(
                 )
             }
             if (uiState.moreThreads) {
-                item(key = "earlier-threads") {
-                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier conversations") }
+                item(key = page.pane.key) {
+                    EarlierButton(page, mounts, onEarlier) { row, bottom ->
+                        layout.showsRow(page.pane.key, row, bottom)
+                    }
                 }
             }
         }
@@ -580,7 +535,7 @@ private fun ConversationThreadScreen(
     visible: Boolean,
     onShown: suspend (Set<String>) -> Unit,
     noticeAnchor: MessageNotice?,
-    hasEarlier: Boolean,
+    pageState: MessagesUiState,
     onEarlier: () -> Unit,
     status: @Composable () -> Unit,
     readVisit: ReadConversationVisit?,
@@ -608,6 +563,12 @@ private fun ConversationThreadScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val listState = rememberLazyListState()
+    val hasEarlier = pageState.earlierMessages
+    val page = remember(pageState, listState, view) {
+        DrawnMessagePage(EarlierPage.MESSAGES, listState, pageState) {
+            view.isAttachedToWindow && view.isShown && listState.layoutInfo.visibleItemsInfo.isNotEmpty()
+        }
+    }
     val carrier = rememberCarrierComposer(
         thread, composerText, revision, owner, visit, canSend, onSubmitted, onComposerChange, handoff,
     )
@@ -824,8 +785,10 @@ private fun ConversationThreadScreen(
                 SideEffect { if (!carrier.editable) mounts.composer(thread.id, false) }
                 CarrierSummary(carrier)
                 MessageComposerBar(
+                    visit = visit,
                     canSend = carrier.editable && (composerText.isNotBlank() || carrier.pictures.isNotEmpty()),
-                    editable = carrier.editable,                    value = composerText,
+                    editable = carrier.editable,
+                    value = composerText,
                     thread = thread,
                     readVisit = readVisit,
                     mounts = mounts,
@@ -850,6 +813,7 @@ private fun ConversationThreadScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .messagePage(page, mounts)
                 .then(if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
                     readLayout.body.coordinates = it
                     reportReadThread()
@@ -857,8 +821,10 @@ private fun ConversationThreadScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
             if (hasEarlier) {
-                item(key = "earlier-messages") {
-                    TextButton(onClick = onEarlier, modifier = Modifier.fillMaxWidth()) { Text("Load earlier messages") }
+                item(key = page.pane.key) {
+                    EarlierButton(page, mounts, onEarlier) { row, bottom ->
+                        listState.showsItem(page.pane.key, 0) && row.boundsInWindow().bottom <= bottom
+                    }
                 }
             }
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
@@ -900,12 +866,15 @@ private fun ConversationThreadScreen(
             onDispose { mounts.attachment(attachmentVisit, false) }
         }
         ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { onAttachSheetChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(bottom = 16.dp),
             ) {
@@ -957,6 +926,46 @@ private fun ConversationThreadScreen(
             }
         }
     }
+}
+
+@Composable
+private fun Modifier.messagePage(page: DrawnMessagePage, mounts: MessagesScreenMounts): Modifier {
+    DisposableEffect(page, mounts) {
+        onDispose { mounts.page(page, false) }
+    }
+    return drawWithContent {
+        drawContent()
+        mounts.page(page, true)
+    }
+}
+
+@Composable
+private fun EarlierButton(
+    page: DrawnMessagePage,
+    mounts: MessagesScreenMounts,
+    onEarlier: () -> Unit,
+    visible: (LayoutCoordinates, Float) -> Boolean,
+) {
+    val view = LocalView.current
+    val layout = remember(page, view) { MessageControlLayout(view, { it.fullyVisibleIn(view) }, page.stillDrawn) }
+    val button = remember(layout) {
+        MountedEarlier(page) { bottom ->
+            layout.mount.stillDrawn() && layout.coordinates?.let { visible(it, bottom) } == true
+        }
+    }
+    DisposableEffect(button, mounts) {
+        onDispose {
+            layout.coordinates = null
+            mounts.earlier(button, false)
+        }
+    }
+    TextButton(
+        onClick = onEarlier,
+        modifier = Modifier.fillMaxWidth().onGloballyPositioned { layout.coordinates = it }.drawWithContent {
+            drawContent()
+            mounts.earlier(button, true)
+        },
+    ) { Text(page.pane.label) }
 }
 
 private fun LayoutCoordinates.fullyVisible(): Boolean {
@@ -1065,6 +1074,7 @@ private fun MessageBubbleItem(
 
 @Composable
 private fun MessageComposerBar(
+    visit: Long,
     canSend: Boolean,
     editable: Boolean,
     value: String,
@@ -1097,15 +1107,11 @@ private fun MessageComposerBar(
         }
     }
     SideEffect { reportReply() }
-    val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(bottom = if (imeVisible) 0.dp else 152.dp),
+            .ownerComposerPadding(visit, 152.dp),
     ) {
         Row(
             modifier = Modifier
@@ -1275,7 +1281,7 @@ private fun NewChatDialog(
                     report()
                 }
             },
-            titleModifier = Modifier.onGloballyPositioned {
+            onTitlePlaced = {
                 layout.title.coordinates = it
                 report()
             },
@@ -1293,7 +1299,7 @@ internal fun NewConversationSheetContent(
     onCancel: () -> Unit,
     onContinue: () -> Unit,
     controlModifier: (NewChatField?) -> Modifier = { Modifier },
-    titleModifier: Modifier = Modifier,
+    onTitlePlaced: (LayoutCoordinates) -> Unit = {},
     retry: (() -> Unit)? = null,
     canContinue: Boolean = true,
 ) {
@@ -1304,7 +1310,8 @@ internal fun NewConversationSheetContent(
             .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
     ) {
         AlphaEntryHeader(
-            "New conversation", onCancel, titleModifier, controlModifier(null), MESSAGES_CANCEL_NEW_CHAT_LABEL,
+            "New conversation", onCancel, Modifier.onGloballyPositioned(onTitlePlaced),
+            controlModifier(null), MESSAGES_CANCEL_NEW_CHAT_LABEL,
         )
         Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh) {
             Column {

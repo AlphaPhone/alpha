@@ -37,18 +37,16 @@ class AlertSessionTest {
     }
 
     @Test
-    fun sourceMenuKeepsDeviceAndVerifiedAccountSeparateAndHidesStaleChoices() {
+    fun accountItemsRequireTheLiveOwnerOnEntryAndReturn() {
         val owner = requireNotNull(AlertSession.read("""{"alertOwnerScope":"$a"}""", null))
         val other = requireNotNull(AlertSession.read("""{"alertOwnerScope":"$b"}""", null))
-        assertTrue(alertSourceOptions(null, null).isEmpty())
-        assertTrue(alertSourceOptions(owner, null).isEmpty())
-        assertTrue(alertSourceOptions(owner, other).isEmpty())
-        for (selected in listOf(null, owner)) {
-            val choices = alertSourceOptions(selected, owner)
-            assertEquals(listOf("This device", "Alpha"), choices.map { it.first })
-            assertNull(choices.first().second)
-            assertSame(owner, choices.last().second)
-        }
+        assertTrue(canNavigateAlerts(null, owner, owner))
+        assertTrue(canNavigateAlerts(owner, null, owner))
+        assertTrue(!canNavigateAlerts(null, null, null))
+        assertTrue(!canNavigateAlerts(null, owner, null))
+        assertTrue(!canNavigateAlerts(null, owner, other))
+        assertTrue(!canNavigateAlerts(owner, null, other))
+        assertTrue(!canNavigateAlerts(owner, other, other))
     }
 
     @Test

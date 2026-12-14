@@ -9,6 +9,7 @@ import {
   signalTransferMayMatch,
   signalBridgeAdmits,
   signalChatBehind,
+  signalMayMarkListed,
   signalNoticeOpens,
   signalOffered,
   signalPrimaryCanLinkCompanion,
@@ -67,7 +68,7 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
       rows: [{ title: "Sam", detail: "Ping" }],
       current: true,
     });
-    const told = others(fromAreas.snapshot(), false, bridge.snapshot().cards.Telegram, bridge.snapshot().cards.Slack, bridge.snapshot().cards.Signal);
+    const told = others(fromAreas.snapshot(), false, 0, bridge.snapshot().cards.Telegram, bridge.snapshot().cards.Slack, bridge.snapshot().cards.Signal);
     expect(Cards.row(Cards.initial, 0, told)).toEqual(["SignalCard"]);
     expect(Cards.opens("SignalCard")).toBe("Signal");
 
@@ -98,6 +99,9 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
     expect(signalOffered(404)).toBe(false);
     expect(signalChatBehind(200, 100)).toBe(true);
     expect(signalChatBehind(100, 100)).toBe(false);
+    expect(signalMayMarkListed(true, 1_760_000_010_000)).toBe(true);
+    expect(signalMayMarkListed(false, 1_760_000_010_000)).toBe(false);
+    expect(signalMayMarkListed(true, 0)).toBe(false);
     expect(signalSearchWait("")).toBe(0);
     expect(signalSearchWait("alice")).toBeGreaterThan(0);
     expect(signalSearchGoesOut(3, 3)).toBe(true);

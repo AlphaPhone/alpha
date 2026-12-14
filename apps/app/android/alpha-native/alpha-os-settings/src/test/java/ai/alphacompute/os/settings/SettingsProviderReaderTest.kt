@@ -3,6 +3,7 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.nativeipc.InMemorySettingsPreferenceStore
 import ai.alphacompute.nativeipc.SettingsPreferenceStore
 import ai.alphacompute.nativeui.theme.AlphaThemeContract
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.AlphaOobeStatusProvider
 import org.junit.Assert.assertArrayEquals
@@ -34,6 +35,20 @@ class SettingsProviderReaderTest {
         preinstalled = preinstalled,
         platformSigned = platform,
     )
+
+    @Test
+    fun onlyCoreCanRequestTheThreeClosedAppearanceChoices() {
+        val core = SettingsProviderReader.CORE
+        assertEquals(AlphaThemeMode.CrispLight, AlphaThemeProvider.requestedMode(core, "light"))
+        assertEquals(AlphaThemeMode.InkDark, AlphaThemeProvider.requestedMode(core, "dark"))
+        assertEquals(AlphaThemeMode.MaterialYou, AlphaThemeProvider.requestedMode(core, "system"))
+        for (other in SettingsProviderReader.entries.filterNot { it == core }) {
+            assertNull(AlphaThemeProvider.requestedMode(other, "light"))
+        }
+        for (invalid in listOf(null, "dark ", "crisp-light", "theme", "settings", "LIGHT", "115")) {
+            assertNull(AlphaThemeProvider.requestedMode(core, invalid))
+        }
+    }
 
     @Test
     fun packageNameAloneAndCrossUserOrMismatchedUidNeverAuthorize() {

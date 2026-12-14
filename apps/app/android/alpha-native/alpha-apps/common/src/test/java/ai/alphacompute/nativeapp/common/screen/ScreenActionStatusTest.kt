@@ -34,6 +34,34 @@ class ScreenActionStatusTest {
         assertTrue(editor.containsScreenRow(contact.translate(0f, -40f), pillTop))
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun sameCallerReturningBeforeConfirmationCannotConfirmThePreviousVisit() = runTest {
+        val screen = TopResumedContext()
+        val caller = Any()
+        val frame = Any()
+        screen.setTopResumed(true)
+        suspend fun press(leave: Boolean): String {
+            val actions = ScreenActions<Any, Any> {
+                ScreenSurface("notes", "list", listOf(ScreenControl.Button("Open") {
+                    if (leave) screen.setTopResumed(false)
+                    delay(1)
+                    screen.setTopResumed(true)
+                    true
+                }))
+            }
+            val handle = requireNotNull(actions.offer(caller, frame)).targets.single().id
+            return resolveDirectActionStatus(
+                canExecute = true,
+                stillAuthorized = screen.authorizationForVisit { true },
+                execute = { actions.perform(caller, frame, handle, ScreenInput.Press) },
+            )
+        }
+        assertEquals("applied", press(leave = false))
+        assertEquals("unconfirmed", press(leave = true))
+        assertEquals("applied", press(leave = false))
+    }
+
     @Test
     fun returnsAppliedRefusedAndUnconfirmedDeterministically() = runTest {
         assertEquals(

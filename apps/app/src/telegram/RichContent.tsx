@@ -1,4 +1,5 @@
 // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+import { normalizePhoneNumber } from "@elizaos/os-bridges";
 import {
   Banner,
   Button,
@@ -107,8 +108,8 @@ function mailtoForSlice(raw: string): string | undefined {
 }
 
 function telForSlice(raw: string): string | undefined {
-  const cleaned = raw.replace(/[^+\d]/gu, "");
-  return /\d/u.test(cleaned) ? `tel:${cleaned}` : undefined;
+  const number = normalizePhoneNumber(raw);
+  return number === null ? undefined : `tel:${number}`;
 }
 
 function hostOfUrl(raw: string): string {

@@ -16,11 +16,21 @@ interface RunningLocalAgent {
   readonly socket: string;
   readonly token: string;
   readonly exited: Promise<number | null>;
+  disconnectRunner(): void;
   stop(): Promise<void>;
 }
 
 const agentPackDir = path.resolve(import.meta.dirname, "../../../agent/dist");
 const scratchDirs: string[] = [];
+const runnerGuard = `data:text/javascript,${encodeURIComponent(`
+  import { Socket } from "node:net";
+  import { isMainThread } from "node:worker_threads";
+  if (isMainThread) {
+    const runner = new Socket({ fd: 3, readable: true, writable: false });
+    const disconnected = () => process.exit(1);
+    runner.once("end", disconnected).once("error", disconnected).resume().unref();
+  }
+`)}`;
 
 export function makeScratch(prefix: string): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -61,7 +71,8 @@ export function startOfflineLocalAgent(stateDir: string, launchFile: string, pre
   const token = randomBytes(32).toString("base64url");
   const child: ChildProcess = spawn(
     process.execPath,
-    [...(preload === undefined ? [] : ["--import", preload]), path.join(agentPackDir, "bundle/agent.mjs"),
+    ["--import", runnerGuard, ...(preload === undefined ? [] : ["--import", preload]),
+      path.join(agentPackDir, "bundle/agent.mjs"),
       "serve", "--launch", launchFile, "--state", agentHome, "--socket", socket],
     {
       env: {
@@ -71,7 +82,7 @@ export function startOfflineLocalAgent(stateDir: string, launchFile: string, pre
         HTTP_PROXY: "http://127.0.0.1:1",
         HTTPS_PROXY: "http://127.0.0.1:1",
       },
-      stdio: ["pipe", "ignore", "ignore"],
+      stdio: ["pipe", "ignore", "ignore", "pipe"],
     },
   );
   const exited = new Promise<number | null>((done) => child.once("close", (code) => done(code)));
@@ -87,7 +98,8 @@ export function startOfflineLocalAgent(stateDir: string, launchFile: string, pre
   };
   const stop = () => stopping ??= terminate();
   onTestFinished(stop);
-  return { socket, token, exited, stop };
+  const disconnectRunner = () => { child.stdio[3]?.destroy(); };
+  return { socket, token, exited, stop, disconnectRunner };
 }
 
 function exchangeSocket(socket: string, frame: object, onLine: (line: Record<string, unknown>) => boolean, signal?: AbortSignal): Promise<void> {
@@ -115,6 +127,7 @@ function exchangeSocket(socket: string, frame: object, onLine: (line: Record<str
 
 export async function agentCall(
   agent: RunningLocalAgent, method: string, route: string, body?: unknown, headers?: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
 ): Promise<UdsCallAnswer> {
   let answer: UdsCallAnswer = { status: 0, body: undefined };
   await exchangeSocket(
@@ -144,6 +157,7 @@ export async function agentCall(
       }
       return true;
     },
+    signal,
   );
   return answer;
 }
@@ -217,8 +231,12 @@ export async function waitForReady(agent: RunningLocalAgent, timeoutMs = 90_000)
     if (exitCode !== undefined) {
       throw new Error(`Offline agent exited early with code ${exitCode}`);
     }
-    const health = await agentCall(agent, "GET", "/api/health").catch(() => ({ status: 0, body: undefined }));
-    if (health.status === 200) return;
+    const health = await Effect.runPromise(Effect.timeoutOption(
+      Effect.promise((signal) => agentCall(agent, "GET", "/api/health", undefined, undefined, signal).catch(() => undefined)),
+      Math.max(0, deadline - Date.now()),
+    ));
+    if (health._tag === "None") break;
+    if (health.value?.status === 200) return;
     await Effect.runPromise(Effect.sleep("100 millis"));
   }
   throw new Error("Offline local-LLM agent did not become ready in time");

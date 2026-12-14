@@ -86,6 +86,38 @@ export async function adb(serial: string, args: readonly string[], timeout = 120
   return stdout;
 }
 
+// spec/app/update/index.md, "Each installed flavor selects only the well-formed release matching its own flavor and signing root"
+/** Reads the same component identities as Android's LauncherApkVariant from the installed base APK. */
+export async function installedApkVariant(apk: string, aapt = buildTool("aapt")): Promise<"launcher" | "core" | "unknown"> {
+  const { parseXmlTree, parseAaptAttributeValue } = await import("@elizaos/os");
+  let tree: string;
+  try {
+    tree = execFileSync(aapt, ["dump", "xmltree", apk, "AndroidManifest.xml"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch {
+    return "unknown";
+  }
+  const android = tree.split("\n").filter(line => !/^\s*A: /.test(line) || /^\s*A: (?:package=|android:\w+\(0x01[0-9a-f]{6}\)=)/.test(line));
+  const roots = parseXmlTree(android.join("\n"), { decodeAttribute: parseAaptAttributeValue }).children;
+  const [manifest] = roots;
+  if (roots.length !== 1 || manifest?.name !== "manifest" || manifest.attrs.package !== PACKAGE) return "unknown";
+  const apps = manifest.children.filter(node => node.name === "application");
+  const [app] = apps;
+  if (apps.length !== 1 || !app) return "unknown";
+  const qualified = (name: string) => name.startsWith(".") ? PACKAGE + name : name.includes(".") ? name : PACKAGE + "." + name;
+  const components = app.children.filter(node => ["activity", "activity-alias", "service"].includes(node.name));
+  if (components.some(node => !node.attrs.name)) return "unknown";
+  const activities = components.filter(node => node.name !== "service" && qualified(node.attrs.name) === PACKAGE + ".MainActivity");
+  const [main] = activities;
+  if (activities.length !== 1 || main?.name !== "activity" || main.attrs.targetActivity !== undefined) return "unknown";
+  const services = components.filter(node => node.name === "service");
+  const overlays = services.filter(node => qualified(node.attrs.name) === PACKAGE + ".overlay.AlphaFloatingOverlayService");
+  if (main.attrs.exported === "true" && overlays.length === 0) return "launcher";
+  const [overlay] = overlays;
+  const autofill = services.some(node => node.attrs.exported === "true" && node.attrs.permission === "android.permission.BIND_AUTOFILL_SERVICE");
+  return main.attrs.exported === "false" && overlays.length === 1 && overlay?.attrs.exported === "true"
+    && overlay.attrs.permission === "ai.alphacompute.permission.AGENT_IPC" && autofill ? "core" : "unknown";
+}
+
 export interface ApkMeta {
   readonly versionCode: number;
   readonly versionName: string;

@@ -305,8 +305,9 @@ class CrossAppNotificationsController(
         val empty = CrossAppNotificationsUiState(ticket = current.ticket + 1)
         val pending = current.copy(ticket = empty.ticket, loading = true, review = null, statusMessage = null)
         if (!_state.compareAndSet(current, pending)) return
+        fun stillPending(live: CrossAppNotificationsUiState) = live.loading && live.ticket == pending.ticket
         scope.launch {
-            if (_state.value != pending) return@launch
+            if (!stillPending(_state.value)) return@launch
             val next = try {
                 val reply = send()
                 if (reply.ok) decode(reply)?.copy(ticket = empty.ticket)
@@ -316,16 +317,26 @@ class CrossAppNotificationsController(
             } catch (_: Exception) {
                 null
             }
-            _state.compareAndSet(pending, next ?: empty.copy(statusMessage = "Could not verify notification settings. Refresh to try again."))
+            _state.update { live ->
+                when {
+                    !stillPending(live) -> live
+                    next == null -> empty.copy(statusMessage = "Could not verify notification settings. Refresh to try again.")
+                    next.statusMessage == null && live.statusMessage != null -> next.copy(statusMessage = live.statusMessage)
+                    else -> next
+                }
+            }
         }
     }
 
     fun openNotificationAccessSettings(): Boolean {
+        val ticket = _state.value.ticket
         val opened = adapter.openNotificationAccessSettings()
         if (!opened) {
-            _state.value = _state.value.copy(
-                statusMessage = "Open Android Settings > Notifications > Notification access to allow Alpha.",
-            )
+            _state.update { live ->
+                if (live.ticket != ticket) live else live.copy(
+                    statusMessage = "Open Android Settings > Notifications > Notification access to allow Alpha.",
+                )
+            }
         }
         return opened
     }

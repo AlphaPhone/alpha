@@ -96,6 +96,25 @@ class VoiceFinalizerTest {
         }
     }
 
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    fun discardingASupersededCaptureDoesNotRestorePartialOrFinalWords() {
+        val main = shadowOf(Looper.getMainLooper())
+        for (completed in listOf(false, true)) {
+            val capture = Capture()
+            capture.ticket.onDispatched()
+            if (completed) capture.transcript("old words")
+            capture.ticket.discard()
+            capture.ticket.close()
+            capture.transcript("late words")
+            capture.receive()
+            main.idle()
+            assertTrue(capture.unclaimed.isEmpty())
+            assertEquals(listOf(null), capture.words)
+            assertEquals(1, capture.releases)
+        }
+    }
+
     @Test
     fun hostDestructionDoesNotBypassCancellationRejectionOrConnectionTimeout() {
         val main = shadowOf(Looper.getMainLooper())

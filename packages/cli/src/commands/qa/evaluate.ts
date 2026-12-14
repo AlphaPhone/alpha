@@ -45,6 +45,22 @@ export interface Check {
   readonly reason: string;
 }
 
+export interface SpuriousTools {
+  readonly actions: readonly string[];
+  readonly operations: readonly string[];
+}
+
+export interface CaseTelemetry {
+  readonly calls: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly cachedTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly ttftMs?: number;
+  readonly latencyMs: number;
+}
+
 export interface CaseResult {
   readonly id: string;
   readonly area: string;
@@ -53,6 +69,10 @@ export interface CaseResult {
   readonly status: "pass" | "fail" | "error" | "skipped" | "needs-setup";
   readonly checks: readonly Check[];
   readonly observed?: Observed;
+  /** Extra unrequested actions or device operations invoked alongside expected ones. */
+  readonly spurious?: SpuriousTools;
+  /** Aggregated per-case LLM token, cost, TTFT, and latency telemetry from model.jsonl. */
+  readonly telemetry?: CaseTelemetry;
   /** Why a case did not run. */
   readonly skipped?: string;
   /** Where the case's full record is kept: the exchanges with the agent, the model's calls and the recorded state. */
@@ -157,9 +177,45 @@ export function unjudged(found: readonly { readonly name: string; readonly verdi
   return found.filter((check) => check.verdict === "unchecked" && (check.name === "state" || check.name === "stateMatches")).map((check) => check.name);
 }
 
+function uniqueStrings(names: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of names) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+/** Identify unrequested actions or device operations invoked outside `expect.actions` / `expect.operations`. */
+export function spuriousTools(expect: Expect, seen: Observed): SpuriousTools {
+  const expectedActions = expect.actions === undefined ? undefined : new Set(lower(expect.actions));
+  const expectedOperations = expect.operations === undefined ? undefined : new Set(lower(expect.operations));
+  const actions = expectedActions === undefined
+    ? []
+    : uniqueStrings(seen.actions.filter((name) => !expectedActions.has(name.toLowerCase())));
+  const operations = expectedOperations === undefined
+    ? []
+    : uniqueStrings(seen.operations.filter((name) => !expectedOperations.has(name.toLowerCase())));
+  return { actions, operations };
+}
+
 /** The result of `one` from what was seen of it: failed when any check failed, an error when the lever itself could not finish. */
 export function judged(one: QaCase, seen: Observed, detail: string): CaseResult {
   const found = checks(one.expect, seen);
   const status = seen.error !== undefined ? "error" : found.some((check) => check.verdict === "fail") ? "fail" : "pass";
-  return { id: one.id, area: one.area, prompt: one.prompt, status, checks: found, observed: seen, detail };
+  const extra = spuriousTools(one.expect, seen);
+  const hasSpurious = extra.actions.length > 0 || extra.operations.length > 0;
+  return {
+    id: one.id,
+    area: one.area,
+    prompt: one.prompt,
+    status,
+    checks: found,
+    observed: seen,
+    ...(hasSpurious ? { spurious: extra } : {}),
+    detail,
+  };
 }

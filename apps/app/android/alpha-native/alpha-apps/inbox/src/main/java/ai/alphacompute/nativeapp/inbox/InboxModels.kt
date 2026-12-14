@@ -92,6 +92,7 @@ data class MailSummary(
     val hasAttachments: Boolean = false,
     val historyId: String? = null,
     val draftId: String? = null,
+    val replyAddress: String? = MailTextUtils.extractEmailAddress(from),
 )
 
 data class MailFullMessage(
@@ -99,6 +100,7 @@ data class MailFullMessage(
     val bodyText: String,
     val bodyHtml: String? = null,
     val attachments: List<MailAttachment> = emptyList(),
+    internal val previewOnly: Boolean = false,
 )
 
 enum class ComposeMode(val wire: String, val title: String) {
@@ -183,18 +185,32 @@ data class InboxUiState(
     val shownImageMessageIds: Set<String> = emptySet(),
     /** Proposed replacement stays with the same sender until explicitly accepted or dismissed. */
     val composeSender: GoogleMailAccount? = null,
+    val unconfirmedSend: String? = null,
+    val discarding: Boolean = false,
 ) {
     fun canLoadMessageImages(message: MailFullMessage): Boolean =
         message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)
 
     internal val hasPrivatePrompt: Boolean
-        get() = pendingComposeDraft != null || pendingAuthUrl != null || pendingConnects != 0
+        get() = discarding || pendingComposeDraft != null || pendingAuthUrl != null || pendingConnects != 0 || unconfirmedSend != null
 
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
     val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||
         connectionStatus == InboxConnectionStatus.REAUTH_REQUIRED) && messages.isEmpty()
-    val activeSummary: MailSummary? get() = threadMessages.lastOrNull()?.summary
-        ?: messages.firstOrNull { it.id == selectedMessageId }
+    val activeSummary: MailSummary?
+        get() = if (threadMessages.isEmpty()) messages.singleOrNull { it.id == selectedMessageId }
+            else threadMessages.singleOrNull { it.summary.id == selectedMessageId }?.summary
+
+    // spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+    internal val readTarget: MailSummary?
+        get() {
+            val id = selectedMessageId ?: return null
+            if (isLoadingThread || composeDraft != null || hasPrivatePrompt ||
+                connectionStatus != InboxConnectionStatus.CONNECTED || activeAccount?.canModify != true
+            ) return null
+            return threadMessages.singleOrNull { it.summary.id == id }
+                ?.takeUnless { it.previewOnly || it.summary.draftId != null }?.summary
+        }
 
     val activeAccount: GoogleMailAccount?
         get() = accounts.singleOrNull { it.connectionId == activeAccountId && it.canRead }

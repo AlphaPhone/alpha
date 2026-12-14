@@ -655,6 +655,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
         });
     }
 
+    @PluginMethod public void imageProvisioning(PluginCall call) { forwardToCore(call, "imageProvisioning"); }
     @PluginMethod public void takeBillingReturn(PluginCall call) { forwardToCore(call, "takeBillingReturn"); }
     @PluginMethod public void checkForUpdate(PluginCall call) { forwardToCore(call, "checkForUpdate"); }
     @PluginMethod public void installUpdate(PluginCall call) { forwardToCore(call, "installUpdate"); }
