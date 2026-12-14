@@ -1743,6 +1743,68 @@ class AccountBillingControllerTest {
     }
 
     @Test
+    fun aSignedOutReceiptRetiresLegacyBillingStatusUntilANewCredentialArrives() = runTest {
+        for (answer in listOf("""{"account":{"signedIn":false}}""", """{"ok":true,"kind":"signedOut","signedIn":false}""")) {
+            val bridge = populatedAccountBridge()
+            val original = bridge.signInHandler
+            val first = requireNotNull(original("status", "{}"))
+            var status: String? = first
+            val releaseStatus = CompletableDeferred<Unit>()
+            var signedOut = false
+            var completed = 0
+            bridge.signInHandler = { method, args ->
+                when (method) {
+                    "status" -> {
+                        if (signedOut) releaseStatus.await()
+                        status
+                    }
+                    "signOut" -> {
+                        signedOut = true
+                        answer
+                    }
+                    else -> original(method, args)
+                }
+            }
+            val controller = AccountBillingController(
+                bridge = bridge, dispatcher = StandardTestDispatcher(testScheduler), retryDelayMs = 0L,
+                onSignOutCompleted = { completed++ },
+            )
+            controller.start()
+            advanceUntilIdle()
+            assertTrue(controller.state.value.hasBillingCustomer)
+            val reads = bridge.recordedCloudCalls.size
+            controller.signOut()
+            runCurrent()
+            assertTrue(signedOut)
+            assertFalse(controller.state.value.isSignedIn)
+            assertNull(controller.state.value.profile)
+            assertNull(controller.state.value.plan)
+            releaseStatus.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(1, completed)
+            controller.enterBilling()
+            controller.onActivityResumed()
+            advanceUntilIdle()
+            assertFalse(controller.state.value.isSignedIn)
+            assertNull(controller.state.value.plan)
+            assertEquals(reads, bridge.recordedCloudCalls.size)
+            status = null
+            controller.refresh(force = true)
+            advanceUntilIdle()
+            assertFalse(controller.state.value.isSignedIn)
+            assertEquals(reads, bridge.recordedCloudCalls.size)
+            status = first.replace("cred-1", "cred-2")
+            bridge.emitPlatformEvent("signInSettled", """{"verdict":"signed-in-as","credentialId":"cred-2"}""")
+            advanceUntilIdle()
+            assertEquals("cred-2", controller.state.value.signIn.credentialId)
+            assertTrue(controller.state.value.hasBillingCustomer)
+            assertEquals(listOf("reviewSignOut:cred-1", "ensureAccount:cred-2"), bridge.recordedLifecycleCalls)
+            assertEquals(1, completed)
+            controller.close()
+        }
+    }
+
+    @Test
     fun successfulSignOutCannotClearAReplacementOwnerOrResetDeviceSetup() = runTest {
         for (replaceDuringConsent in listOf(false, true)) {
             var user = "first"

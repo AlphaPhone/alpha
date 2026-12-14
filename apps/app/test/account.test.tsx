@@ -3209,11 +3209,8 @@ describe("Account", () => {
     const { alpha, runtime, scene, advance } = await bootAccount({
       signedIn: true, agentState: prior.scene.agentState, agentOwnerStopped: prior.scene.agentOwnerStopped,
     });
-    await vi.waitFor(async () => {
-      const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-      expect(state).toMatchObject({ phase: "Down", why: "CannotStart", tries: 0 });
-      expect(Resident.ownerIsAsked(state)).toBe(true);
-    });
+    await waitFor(runtime, Resident.Machine, (r) =>
+      r.phase === "Down" && r.why === "CannotStart" && r.tries === 0 && Resident.ownerIsAsked(r));
     const status = await alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.status()));
     expect(status).toMatchObject({ available: true, state: "stopped" });
     await advance(120_000);
@@ -3261,11 +3258,8 @@ describe("Account", () => {
     const { runtime, scene, advance } = await bootAccount({
       signedIn: true, agentState: "failed", agentFailure: failure, immediateAgentFailure: failure,
     });
-    await vi.waitFor(async () => {
-      const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-      expect(state).toMatchObject({ phase: "Down", why: "CannotStart", tries: 0 });
-      expect(Resident.ownerIsAsked(state)).toBe(true);
-    });
+    await waitFor(runtime, Resident.Machine, (r) =>
+      r.phase === "Down" && r.why === "CannotStart" && r.tries === 0 && Resident.ownerIsAsked(r));
     await advance(120_000);
     expect(scene.agentStartCalls).toBe(1);
 
