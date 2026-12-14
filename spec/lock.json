@@ -312,7 +312,7 @@
         "f6709ac9f1c5"
       ],
       "Story: Reach my account's services from the app / Each route of Alpha's cloud table is one of eliza's device routes by method and path, buffered, outside sign-in, and needs no fresh or stepped-up session": [
-        "c5e0ab1aee53",
+        "2ae1d4c25d5b",
         "69948944d733"
       ],
       "Story: Reach my account's services from the app / The table lists every route Alpha's screens and eliza's managed mail client send, each with the query keys they send": [
@@ -376,13 +376,13 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "d8f485c92dc3",
-        "d667138a8ed9",
+        "2e7af945b8e2",
+        "e0091d035fda",
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "4a0939fc03b3",
-        "d9d607fdaaf1"
+        "78bf32755ef1"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
         "22609fd5abbf",
@@ -539,12 +539,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -4463,7 +4463,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "af368d5ba162",
+        "4b28494eb3e2",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -14460,7 +14460,7 @@
         "c85f816af9d7"
       ],
       "Story: Show the right copyright for the map I am looking at / The credits panel opens from the badge or the information button of a drawn surface": [
-        "b4dd1a3b79ec",
+        "1745518c113c",
         "1cd1631a46fd",
         "c85f816af9d7"
       ]
