@@ -125,6 +125,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         )
         webViewPool = BrowserWebViewPool(
             context = this,
+            isCurrentTab = { store.uiState.value.activeTab === it },
             releaseBackgroundPage = store::releaseBackgroundPage,
             onPageStarted = store::onWebPageStarted,
             onProgressChanged = store::onWebProgressChanged,
@@ -198,6 +199,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onBack = store::goBack,
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
+                    onRetryPage = { if (topVisit.active) store.retryFailedPage(it) },
                     onToggleBookmark = { store.toggleBookmarkForActiveTab() },
                     onAskAlphaPage = { if (!triggerAskAlphaAboutPage(it, ownerMenu = true)) pageChanged() },
                     onSharePage = ::sharePage,
@@ -448,7 +450,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         }
         val state = displayedState.value?.takeIf {
             topVisit.active && reviewDialog == null && it.activeTab?.let { tab ->
-                tab.isBlank || pageSharing.permits(tab)
+                tab.isBlank || pageSharing.permitsScreen(tab)
             } == true
         }
         return screenFrames.capture(state).also(::screenRendered)

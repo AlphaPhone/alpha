@@ -98,9 +98,11 @@ public final class AlphaRecognitionServiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
     @Test public void closeReturnsImmediatelyWhilePartialWorkerIsBlockedAndClosesDecoderOnceOnFinish() throws Exception {
         var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
         var enteredFactory = new CountDownLatch(1);
+        var finishing = new CountDownLatch(1);
         var releaseFactory = new CountDownLatch(1);
         var decoderClosed = new CountDownLatch(1);
         var decoder = new Decode();
@@ -110,16 +112,24 @@ public final class AlphaRecognitionServiceTest {
                 worker,
                 () -> {
                     enteredFactory.countDown();
-                    releaseFactory.await(5, TimeUnit.SECONDS);
+                    releaseFactory.await(30, TimeUnit.SECONDS);
                     return decoder;
                 },
-                () -> true,
+                () -> {
+                    if (enteredFactory.getCount() == 0) finishing.countDown();
+                    return true;
+                },
                 ignored -> { throw new AssertionError("Closed stream must not publish"); }
             );
             var audio = new float[12_000];
             stream.offer(audio, audio.length);
             assertTrue(enteredFactory.await(5, TimeUnit.SECONDS));
+            var finalWords = new FutureTask<>(() -> stream.finish(audio));
+            new Thread(finalWords).start();
+            assertTrue(finishing.await(5, TimeUnit.SECONDS));
 
+            stream.cancel();
+            assertNull(finalWords.get(5, TimeUnit.SECONDS));
             stream.close();
             assertEquals(0, decoder.closed);
 

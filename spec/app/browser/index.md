@@ -138,6 +138,11 @@ pure def closeTab(s: Browser, tab: int, instead: int): Step =
 
 ### A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one
 
+If Android cannot create the tab, the browser shows **Page unavailable**
+and keeps the attempted address for editing. It sends no navigation to
+an absent tab. Retrying creates a new native tab and loads the attempted
+address only if the original tab and request are still current.
+
 ```quint
 pure def canLoad(s: Browser, tab: int): bool =
   steady(s) and tab == s.selected and not(s.native.contains(tab))

@@ -9,6 +9,7 @@ import ai.eliza.voice.InferenceSession;
 import ai.eliza.voice.LocalMicrophoneLease;
 import ai.eliza.voice.VoiceAssets;
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
@@ -54,15 +55,21 @@ public final class AlphaRecognitionService extends RecognitionService {
     private BooleanSupplier assistantOwner(Intent request, Callback listener) {
         try {
             if (request == null || !request.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)) return null;
-            int uid = listener.getCallingUid();
-            if (!android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
-                || !AlphaCameraCaptureHandoff.signedOnlyPackage(this, uid, "ai.alphacompute.native.assistant")) return null;
-            var owner = AlphaCoreSpeechHost.brokerOwner(getApplicationContext());
-            return () -> owner.getAsBoolean() && AlphaIpcContract.isInteractiveAndUnlocked(this)
-                && !PasswordSurfaces.visible() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            return assistantOwner(this, listener.getCallingUid());
         } catch (RuntimeException unavailable) {
             return null;
         }
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    static BooleanSupplier assistantOwner(Context context, int uid) {
+        if (!android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))) return null;
+        if (!AlphaCameraCaptureHandoff.signedOnlyPackage(context, uid, "ai.alphacompute.native.assistant")
+            && !AlphaCameraCaptureHandoff.signedOnlyPackage(context, uid, AlphaIpcContract.OS_OVERLAY_PACKAGE)) return null;
+        var owner = AlphaCoreSpeechHost.brokerOwner(context.getApplicationContext());
+        return () -> owner.getAsBoolean() && AlphaIpcContract.isInteractiveAndUnlocked(context)
+            && !PasswordSurfaces.visible()
+            && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override protected void onStartListening(Intent recognizerIntent, Callback listener) {

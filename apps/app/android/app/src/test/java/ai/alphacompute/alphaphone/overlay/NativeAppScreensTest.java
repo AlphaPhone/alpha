@@ -419,6 +419,24 @@ public final class NativeAppScreensTest {
         assertFalse(close.has("consequence"));
     }
 
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    @Test public void failedBrowserNavigationOffersOnlyAnAddressEdit() {
+        var edit = button("Edit address");
+        var failed = parse("browser", "browser-failed", edit);
+        assertNotNull(failed);
+        assertEquals("Page unavailable", failed.text());
+        var command = AlphaNativeScreen.BrowserCommand.parse(new AlphaOverlayChatClient.NamedPhoneUse("press", "Edit address", null));
+        assertNotNull(command);
+        assertTrue(command.availableOn("browser-failed"));
+        assertNull(parse("browser", "browser-failed", field("Edit address")));
+        for (String label : List.of("Reload", "Menu", "Open in browser", "Go", "Tabs")) {
+            assertNull(parse("browser", "browser-failed", edit, button(label)));
+        }
+        var leaked = action("browser", "browser-failed", edit);
+        leaked.getExtras().putString("value", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(component("browser"), List.of(leaked), 1));
+    }
+
     @Test public void browserRequiresTheRightRoleAnIntactFindPairAndAFullyDrawnLibraryRetry() throws Exception {
         var previous = button("Previous match");
         var next = button("Next match");

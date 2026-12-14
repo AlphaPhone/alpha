@@ -588,13 +588,23 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         (session to shown).takeUnless { state.isLoading }
                     }.first { pair -> pair?.first != null && pair.second != null } ?: return@withTimeoutOrNull false
                     fun current() = owner === filesOwner() && active === visit.value && isActivityResumed &&
-                        verified.matchesSession(owner) && AlphaCrossAppIntents.isUnlocked(this@FilesActivity) && storageGranted()
+                        verified.matchesSession(owner) && verified.admissionCurrent() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity) && storageGranted()
                     val state = store.uiState.value
                     if (!current() || state.resolvingDocument || state.selection != null || state.hasOwnerDialog ||
                         state.isOpenDocumentMode || state.menu != null ||
                         state.previewState != null || state.selectedInfoEntry != null || (!state.atHome && state.section == FilesSection.TRASH)
                     ) {
                         return@withTimeoutOrNull false
+                    }
+                    if (action == "downloads") {
+                        if (!state.hasAllFilesAccess) return@withTimeoutOrNull false
+                        val destination = FilesRequestedAction.downloads(state.rootPath) {
+                            AndroidFilesRepository.requestedEntry(it)?.isDirectory == true
+                        }
+                        if (!current() || state !== store.uiState.value) return@withTimeoutOrNull false
+                        overviewJob?.cancel()
+                        started = true
+                        return@withTimeoutOrNull applyRequestedFilter(destination, requireNotNull(active)) && current()
                     }
                     val route = FilesRequestedAction.parse(verified, state.rootPath) ?: return@withTimeoutOrNull false
                     overviewJob?.cancel()
@@ -631,7 +641,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent)?.let { verified ->
             val target = verified.parseTarget()
             val segment = target?.firstSegment()?.lowercase(java.util.Locale.ROOT)
             val access = store.uiState.value
@@ -644,6 +654,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 segment == "mkdir" -> verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                 claimed == "open" || claimed == "filter" -> requestFilesAction(verified, claimed)
                 segment == "open" || claimed != null -> verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                access.hasAllFilesAccess && FilesRequestedAction.isDownloadsView(target) -> requestFilesAction(verified, "downloads")
                 applyFilesAgentOpen(verified) -> refreshActiveListing()
             }
             return

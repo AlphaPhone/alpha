@@ -147,7 +147,7 @@ jobs:
           name: promotion-receipts-unit
           path: .
       - name: Run fresh @repo/app node test shard ${{ matrix.shard }}/8
-        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/8
+        run: pnpm --filter @repo/app exec node ./node_modules/vitest/vitest.mjs run --project node --shard=${{ matrix.shard }}/8
       - name: Upload fresh shard receipt
         if: success()
         uses: actions/upload-artifact@v7

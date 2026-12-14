@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Activity;
 import android.content.Context;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -359,7 +360,8 @@ public final class AlphaThinThemeSync {
             applyLegacyBarColors(window, palette.backgroundColor());
         }
         if (webView != null) {
-            webView.setBackgroundColor(palette.backgroundColor());
+            boolean browser = activity instanceof AlphaBaseActivity app && "browser".equals(app.alphaAppId());
+            webView.setBackgroundColor(browser ? Color.TRANSPARENT : palette.backgroundColor());
             if (injectWebScript) {
                 webView.evaluateJavascript(buildWebThemeScript(palette), null);
             }

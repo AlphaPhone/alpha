@@ -1423,6 +1423,31 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test
+    public void onlyTheSignedAssistantAndSheetGetOwnerBoundPartialRecognition() {
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var signer = new Signature("01");
+        useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+        Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        int uid = 22_041;
+        for (var caller : List.of(AlphaIpcContract.OS_OVERLAY_PACKAGE, "ai.alphacompute.native.assistant")) {
+            installOverlayFixtureCaller(caller, signer, uid);
+            var owner = AlphaRecognitionService.assistantOwner(app, uid);
+            assertNotNull(caller, owner);
+            assertFalse(new AlphaRecognitionService.CaptureSession(null, owner).canRead());
+            packages.setPackagesForUid(uid, caller, "other.test");
+            assertNull(AlphaRecognitionService.assistantOwner(app, uid));
+            packages.setPackagesForUid(uid, caller);
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(caller), new Signature("02"));
+            assertNull(AlphaRecognitionService.assistantOwner(app, uid));
+            uid++;
+        }
+        installOverlayFixtureCaller("ai.alphacompute.native.notes", signer, uid);
+        assertNull(AlphaRecognitionService.assistantOwner(app, uid));
+    }
+
     @Test
     @Config(shadows = FrameworkResultReceiver.class)
     public void finalHandoffWordsReplaceThePartialOnceInEitherCompletionOrder() {

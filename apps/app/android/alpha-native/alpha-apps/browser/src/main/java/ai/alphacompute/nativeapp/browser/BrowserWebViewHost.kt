@@ -157,8 +157,29 @@ internal object LegacyBrowserIcons {
     }.getOrDefault(false)
 }
 
+// spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
+internal inline fun <T : Any> BrowserTab.createNativePage(
+    onError: (String, String, BrowserLoad?) -> Unit,
+    create: () -> T?,
+): T? {
+    if (!isLoading || stopped || errorMessage != null) return null
+    val page = try {
+        create()
+    } catch (_: RuntimeException) {
+        null
+    } catch (_: LinkageError) {
+        null
+    }
+    if (page == null) {
+        val reason = if (isPrivate) "Private browsing unavailable." else "Browser unavailable."
+        onError(id, "$reason Update Android System WebView and try again.", BrowserLoad(id, navigationGeneration, url))
+    }
+    return page
+}
+
 class BrowserWebViewPool(
     private val context: Context,
+    private val isCurrentTab: (BrowserTab) -> Boolean,
     private val releaseBackgroundPage: (String) -> BrowserTab?,
     private val onPageStarted: (tabId: String, url: String, commandSeq: Long?) -> BrowserLoad?,
     private val onProgressChanged: (tabId: String, progress: Int, load: BrowserLoad?) -> Unit,
@@ -212,12 +233,12 @@ class BrowserWebViewPool(
     }
 
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
+        if (!isCurrentTab(tab)) return
         entries.forEach { (id, previous) -> if (id != tab.id) previous.pendingSearch = false }
         val existing = entries.remove(tab.id)
-        if (existing == null) trimBackgroundPages(tab.id, LIVE_PAGES - 1)
-        val managed = existing ?: createManagedWebView(tab) ?: run {
+        if (existing == null && tab.isLoading) trimBackgroundPages(tab.id, LIVE_PAGES - 1)
+        val managed = existing ?: tab.createNativePage(onNavigationError) { createManagedWebView(tab) } ?: run {
             container.removeAllViews()
-            onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.", null)
             return
         }
         entries[tab.id] = managed
@@ -357,11 +378,25 @@ class BrowserWebViewPool(
         releasePrivateProfile()
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     private fun createManagedWebView(tab: BrowserTab): ManagedWebView? {
-        val webView = WebView(context).apply {
+        val view = WebView(context)
+        val firstPrivate = tab.isPrivate && privateProfile == null
+        var managed: ManagedWebView? = null
+        try {
+            managed = configureWebView(tab, view)
+            return managed
+        } finally {
+            if (managed == null) {
+                runCatching { view.destroy() }
+                if (firstPrivate) releasePrivateProfile()
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView(tab: BrowserTab, pageView: WebView): ManagedWebView? {
+        val webView = pageView.apply {
             if (tab.isPrivate) {
-                val first = privateProfile == null
                 val name = privateProfile ?: (PRIVATE_PREFIX + UUID.randomUUID()).also {
                     privateProfile = it
                     activeProfiles.add(it)
@@ -371,11 +406,7 @@ class BrowserWebViewPool(
                     WebViewCompat.setProfile(this, name)
                     true
                 }.getOrDefault(false)
-                if (!attached) {
-                    destroy()
-                    if (first) releasePrivateProfile()
-                    return null
-                }
+                if (!attached) return null
             }
             setBackgroundColor(Color.BLACK)
             importantForAutofill = BrowserAutofillPolicy.importantForAutofill(tab.isPrivate)

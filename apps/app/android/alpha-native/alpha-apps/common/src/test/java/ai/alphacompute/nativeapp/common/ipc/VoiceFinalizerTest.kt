@@ -10,6 +10,7 @@ import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,12 +59,14 @@ class VoiceFinalizerTest {
                 capture.transcript("first phrase")
                 capture.listener.onError(SpeechRecognizer.ERROR_CLIENT)
             }
+            assertTrue(capture.ticket.isPending)
             capture.receive()
             shadowOf(Looper.getMainLooper()).idle()
             if (!before) capture.transcript("first phrase")
             capture.transcript("late result")
             capture.listener.onError(SpeechRecognizer.ERROR_CLIENT)
             shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(capture.ticket.isPending)
             assertEquals(listOf("first phrase"), capture.words)
             assertTrue(capture.unclaimed.isEmpty())
             assertEquals(1, capture.stops)
@@ -105,6 +108,7 @@ class VoiceFinalizerTest {
             capture.ticket.onDispatched()
             if (completed) capture.transcript("old words")
             capture.ticket.discard()
+            assertFalse(capture.ticket.isPending)
             capture.ticket.close()
             capture.transcript("late words")
             capture.receive()
@@ -143,6 +147,7 @@ class VoiceFinalizerTest {
         refused.ticket.releaseHost()
         AlphaVoiceContinuation.decline(refused.source)
         main.idle()
+        assertFalse(refused.ticket.isPending)
         assertEquals(1, refused.releases)
         assertEquals(listOf(null), refused.unclaimed)
 
@@ -186,7 +191,9 @@ class VoiceFinalizerTest {
         stalled.listener.onEndOfSpeech()
         main.idleFor(Duration.ofSeconds(7))
         assertEquals(1, orphan.releases)
+        assertFalse(orphan.ticket.isPending)
         for (capture in listOf(early, later)) {
+            assertTrue(capture.ticket.isPending)
             assertEquals(0, capture.releases)
             capture.transcript("quiet words")
             main.idle()
@@ -195,6 +202,7 @@ class VoiceFinalizerTest {
         }
         stalled.listener.onEndOfSpeech()
         main.idleFor(Duration.ofSeconds(14))
+        assertFalse(stalled.ticket.isPending)
         assertEquals(listOf(null), stalled.words)
         assertEquals(1, stalled.releases)
     }

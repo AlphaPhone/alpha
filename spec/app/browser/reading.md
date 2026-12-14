@@ -23,7 +23,11 @@ hold a password, a payment or a code is never read.
 The tab in front is the one the Browser presents. Alpha waits for the read
 at most a second and a half; a question asked from any other screen, or
 over a private tab, a page still loading or a page that failed, reads
-nothing.
+nothing. In the native Browser, changing the resident owner withholds
+the earlier owner's pages and failed address controls. A delayed start,
+a redirect or restoring a released view continues the original request.
+A new navigation in a normal tab can be shared under the new owner's
+choice.
 
 ```quint
 import read as R from "../../kit/read"

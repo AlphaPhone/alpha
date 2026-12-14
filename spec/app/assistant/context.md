@@ -1048,9 +1048,12 @@ also uses the controls. Reading page content still requires the current
 approved page. On a blank normal tab the mounted **Search Google or type a URL** field takes a local
 draft. **Clear search** empties it. The draft stays in memory on that tab alone.
 Changing tabs retires its controls. Only the owner submits a search,
-and the query stays off the offer. A normal page
-must report a current completed secure document and pass the page's
-sensitivity check before its controls are offered. The native offer
+and the query stays off the offer. A normal page must report a current
+completed secure document and pass the page's sensitivity check before
+its page controls are offered. If an ordinary HTTPS tab fails before
+commit, the only offer is [address editing](../browser/address.md)
+under the current owner's sharing choice. The failed page is never read.
+The native offer
 confirms a change against the composed Browser view in that same tab, or
 the new blank tab when explicitly opened. From the tab switcher it can
 [choose another retained page](../browser/index.md) by the position of a

@@ -232,11 +232,13 @@ const detail = () => document.querySelector('[data-alpha-subview="calendar-detai
 it("Rechecks Calendar access on return from Android Settings", async () => {
   const world = morning(true);
   const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "view:Settings"), (state) => state.front && state.google.status === "Loaded" && state.googleRows === 2);
+  const phoneLoaded = () => until(alpha, runtime, View, (state) => state.front && state.phone.status === "Loaded" && state.phoneRows === 1);
   expect(titles()).toEqual(["Standup", "Team lunch"]);
 
   await seen(false);
   world.calendar.granted = true;
   await seen(true);
+  await phoneLoaded();
   await vi.waitFor(() => expect(titles()).toEqual(["Standup", "Team lunch", "Gym"]));
 
   await tap("Gym");
@@ -251,6 +253,7 @@ it("Rechecks Calendar access on return from Android Settings", async () => {
   await until(alpha, runtime, View, (state) => !state.front);
   world.calendar.granted = true;
   await openCalendar(alpha);
+  await phoneLoaded();
   await vi.waitFor(() => expect(titles()).toEqual(["Standup", "Team lunch", "Gym"]));
   const reread = () => runtime.runPromise(Effect.flatMap(View, (view) => view.send({ type: "refresh" })));
   world.calendar.granted = false;
@@ -263,6 +266,7 @@ it("Rechecks Calendar access on return from Android Settings", async () => {
   world.calendar.granted = true;
   await seen(false);
   await seen(true);
+  await phoneLoaded();
   await vi.waitFor(() => expect(titles()).toContain("Gym"));
   await tap("Standup");
   await until(alpha, runtime, View, (state) => state.open !== 0 && !state.local);

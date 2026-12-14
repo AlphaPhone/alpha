@@ -44,13 +44,15 @@ public final class AlphaVoiceContinuation {
 
     public abstract static class Endpoint extends ResultReceiver implements AutoCloseable {
         private final Handler main;
+        private final Runnable onRetire;
         private final Runnable timeout = this::expired;
         private final long opened = SystemClock.elapsedRealtime();
         private boolean closed;
         private long limit = CONNECT_MS;
 
-        Endpoint(Handler main) {
+        Endpoint(Handler main, Runnable onRetire) {
             super(main);
+            this.onRetire = onRetire;
             this.main = main;
             main.postDelayed(timeout, limit);
         }
@@ -85,6 +87,7 @@ public final class AlphaVoiceContinuation {
             if (closed) return false;
             closed = true;
             main.removeCallbacks(timeout);
+            if (onRetire != null) onRetire.run();
             return true;
         }
 
@@ -108,7 +111,11 @@ public final class AlphaVoiceContinuation {
         }
 
         public Sender(Runnable release, Consumer<String> unclaimed) {
-            super(new Handler(Looper.getMainLooper()));
+            this(release, unclaimed, null);
+        }
+
+        public Sender(Runnable release, Consumer<String> unclaimed, Runnable onRetire) {
+            super(new Handler(Looper.getMainLooper()), onRetire);
             this.release = release;
             this.unclaimed = unclaimed;
         }
@@ -192,7 +199,7 @@ public final class AlphaVoiceContinuation {
         private Consumer<String> completion;
 
         public Pending(ResultReceiver source, Consumer<String> completion) {
-            super(new Handler(Looper.getMainLooper()));
+            super(new Handler(Looper.getMainLooper()), null);
             this.source = source;
             this.completion = completion;
             Bundle request = new Bundle();

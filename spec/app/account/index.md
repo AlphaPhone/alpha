@@ -62,7 +62,8 @@ account screen shows from the phone and the shell.
 The connection numbers each start and each stop, knows whether the start
 launched the agent or joined one already running, why the agent last went
 down, how many retries it has made in this recovery attempt, who holds
-it stopped, and the last check that it is alive.
+it stopped, when it last checked that the agent is alive and whether
+another check is waiting.
 
 ```quint
 import read as R from "../../kit/read"
@@ -79,14 +80,14 @@ type Effect =
 type Resident = {
   phase: Phase, why: Why, launch: int, owned: bool, tries: int, downAt: int,
   halt: int, forSignIn: bool, forKey: bool, forUpdate: bool, erasing: bool,
-  liveness: R::Read, checkedAt: int,
+  liveness: R::Read, checkedAt: int, checkPending: bool,
 }
 type Moved = { state: Resident, out: List[Effect] }
 
 pure val initial: Resident = {
   phase: Down, why: NotYet, launch: 0, owned: false, tries: 0, downAt: 0,
   halt: 0, forSignIn: false, forKey: false, forUpdate: false, erasing: false,
-  liveness: R::unread, checkedAt: 0,
+  liveness: R::unread, checkedAt: 0, checkPending: false,
 }
 
 pure val ticketValues = Set(1, 2, 3, 4, 5)
@@ -208,7 +209,7 @@ a retry after erase overtakes a temporary stop.
 
 ```quint
 pure def stopping(why: Why, s: Resident): Moved =
-  { state: { ...s, why: why, phase: Stopping, owned: false, halt: s.halt + 1, liveness: O::retire(s.liveness) },
+  { state: { ...s, why: why, phase: Stopping, owned: false, halt: s.halt + 1, liveness: O::retire(s.liveness), checkPending: false },
     out: List(Halt({ start: s.launch, ticket: s.halt + 1, temporary: why == ForChange }), Unbind) }
 
 pure def canCancelStart(s: Resident, ticket: int): bool = s.phase == Starting and ticket == s.launch
@@ -390,19 +391,54 @@ pure val fair_retry = "weak"
 
 ### A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds
 
-A clock that went back waits until ten seconds after the last check.
+A report that the agent is no longer running also prompts a check. If a
+check is in flight or the last one began less than ten seconds ago, Alpha
+keeps one check waiting. Further reports do not put it off. If the agent
+is still up after the first check, Alpha reads the phone again as soon as
+both the first answer and the ten seconds have arrived. A clock that went
+back waits until ten seconds after the last check.
 
 ```quint
 pure val livenessGap = 10000
 
-pure def canDoubt(s: Resident, now: int): bool =
-  s.phase == Up and s.liveness.status != R::Loading and (s.liveness.ticket == 0 or now - s.checkedAt >= livenessGap)
+pure def canDoubt(s: Resident): bool = s.phase == Up
+
+pure def nextCheck(s: Resident): int = s.checkedAt + livenessGap
 
 pure def doubt(s: Resident, now: int): Moved =
-  { state: { ...s, liveness: R::ask(s.liveness), checkedAt: now }, out: List(Probe({ check: s.liveness.ticket + 1 })) }
+  if (s.liveness.status == R::Loading or (s.liveness.ticket != 0 and now < nextCheck(s)))
+    { state: { ...s, checkPending: true }, out: List() }
+  else { state: { ...s, liveness: R::ask(s.liveness), checkedAt: now, checkPending: false },
+    out: List(Probe({ check: s.liveness.ticket + 1 })) }
+
+pure def waitsForCheck(s: Resident): bool =
+  s.phase == Up and s.checkPending and s.liveness.status != R::Loading
+
+pure def canRecheck(s: Resident, ticket: int, now: int): bool =
+  waitsForCheck(s) and ticket == s.liveness.ticket and now >= nextCheck(s)
+
+pure def recheck(s: Resident, ticket: int, now: int): Moved = doubt(s, now)
 
 pure def stepLivenessChecksAreTenSecondsApart(before: Resident, via: str, after: Resident): bool =
-  via == "doubt" implies (before.liveness.ticket == 0 or after.checkedAt - before.checkedAt >= livenessGap)
+  (via == "doubt" or via == "recheck") implies
+    (if (after.checkPending) via == "doubt" and after.liveness == before.liveness and after.checkedAt == before.checkedAt
+     else before.liveness.status != R::Loading and after.liveness.ticket == before.liveness.ticket + 1
+       and (before.liveness.ticket == 0 or after.checkedAt - before.checkedAt >= livenessGap))
+
+pure def sometimesAnotherCheckWaits(s: Resident): bool = waitsForCheck(s)
+
+pure val eval_witness_sometimesAnotherCheckWaits = (
+  ("boot", false, SignInChange), ("started", 1, Came, 0, SignInChange),
+  ("doubt", 0, SignInChange), ("doubt", 5000, SignInChange),
+  ("probed", 1, true, false, 5000, SignInChange)
+)
+
+pure val eval_witness_canRecheck = (
+  ("boot", false, SignInChange), ("started", 1, Came, 0, SignInChange),
+  ("doubt", 0, SignInChange), ("probed", 1, false, false, 0, SignInChange),
+  ("retry", 3000, SignInChange), ("started", 2, Came, 3000, SignInChange),
+  ("doubt", 5000, SignInChange), ("recheck", 1, 10000, SignInChange)
+)
 ```
 
 ### An agent found dead is down, or waits for a review of what it kept
@@ -413,7 +449,7 @@ An agent that leaves up is unbound from Cloud ([Binding](./binding.md)).
 pure def canProbed(s: Resident, ticket: int): bool = R::canAnswer(s.liveness, ticket)
 
 pure def probed(s: Resident, ticket: int, alive: bool, kept: bool, now: int): Moved =
-  val answered = { ...s, liveness: R::answer(s.liveness, true) }
+  val answered = { ...s, liveness: R::answer(s.liveness, true), checkPending: alive and s.checkPending }
   if (alive) { state: answered, out: List() }
   else if (kept) { state: { ...answered, phase: Review }, out: List(Kept, Unbind) }
   else { state: { ...answered, phase: Down, downAt: now, why: FoundDead }, out: List(Unbind) }
@@ -430,10 +466,12 @@ pure def unbinds(out: List[Effect]): bool = out.some(e => match e { | Unbind => 
 
 ### The agent is checked only while it is up
 
-An agent that stops while a check is out takes no answer to it.
+An agent that stops while a check is out takes no answer to it. Leaving
+up also cancels any waiting check.
 
 ```quint
-pure def alwaysTheAgentIsCheckedOnlyWhileUp(s: Resident): bool = s.liveness.status == R::Loading implies s.phase == Up
+pure def alwaysTheAgentIsCheckedOnlyWhileUp(s: Resident): bool =
+  (s.liveness.status == R::Loading or s.checkPending) implies s.phase == Up
 ```
 
 ### The owner can be asked to start the agent after four automatic retries
@@ -632,7 +670,7 @@ confirm.
 
 ```quint
 pure def reopened(s: Resident, rebooted: bool): Moved =
-  val r = { ...s, owned: false, forSignIn: false, forKey: false, liveness: O::retire(s.liveness) }
+  val r = { ...s, owned: false, forSignIn: false, forKey: false, liveness: O::retire(s.liveness), checkPending: false }
   val d = { ...r, phase: Down, why: if (s.erasing) ForChange else NotYet, tries: 0 }
   if (s.phase == Review) { state: r, out: heldFor(r).concat(List(Unbind)) }
   else if ((s.phase == Stopping or s.phase == Unstopped) and not(rebooted)) { state: { ...r, phase: Unstopped }, out: List(Unbind) }

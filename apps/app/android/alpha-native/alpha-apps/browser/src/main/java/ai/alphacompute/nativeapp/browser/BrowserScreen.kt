@@ -204,6 +204,7 @@ fun BrowserScreen(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
+    onRetryPage: (BrowserUiState) -> Unit,
     onToggleBookmark: () -> Unit,
     onAskAlphaPage: (BrowserTab?) -> Unit,
     onSharePage: (BrowserTab?) -> Unit,
@@ -332,7 +333,7 @@ fun BrowserScreen(
                             palette = palette,
                             url = activeTab.url,
                             message = activeTab.errorMessage,
-                            onRetry = onReloadOrStop,
+                            onRetry = { onRetryPage(uiState) },
                         )
                     }
                 }

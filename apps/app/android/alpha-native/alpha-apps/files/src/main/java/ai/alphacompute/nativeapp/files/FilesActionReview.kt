@@ -25,6 +25,16 @@ internal sealed interface FilesRequestedAction {
     }
 
     companion object {
+        // spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
+        fun isDownloadsView(route: AgentOpenTarget?): Boolean = route != null &&
+            AlphaAgentOpenRouter.hostMatchesView(route.host, "files") && route.pathSegments == listOf("downloads") &&
+            route.queryParams.isEmpty() && route.payloadString("filesAction", "search", "q", "sort", "kind", "folder") == null
+
+        suspend fun downloads(root: String, readable: suspend (String) -> Boolean): Filter {
+            val folder = resolveFilesPath(root, "Download")?.takeIf { readable(it) }
+            return Filter(if (folder == null) FilesSection.DOWNLOADS else FilesSection.BROWSE, folder, null, "")
+        }
+
         fun parse(request: VerifiedAgentOpen, root: String): FilesRequestedAction? {
             val route = request.parseTarget() ?: return null
             if (route.host != "files" || route.pathSegments.size != 1 || request.claimId.isNullOrBlank()) return null
