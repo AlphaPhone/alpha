@@ -683,6 +683,9 @@ it('Open routine after cancelling and confirming a rename (spec/app/workflows/in
   await openName(proposal);
   await perform("Cancel");
   expect(fields()?.layer).toBe("workflows-detail");
+  await perform("Back to workflows");
+  await expect.element(page.getByRole("list", { name: "Workflows", exact: true }).getByText(proposal, { exact: true })).toBeVisible();
+  expect(fields()?.layer).toBe("workflows-list");
   expect(names).toEqual([proposal]);
 });
 
@@ -741,6 +744,18 @@ it.each([
   // spec/app/workflows/index.md, "Story: Change a workflow"
   if (olderExecutions === 0) {
     const workflowName = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    const priorBack = handle("Back to workflows");
+    await action("Workflow actions").click();
+    await page.getByRole("menuitem", { name: "Change", exact: true }).click();
+    await workflowName.fill("A private rename");
+    expect(bridge?.perform(priorBack)).toBe("refused");
+    await expect.element(workflowName).toHaveValue("A private rename");
+    expect(fields()?.controls.some(({ label }) => label === "Back to workflows")).toBe(false);
+    await action("Cancel").click();
+    await perform("Back to workflows");
+    await expect.element(routine).toBeVisible();
+    routine.element().scrollIntoView({ block: "center" });
+    await perform(open);
     const rename = async () => {
       await perform("Workflow actions");
       await expect.poll(() => fields()?.controls.find(({ label }) => label === "Change")?.id).toBeDefined();

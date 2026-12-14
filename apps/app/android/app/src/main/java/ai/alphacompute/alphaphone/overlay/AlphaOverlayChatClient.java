@@ -1549,7 +1549,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    // Only explicit screen descriptions have this guard. Ordinary Talk and manual readings can follow the owner.
     void retireScreenSpeech() {
         var order = speechOrder.get();
         if (order.screenCurrent != null) onVoiceThread(() -> retireScreenSpeech(order));
@@ -2441,6 +2440,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AlphaNativeScreen.Description description = acceptsContext && readScreen ? readNativeOffer(notes, turnCurrent) : null;
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
+            JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
             boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             boolean pageQuestion = browser && seeScreen && !readingScreen && !hasUserAttachments
                 && screen.browserPage != null && shouldAttachScreenVisual(prompt, screen) && namedPhoneUse(prompt) == null
@@ -2453,7 +2453,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String forkContext = null;
             Map<String, Object> preparedHeaders = null;
             if (!browser && !readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
                     String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos);
                     if (!continueScreenTurn(turnCurrent, origin)) return;
@@ -2484,9 +2483,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
                 if (!turnCurrent.getAsBoolean()) return;
-                var issue = readScreen && !acceptsContext ? ScreenIssue.AGENT_UNCONFIRMED : ScreenIssue.UNSEEN;
-                finishLocal(screenRead.reply(seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen, issue) : unavailable),
-                    speakReply, turnCurrent);
+                BooleanSupplier heading = !browser && coreScreen != null && controls != null && controls.length() == 0
+                    && !description.summary().isBlank() ? () -> origin.current() && coreScreen.current().getAsBoolean()
+                        && coreScreen.admittedOwnedApp().getAsBoolean() && description.current().getAsBoolean() : null;
+                var issue = readScreen && !acceptsContext ? ScreenIssue.AGENT_UNCONFIRMED
+                    : heading != null && heading.getAsBoolean() ? ScreenIssue.NO_CONTROLS : ScreenIssue.UNSEEN;
+                String reply = seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen, issue) : unavailable;
+                BooleanSupplier source = NAMED_TARGET_UNAVAILABLE.equals(reply) ? heading : null;
+                if (source != null && !source.getAsBoolean()) throw new ScreenChanged();
+                finishLocal(screenRead.reply(reply), speakReply, turnCurrent, source);
                 return;
             }
             if (nativePage && shouldAttachScreenVisual(prompt, screen) && !hasUserAttachments && !pageQuestion) {
@@ -2766,6 +2771,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     enum ScreenIssue {
         UNSEEN(SCREEN_UNAVAILABLE),
+        NO_CONTROLS(NAMED_TARGET_UNAVAILABLE),
         AGENT_UNCONFIRMED("Alpha couldn’t confirm that the agent supports screen context.");
 
         private final String message;

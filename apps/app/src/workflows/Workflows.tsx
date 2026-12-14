@@ -5,7 +5,7 @@ import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Ph
 import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
-import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
+import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, closePlace, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
 import type { Automations } from "../../gen/app__workflows__automations.ts";
@@ -360,6 +360,67 @@ function bindWorkflowClockClose(input: WorkflowClockBinding & {
   }, JSON.stringify([owner, listTicket, addLayer, clockState]));
 }
 
+function useDigestNavigation({ runtime, state, readListing, screenRef, addRef }: {
+  readonly runtime: WorkflowsProps["runtime"];
+  readonly state: Listing | undefined;
+  readonly readListing: () => Listing;
+  readonly screenRef: RefObject<HTMLDivElement | null>;
+  readonly addRef: RefObject<HTMLDivElement | null>;
+}) {
+  const digestRef = useRef<HTMLElement>(null);
+  const digest = useDigestSchedules(runtime).state;
+  const owner = state?.owner;
+  const place = state?.place;
+  const digestReady = place?.tag === "ListingDigests" && place.adding && place.result === 0 && digest !== undefined
+    && digest.owner === owner && readyDigest(digest);
+  const digestLayer = digestReady ? digest.editing ? digestDraftLayer : digestListLayer : undefined;
+  const mayOpenDigest = place?.tag === "ListingAdd" && owner !== undefined && owner > 0 && digest?.owner === owner && !digest.open;
+  const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
+  const bindDigestOpen = (button: HTMLButtonElement | null) => {
+    if (!button || !mayOpenDigest) return;
+    return thinScreenDestination(button, () => {
+      const source = readListing();
+      const before = readDigest();
+      const frame = screenRef.current;
+      if (!frame?.contains(button) || source.place.tag !== "ListingAdd" || source.owner !== owner
+        || before.owner !== owner || before.open || before.schedules.ticket !== digest.schedules.ticket) return undefined;
+      return (anchor) => {
+        const current = readListing();
+        const after = readDigest();
+        const panel = digestRef.current;
+        return anchor === frame && screenRef.current === frame && panel !== null && frame.contains(panel)
+          && current.owner === owner && current.place.tag === "ListingDigests" && current.place.adding && current.place.result === 0
+          && after.owner === owner && after.schedules.ticket === before.schedules.ticket + 1 && readyDigest(after) && !after.editing;
+      };
+    }, `${owner}/${digest.schedules.ticket}`);
+  };
+  const bindDigestBack = (button: HTMLButtonElement | null) => {
+    if (!button || !digest || digestLayer !== digestListLayer) return;
+    return thinScreenDestination(button, () => {
+      const source = readListing();
+      const before = readDigest();
+      const frame = screenRef.current;
+      const panel = digestRef.current;
+      if (!frame?.contains(button) || !panel || !frame.contains(panel) || source.owner !== owner
+        || source.place.tag !== "ListingDigests" || !source.place.adding || source.place.result !== 0
+        || before.owner !== owner || before.schedules.ticket !== digest.schedules.ticket || !readyDigest(before) || before.editing) return undefined;
+      return (anchor) => {
+        const current = readListing();
+        const addBody = addRef.current;
+        return anchor === frame && screenRef.current === frame && !panel.isConnected && addBody !== null && frame.contains(addBody)
+          && current.owner === owner && current.place.tag === "ListingAdd";
+      };
+    }, `${owner}/${digest.schedules.ticket}`);
+  };
+  return {
+    panelRef: digestRef,
+    layer: digestLayer,
+    ticket: digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined,
+    backRef: digestLayer === digestListLayer ? bindDigestBack : undefined,
+    open: mayOpenDigest ? { ref: bindDigestOpen, ticket: String(digest.schedules.ticket + 1) } : undefined,
+  };
+}
+
 function AutomationDetail({ runtime, row, owner, waiting }: {
   readonly runtime: WorkflowsProps["runtime"];
   readonly row: WorkflowRow;
@@ -390,10 +451,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const clockPanelRef = useRef<HTMLDivElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
-  const digestRef = useRef<HTMLElement>(null);
+  const [detailPane, setDetailPane] = useState<HTMLElement | null>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
-  const digest = useDigestSchedules(runtime).state;
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
   const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
   const approval = useApprovals(runtime, selectApproval, shallow).state;
@@ -438,11 +498,8 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const add = { type: "openAdd" } as const;
   const listing = place?.tag === "ListingRows" || place === undefined;
   const addLayer = more ? "workflows-add-more" : "workflows-add";
-  const digestReady = place?.tag === "ListingDigests" && place.adding && place.result === 0 && digest !== undefined
-    && digest.owner === owner && readyDigest(digest);
-  const digestLayer = digestReady ? digest.editing ? digestDraftLayer : digestListLayer : undefined;
-  const mayOpenDigest = place?.tag === "ListingAdd" && owner !== undefined && owner > 0 && digest?.owner === owner && !digest.open;
   const readListing = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const digest = useDigestNavigation({ runtime, state, readListing, screenRef, addRef });
   const readVisit = standalone && state && listing && canReadList(state) ? listReadVisit(state) : undefined;
   const filterVisit = standalone && state?.place.tag === "ListingRows" && canDismissFilters(state) ? listReadVisit(state) : undefined;
   const bindFilterClose = (button: HTMLButtonElement | null) =>
@@ -460,7 +517,6 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   };
   const bindListRead = (button: HTMLButtonElement | null, source: RefreshSource) =>
     bindWorkflowsListRead({ button, source, readVisit, readListing, screenRef, proposedReadRef });
-  const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
   const readClock = () => runtime.runSync(Effect.flatMap(ClockMachine, (machine) => machine.get()));
   const clockState = clock.state;
   const mayOpenClock = standalone && place?.tag === "ListingAdd" && !editingAutomation && !editingWorkflow
@@ -484,52 +540,36 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     button, mayCloseClock, runtime, owner, listTicket: state?.list.ticket, addLayer, clockState, readClock, readListing,
     screenRef, addRef, clockOpenerRef,
   });
-  const bindDigestOpen = (button: HTMLButtonElement | null) => {
-    if (!button || !mayOpenDigest) return;
+  // spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  const detailRef = standalone && selected?.kind === "Routine" && state?.list.status === "Loaded" && !state.sheet && !editingWorkflow
+    && seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
+    && !definitionSnapshot.toggling.has(selected.number) ? setDetailPane : undefined;
+  const detail = detailRef !== undefined && detailPane !== null;
+  const bindDetailBack = (button: HTMLButtonElement | null) => {
+    if (!button || !state || !detailPane || !detail) return;
     return thinScreenDestination(button, () => {
-      const source = readListing();
-      const before = readDigest();
       const frame = screenRef.current;
-      if (!frame?.contains(button) || source.place.tag !== "ListingAdd" || source.owner !== owner
-        || before.owner !== owner || before.open || before.schedules.ticket !== digest.schedules.ticket) return undefined;
-      return (anchor) => {
-        const current = readListing();
-        const after = readDigest();
-        const panel = digestRef.current;
-        return anchor === frame && screenRef.current === frame && panel !== null && frame.contains(panel)
-          && current.owner === owner && current.place.tag === "ListingDigests" && current.place.adding && current.place.result === 0
-          && after.owner === owner && after.schedules.ticket === before.schedules.ticket + 1 && readyDigest(after) && !after.editing;
-      };
-    }, `${owner}/${digest.schedules.ticket}`);
+      if (!frame?.contains(button) || !frame.contains(detailPane) || detailPane.querySelector("form")
+        || readListing() !== state || runtime.runSync(Rows).snapshot() !== rowsSnapshot
+        || runtime.runSync(DefinitionWords).snapshot() !== definitionSnapshot) return undefined;
+      const expected = listReadVisit(closePlace(state));
+      return (anchor) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
+        && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
+        && runtime.runSync(Rows).snapshot() === rowsSnapshot;
+    }, seen);
   };
-  const bindDigestBack = (button: HTMLButtonElement | null) => {
-    if (!button || !digest || digestLayer !== digestListLayer) return;
-    return thinScreenDestination(button, () => {
-      const source = readListing();
-      const before = readDigest();
-      const frame = screenRef.current;
-      const panel = digestRef.current;
-      if (!frame?.contains(button) || !panel || !frame.contains(panel) || source.owner !== owner
-        || source.place.tag !== "ListingDigests" || !source.place.adding || source.place.result !== 0
-        || before.owner !== owner || before.schedules.ticket !== digest.schedules.ticket || !readyDigest(before) || before.editing) return undefined;
-      return (anchor) => {
-        const current = readListing();
-        const addBody = addRef.current;
-        return anchor === frame && screenRef.current === frame && !panel.isConnected && addBody !== null && frame.contains(addBody)
-          && current.owner === owner && current.place.tag === "ListingAdd";
-      };
-    }, `${owner}/${digest.schedules.ticket}`);
-  };
-  const layer = listing ? "workflows-list" : place?.tag === "ListingAdd" && !editingAutomation
-    ? editingWorkflow ? "workflows-step-draft" : addLayer : digestLayer;
-  const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer ? "workflows-list" : undefined;
+  const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
+    ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
+  const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer || detail ? "workflows-list" : undefined;
   const screen = (
     <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
       screenScrollport={selected?.kind === "Routine"}
       data-alpha-workflows-read={listPainted}
-      data-alpha-thin-ready={digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined}
-      data-alpha-thin-describe={digestReady ? "" : undefined}
-      leading={<AppBack alpha={alpha} firstPage={listing} thinDestination={backLayer} ref={digestLayer === digestListLayer ? bindDigestBack : undefined} />}
+      data-alpha-workflows-run-pane={detail ? "" : undefined}
+      data-alpha-thin-ready={digest.ticket}
+      data-alpha-thin-describe={digest.layer !== undefined || detail ? "" : undefined}
+      leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
+        ref={detail ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
       {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
@@ -592,9 +632,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       {state !== undefined && state.owner > 0 && place?.tag === "ListingAdd" && <div ref={addRef} className={cn(inset, "gap-0.5")}>
         {!editingWorkflow && <Automation runtime={runtime} owner={state.owner} addLayer={standalone ? addLayer : undefined} />}
         {!editingAutomation && !editingWorkflow && <>
-          {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} ref={mayOpenDigest ? bindDigestOpen : undefined}
-            data-alpha-thin-control={mayOpenDigest ? digestListLayer : undefined}
-            data-alpha-thin-ready={mayOpenDigest ? String(digest.schedules.ticket + 1) : undefined} onClick={() => dispatch(openDigests)} />}
+          {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} ref={digest.open?.ref}
+            data-alpha-thin-control={digest.open ? digestListLayer : undefined}
+            data-alpha-thin-ready={digest.open?.ticket} onClick={() => dispatch(openDigests)} />}
           {hasClock && <WorkflowChoice label="Alarm" icon={<ClockIcon />} aria-label="Clock alarms" aria-haspopup="dialog" onClick={showClock}
             ref={mayOpenClock ? bindClockOpen : undefined} data-alpha-thin-control={mayOpenClock ? workflowsClockLayer : undefined} />}
           <button type="button" aria-expanded={more} data-alpha-thin-control={more ? "workflows-add" : "workflows-add-more"} onClick={() => setMore(!more)}
@@ -605,13 +645,13 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           <WorkflowChoice label="Phone reminder" icon={<Phone />} onClick={() => void runtime.runPromiseExit(newPhoneReminder())} />
         )}
       </div>}
-      {state && place?.tag === "ListingDigests" && <Digests runtime={runtime} owner={state.owner} result={place.result} panelRef={digestRef} thin={digestReady}
+      {state && place?.tag === "ListingDigests" && <Digests runtime={runtime} owner={state.owner} result={place.result} panelRef={digest.panelRef} thin={digest.layer !== undefined}
         notice={place.notice.runId === "" ? undefined : place.notice}
         onResult={(result) => dispatch({ type: "openDigestResult", result })} />}
       {place?.tag === "ListingDetail" && (selected === undefined || state === undefined
         ? <EmptyState icon={<Workflow />} title="Not found" />
         : selected.kind === "Routine"
-          ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true}
+          ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true} detailRef={detailRef}
               editSteps={(version, ready) => <Authoring runtime={runtime} owner={state.owner} standalone={standalone}
                 edit={{ row: selected.number, version, workflowId: selected.id, versionId: seen?.workflow.versionId,
                   readOnly: savedDraftOnly(selected.removed, seen?.workflow) }}

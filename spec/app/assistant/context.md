@@ -1016,7 +1016,9 @@ search. On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
-opened from App permissions goes back to Privacy.
+opened from App permissions goes back to Privacy. From Privacy, Ask Alpha
+can open the visible Inbox and Calendar rows and return to Privacy.
+It cannot read or change the owner's sharing choices there.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. The ordinary Messages list after its read can offer New message.
 On Android that press can wait up to four seconds for protected local
@@ -1241,7 +1243,9 @@ remain with the owner, including inline reviews in the launcher.
 
 In that standalone React app, Ask Alpha can open a visible routine by
 position, press **Edit steps** when the current version can be edited,
-and fill **Name** in the local draft. The offer omits routine names,
+and fill **Name** in the local draft. On idle routine details,
+**Back to workflows** returns to the same owner's list and filters.
+Opening an editor or review retires that offer. The offer omits routine names,
 step text, versions and identifiers. Only the owner can save the edit.
 On an idle editable routine, **Workflow actions** offers **Change**.
 Ask Alpha can fill **Workflow name** in the local rename draft or press
@@ -1527,7 +1531,11 @@ the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
 outcome in its answer. If an explicit named press or fill for a signed
 Alpha app has no live offer, Core says it cannot see the active app screen
-or asks the owner to turn on See screen. For an explicit request to describe
+or asks the owner to turn on See screen. If the app offers a current public
+heading and explicitly offers no controls, Core can still describe the
+heading. It answers a named press or fill locally by saying the control
+is unavailable. It neither sends the request to chat nor retries the action.
+For an explicit request to describe
 the active screen, Core requires visible text or labeled controls from the
 current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. When a signed app has a current offer, Core answers

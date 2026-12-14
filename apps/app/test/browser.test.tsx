@@ -39,7 +39,7 @@ import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts } from "./review-support.tsx";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
 afterEach(closeAll);
@@ -801,6 +801,21 @@ describe("The Browser on a phone", () => {
     await askResetBrowserData(alpha, runtime);
     await press("Clear data");
     await until(alpha, runtime, Tabs, (s) => s.erasing === "Kept" && s.privates.length === 1 && s.kept.length === 0);
+  });
+
+  it('Keeps WebView links out of device actions while allowing the owner to navigate (spec/app/browser/reading.md, "Story: Ask Alpha about the page")', async () => {
+    layOutNativePage(new DOMRect(0, 64, 412, 700));
+    const { alpha, runtime, world } = await onHydratedBrowser();
+    const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
+    await expect.poll(() => world.browser.shown?.id).toBe(`tab${tab}`);
+    const link = document.querySelector<HTMLAnchorElement>('[data-fake-browser-page] a[href="https://enclave.example/keys-in-hardware"]');
+    if (!link) throw new Error("Missing the article link");
+    expect(isScreenTargetProtected(link)).toBe(true);
+    const offer = screenShown("browser", 1, false, true, false, "Press Hardware-held keys");
+    expect(offer?.description.controls.some((one) => one.label === "Hardware-held keys")).toBe(false);
+    await drawn(() => link.click());
+    await until(alpha, page, Page, (p) => p.phase === "Shown" && p.behind === 1);
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://enclave.example/keys-in-hardware");
   });
 
   it('Hides the native page while Clear browsing data is open (spec/app/browser/index.md, "Story: Clear all browsing data")', async () => {
