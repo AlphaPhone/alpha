@@ -344,6 +344,68 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   expect(await list.innerText()).toContain("Work");
 });
 
+it.each(accountBuilds)('Reviews the exact unsaved Alarm label in %s (spec/app/clock/alarms.md, "Story: Manage my alarms")', async build => {
+  const { phone, page, submit, ask } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  await phone.getByRole("tab", { name: "Alarms" }).click();
+  const row = phone.locator('[data-proto-id="clk-alarm-open-al-2"]');
+  const cancel = phone.locator('[data-proto-id="clk-ed-cancel"]');
+  const label = phone.getByRole("textbox", { name: "Alarm label" });
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  const approve = async (receipt: string) => {
+    await review.getByRole("button", { name: "Approve" }).click();
+    expect(await phone.locator('[data-proto-id="toast-active"]').innerText()).toBe(receipt);
+  };
+  await row.click();
+  expect(await label.getAttribute("maxlength")).toBe("200");
+  await label.scrollIntoViewIfNeeded();
+  for (const changes of [["clk-ed-h-up", "clk-ed-h-dn"], ["clk-ed-cancel", "clk-alarm-open-al-2"]]) {
+    await submit("Fill Alarm label with Stale");
+    expect(await review.innerText()).not.toContain("Morning brief");
+    for (const id of changes) await phone.locator(`[data-proto-id="${id}"]`).dispatchEvent("click");
+    await approve("The screen changed. Ask again.");
+    expect(await label.inputValue()).toBe("Morning brief");
+  }
+  await label.scrollIntoViewIfNeeded();
+  const boundary = "🔔".repeat(100);
+  for (const invalid of [boundary + "x", "two\u2028lines", "a\tb"]) {
+    expect(await ask("Fill Alarm label with " + invalid)).toContain("doesn’t fit");
+    expect(await label.inputValue()).toBe("Morning brief");
+  }
+  await label.fill("");
+  await submit("Fill Alarm label with Declined");
+  expect(await review.innerText()).toContain("Declined");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  expect(await label.inputValue()).toBe("");
+  await submit("Fill Alarm label with " + boundary);
+  expect(await review.innerText()).toContain(boundary);
+  expect(await review.innerText()).toContain("The alarm won’t be saved.");
+  await approve("Filled “Alarm label”.");
+  expect(await label.inputValue()).toBe(boundary);
+  const controls = await ask("Describe the screen");
+  expect(controls).toContain("Alarm label (field)");
+  expect(controls).not.toMatch(/Morning brief|🔔/);
+  await submit("Clear Alarm label");
+  expect(await review.innerText()).toContain("Leave the label blank.");
+  expect(await review.innerText()).not.toMatch(/Morning brief|🔔/);
+  await approve("Cleared “Alarm label”.");
+  expect(await label.inputValue()).toBe("");
+  await phone.locator('[data-proto-id="clk-ed-save"]').scrollIntoViewIfNeeded();
+  expect(await ask("Press Save")).toContain("couldn’t find");
+  await cancel.click();
+  await row.click();
+  expect(await label.inputValue()).toBe("Morning brief");
+  await label.scrollIntoViewIfNeeded();
+  await submit("Fill Alarm label with Outdated");
+  const enabled = phone.locator('[data-proto-id="clk-alarm-sw-al-2"]');
+  await enabled.dispatchEvent("click");
+  await enabled.dispatchEvent("click");
+  await approve("The screen changed. Ask again.");
+  expect(await label.inputValue()).toBe("Morning brief");
+  expect(await ask("Describe the screen")).toContain("can’t use this screen");
+});
+
 it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { phone, page, submit, ask } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");

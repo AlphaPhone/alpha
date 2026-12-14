@@ -73,7 +73,9 @@ alarm's title and field values private.
 In the launcher and packaged Clock, Ask Alpha can fill **Alarm label**
 on a loaded, idle saved alarm after the owner reviews the replacement.
 The screen description leaves out both the saved label and the draft text.
-The replacement must fit the single-line field's 200-character limit.
+The review shows the proposed text. An empty replacement asks explicitly
+to clear the draft label. The replacement must fit the single-line
+field's limit of 200 UTF-16 code units.
 Approval covers the exact draft in that opening of the saved alarm.
 Editing a field, even to change it back, or reopening the editor retires
 the approval. Clock confirms the replacement only when the same field
@@ -156,6 +158,23 @@ pure val syncedValues = Set(
   List(),
   List({ id: 1, hour: 7, minute: 30, daysMask: 62, enabled: true, snoozeMinutes: defaultSnooze, vibrate: true, phase: Idle, fireAt: 1000, snoozeUntil: 0, missed: false, revision: 1 })
 )
+```
+
+### Ask Alpha can review a saved alarm only while it is idle and its settings are loaded
+
+A saved alarm needs its own stored label and sound before Ask Alpha can
+offer an edit. A stored empty label is valid. Display defaults while the
+record is missing do not count. Losing the settings retires the offer,
+even if they return with the same values. The owner can still edit by hand.
+
+```quint
+pure val alarmLabelUnits = 200
+pure def savedAlarmReady(phase: Phase, hasSettings: bool): bool =
+  phase == Idle and hasSettings
+pure def lawMissingSettingsRetireTheOffer(phase: Phase): bool =
+  not(savedAlarmReady(phase, false))
+pure def lawOnlyIdleAlarmsWithSettingsAreReady(phase: Phase): bool =
+  savedAlarmReady(phase, true) == (phase == Idle)
 ```
 
 ### A new alarm snoozes for ten minutes until the owner picks another length

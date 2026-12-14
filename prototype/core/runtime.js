@@ -786,7 +786,9 @@ function bootPrototype(config = {}) {
         page.querySelector('[type="password"],[autocomplete="one-time-code"],[data-input^="pw-"],[data-input*="signin"],[data-input*="stepup"],[data-proto-id="approvals-body"]') ||
         (S.view === "Wallet" && front && !native)) return;
     if (native && page.hasAttribute("data-screen-withheld")) return;
-    if (native && S.view === "Clock" && S.clk.alarmEditor?.id && !S.clk.alarms.includes(S.clk.alarmEditor.original)) return;
+    const alarm = S.view === "Clock" && S.clk.alarmEditor;
+    if (alarm?.id && (S.scenario === "loading" || S.clk.tab !== "Alarms" || alarm.original?.status !== "Idle" ||
+        alarm.original.id !== alarm.id || !S.clk.alarms.includes(alarm.original))) return;
     const controls = [];
     let placedRows = 0;
     const candidates = page.querySelectorAll('button[data-act],[role="button"][data-act],[role="tab"][data-act],[role="switch"][data-act],input[data-input],textarea[data-input],select[data-change]');
@@ -807,6 +809,7 @@ function bootPrototype(config = {}) {
       const action = el.dataset.act || el.dataset.input || el.dataset.change || "";
       if (!action || action === "noop" || /^(?:asst|voice|dictation|pw|startup|approval|proto|signal-alpha)-/.test(action)) continue;
       if (native && !el.dataset.nativeControl) continue;
+      if (alarm?.id && action === "clk-alarm-ed-save" && alarm.label !== alarm.original.label) continue;
       if (!native && S.view === "Wallet" && !["wallet-tab", "wallet-open-receive"].includes(action)) continue;
       if (el.closest('[inert],[hidden],[aria-hidden="true"],[data-secret],[data-screen-withheld]') ||
           el.matches('[type="hidden"],[type="file"],[type="password"],[type="checkbox"],[type="radio"]') ||
@@ -861,7 +864,8 @@ function bootPrototype(config = {}) {
   function screenReply(text) {
     const read = /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?|what controls are visible)[.?!]?$/i.test(text);
     const press = /^(?:press|tap|click) (.+)$/i.exec(text);
-    const fill = /^fill (.+?) with ([\s\S]+)$/i.exec(text);
+    const clear = S.view === "Clock" && S.clk.alarmEditor?.id && /^clear alarm label[.?!]?$/i.test(text);
+    const fill = clear ? [text, "Alarm label", ""] : /^fill (.+?) with ([\s\S]+)$/i.exec(text);
     if (!read && !press && !fill) return;
     const seen = screenControls();
     if (!seen && P.nativeSuite && !S.sys.privacy.seeScreen) {
@@ -883,6 +887,11 @@ function bootPrototype(config = {}) {
       target.field && target.el.dataset.input === "ph-video-seek" && target.label === "Video position";
     if (videoPosition && !/^[0-9]+(?:\.[0-9])?$/.test(fill[2])) return "Use seconds to the nearest tenth.";
     const value = videoPosition ? String(Number(fill[2])) : fill?.[2];
+    const alarm = S.view === "Clock" && target.el.id === "clk-ed-label" && S.clk.alarmEditor;
+    if (alarm && (value.length > target.el.maxLength || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value))) {
+      return "That value doesn’t fit this field.";
+    }
+    if (alarm?.id && target.el.value !== alarm.label) return "The screen changed. Ask again.";
     if (seen.native && S.view === "Wallet" && fill && !P.acceptWalletFill?.(target.label, value)) {
       return "That value isn’t available for this pass field.";
     }
@@ -925,6 +934,8 @@ function bootPrototype(config = {}) {
       const check = el.cloneNode(true);
       check.value = next;
       if (check.value !== next || !check.validity.valid) return "That value doesn’t fit this field.";
+      const expected = alarm?.id && JSON.stringify({ ...alarm, label: next });
+      const revision = alarm?.id && S.clk.alarmRevision;
       el.value = next;
       el.dispatchEvent(new Event(select || chooser ? "change" : "input", { bubbles: true }));
       render();
@@ -940,13 +951,15 @@ function bootPrototype(config = {}) {
       const sameLayer = currentPage && currentPage.dataset.protoId === pageId && (!after || after.title === seen.title || reminderSearch || mapSearch);
       const matches = chooser ? fieldNow?.dataset.screenChoice === el.dataset.screenChoice && fieldNow.value.toLowerCase() === next.trim().toLowerCase()
         : fieldNow?.value === next;
-      return sameLayer && matches ? "Filled “" + label + "”." : "I couldn’t confirm that edit.";
+      if (alarm?.id && (find(after)?.el !== fieldNow || S.clk.alarmEditor !== alarm ||
+          S.clk.alarmRevision !== revision + 1 || JSON.stringify(alarm) !== expected)) return "I couldn’t confirm that edit.";
+      return sameLayer && matches ? (clear ? "Cleared" : "Filled") + " “" + label + "”." : "I couldn’t confirm that edit.";
     };
     const { el, label } = target;
     const unreviewedField = videoPosition || (S.view === "Notes" && seen.title === "Note editor") ||
       ["Phone", "Messages", "Telegram", "Slack"].includes(S.view);
     const review = seen.native ? el.dataset.nativeReview === "true" || (fill && !unreviewedField && !/^(search|filter)\b/i.test(label))
-      : fill ? !target.chooser && el.value !== "" && !/search|filter/i.test(label) :
+      : fill ? !target.chooser && (alarm?.id || el.value !== "") && !/search|filter/i.test(label) :
       /\b(?:delete|remove|save|send|share|post|publish|call|pay|buy|transfer|schedule|sign out|discard|record|capture|start recording|take photo|run now|stop run|unsubscribe|block|archive)\b/i.test(label + " " + el.dataset.act);
     if (!review) return apply(target);
     const identity = (view, control) => JSON.stringify([S.view, S.scenario, view.page.dataset.protoId,
@@ -954,7 +967,7 @@ function bootPrototype(config = {}) {
       S.view === "Messages" ? [S.comms.smsOpenThreadId, S.comms.smsDrafts?.[S.comms.smsOpenThreadId], S.comms.smsNewQuery,
         S.comms.smsNewNumber, S.comms.smsNewBody, S.comms.smsAttachments, S.comms.smsVisit] : null,
       S.view === "Reminders" ? [S.rem.view, S.rem.quickTitle, S.rem.quickDay, S.rem.editor, S.rem.lists.map(list => list.id)] : null,
-      S.view === "Clock" ? S.clk.alarmEditor : null,
+      S.view === "Clock" ? [S.clk.alarmRevision, S.clk.alarmEditor] : null,
       S.view === "Files" ? [S.files.location, S.files.renameDialog, S.files.newFolderDialog] : null,
       S.view === "Inbox" ? [S.inbox.selectedAccount, S.inbox.openId, S.inbox.folder, S.inbox.composeOpen && S.inbox.draft] : null,
       view.title, control.label, control.el.dataset, control.el.value, view.controls.map(c => c.label)]);
@@ -964,14 +977,16 @@ function bootPrototype(config = {}) {
     S.assistantDetent = "Bar";
     openConfirm({
       id: "screen-review",
-      title: (fill ? "Fill" : "Press") + " “" + label + "”?",
-      description: workflowReview ?? (fill ? seen.title + " · " + value : seen.native && label === "Back to chats"
+      title: (clear ? "Clear" : fill ? "Fill" : "Press") + " “" + label + "”?",
+      description: alarm?.id ? (clear ? "Leave the label blank." : "Set the label to “" + value + "”.") + " The alarm won’t be saved."
+        : workflowReview ?? (fill ? seen.title + " · " + value : seen.native && label === "Back to chats"
         ? seen.title + " · Going back can discard your unsent draft." : seen.title),
       confirmLabel: "Approve",
       onConfirm: () => {
         const current = screenControls();
         const control = find(current);
-        showToast(control && identity(current, control) === original ? apply(control) : "The screen changed. Ask again.");
+        const sameDraft = !alarm || S.clk.alarmEditor === alarm;
+        showToast(sameDraft && control && identity(current, control) === original ? apply(control) : "The screen changed. Ask again.");
       },
     });
     return "Review the action on your phone.";

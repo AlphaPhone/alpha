@@ -13,6 +13,7 @@ import * as Toasts from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import { at } from "../src/areas.ts";
+import { screenRunNow, screenShown, screenVisit, type ScreenOperation } from "../src/assistant/screen-control.vibe";
 import alertOverlayArea from "../src/clock/alertOverlay.tsx";
 import clockCardsArea from "../src/clock/cards.tsx";
 import { WORLD_CITIES } from "../src/clock/cities.ts";
@@ -752,6 +753,36 @@ describe("Clock journeys", () => {
       snoozeUntilMs: null, missed: false, revision: 1, updatedAtMs: startMs + 5_000,
     };
   }
+
+  it('Retires label approval when a saved alarm loses its settings (spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const remote = emptyRemote(startMs);
+    const saved: ClockSnapshot["alarms"][number] = { ...wakeAlarm(startMs), label: "", sound: "radar", enabled: false, fireAtMs: null };
+    remote.snapshot = { ...remote.snapshot, version: 1, alarms: [saved] };
+    const { runtime, waitFor } = await mountClock(startMs, remote);
+    await waitFor(Alarms.Machine, (s) => s.items.length === 1);
+    await clickTab("Alarms");
+    const records = await runtime.runPromise(activeClockRecords());
+    const alarm = (await runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items[0];
+    if (!alarm) throw new Error("Missing saved alarm");
+    const settings = records.snapshot().alarms.get(alarm.id);
+    if (!settings) throw new Error("Missing saved alarm settings");
+    const edit = document.querySelector<HTMLButtonElement>('button[aria-label^="Edit alarm "]');
+    if (!edit) throw new Error("Missing alarm editor button");
+    await drawn(() => edit.click());
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "EditAlarm");
+    const visit = () => screenVisit(screenShown("clock", 1, false, true, false), "Fill Alarm label with Wake");
+    const fillLabel: ScreenOperation = { type: "screen_fill", label: "Alarm label", value: "Wake" };
+    const original = visit();
+    expect(screenRunNow(fillLabel, false, original)).toBe("ControlNeedsReview");
+    await drawn(() => records.deleteAlarm(alarm.id));
+    expect(screenRunNow(fillLabel, true, original)).toBe("ControlNotRun");
+    expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNotRun");
+    await drawn(() => records.setAlarm(alarm.id, settings));
+    expect(screenRunNow(fillLabel, true, original)).toBe("ControlNotRun");
+    expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNeedsReview");
+    expect(remote.puts).toBe(0);
+  });
 
   it('Rejects invalid alarm snapshots without changing saved times, enabled state or labels (spec/app/clock/alarms.md, "Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases")', async () => {
     const startMs = new Date(2026, 10, 24, 9).getTime();

@@ -1,4 +1,4 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded"; spec/app/clock/index.md, "One sheet opens at a time, and editing an alarm requires a positive alarm id"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import type { ClockSound } from "@repo/launcher-records";
 import { Button, Chip, ChoiceSelect, Input, Label, Sheet, SheetContent, Switch } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
@@ -9,7 +9,7 @@ import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
-import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
+import { alarmLabelUnits, defaultSnooze, savedAlarmReady } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, layerVisit, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
@@ -19,7 +19,7 @@ import { untimed } from "../runtime/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, reviewsAlarmTime, sameSavedAlarm, sameSavedAlarmMeta, shownSavedAlarm, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
-import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
+import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, isAlarmSound } from "./records.ts";
 import { activeClockRecords } from "./shelf.vibe";
 import type { ClockResident } from "./sync.vibe";
 import {
@@ -92,7 +92,8 @@ function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
 
 function matchesSavedAlarm(runtime: AlarmEditorFormProps["runtime"], alarm: Alarm, meta: AlarmMeta) {
   const live = runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === alarm.id);
-  return sameSavedAlarm(live, alarm) && sameSavedAlarmMeta(runtime.runSync(activeClockRecords()).alarm(alarm.id), meta);
+  const stored = runtime.runSync(activeClockRecords()).snapshot().alarms.get(alarm.id);
+  return stored !== undefined && sameSavedAlarm(live, alarm) && sameSavedAlarmMeta(stored, meta);
 }
 
 function captureSavedAlarmDiscard(
@@ -377,7 +378,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const timeUnchanged = existing !== undefined && hour === existing.hour && minute === existing.minute;
   const fieldsUnchanged = existing !== undefined && daysMask === existing.daysMask
     && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar") && snoozeMinutes === existing.snoozeMinutes;
-  const savedEditor = existing !== undefined && existing.phase === "Idle" && !saving && canClose && view.state?.tab === "Alarms"
+  const savedEditor = existing !== undefined && savedAlarmReady(existing.phase, existingMeta !== undefined)
+    && !saving && canClose && view.state?.tab === "Alarms"
     && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
     ? shownSavedAlarm(existing) : undefined;
   const savedVisit = standalone ? savedEditor : undefined;
@@ -471,6 +473,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
         data-alpha-clock-sheet=""
+        data-screen-observe-only={existing !== undefined && existingMeta === undefined ? "" : undefined}
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
         data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
@@ -554,7 +557,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             data-screen-value-withheld={existing === undefined ? undefined : ""}
             data-consequence={existing === undefined ? undefined : "destructive"}
             placeholder="Label"
-            maxLength={200}
+            maxLength={alarmLabelUnits}
             value={label}
             className="scroll-mb-24"
             onFocus={(event) => { event.currentTarget.scrollIntoView?.({ block: "center" }); }}
@@ -629,7 +632,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, openin
     );
   }
 
-  const existingMeta = existing !== undefined ? alarmMetaOf(meta, existing.id) : undefined;
+  const existingMeta = existing !== undefined ? meta.alarms.get(existing.id) : undefined;
   const formKey = existing !== undefined ? `edit-${existing.id}-${existing.revision}` : "new";
 
   return (

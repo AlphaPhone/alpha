@@ -1,4 +1,4 @@
-// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"; spec/app/clock/alarms.md, "Story: Manage my alarms"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
 import { closedChoice } from "@repo/ui"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
@@ -580,6 +580,10 @@ export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | u
 
 /** The words of the card that reviews a press or fill: the control as the screen labels it, what a fill types, and where the control stands. */
 export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { readonly title: string; readonly detail: string } {
+  if (operation.type === "screen_fill" && operation.label === "Alarm label" && operation.value === ""
+    && visit?.view === "clock" && visit.place.kind === "dom" && named(operation, visit)?.target.control.consequence === "destructive") {
+    return { title: "Clear alarm label?", detail: "Clear the label in this draft. The saved alarm stays unchanged." }
+  }
   if (operation.type === "screen_press" && operation.label === "Save" && visit?.view === "clock" && visit.place.kind === "dom"
     && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-save") === true) {
     return { title: "Save alarm changes?", detail: "Save this alarm's edited time. It will stay off." }
