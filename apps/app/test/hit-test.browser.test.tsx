@@ -7190,6 +7190,45 @@ describe("Browser hit-test", () => {
       expect(map.element()).toBe(mounted);
       expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
       expect(before()).toEqual(activity);
+
+      // spec/app/maps/index.md, "Story: Search for a place"
+      await actThin("Search");
+      const { mapsSearch, searchSheet } = mapSearchControls();
+      await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
+      await mapsSearch.click();
+      await userEvent.keyboard("{Enter}");
+      const result = searchSheet.getByRole("button", { name: "Harbour Cafe", exact: true });
+      await expect.element(result).toBeVisible();
+      const searchActivity = before();
+      const field = mapsSearch.element();
+      const sheet = searchSheet.element();
+      const recent = result.element();
+      const searchOffer = thinOffer();
+      expect(searchOffer?.layer).toBe("maps-search");
+      expect(JSON.stringify(searchOffer)).not.toMatch(/harbour|openfreemap|43\.73/iu);
+      await actThin("Map credits");
+      await expect.element(panel).toBeVisible();
+      const creditsOffer = thinOffer();
+      expect(creditsOffer).toMatchObject({ layer: "maps-credits", controls: [{ role: "button", label: "Map credits" }] });
+      expect(JSON.stringify(creditsOffer)).not.toMatch(/harbour|openfreemap|43\.73/iu);
+      await actThin("Map credits");
+      await expect.element(panel).not.toBeInTheDocument();
+      expect(thinOffer()?.layer).toBe("maps-search");
+      expect(mapsSearch.element()).toBe(field);
+      await expect.element(mapsSearch).toHaveValue("harbour");
+      expect(searchSheet.element()).toBe(sheet);
+      expect(result.element()).toBe(recent);
+      expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+      expect(before()).toEqual(searchActivity);
+      const oldOpen = thinOffer()?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
+      expect(oldOpen).not.toBe("");
+      await mapsSearch.fill("owner edit");
+      expect(thinBridge()?.perform(oldOpen)).toBe("refused");
+      await expect.element(panel).not.toBeInTheDocument();
+      await expect.element(mapsSearch).toHaveValue("owner edit");
+      await actThin("Clear search");
+      await expect.element(searchSheet.getByRole("button", { name: "Search harbour", exact: true })).toBeVisible();
+      expect(before()).toEqual(searchActivity);
     } finally {
       ownerRetry.resolve(unavailable());
       failed.resolve(unavailable());

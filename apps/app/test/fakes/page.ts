@@ -72,6 +72,7 @@ async function auditControls(): Promise<ControlAudit> {
   const name = view.toLowerCase();
   if (screenSensitive(name, !!page.querySelector("[data-screen-withheld-view],[data-alpha-sensitive=true]"))) return { ...result, status: "protected" };
   const seen = dom.seeScreen(document);
+  const menu = seen?.layer && seen.root?.matches("[role=menu],[data-alpha-menu-dialog]") ? seen.root : undefined;
   const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
   const thin = standalone ? host.alphaThinScreen?.read() : undefined;
   const reviewWaits = !!document.querySelector("[data-alpha-review]");
@@ -120,7 +121,11 @@ async function auditControls(): Promise<ControlAudit> {
       if (initial?.place?.kind === "dom" && (kind === "direct" || kind === "answer" || kind === "review")
         && !initial.place.exposed.has(element)) result.namedOnly++;
       if (kind === "absent" || kind === "ambiguous") {
-        gaps.push({ kind, role: fill ? "fill" : "press", bounds: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] });
+        gaps.push({
+          kind, role: fill ? "fill" : "press",
+          ...(menu && page.contains(element) && !menu.contains(element) ? { behindMenu: true } : {}),
+          bounds: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)],
+        });
       }
     }
   }
