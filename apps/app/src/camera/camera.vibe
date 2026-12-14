@@ -4,7 +4,7 @@ import { MediaId, type MediaPage, type PhotosClient } from "@elizaos/os-bridges"
 import * as Camera from "../../gen/app__camera.effect.vibe"
 import { type Proven, fileReceipt } from "../../gen/_machine.ts"
 import * as Film from "../../gen/app__camera__recording.effect.vibe"
-import { offeringPhoto, waitMs } from "../../gen/app__camera__agent.effect.vibe"
+import { offeringPhoto, open as captureOpen, waitMs } from "../../gen/app__camera__agent.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
@@ -294,7 +294,7 @@ function carry(fx: Camera.Effect, proof: Proven<Camera.Done, "app__camera", Came
     }, From.phone)
     case "FocusAt": return answer(`focus ${fx.tap}`, effect {
       const point = try (try CameraAssets).point(fx.tap)
-      const applied = try (try CameraPort).focus(point)
+      const applied = try (try CameraPort).focus(proof.state.preview, point)
       filedIf(applied)
       return { type: "focusWritten", tap: fx.tap, applied } as const
     }, { type: "focusWritten", tap: fx.tap, applied: false }, From.phone)
@@ -666,13 +666,40 @@ export effect function shutter(): void!!Camera.Machine {
   if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, From.owner), "the shutter")
 }
 
-/** Pass a pointer position to the one outstanding focus write named by the camera's machine. */
-export effect function focus(point: Point): void!!(Camera.Machine | CameraAssets) {
+// spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
+export interface CenterFocus {
+  readonly frame: string
+  readonly taps: number
+  readonly current: () => boolean
+}
+
+/** The local identity of the idle viewfinder that can accept a center press. */
+export function focusFrame(state: Camera.Camera): string | undefined {
+  if (!Camera.canTapFocus(state, "Owner") || !Camera.free(state) || state.pending.length !== 0 || state.film.stage === "Checking"
+    || captureOpen(state.agent) || state.said !== "Quiet" || (state.mode === "Video" && !allows(state.mic))) return undefined
+  return JSON.stringify([state.visit, state.preview, state.lens, state.mode, state.zoom, state.shots, state.film.since,
+    state.permission.grant, state.mic.grant, state.mic.asked, state.agent.request])
+}
+
+/** Bind a point to its accepted tap. A screen press also waits for that tap's own focus answer. */
+export effect function focus(point: Point, center?: CenterFocus): boolean!!ScreenPressNeeds {
   const machine = try Camera.Machine
-  const state = try machine.get()
-  if (!Camera.canTapFocus(state, "Owner")) return
-  try (try CameraAssets).setPoint(state.taps + 1, point)
-  try contained(machine.send({ type: "tapFocus" }, From.owner), "focus")
+  const assets = try CameraAssets
+  if (center !== undefined && (!(try CameraPort).nativePreview || !(try cameraInFront()))) return false
+  const accepted = try contained(machine.send({ type: "tapFocus" }, From.owner, (live) => {
+    if (!Camera.canTapFocus(live, "Owner")) return false
+    if (center !== undefined && (live.writing !== 0 || live.taps !== center.taps || focusFrame(live) !== center.frame || !center.current())) return false
+    Effect.runSync(assets.setPoint(live.taps + 1, point))
+    return true
+  }), "focus")
+  if (!accepted || center === undefined) return accepted
+  const tap = center.taps + 1
+  const same = (live: Camera.Camera) => live.taps === tap && live.focus === tap && focusFrame(live) === center.frame
+  const settled = timeout(Stream.runHead(Stream.filter(machine.changes, (live) => live.writing === 0 || !same(live))), "5 seconds") catch () => Option.none()
+  const reply = Option.getOrUndefined(settled)
+  if (!reply || !same(reply) || reply.confirmed !== tap) return false
+  const after = try machine.get()
+  return same(after) && after.confirmed === tap && after.writing === 0 && center.current() && (try cameraInFront())
 }
 
 /** An approval still belongs to the visible viewfinder when the shutter is handed to the phone. */

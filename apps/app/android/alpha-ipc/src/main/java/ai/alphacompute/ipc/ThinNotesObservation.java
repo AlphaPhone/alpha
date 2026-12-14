@@ -1235,8 +1235,9 @@ public final class ThinNotesObservation {
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
-                if ("Dismiss camera message".equals(label) && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
-                    || !"camera-mode".equals(layer) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if (("Dismiss camera message".equals(label) || "Focus at center".equals(label))
+                    && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                        || !"camera-mode".equals(layer) || !namedButton)) return null;
                 if ("Open last photo".equalsIgnoreCase(label) || "Open last video".equalsIgnoreCase(label)) {
                     if (hasCameraCapture || AlphaCameraCaptureHandoff.kindFor(profile, layer, role, label) == null
                         || control.length() != 3 || id == null || disabled || consequence != null) return null;

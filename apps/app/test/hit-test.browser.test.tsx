@@ -7377,6 +7377,7 @@ describe("Browser hit-test", () => {
     }
   });
 
+  // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
   it('Thin Camera controls (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -7391,8 +7392,56 @@ describe("Browser hit-test", () => {
     await expect.element(flashOn).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
+    const focusLabel = "Focus at center";
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual([focusLabel, "Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
     expect(id("Flash off")).toBeUndefined();
+    const finder = page.getByRole("button", { name: "Viewfinder. Tap to focus or pinch to zoom", exact: true }).element();
+    const box = finder.getBoundingClientRect();
+    const center = {
+      x: (box.left + box.width / 2) / document.documentElement.clientWidth,
+      y: (box.top + box.height / 2) / document.documentElement.clientHeight,
+    };
+    const preview = world.camera.preview;
+    const focused = page.getByRole("status", { name: "Camera focus applied", exact: true });
+    const pressFocus = async (reply: "applied" | "rejected" | "superseded") => {
+      const token = id(focusLabel) ?? "";
+      expect(token).not.toBe("");
+      const writes = world.camera.focus.length;
+      const gate = Promise.withResolvers<void>();
+      world.camera.focusGate = gate.promise;
+      try {
+        expect(bridge?.perform(token)).toBe("pending");
+        await expect.poll(() => world.camera.focus.slice(writes)).toEqual([center]);
+        expect(bridge?.status(token)).toBe("pending");
+        if (reply === "superseded") {
+          await userEvent.click(finder, { position: { x: 90, y: 160 } });
+          await until(alpha, runtime, Camera, (state) => state.writing > 0 && state.focus > state.writing);
+          expect(world.camera.focus.slice(writes)).toEqual([center]);
+        }
+        if (reply === "rejected") gate.reject(new Error("Camera refused focus"));
+      } finally {
+        delete world.camera.focusGate;
+        gate.resolve();
+      }
+      await expect.poll(() => bridge?.status(token)).toBe(reply === "applied" ? "applied" : "uncertain");
+      expect(bridge?.perform(token)).toBe("refused");
+    };
+    await pressFocus("applied");
+    await expect.element(focused).toBeVisible();
+    const staleFocus = id(focusLabel) ?? "";
+    expect(staleFocus).not.toBe("");
+    await userEvent.click(finder, { position: { x: 290, y: 360 } });
+    await expect.poll(() => world.camera.focus.length).toBe(2);
+    await expect.element(focused).toBeVisible();
+    expect(bridge?.perform(staleFocus)).toBe("refused");
+    await pressFocus("superseded");
+    await expect.poll(() => world.camera.focus.length).toBe(4);
+    await expect.element(focused).toBeVisible();
+    expect(world.camera.focus.at(-1)).not.toEqual(center);
+    await pressFocus("rejected");
+    await expect.element(focused).not.toBeInTheDocument();
+    expect(world.camera.preview).toBe(preview);
+    expect([world.camera.focus.length, world.camera.photos, world.camera.savedVideos]).toEqual([5, [], []]);
     const zoomTwo = page.getByRole("radio", { name: "Zoom 2x", exact: true });
     await expect.element(zoomTwo).toBeEnabled();
     const zoom = Promise.withResolvers<void>();
@@ -7546,13 +7595,17 @@ describe("Browser hit-test", () => {
     await actThin("Switch to back camera");
     await expect.element(video).toHaveAttribute("aria-checked", "true");
     await expect.poll(() => world.camera.modes.at(-1)).toBe("video");
-    const idleLight = id("Light on") ?? "";
+    const idleOffer = thinOffer();
+    const idleLight = idleOffer?.controls.find(({ label }) => label === "Light on")?.id ?? "";
+    const idleFocus = idleOffer?.controls.find(({ label }) => label === focusLabel)?.id ?? "";
     expect(idleLight).not.toBe("");
+    expect(idleFocus).not.toBe("");
     world.camera.videoBytes = 0;
     await page.getByRole("button", { name: "Start recording", exact: true }).click();
     await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).toBeVisible();
     await expect.element(lightOn).toBeEnabled();
     expect(bridge?.perform(idleLight)).toBe("refused");
+    expect(bridge?.perform(idleFocus)).toBe("refused");
     expect(thinOffer()).toMatchObject({ view: "camera", layer: "camera-recording", controls: [] });
     await page.getByRole("button", { name: "Stop recording", exact: true }).click();
     await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
@@ -7590,7 +7643,7 @@ describe("Browser hit-test", () => {
     const on = page.getByRole("radio", { name: "Flash on", exact: true });
     await expect.element(on).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
     const bridge = thinBridge();
     const flash = thinOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
     const write = Promise.withResolvers<void>();
@@ -7630,13 +7683,29 @@ describe("Browser hit-test", () => {
     await expect.element(on).not.toBeInTheDocument();
     expect(world.camera.preview?.direction).toBe("front");
     expect(bridge?.perform(flip)).toBe("refused");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to back camera", "Open last photo"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to back camera", "Open last photo"]);
     await actThin("Switch to back camera");
     await expect.element(front).toBeEnabled();
     await expect.element(on).toBeEnabled();
     const returned = await runtime.runPromise(Camera.use((machine) => machine.get()));
     expect(returned).toMatchObject({ visit: before.visit, preview: before.preview + 2, lens: "Back", mode: "Photo", permission: before.permission, mic: before.mic, film: before.film });
     expect([world.camera.preview?.direction, prompts, world.camera.photos, world.camera.savedVideos]).toEqual(["back", 0, [], []]);
+    const beforeShot = thinOffer()?.controls.find(({ label }) => label === "Focus at center")?.id ?? "";
+    expect(beforeShot).not.toBe("");
+    const saving = Promise.withResolvers<void>();
+    world.camera.photoGate = saving.promise;
+    try {
+      await page.getByRole("button", { name: "Take photo", exact: true }).click();
+      await expect.poll(() => world.camera.photos.length).toBe(1);
+      expect(bridge?.perform(beforeShot)).toBe("refused");
+      expect(thinOffer()?.controls.some(({ label }) => label === "Focus at center") ?? false).toBe(false);
+    } finally {
+      delete world.camera.photoGate;
+      saving.resolve();
+    }
+    await until(alpha, runtime, Camera, (state) => state.shot === 0);
+    await actThin("Focus at center");
+    expect([world.camera.focus.length, world.camera.photos.length, world.camera.savedVideos, prompts]).toEqual([1, 1, [], 0]);
   }, 30_000);
 
   it.each(["only the back lens", "no lens inventory"] as const)('Keeps the thin Camera preview with %s (spec/app/camera/index.md, "Story: Frame the shot")', async (inventory) => {

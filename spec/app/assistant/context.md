@@ -1076,7 +1076,11 @@ settled. Displayed address, name, messages, and composer contents stay on
 the phone. An incomplete conversation or a conversation with verification
 codes, account credentials or private financial alerts withholds its offer. A reply, attachment, send in progress or open message menu retires
 the Back offer. Camera can switch between Photo and Video when it has a live
-preview and confirms the mode. On an idle native Video preview with a light,
+preview and confirms the mode. In the standalone viewfinder, **Focus at
+center** uses the middle of the visible idle native preview. Camera
+confirms the focus request only after the same lens and preview accept
+that tap. A newer tap supersedes it. The action takes no picture and
+shares no image or coordinates. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
 light write. During ordinary standalone video recording, the only public
 state is **Recording video**. No timer value, picture, sound, control or
