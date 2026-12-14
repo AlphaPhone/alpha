@@ -6,7 +6,7 @@ import type { Grant } from "../../gen/kit__permission.ts"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Admitted, type Job, answer, contained, due, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
-import { type NoticeDesk, askAboutWaitingTap, tapNotice } from "./notices.vibe"
+import { NoticeDesk, askAboutWaitingTap, retireShadeQuestions, switchNoticeOwner, tapNotice } from "./notices.vibe"
 import { markNoticeSpent } from "./posting.vibe"
 import { From } from "../runtime/index.vibe"
 import type { Sender } from "../../gen/_machine.ts"
@@ -33,6 +33,7 @@ export interface OwnShadeRow {
 
 /** A bounded history item retained while history consent is on (max 20 items). */
 export interface ShadeHistoryItem {
+  readonly ticket: number
   readonly id: string
   readonly appLabel: string
   readonly title: string
@@ -50,6 +51,7 @@ export interface CollectionHooks {
 
 /** Snapshot of active shade rows, Alpha's own rows, and bounded history. */
 export interface ShadeSnapshot {
+  readonly ticket: number
   readonly rows: ReadonlyArray<ShadeRow>
   readonly ownRows: ReadonlyArray<OwnShadeRow>
   readonly history: ReadonlyArray<ShadeHistoryItem>
@@ -63,16 +65,18 @@ export interface ShadeShelfService {
   subscribe(listener: () => void): () => void
   setHooks(hooks: Partial<CollectionHooks>): void
   setSourceRows(rows: ReadonlyArray<ShadeRow>): void
-  setOwnRows(rows: ReadonlyArray<OwnShadeRow>): void
-  setPendingActionRow(row: ShadeRow | undefined): void
-  setPendingOwnDismiss(id: number | undefined): void
+  setOwnRows(rows: ReadonlyArray<OwnShadeRow>): boolean
+  currentRow(state: Collection.Collection, row: ShadeRow): boolean
+  reserveRow(action: "Open" | "Dismiss", row: ShadeRow): boolean
+  reserveAll(state: Collection.Collection, ticket: number): boolean
+  reserveOwn(row: OwnShadeRow, owner: number): boolean
   reset(): void
-  performListing(ticket: number): { readonly ok: boolean; readonly rows: number; readonly secret: boolean; readonly at: number }!!
-  performOpen(ticket: number): void!!
-  performDismiss(ticket: number): void!!
-  performClearAll(ticket: number): void!!
+  performListing(ticket: number): { readonly ok: boolean; readonly rows: number; readonly secret: boolean; readonly at: number }!!Collection.Machine
+  performOpen(ticket: number): void!!Collection.Machine
+  performDismiss(ticket: number): void!!Collection.Machine
+  performClearAll(ticket: number): void!!Collection.Machine
   performOpenSettings(): void!!SystemSettings
-  performDismissOwn(): void!!Posting.Machine
+  performDismissOwn(): void!!(Posting.Machine | Collection.Machine)
   syncFromState(state: Collection.Collection): void
 }
 
@@ -86,10 +90,20 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
   let openedIds: string[] = []
   let dismissedIds: string[] = []
   let settingsOpened = 0
-  let pendingRow: ShadeRow | undefined
-  let pendingOwnId: number | undefined
+  let listedTicket = 0
+  let listing: { ticket: number; rows: ShadeRow[] } | undefined
+  let pendingRow: { action: "Open" | "Dismiss"; row: ShadeRow } | undefined
+  function takeRow(action: "Open" | "Dismiss", ticket: number): ShadeRow | undefined {
+    if (ticket !== listedTicket || pendingRow?.action !== action) return undefined
+    const { row } = pendingRow
+    pendingRow = undefined
+    return row
+  }
+  let pendingAll: { ticket: number; rows: ShadeRow[] } | undefined
+  let pendingOwn: { row: OwnShadeRow; owner: number; retired: boolean } | undefined
   let hooks: Partial<CollectionHooks> = {}
   const { snapshot, subscribe, emit } = createDeskStore((): ShadeSnapshot => ({
+    ticket: listedTicket,
     rows: [...shownRows],
     ownRows: [...ownRows],
     history: [...history],
@@ -106,15 +120,38 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
     setSourceRows(rows: ReadonlyArray<ShadeRow>): void {
       sourceRows = [...rows]
     },
-    setOwnRows(rows: ReadonlyArray<OwnShadeRow>): void {
-      ownRows = [...rows]
+    setOwnRows(rows: ReadonlyArray<OwnShadeRow>): boolean {
+      if (pendingOwn !== undefined) pendingOwn.retired = true
+      ownRows = rows.map((row) => ({ ...row }))
       emit()
+      return true
     },
-    setPendingActionRow(row: ShadeRow | undefined): void {
-      pendingRow = row
+    currentRow(state: Collection.Collection, row: ShadeRow): boolean {
+      return Collection.currentShadeRow(state, listedTicket, shownRows.includes(row))
     },
-    setPendingOwnDismiss(id: number | undefined): void {
-      pendingOwnId = id
+    reserveRow(action: "Open" | "Dismiss", row: ShadeRow): boolean {
+      if (pendingRow !== undefined || pendingAll !== undefined || !shownRows.includes(row)) return false
+      pendingRow = { action, row }
+      if (action === "Dismiss") {
+        shownRows = shownRows.filter((shown) => shown !== row)
+        emit()
+      }
+      return true
+    },
+    reserveAll(state: Collection.Collection, ticket: number): boolean {
+      if (pendingAll !== undefined || pendingRow !== undefined || ticket !== listedTicket ||
+          !Collection.currentShadeRow(state, ticket, shownRows.length === state.rows)) return false
+      pendingAll = { ticket, rows: shownRows }
+      shownRows = []
+      emit()
+      return true
+    },
+    reserveOwn(row: OwnShadeRow, owner: number): boolean {
+      if (pendingOwn !== undefined || !ownRows.includes(row)) return false
+      pendingOwn = { row, owner, retired: false }
+      ownRows = ownRows.filter((shown) => shown !== row)
+      emit()
+      return true
     },
     reset(): void {
       sourceRows = []
@@ -124,48 +161,50 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
       openedIds = []
       dismissedIds = []
       settingsOpened = 0
+      listedTicket = 0
+      listing = undefined
       pendingRow = undefined
-      pendingOwnId = undefined
-      hooks = {}
+      pendingOwn = undefined
+      pendingAll = undefined
       emit()
     },
     performListing: (ticket: number) => effect {
+      const machine = try Collection.Machine
+      const refused = { ok: false, rows: 0, secret: false, at: untimed }
+      if (!Collection.canListed(try machine.get(), ticket, 0, "Phone")) return refused
+      const request = { ticket, rows: [] as ShadeRow[] }
+      listing = request
       const result = hooks.list !== undefined ? try hooks.list(ticket) : { ok: true, rows: sourceRows }
-      if (!result.ok) {
-        shownRows = []
-        emit()
-        return { ok: false, rows: 0, secret: false, at: untimed }
-      }
-      shownRows = [...result.rows]
-      const combined = [
-        ...history,
-        ...result.rows.map((row) => ({ id: row.id, appLabel: row.appLabel, title: row.title, at: row.at })),
-      ]
-      history = combined.slice(-Collection.maxKept)
-      emit()
-      const hasSecret = result.rows.some((row) => row.secret)
-      return { ok: true, rows: result.rows.length, secret: hasSecret, at: untimed }
+      const state = try machine.get()
+      if (listing !== request || !result.ok || !Collection.canListed(state, ticket, result.rows.length, "Phone") ||
+          new Set(result.rows.map((row) => row.id)).size !== result.rows.length) return refused
+      const secret = result.rows.some((row) => row.secret)
+      request.rows = result.rows.map((row) => ({ ...row, text: state.preview && !secret ? row.text : "" }))
+      return { ok: true, rows: request.rows.length, secret, at: untimed }
     },
     performOpen: (ticket: number) => effect {
-      const target = pendingRow ?? shownRows[0]
-      pendingRow = undefined
-      if (target === undefined) return
+      const state = try (try Collection.Machine).get()
+      const target = takeRow("Open", ticket)
+      if (target === undefined || !Collection.currentShadeRow(state, ticket, shownRows.includes(target))) return
       openedIds.push(target.id)
       emit()
       if (hooks.openRow !== undefined) try hooks.openRow(target, ticket)
     },
     performDismiss: (ticket: number) => effect {
-      const target = pendingRow ?? shownRows[0]
-      pendingRow = undefined
-      if (target === undefined) return
+      const state = try (try Collection.Machine).get()
+      const target = takeRow("Dismiss", ticket)
+      if (target === undefined || state.listing.status !== "Loaded" || state.listing.ticket !== ticket || state.locked) return
       dismissedIds.push(target.id)
-      shownRows = shownRows.filter((row) => row.id !== target.id)
       emit()
       if (hooks.dismissRow !== undefined) try hooks.dismissRow(target, ticket)
     },
     performClearAll: (ticket: number) => effect {
-      dismissedIds.push(...shownRows.map((row) => row.id))
-      shownRows = []
+      const state = try (try Collection.Machine).get()
+      if (ticket !== pendingAll?.ticket) return
+      const { rows } = pendingAll
+      pendingAll = undefined
+      if (ticket !== listedTicket || state.listing.status !== "Loaded" || state.listing.ticket !== ticket || state.locked) return
+      dismissedIds.push(...rows.map((row) => row.id))
       emit()
       if (hooks.clearAll !== undefined) try hooks.clearAll(ticket)
     },
@@ -179,15 +218,29 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
       try ignore((try SystemSettings).open("NotificationAccess", ""))
     },
     performDismissOwn: () => effect {
-      const targetId = pendingOwnId ?? ownRows[0]?.id
-      pendingOwnId = undefined
-      if (targetId === undefined) return
-      ownRows = ownRows.filter((row) => row.id !== targetId)
-      try ignore(markNoticeSpent(targetId))
-      emit()
+      const state = try (try Collection.Machine).get()
+      const target = pendingOwn
+      pendingOwn = undefined
+      if (target === undefined || target.retired || state.locked || state.owner !== target.owner) return
+      try ignore(markNoticeSpent(target.row.id, target.owner))
     },
     syncFromState(state: Collection.Collection): void {
       let changed = false
+      if (state.listing.status !== "Loaded" || listedTicket !== state.listing.ticket) {
+        listedTicket = 0
+        pendingRow = undefined
+        pendingAll = undefined
+      }
+      if (listing !== undefined && state.listing.ticket >= listing.ticket && state.listing.status !== "Loading") {
+        if (state.listing.status === "Loaded" && state.listing.ticket === listing.ticket) {
+          listedTicket = listing.ticket
+          shownRows = listing.rows
+          history = [...history, ...shownRows.map(({ id, appLabel, title, at }) =>
+            ({ ticket: state.listing.ticket, id, appLabel, title, at }))].slice(-Collection.maxKept)
+          changed = true
+        }
+        listing = undefined
+      }
       if (state.rows === 0 && shownRows.length > 0) {
         shownRows = []
         changed = true
@@ -199,6 +252,7 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
         history = history.slice(-state.kept)
         changed = true
       }
+      if (pendingOwn !== undefined && (state.locked || state.owner !== pendingOwn.owner)) pendingOwn.retired = true
       if (state.own === 0 && ownRows.length > 0) {
         ownRows = []
         changed = true
@@ -208,7 +262,7 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
   }
 })
 
-function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | SystemSettings | Posting.Machine, SentBy<Admitted<typeof Collection.admits>>> {
+function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | SystemSettings | Posting.Machine | Collection.Machine, SentBy<Admitted<typeof Collection.admits>>> {
   return match (fx.act) {
     when "Listing": answer(
       `collection-list-${fx.ticket}`,
@@ -245,15 +299,25 @@ const collectionMachine = reacting(Collection, {
 const syncingShelf = started(effect {
   const machine = try Collection.Machine
   const shelf = try ShadeShelf
-  try Stream.runForEach(machine.changes, (state) => sync(() => shelf.syncFromState(state)))
+  try Stream.runForEach(machine.changes, effect () => {
+    const state = try machine.get()
+    shelf.syncFromState(state)
+    try retireShadeQuestions(state)
+  })
 }, "syncing notification shade shelf")
 
 // spec/app/notices/collection.md, "Changing owner forgets everything collected, the consent, which is the new owner's to give, and the own rows of the owner before"
 /** Switch the signed-in owner for notification shade collection, forgetting prior consent and history. */
-export effect function switchCollectionOwner(signedIn: number): boolean!!Collection.Machine {
+export effect function switchCollectionOwner(signedIn: number): boolean!!(Collection.Machine | Notices.Machine | NoticeDesk | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canSwitchOwner(try machine.get(), signedIn, "Phone")) return false
-  return try contained(machine.send({ type: "switchOwner", signedIn }, From.phone), "switching collection owner")
+  const shelf = try ShadeShelf
+  const changed = try contained(machine.send({ type: "switchOwner", signedIn }, From.phone, () => {
+    shelf.reset()
+    return true
+  }), "switching collection owner")
+  if (changed && (try NoticeDesk).snapshot().signedIn !== signedIn) try switchNoticeOwner(signedIn)
+  return changed
 }
 
 // spec/app/notices/collection.md, "Only the owner signed in turns collection, previews and history on or off; previews and history need collection on"
@@ -311,11 +375,12 @@ export effect function setPhoneLocked(locked: boolean): boolean!!Collection.Mach
 
 // spec/app/notices/collection.md, "The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent"
 /** Update Alpha's own notice rows displayed in the shade when channel is on and phone is unlocked. */
-export effect function showOwnNotices(rows: ReadonlyArray<OwnShadeRow>, channel: boolean): boolean!!(Collection.Machine | ShadeShelf) {
-  ;(try ShadeShelf).setOwnRows(rows)
+export effect function showOwnNotices(rows: ReadonlyArray<OwnShadeRow>, channel: boolean, owner: number): boolean!!(Collection.Machine | ShadeShelf) {
+  const shelf = try ShadeShelf
   const machine = try Collection.Machine
-  if (!Collection.canShowOwn(try machine.get(), rows.length, "Phone")) return false
-  return try contained(machine.send({ type: "showOwn", rows: rows.length, channel }, From.phone), "showing Alpha own notices")
+  if (new Set(rows.map((row) => row.id)).size !== rows.length) return false
+  return try contained(machine.send({ type: "showOwn", rows: rows.length, channel }, From.phone, (state) =>
+    owner === state.owner && shelf.setOwnRows(channel && !state.locked ? rows : [])), "showing Alpha own notices")
 }
 
 // spec/app/notices/collection.md, "A row is opened only through its own app, never when it is secret, and only while the phone is unlocked"
@@ -323,8 +388,9 @@ export effect function showOwnNotices(rows: ReadonlyArray<OwnShadeRow>, channel:
 export effect function openShadeRow(row: ShadeRow, by: Sender<"Owner"> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canOpen(try machine.get(), row.owned, row.secret, by)) return false
-  ;(try ShadeShelf).setPendingActionRow(row)
-  return try contained(machine.send({ type: "open", owned: row.owned, secret: row.secret }, by), "opening shade row")
+  const shelf = try ShadeShelf
+  return try contained(machine.send({ type: "open", owned: row.owned, secret: row.secret }, by, (state) =>
+    shelf.currentRow(state, row) && shelf.reserveRow("Open", row)), "opening shade row")
 }
 
 // spec/app/notices/collection.md, "A row its app lets be cleared can be dismissed, and Clear all dismisses every row, each against the listing shown, never while locked"
@@ -332,16 +398,17 @@ export effect function openShadeRow(row: ShadeRow, by: Sender<"Owner"> = From.ow
 export effect function dismissShadeRow(row: ShadeRow, by: Sender<"Owner"> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canDismiss(try machine.get(), row.clearable, by)) return false
-  ;(try ShadeShelf).setPendingActionRow(row)
-  return try contained(machine.send({ type: "dismiss", clearable: row.clearable }, by), "dismissing shade row")
+  const shelf = try ShadeShelf
+  return try contained(machine.send({ type: "dismiss", clearable: row.clearable }, by, (state) =>
+    shelf.currentRow(state, row) && shelf.reserveRow("Dismiss", row)), "dismissing shade row")
 }
 
 // spec/app/notices/collection.md, "A row its app lets be cleared can be dismissed, and Clear all dismisses every row, each against the listing shown, never while locked"
 /** Dismiss all collected rows on an unlocked phone. */
-export effect function clearAllShadeRows(by: Sender<"Owner"> = From.owner): boolean!!Collection.Machine {
+export effect function clearAllShadeRows(ticket: number, by: Sender<"Owner"> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
-  if (!Collection.canClearAll(try machine.get(), by)) return false
-  return try contained(machine.send({ type: "clearAll" }, by), "clearing all shade rows")
+  const shelf = try ShadeShelf
+  return try contained(machine.send({ type: "clearAll" }, by, (state) => shelf.reserveAll(state, ticket)), "clearing all shade rows")
 }
 
 // spec/app/notices/collection.md, "The owner can clear the history"
@@ -354,27 +421,29 @@ export effect function clearShadeHistory(by: Sender<"Owner"> = From.owner): bool
 
 // spec/app/notices/collection.md, "An own notice is dismissed only on an unlocked phone, which withdraws its delivery"
 /** Dismiss one of Alpha's own notices from the shade, withdrawing its delivery. */
-export effect function dismissOwnRow(id: number, by: Sender<"Owner"> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
+export effect function dismissOwnRow(row: OwnShadeRow, by: Sender<"Owner"> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canDismissOwn(try machine.get(), by)) return false
-  ;(try ShadeShelf).setPendingOwnDismiss(id)
-  return try contained(machine.send({ type: "dismissOwn" }, by), "dismissing own notice")
+  const shelf = try ShadeShelf
+  return try contained(machine.send({ type: "dismissOwn" }, by, (state) => shelf.reserveOwn(row, state.owner)), "dismissing own notice")
 }
 
 // spec/app/notices/index.md, "Story: Ask Alpha about a notice"
 /** Hand a shade row to the notice tap router to review and ask Alpha about it. */
-export effect function askAboutShadeRow(row: ShadeRow, owner: number): number!!(Notices.Machine | NoticeDesk) {
+export effect function askAboutShadeRow(row: ShadeRow, owner: number): number!!(Notices.Machine | NoticeDesk | Collection.Machine | ShadeShelf) {
+  const shelf = try ShadeShelf
+  const state = try (try Collection.Machine).get()
+  if (row.secret || state.owner !== owner || !shelf.currentRow(state, row)) return 0
   const token = try tapNotice({
     source: "Shade",
     title: row.title,
     appLabel: row.appLabel,
-    text: row.secret ? "" : row.text,
+    text: state.previews ? row.text : "",
     asks: true,
-    reviewable: !row.secret,
+    reviewable: true,
     owner,
-    signedIn: owner,
-  })
-  if (token > 0) try ignore(askAboutWaitingTap())
+  }, (live) => live.owner === owner && live.previews === state.previews && shelf.currentRow(live, row))
+  if (token > 0) try ignore(askAboutWaitingTap(token))
   return token
 }
 

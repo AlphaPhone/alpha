@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.chatkit
 
+import ai.alphacompute.notifications.NotificationPrivacyFilter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -58,7 +59,10 @@ object ChatTimeFormatter {
 
 object OtpRedactionGuard {
     private val otpCodeRegex = Regex("""(?<!\p{Nd})(?:\p{Nd}{3}[-\p{Zs}]\p{Nd}{3}|\p{Nd}{4,8})(?!\p{Nd})""")
-    private val setupUri = Regex("""(?:sgnl://(?:linkdevice|transfer)\?|signalcaptcha://|tg://login\?)""", RegexOption.IGNORE_CASE)
+    private val ordinaryCode = Regex(
+        """\b(?:promo|coupon|discount|tracking)\s+code\b(?:\s+is\b)?[\s:=#-]+${otpCodeRegex.pattern}\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val otpKeywords = listOf(
         "code",
         "verification",
@@ -73,14 +77,17 @@ object OtpRedactionGuard {
         "auth",
     )
 
-    fun looksLikeVerificationMessage(body: String): Boolean {
-        if (!otpCodeRegex.containsMatchIn(body)) return false
-        val lower = body.lowercase(Locale.ROOT)
+    private fun protectedContent(text: String): Boolean = NotificationPrivacyFilter.isSensitiveText(text)
+
+    private fun hasNumericCodeHint(body: String): Boolean {
+        val remaining = ordinaryCode.replace(body, " ")
+        if (!otpCodeRegex.containsMatchIn(remaining)) return false
+        val lower = remaining.lowercase(Locale.ROOT)
         return otpKeywords.any { lower.contains(it) }
     }
 
     fun containsCredential(text: String?): Boolean =
-        !text.isNullOrBlank() && (looksLikeVerificationMessage(text) || ("://" in text && setupUri.containsMatchIn(text)))
+        !text.isNullOrBlank() && (protectedContent(text) || hasNumericCodeHint(text))
 
     fun looksLikeSensitiveThread(
         chatId: String,
@@ -90,7 +97,8 @@ object OtpRedactionGuard {
         return recentBodies.any(::containsCredential)
     }
 
-    fun redactCodes(text: String): String = otpCodeRegex.replace(text, "******")
+    fun redactCodes(text: String): String =
+        if (protectedContent(text)) "******" else otpCodeRegex.replace(text, "******")
 }
 
 object ChatClipboardHelper {

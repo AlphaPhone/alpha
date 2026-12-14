@@ -37,10 +37,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -177,7 +179,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             val observed by transport.ownerSession.collectAsState()
             if (session == null || session !== observed) {
                 AlphaAppTheme {
-                    AlphaCoreWaitingScreen(onRetry = transport::connect)
+                    AlphaCoreWaitingScreen(transport)
                 }
                 return@setContent
             }
@@ -197,7 +199,14 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     ) {
         val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
         AlphaAppTheme(themeMode = themeMode) {
-            val uiState by store.uiState.collectAsState()
+            val uiState = store.uiState.collectAsState().value
+            val foreground = if (topResumed) foregroundVisitToken else null
+            val copyShown: (String) -> Unit = { text ->
+                store.copyShown(uiState, text, current = {
+                    foreground != null && foreground === foregroundVisitToken && isCurrent(session) &&
+                        displayedState === uiState && AlphaCrossAppIntents.isUnlocked(this)
+                }, write = ::copySensitive)
+            }
             val contextSnapshot = remember(uiState) { WalletContextBuilder.fromState(uiState) }
 
             PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot, uiState) {
@@ -230,11 +239,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 onSwitchWallet = { on -> sessionScope.launch { store.switchWallet(on) } },
                 onOpenReceive = { store.openReceiveSheet() },
                 onSelectReceiveFamily = store::selectReceiveFamily,
-                onCopyAddress = { address ->
-                    if (session === transport.ownerSession.value && session === activeSession) {
-                        copyAddressToClipboard(address)
-                    }
-                },
+                onCopyAddress = copyShown,
                 onOpenSend = store::openSendSheet,
                 onSelectSendHolding = store::selectSendHolding,
                 onUpdateSendRecipient = store::updateSendRecipient,
@@ -263,9 +268,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
                 },
                 onSelectPass = store::selectPass,
                 onTogglePassBrightness = store::togglePassBrightness,
-                onCopyPassCode = { code ->
-                    if (isCurrent(session) && store.uiState.value.selectedPass?.barcodeValue == code) copyPassCodeToClipboard(code)
-                },
+                onCopyPassCode = copyShown,
                 onOpenBankLink = { url ->
                     if (isCurrent(session) && store.passVisit == visit && store.uiState.value.passes.any {
                             it.kind == PassKind.BANK_LINK && it.bankUrl == url && !it.archived
@@ -336,6 +339,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     }
 
     override fun onStop() {
+        if (activeSession != null) store.hideReceive()
         contextPublisher.disconnect()
         super.onStop()
     }
@@ -370,20 +374,15 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         currentScreen()
     }
 
-    private fun copyAddressToClipboard(address: String) {
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("Wallet address", address))
-        store.markAddressCopied(address)
-    }
-
-    private fun copyPassCodeToClipboard(code: String) {
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
-        val clip = ClipData.newPlainText("Pass code", code)
+    private fun copySensitive(text: String): Boolean {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
+        val label = UUID.randomUUID().toString()
+        val clip = ClipData.newPlainText(label, text)
         clip.description.extras = android.os.PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
         clipboard.setPrimaryClip(clip)
-        store.markPassCodeCopied(code)
+        return label == clipboard.primaryClipDescription?.label?.toString()
     }
 
     private fun launchPkpassPicker(session: ResidentSession) {
@@ -415,7 +414,7 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
             store.reportBankLinkResult(opened = false)
             return
         }
-        val alphaBrowserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).apply {
+        val alphaBrowserIntent = Intent(Intent.ACTION_VIEW, target.url.toUri()).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             setPackage(target.preferredBrowserPackage)
         }

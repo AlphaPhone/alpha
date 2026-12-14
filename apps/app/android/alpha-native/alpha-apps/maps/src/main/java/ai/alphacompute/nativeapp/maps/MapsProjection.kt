@@ -30,7 +30,13 @@ data class TileCoord(
     val z: Int,
     val x: Int,
     val y: Int,
-)
+) {
+    // spec/app/maps/credits.md, "Under both lies the map two zooms coarser, reaching further past the view for a long drag or a zoom out"
+    internal fun ancestor(levels: Int): TileCoord? {
+        if (levels !in 1..2 || z - levels < MapsProjection.MIN_ZOOM.toInt()) return null
+        return TileCoord(z - levels, x shr levels, y shr levels)
+    }
+}
 
 data class VisibleTilePlacement(
     val coord: TileCoord,
@@ -52,11 +58,12 @@ enum class TravelMode(
     ;
 
     companion object {
-        fun fromWire(raw: String?): TravelMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        fun fromWire(raw: String?): TravelMode? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            null, "d", "drive", "driving", "car" -> DRIVE
             "w", "walk", "walking", "foot" -> WALK
             "b", "bicycle", "bike", "cycling" -> BICYCLE
             "r", "transit" -> TRANSIT
-            else -> DRIVE
+            else -> null
         }
     }
 }
@@ -118,6 +125,9 @@ object MapsProjection {
         val lat = Math.toDegrees(atan(sinh(n)))
         return GeoPoint(latitude = clampLatitude(lat), longitude = normalizeLongitude(lng))
     }
+
+    /** The search field covers the top of the map. Exclude only the extra height covered below it. */
+    internal fun coveredBottom(topPx: Int, bottomPx: Int): Int = (bottomPx - topPx).coerceAtLeast(0)
 
     fun latLngToScreenOffset(
         point: GeoPoint,
@@ -297,7 +307,7 @@ object MapsIntentParser {
         val params = parseQueryParams(body.trimStart('?'))
         val qRaw = params["q"]?.trim().orEmpty()
         if (qRaw.isEmpty()) return null
-        val mode = TravelMode.fromWire(params["mode"])
+        val mode = TravelMode.fromWire(params["mode"]) ?: return null
         val labeled = LABELED_COORD_REGEX.matchEntire(qRaw)
         if (labeled != null) {
             return ParsedMapsIntent(

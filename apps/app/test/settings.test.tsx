@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { Effect } from "effect";
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Activity from "../gen/app__settings__activity.effect.vibe";
 import * as Android from "../gen/app__settings__android.effect.vibe";
@@ -7,6 +8,7 @@ import * as Carrier from "../gen/app__settings__carrier.effect.vibe";
 import * as Developer from "../gen/app__settings__developer.effect.vibe";
 import * as Facts from "../gen/app__settings__facts.effect.vibe";
 import * as Licences from "../gen/app__settings__licences.effect.vibe";
+import * as LocalPii from "../gen/app__settings__localPii.effect.vibe";
 import * as Network from "../gen/app__settings__network.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
@@ -16,7 +18,10 @@ import * as Walkthrough from "../gen/app__startup__access.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
-import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Collection } from "../gen/app__notices__collection.effect.vibe";
+import { Machine as PhoneDetails } from "../gen/app__phone__details.effect.vibe";
+import { Machine as Listener } from "../gen/app__voice__listener.effect.vibe";
+import { Machine as conversationMachine } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
@@ -26,16 +31,22 @@ import { openPlanFromReply } from "../src/account/allowance.vibe";
 import { showSection } from "../src/account/agent.vibe";
 import { accountShelfSnapshot, googleAccessKey } from "../src/account/bridge.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
+import { profileShelf } from "../src/account/profile.vibe";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import assistant from "../src/assistant/index.tsx";
+import { screenAction, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
+import collection from "../src/notices/SettingsCollection.tsx";
+import phoneDetails from "../src/phone/settingsDetails.tsx";
+import { Agent } from "../src/platform/index.vibe";
 import { reportOf } from "../src/settings/about.vibe";
 import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
-import { From } from "../src/runtime/index.vibe";
+import { passwordProviderShelf } from "../src/settings/passwords.vibe";
+import { From, storeKey } from "../src/runtime/index.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { sendTyped } from "./review-support.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
@@ -75,6 +86,20 @@ const tap = (title: string) => drawn(() => {
 });
 
 const page = (alpha: Awaited<ReturnType<typeof open>>["alpha"]) => alpha.runtime.runPromise(Pages.Machine.use((pages) => pages.get())).then((state) => state.page);
+
+// spec/app/settings/index.md, "A row opens only an admitted page that hangs from the page showing, at its top"
+async function pressInGeneral(alpha: Awaited<ReturnType<typeof open>>["alpha"], label: string) {
+  const chat = assistant.runtime(alpha);
+  await until(alpha, chat, conversationMachine, (state) => state.observing && state.context.section === "General");
+  const { context, observing } = await chat.runPromise(conversationMachine.use((conversation) => conversation.get()));
+  const words = `Press ${label}`;
+  const visit = screenVisit(screenShown("settings", context.revision, context.sensitive, observing, false, words), words);
+  await drawn(async () => {
+    const receipt = chat.runPromise(screenAction({ type: "screen_press", label }, () => Promise.resolve(true), false, visit));
+    await later(alpha, 150);
+    expect(await receipt).toEqual({ kind: "applied" });
+  });
+}
 
 /** Back closes the Account sheet onto the top of Settings. */
 async function backFromAccount(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
@@ -118,10 +143,21 @@ async function settingsOver(running: Awaited<ReturnType<typeof open>>, world: Sc
   return { ...running, world, machines };
 }
 
+const untilProfile = (
+  alpha: Awaited<ReturnType<typeof open>>["alpha"],
+  expected: object = { tag: "Read", plan: { tag: "PlanRead" } },
+  timeout = 1_000,
+) => drawn(async () => {
+  const shelf = await alpha.runtime.runPromise(profileShelf);
+  await vi.waitFor(() => expect(shelf.snapshot()).toMatchObject(expected), { timeout });
+});
+
 async function openAccountPlans(world: Scene) {
-  await settingsOpen(world);
+  const { alpha } = await settingsOpen(world);
   await tap("Account");
+  await untilProfile(alpha);
   await viewPlans();
+  return alpha;
 }
 
 async function viewPlans() {
@@ -189,22 +225,56 @@ describe("Settings", () => {
     }
   });
 
+  // spec/app/account/session.md, "A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way"
+  it("uses another tab's session change only as a hint to verify the current browser account", async () => {
+    const world = scene();
+    const { alpha } = await settingsOpen(world);
+    await until(alpha, alpha.runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
+    const key = storeKey(Session.Machine.key, 1);
+    const hint = (changed: string | null) => drawn(() => window.dispatchEvent(new StorageEvent("storage", { key: changed, newValue: "untrusted" })));
+    const active = () => alpha.runtime.runPromise(Session.Machine.use((session) => session.get()));
+    const first = await active();
+    const pending = Promise.withResolvers<void>();
+    world.accountAnswer = pending.promise;
+    const reads = world.accountReads;
+    try {
+      await hint(key);
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(reads));
+    } finally {
+      delete world.accountAnswer;
+      await drawn(() => pending.reject(new Error("offline")));
+    }
+    expect((await active()).store.ticket).toBe(first.store.ticket);
+    world.signedIn = false;
+    await hint("unrelated");
+    expect((await active()).account).toBe(first.account);
+    await hint(key);
+    await until(alpha, alpha.runtime, Session.Machine, (s) => s.known && s.account === 0);
+    world.signedIn = true;
+    await hint(null);
+    await until(alpha, alpha.runtime, Session.Machine, (s) => Session.currentSignIn(s) > first.signIn);
+  });
+
   it('Recovers an unavailable browser account only after Try again (spec/app/account/session.md, "A sign-in the phone cannot read is said so and can be read again")', async () => {
     const world = { ...scene(), signedIn: false };
     const { alpha } = await settingsOpen(world);
+    await untilProfile(alpha, { tag: "SignInRequired" });
     await vi.waitFor(() => expect(titled("Account")?.textContent).toContain("Signed out"));
     await tap("Account");
+    await untilProfile(alpha, { tag: "SignInRequired" });
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Unavailable"));
 
     world.signedIn = true;
     expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain(account.email);
     await press("Try again");
+    await untilProfile(alpha, { tag: "Read" });
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(account.email));
     await backFromAccount(alpha);
 
     world.signedIn = false;
     await drawn(() => titled("Account")?.focus());
     await tap("Account");
+    await untilProfile(alpha, { tag: "SignInRequired" });
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Unavailable"));
     await press("Back");
     await returnedToAccountRow(alpha);
@@ -259,19 +329,21 @@ describe("Settings", () => {
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
     // spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
-    await alpha.runtime.runPromise(Pages.Machine.use((pages) => pages.send({ type: "openSection", page: "Display" })));
+    await drawn(() => alpha.runtime.runPromise(Pages.Machine.use((pages) => pages.send({ type: "openSection", page: "Display" }))));
     await press("Settings");
     await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "Display");
     await hardware("back");
     expect(await page(alpha)).toBe("General");
     await hardware("back");
     // spec/app/settings/index.md, "Each page links to what another area owns there": the Account row and sheet read the signed-in account and Back returns to Settings.
+    await untilProfile(alpha, { tag: "Read" });
     await vi.waitFor(() => expect(titled("Account")?.textContent).toContain(account.email));
     const settingsScreen = seeScreen(document);
     expect(settingsScreen?.controls.map(({ control }) => control.label)).toContain("Account");
     expect(settingsScreen?.text).not.toContain(account.email);
     await tap("Account");
     await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
+    await untilProfile(alpha);
     const shownBalance = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(12.5);
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(account.email));
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain(shownBalance));
@@ -293,6 +365,7 @@ describe("Settings", () => {
     world.signedIn = false;
     await tap("Account");
     await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
+    await untilProfile(alpha, { tag: "SignInRequired" });
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Sign-in required"));
     expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain(account.email);
     expect(document.querySelector('[aria-label="Cloud plan"]')).toBeNull();
@@ -410,13 +483,14 @@ describe("Settings", () => {
     await until(alpha, runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
     await until(alpha, runtime, Plan.Machine, (s) => s.standing === "Unfunded");
     const visit = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()));
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent })));
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent }))));
     const { route } = await visit();
-    expect(await alpha.runtime.runPromise(openPlanFromReply(route - 1))).toBe(false);
+    expect(await act(() => alpha.runtime.runPromise(openPlanFromReply(route - 1)))).toBe(false);
     expect((await visit()).assistant).toBe(detent);
-    expect(await alpha.runtime.runPromise(openPlanFromReply(route))).toBe(true);
+    expect(await act(() => alpha.runtime.runPromise(openPlanFromReply(route)))).toBe(true);
     expect((await visit()).assistant).toBe("Bar");
     await until(alpha, runtime, Plan.Machine, (s) => s.funding);
+    await untilProfile(alpha);
     await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
     expect(document.querySelector<HTMLDetailsElement>('[role="dialog"] details')?.open).toBe(true);
     expect(checkout.starts).toEqual([]);
@@ -424,7 +498,7 @@ describe("Settings", () => {
     await backFromAccount(alpha);
     await until(alpha, runtime, Plan.Machine, (s) => !s.funding);
     const shown = await visit();
-    expect(await runtime.runPromise(showSection("billing", { route: shown.route, signIn: -1 }))).toBe(false);
+    expect(await act(() => runtime.runPromise(showSection("billing", { route: shown.route, signIn: -1 })))).toBe(false);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -433,6 +507,7 @@ describe("Settings", () => {
     const world = { ...scene(), phone: true, checkout };
     const { alpha } = await settingsOpen(world);
     const reviewPlus = async () => {
+      await untilProfile(alpha);
       await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
       await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
       await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
@@ -469,6 +544,7 @@ describe("Settings", () => {
     checkout.paid = true;
     checkout.returned = checkoutSession;
     await drawn(() => window.dispatchEvent(new Event("alpha-billing-return")));
+    await untilProfile(alpha, { plan: { tag: "PlanRead", name: "Plus" } });
     await vi.waitFor(() => expect(checkout.confirmations).toEqual([checkoutSession]));
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("Plus"));
     checkout.returned = checkoutSession;
@@ -476,17 +552,83 @@ describe("Settings", () => {
     expect(checkout.confirmations).toEqual([checkoutSession]);
   });
 
+  it('clears both code drafts and the revealed referral on refresh and cached reopen (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
+    const referral = { code: "81D4E6A20F", total_referrals: 0, is_active: true };
+    const world: Scene = { ...scene(), phone: true, redemption: { calls: [], referral } };
+    const { alpha } = await settingsOpen(world);
+    const shelf = await alpha.runtime.runPromise(profileShelf);
+    const freshPlan = async (after: number) => {
+      await drawn(() => new Promise<void>((resolve) => {
+        const check = () => {
+          const page = shelf.snapshot();
+          if (page.tag !== "Read" || page.plan?.tag !== "PlanRead" || page.codeVisit === undefined || page.codeVisit <= after) return;
+          unsubscribe();
+          resolve();
+        };
+        const unsubscribe = shelf.subscribe(check);
+        check();
+      }));
+      const page = shelf.snapshot();
+      if (page.tag !== "Read" || page.plan?.tag !== "PlanRead" || page.codeVisit === undefined) throw new Error("Plan owner changed");
+      expect(page.codeVisit).toBeGreaterThan(after);
+      return page.codeVisit;
+    };
+    await tap("Account");
+    const opened = await freshPlan(0);
+    const form = (name: string) => {
+      const field = document.querySelector<HTMLInputElement>('input[name="' + name + '"]');
+      if (!field) throw new Error("Missing code input");
+      return field;
+    };
+    const reveal = async () => {
+      const input = await vi.waitFor(() => form("referral"));
+      await drawn(() => input.closest("details")?.querySelector("summary")?.click());
+      await press("Show my referral code");
+      await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(referral.code));
+    };
+    await reveal();
+    const old = form("referral");
+    old.value = "FRIEND-2026";
+    form("subscriptionCode").value = "ABCD-2345-EFGH-6789";
+    await drawn(() => shelf.refresh());
+    await vi.waitFor(() => expect(old.isConnected).toBe(false));
+    const refreshed = await freshPlan(opened);
+    expect(form("referral").value).toBe("");
+    expect(form("subscriptionCode").value).toBe("");
+    expect(document.body.textContent).not.toContain(referral.code);
+    await reveal();
+    await backFromAccount(alpha);
+    const check = Promise.withResolvers<void>();
+    const reads = world.accountReads;
+    world.accountAnswer = check.promise;
+    try {
+      await tap("Account");
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(reads));
+      expect(document.querySelector('input[name="referral"]')).toBeNull();
+      expect(document.body.textContent).not.toContain(referral.code);
+    } finally {
+      delete world.accountAnswer;
+      await drawn(() => check.resolve());
+    }
+    await freshPlan(refreshed);
+    expect(form("referral").value).toBe("");
+    expect(document.body.textContent).not.toContain(referral.code);
+  });
+
   it('Redeems the owner’s code once and refreshes the plan (spec/app/account/codes.md, "Story: Redeem a code")', async () => {
     const redemption: RedemptionScene = { calls: [] };
-    await settingsOpen({ ...scene(), phone: true, redemption });
+    const { alpha } = await settingsOpen({ ...scene(), phone: true, redemption });
     await tap("Account");
-    await vi.waitFor(() => {
+    await untilProfile(alpha);
+    const control = await vi.waitFor(() => {
       const form = [...document.querySelectorAll("summary")].find((row) => row.textContent === "Redeem code");
       if (!form) throw new Error("No redemption control");
-      return drawn(() => form.click());
+      return form;
     });
+    await drawn(() => control.click());
     await fill("Redemption code", "ABCD-2345-EFGH-6789");
     await press("Redeem");
+    await untilProfile(alpha, { plan: { tag: "PlanRead", name: "Plus" } });
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Code redeemed"));
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("Plus"));
     const key: unknown = expect.any(String);
@@ -503,7 +645,7 @@ describe("Settings", () => {
       },
       verify: ({ code, attempt }) => confirmBillingAccount(world, code === "123456" && attempt === 1),
     };
-    await openAccountPlans(world);
+    const alpha = await openAccountPlans(world);
     await vi.waitFor(() => expect(button("Manage billing")).toBeDefined());
     await press("Manage billing");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open billing."));
@@ -529,6 +671,7 @@ describe("Settings", () => {
     checkout.returned = "cs_test_other";
     checkout.change = { revision: 3, ending: true, commands: [] };
     await seen(true);
+    await untilProfile(alpha, { plan: { subscription: { revision: 3 } } });
     await vi.waitFor(() => expect(checkout.returned).toBeNull());
     await viewPlans();
     await vi.waitFor(() => expect(button("Keep plan")).toBeDefined());
@@ -553,7 +696,7 @@ describe("Settings", () => {
         return confirmBillingAccount(world, code === "654321" && method === "sms");
       },
     };
-    await openAccountPlans(world);
+    const alpha = await openAccountPlans(world);
     const available = (name: string) => vi.waitFor(() => expect(button(name)).toBeDefined(), { timeout: 10_000 });
     await available("Cancel plan");
     await press("Cancel plan");
@@ -573,9 +716,11 @@ describe("Settings", () => {
     expect(emailed).toEqual([account.email]);
     expect(change.commands).toEqual([]);
     await press("Cancel plan");
+    await untilProfile(alpha, { plan: { subscription: { revision: 3 } } }, 10_000);
     await available("Keep plan");
     expect(change.commands).toMatchObject([{ kind: "cancel", status: "succeeded", expectedRevision: 2, resultRevision: 3 }]);
     await press("Keep plan");
+    await untilProfile(alpha, { plan: { subscription: { revision: 4 } } }, 10_000);
     await available("Cancel plan");
     expect(change.commands).toMatchObject([
       { kind: "cancel", status: "succeeded", expectedRevision: 2, resultRevision: 3 },
@@ -594,8 +739,8 @@ describe("Settings", () => {
   });
 
   describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
-    it("Change what only Android can change (spec/app/settings/android.md, \"Story: Change what only Android can change\")", async () => {
-      const { alpha, machines, world } = await settingsOpen({ ...scene(), phone });
+    it("Change what only Android can change (spec/app/settings/android.md, \"Story: Change what only Android can change\"; spec/app/assistant/context.md, \"Story: Let my agent see the screen in front and work its controls\")", async () => {
+      const { alpha, machines, world } = await settingsOpen({ ...scene(), phone }, "assistant");
       await until(alpha, machines, Facts.Machine, (state) => state.read.read.status === "Loaded");
       expect(Boolean(button("Refresh"))).toBe(phone);
       await press("General");
@@ -603,11 +748,13 @@ describe("Settings", () => {
       // spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to": only on a phone does General offer Wi-Fi.
       if (!phone) return void expect(titled("Wi-Fi")).toBeUndefined();
       // spec/app/settings/android.md, "Android says whether it opened that page, a nearby one, or none"
-      await tap("Wi-Fi");
+      await pressInGeneral(alpha, "Wi-Fi");
       await until(alpha, machines, Android.Machine, (s) => s.start.read.status !== "Loading");
       const exactly = await machines.runPromise(Android.Machine.use((android) => android.get()));
       expect(exactly.told).toBe("Silent");
-      await tap("Mobile data");
+      await pressInGeneral(alpha, "Bluetooth");
+      await until(alpha, machines, Android.Machine, (s) => s.target === "BluetoothDevices" && s.start.read.status === "Loaded");
+      await pressInGeneral(alpha, "Mobile data");
       await until(alpha, machines, Android.Machine, (s) => s.told === "SaidNearby");
       // spec/app/settings/android.md, "Alpha's alert, permission and photo pages open for Alpha itself, never for another app, and a channel's page names its channel"
       await tap("Notifications");
@@ -615,14 +762,15 @@ describe("Settings", () => {
       await until(alpha, machines, Android.Machine, (s) => s.target === "AlphaAlerts" && s.start.read.status === "Loaded");
       await tap("Reminders");
       await until(alpha, machines, Android.Machine, (s) => s.target === "AlertChannel" && s.start.read.status === "Loaded");
-      expect(world.settings.opened).toEqual(["wifi", "mobile", "notifications", "channel opaque-reminders"]);
+      expect(world.settings.opened).toEqual(["wifi", "bluetooth", "mobile", "notifications", "channel opaque-reminders"]);
     });
   });
 
   async function reviewOtherApps() {
-    const { world } = await settingsOpen();
+    const { alpha, world } = await settingsOpen();
     await press("General");
     await tap("Notifications");
+    await until(alpha, collection.runtime(alpha), Collection, (s) => s.panel.phase === "PolicyReady");
     await vi.waitFor(() => expect(titled("Other apps")).toBeDefined());
     await tap("Other apps");
     return world;
@@ -790,9 +938,12 @@ describe("Settings", () => {
   it(`Shows and opens Proton Pass only from the owner's native Password manager (spec/app/settings/facts.md, "Story: Manage my saved passwords")`, async () => {
     const sceneWithProton = { ...scene(), phone: true };
     sceneWithProton.settings.passwordProvider = { installation: "absent", selection: "none", support: "available" };
-    const { world } = await settingsOpen(sceneWithProton);
+    const { alpha, machines, world } = await settingsOpen(sceneWithProton);
     await press("Privacy");
     await press("Password manager");
+    await until(alpha, machines, Facts.Machine, (s) => s.vault.front && s.read.read.status === "Loaded");
+    const provider = machines.runSync(passwordProviderShelf);
+    await drawn(() => vi.waitFor(() => expect(provider.snapshot()?.installation).toBe("absent")));
     await vi.waitFor(() => expect(button(/^Proton Pass/)?.textContent).toContain("Not installed"));
     expect(world.settings.opened).toEqual([]);
     expect(button("Get Proton Pass")).toBeUndefined();
@@ -805,6 +956,8 @@ describe("Settings", () => {
     world.settings.passwordProvider = { installation: "installed", selection: "proton", support: "available" };
     await vi.waitFor(() => expect(button("Refresh password provider status")?.disabled).toBe(false));
     await press("Refresh password provider status");
+    await until(alpha, machines, Facts.Machine, (s) => s.vault.front && s.read.read.status === "Loaded");
+    await drawn(() => vi.waitFor(() => expect(provider.snapshot()?.installation).toBe("installed")));
     await vi.waitFor(() => expect(button(/^Proton Pass/)?.textContent).toContain("Verified"));
     expect(button("Get Proton Pass")).toBeUndefined();
     expect(document.body.textContent).toContain("Selected");
@@ -832,8 +985,9 @@ describe("Settings", () => {
 
     const world = { ...scene(), phone: true, image: true };
     world.settings.listener = listener;
-    const { alpha } = await settingsOpen(world);
+    const { alpha, machines } = await settingsOpen(world);
     await press("Privacy");
+    await until(alpha, machines, Listener, (s) => s.known && s.report.on);
     const listening = () => {
       const row = titled("Listening");
       return row instanceof HTMLLabelElement ? document.getElementById(row.htmlFor) : undefined;
@@ -862,6 +1016,7 @@ describe("Settings", () => {
     listener.status = { available: true, state: "PAUSED_CALL", label: "Paused", consented: true, listening: false, microphoneOpen: false };
     await seen(false);
     await seen(true);
+    await until(alpha, machines, Listener, (s) => s.known && s.report.paused);
     await vi.waitFor(() => expect(titled("Listening")?.textContent).toContain("Paused during a call"));
   });
 
@@ -887,6 +1042,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Notifications")?.hasAttribute("disabled")).toBe(false));
     await tap("Notifications");
     await until(alpha, machines, Pages.Machine, (s) => s.page === "PrivacyNotifications");
+    await until(alpha, collection.runtime(alpha), Collection, (s) => s.panel.phase === "PolicyReady");
     await vi.waitFor(() => expect(titled("Other apps")?.hasAttribute("disabled")).toBe(false));
     await tap("Notifications");
     await vi.waitFor(() => expect(world.settings.opened.at(-1)).toBe("notifications"));
@@ -958,7 +1114,7 @@ describe("Settings", () => {
     const world = { ...scene(), phone: true };
     const { alpha } = await open(world, "notice");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.size === 100 && s.keeping.read.status !== "Loading");
-    const asked = (operation: DeviceOperation, current = true) => executeMedia(alpha, operation, { proposalId: "asked", operationId: "asked", attemptId: 1 }, { current: () => Promise.resolve(current) });
+    const asked = (operation: DeviceOperation, current = true) => act(() => executeMedia(alpha, operation, { proposalId: "asked", operationId: "asked", attemptId: 1 }, { current: () => Promise.resolve(current) }));
     const level = (stream: string) => world.settings.volumes.find((one) => one.stream === stream)?.current;
     expect([
       systemOperation({ type: "system_volume", stream: "media", change: "max" }),
@@ -1049,14 +1205,14 @@ describe("Settings", () => {
   it('Ask Alpha for a section of the account (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by")', async () => {
     const { alpha } = await settingsOpen({ ...scene(), phone: true }, "settings/account");
     const selected = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
-    expect(await accountRuntime(alpha).runPromise(showSection("billing"))).toBe(true);
+    expect(await act(() => accountRuntime(alpha).runPromise(showSection("billing")))).toBe(true);
     await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
     await vi.waitFor(() => expect(selected()).toBe("Billing"));
-    expect(await accountRuntime(alpha).runPromise(showSection("provider"))).toBe(true);
+    expect(await act(() => accountRuntime(alpha).runPromise(showSection("provider")))).toBe(true);
     await vi.waitFor(() => expect(selected()).toBe("AI"));
-    expect(await accountRuntime(alpha).runPromise(showSection("google"))).toBe(true);
+    expect(await act(() => accountRuntime(alpha).runPromise(showSection("google")))).toBe(true);
     await vi.waitFor(() => expect(selected()).toBe("Google"));
-    expect(await accountRuntime(alpha).runPromise(showSection("overview"))).toBe(true);
+    expect(await act(() => accountRuntime(alpha).runPromise(showSection("overview")))).toBe(true);
     await vi.waitFor(() => expect(selected()).toBe("Overview"));
   });
 
@@ -1128,7 +1284,7 @@ describe("Settings", () => {
     const { alpha: launcher } = await settingsOpen(phone, "assistant");
     const chat = assistant.runtime(launcher);
     await press("Privacy");
-    await until(launcher, chat, Conversation, (state) => state.ready && state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Settings");
+    await until(launcher, chat, conversationMachine, (state) => state.ready && state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Settings");
     const saved = () => launcher.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()));
     const review = async (direction: "on" | "off") => {
       await until(launcher, launcher.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded" && state.saving.read.status !== "Loading");
@@ -1318,14 +1474,14 @@ describe("Settings", () => {
     expect([world.settings.reviews, (await machines.runPromise(Reset.Machine.use((reset) => reset.get()))).review.read.status]).toEqual([[1, 2], "Failed"]);
   });
 
-  it('Shows Carrier setup guidance on the web without exposing phone identifiers (spec/app/settings/index.md, "The carrier identifiers and Phone are sensitive screens, only on a phone")', async () => {
-    const { alpha } = await open(scene());
+  it('Shows Carrier setup guidance on the web without exposing phone identifiers (spec/app/settings/index.md, "The carrier identifiers and Phone are sensitive screens, only on a phone"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const { alpha } = await open(scene(), "assistant");
     await press("Settings");
     await press("General");
     expect(button("Wi-Fi")).toBeUndefined();
     expect(button("Default apps in Android")).toBeUndefined();
     await drawn(() => titled("Carrier & SIM setup")?.focus());
-    await tap("Carrier & SIM setup");
+    await pressInGeneral(alpha, "Carrier & SIM setup");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Available only on an Android phone"));
     expect(await page(alpha)).toBe("CarrierInfoPage");
     expect(button("Show identifiers")).toBeUndefined();
@@ -1410,9 +1566,10 @@ describe("Settings", () => {
     unconfigured.telephony.dialer = false;
     unconfigured.telephony.defaultSms = false;
     unconfigured.telephony.allowRoleChange = false;
-    await settingsOpen(unconfigured);
+    const { alpha } = await settingsOpen(unconfigured);
     await press("General");
     await press("Phone");
+    await until(alpha, phoneDetails.runtime(alpha), PhoneDetails, (s) => s.shown && s.info.status === "Loaded");
     await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
     expect(titled("Voicemail settings")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
@@ -1455,9 +1612,10 @@ describe("Settings", () => {
     const ready = { ...scene(), phone: true, image: true };
     ready.telephony.carrier = "ready";
     ready.settings.carrier.refusesSettings = true;
-    await settingsOpen(ready);
+    const configured = await settingsOpen(ready);
     await press("General");
     await press("Phone");
+    await until(configured.alpha, phoneDetails.runtime(configured.alpha), PhoneDetails, (s) => s.shown && s.info.status === "Loaded");
     await vi.waitFor(() => expect(titled("Voicemail settings")).toBeDefined());
     expect(titled("Set as default SMS app")).toBeUndefined();
     expect(titled("Set up voicemail")).toBeUndefined();
@@ -1571,5 +1729,141 @@ describe("Settings", () => {
     });
     expect(diagnostics.app.version).toBe("0.1.0");
     expect(diagnostics.app.versionCode).toBe(1383);
+  });
+
+  const ownerPiiPreference = "alpha.localPiiRedaction." + encodeURIComponent(JSON.stringify(["org-1", "user-1"]));
+
+  it('replays the device preference only after sign-out is known (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const device = "alpha.localPiiRedaction.device";
+    localStorage.setItem(device + ".pending", "false");
+    localStorage.setItem(ownerPiiPreference + ".pending", "true");
+    const { alpha, machines } = await settingsOpen(world);
+    await press("Privacy");
+    await until(alpha, alpha.runtime, Session.Machine, (s) => s.known && s.account === 0 && s.store.status === "Loaded");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiUnloaded");
+    expect(world.settings.localPii.toggles).toEqual([false]);
+    expect(localStorage.getItem(device)).toBe("false");
+    expect(localStorage.getItem(device + ".pending")).toBeNull();
+    expect(localStorage.getItem(ownerPiiPreference + ".pending")).toBe("true");
+  });
+
+  it('leaves a signed-out choice alone while the signed-in profile loads (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const held = Promise.withResolvers<void>();
+    const world = { ...scene(), phone: true, accountAnswer: held.promise };
+    const devicePending = "alpha.localPiiRedaction.device.pending";
+    localStorage.setItem(devicePending, "false");
+    const { alpha, machines } = await settingsOpen(world);
+    try {
+      await press("Privacy");
+      await until(alpha, alpha.runtime, Session.Machine, (s) => s.store.status === "Loading");
+      await vi.waitFor(() => expect(titled("Local PII redaction")?.querySelector('[aria-label="Locked"]')).toBeTruthy());
+      expect(world.settings.localPii.toggles).toEqual([]);
+    } finally {
+      await drawn(() => held.resolve());
+    }
+    await until(alpha, alpha.runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
+    await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiLoaded");
+    expect(world.settings.localPii.toggles).toEqual([true]);
+    expect(localStorage.getItem(devicePending)).toBe("false");
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("true");
+  });
+
+  it('keeps an owner change made during the startup read (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const world = { ...scene(), phone: true };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    world.settings.localPii.beforeRead = () => { entered.resolve(); return release.promise; };
+    const { alpha, machines } = await settingsOpen(world);
+    try {
+      await press("Privacy");
+      await entered.promise;
+      await tap("Local PII redaction");
+      await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded");
+    } finally {
+      delete world.settings.localPii.beforeRead;
+      release.resolve();
+    }
+    await vi.waitFor(() => expect(world.settings.localPii.toggles).toEqual([false]));
+    expect(world.settings.localPii.enabled).toBe(false);
+  });
+
+  it('replays only the latest unconfirmed owner choice on a new resident (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, machines } = await settingsOpen(world);
+    const stop = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
+    const start = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+    await press("Privacy");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiLoaded");
+    await stop();
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.available);
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && !s.available);
+    await vi.waitFor(() => expect(localStorage.getItem(ownerPiiPreference)).toBe("false"));
+    world.settings.localPii.available = false;
+    await start();
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnconfirmed");
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiUnconfirmed");
+    await stop();
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.available);
+    world.settings.localPii.enabled = false;
+    world.settings.localPii.available = true;
+    await start();
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded");
+    expect(world.settings.localPii.toggles).toEqual([true, false, true, true]);
+  });
+
+  it('keeps an unconfirmed privacy change visible until the agent confirms it (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    localStorage.setItem(ownerPiiPreference, "true");
+    const world = { ...scene(), phone: true };
+    world.settings.localPii.enabled = false;
+    world.settings.localPii.available = false;
+    const { alpha, machines } = await settingsOpen(world);
+    await press("Privacy");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "Privacy");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnconfirmed" && s.unloadCount === 0);
+    expect(titled("Local PII redaction")?.textContent).toContain("Change unconfirmed");
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiUnconfirmed" && s.loadCount === 0);
+    world.settings.localPii.available = true;
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded" && s.unloadCount === 1);
+    expect(world.settings.localPii.toggles).toEqual([false, true, false]);
+  });
+
+  it('Enable or disable local PII redaction and load or unload its model from Settings › Privacy (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
+    localStorage.setItem(ownerPiiPreference, "true");
+    const world = { ...scene(), phone: true };
+    world.settings.localPii.enabled = false;
+    const otherOwner = "alpha.localPiiRedaction." + encodeURIComponent(JSON.stringify(["org-2", "user-1"]));
+    localStorage.setItem(otherOwner, "true");
+    localStorage.setItem(otherOwner + ".pending", "true");
+    const { alpha, machines } = await settingsOpen(world);
+    await press("Privacy");
+    await until(alpha, machines, Pages.Machine, (s) => s.page === "Privacy");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.available && !s.enabled && s.modelStatus === "PiiUnloaded");
+    expect(world.settings.localPii.toggles).toEqual([false]);
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("false");
+    expect(titled("Local PII redaction")?.textContent).toContain("Local scanning off");
+    expect(localStorage.getItem(otherOwner)).toBe("true");
+    expect(localStorage.getItem(otherOwner + ".pending")).toBe("true");
+
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 1);
+    expect(world.settings.localPii.toggles).toEqual([false, true]);
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("true");
+    expect(titled("Local PII redaction")?.textContent).toContain("Local protection ready");
+
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => !s.enabled && s.modelStatus === "PiiUnloaded" && s.unloadCount === 2);
+    expect(world.settings.localPii.toggles).toEqual([false, true, false]);
+    expect(localStorage.getItem(ownerPiiPreference)).toBe("false");
+    expect(titled("Local PII redaction")?.textContent).toContain("Local scanning off");
+
+    await tap("Local PII redaction");
+    await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 2);
+    expect(world.settings.localPii.toggles).toEqual([false, true, false, true]);
+    expect(titled("Local PII redaction")?.textContent).toContain("Local protection ready");
   });
 });

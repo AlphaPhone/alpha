@@ -1,5 +1,10 @@
 package ai.alphacompute.os.settings.device
 
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
 import android.Manifest
 import android.app.KeyguardManager
 import android.content.Context
@@ -8,15 +13,27 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
-import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.view.Display
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +46,146 @@ object DevicePrivacyRoute {
     fun matches(raw: String?): Boolean {
         val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
         return normalized == ROUTE || normalized == "privacy" || normalized == "hardware"
+    }
+}
+
+// spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+internal sealed interface LocalPiiRow {
+    data object Offline : LocalPiiRow
+    class Saved(val token: String, val enabled: Boolean, val pending: Boolean, val known: Boolean = true) : LocalPiiRow
+    class Pending(val writing: Boolean) : LocalPiiRow
+    class Unconfirmed(val writing: Boolean) : LocalPiiRow
+    class Status(val enabled: Boolean, val loaded: Boolean, val available: Boolean) : LocalPiiRow {
+        val unconfirmed get() = !available || enabled != loaded
+    }
+}
+
+@Suppress("DEPRECATION")
+internal suspend fun localPiiPreference(
+    context: Context, token: String?, choice: Boolean?,
+): LocalPiiRow.Saved? = withContext(Dispatchers.IO) {
+    val method = if (choice == null) AlphaIpcContract.LOCAL_PII_READ else AlphaIpcContract.LOCAL_PII_CHOOSE
+    val args = choice?.let {
+        Bundle().apply {
+            putString("token", requireNotNull(token))
+            putBoolean("enabled", it)
+        }
+    }
+    val reply = context.contentResolver.call(AlphaIpcContract.PREFERENCES_URI_STRING.toUri(), method, null, args)
+        ?: return@withContext null
+    LocalPiiRow.Saved(
+        reply.getString("token")?.takeIf { it.isNotBlank() } ?: return@withContext null,
+        reply.get("enabled") as? Boolean ?: return@withContext null,
+        reply.get("pending") as? Boolean ?: return@withContext null,
+        reply.get("known") as? Boolean ?: return@withContext null,
+    )
+}
+
+internal class LocalPiiStartup {
+    private var observed: Pair<String, Long>? = null
+
+    fun firstRead(session: ResidentSession): Boolean {
+        val key = session.ownerScope to session.epoch
+        if (observed == key) return false
+        observed = key
+        return true
+    }
+}
+
+internal class LocalPiiVisit(
+    private val scope: CoroutineScope,
+    private val session: ResidentSession?,
+    private val current: () -> Boolean,
+    private val startup: LocalPiiStartup = LocalPiiStartup(),
+    private val preference: suspend (String?, Boolean?) -> LocalPiiRow.Saved? = { _, _ -> null },
+    private val request: suspend (ResidentSession, String, String, String?) -> SettingsBrokerReply,
+) {
+    var row by mutableStateOf<LocalPiiRow>(LocalPiiRow.Offline)
+        private set
+    private var work: Job? = null
+
+    fun resume() {
+        if (row === LocalPiiRow.Offline) submit(null, opening = true)
+    }
+
+    fun pause() {
+        row = LocalPiiRow.Offline
+        work?.cancel()
+        work = null
+    }
+
+    fun refresh(shown: LocalPiiRow) {
+        if (row === shown && (shown === LocalPiiRow.Offline || shown is LocalPiiRow.Unconfirmed || shown is LocalPiiRow.Status)) submit(null)
+    }
+
+    fun retry(shown: LocalPiiRow.Status) {
+        if (row === shown && shown.unconfirmed) submit(null, retry = shown.enabled)
+    }
+
+    fun setEnabled(shown: LocalPiiRow.Status, enabled: Boolean) {
+        if (row === shown && shown.enabled != enabled) submit(enabled)
+    }
+
+    fun setEnabled(shown: LocalPiiRow.Saved, enabled: Boolean) {
+        if (row === shown && (!shown.known || shown.enabled != enabled)) submit(enabled)
+    }
+
+    private suspend fun exchange(owner: ResidentSession, choice: Boolean?): LocalPiiRow.Status? {
+        val method = if (choice == null) "GET" else "POST"
+        val body = choice?.let { SettingsJson.obj("enabled" to it.toString()) }
+        return decode(request(owner, method, AlphaBinderContract.PATH_LOCAL_PII, body), choice)
+    }
+
+    private fun submit(choice: Boolean?, opening: Boolean = false, retry: Boolean? = null) {
+        val owner = session
+        val token = (row as? LocalPiiRow.Saved)?.token
+        if (owner == null && choice != null && token == null) return
+        if (!current()) return pause()
+        var pending = LocalPiiRow.Pending(choice != null)
+        row = pending
+        work = scope.launch {
+            if (row !== pending) return@launch
+            if (!current()) {
+                row = LocalPiiRow.Offline
+                return@launch
+            }
+            val result = try {
+                withTimeoutOrNull<LocalPiiRow?>(10_000L) {
+                    if (owner == null) {
+                        val saved = preference(token, choice)
+                        if (choice == null) return@withTimeoutOrNull saved ?: LocalPiiRow.Offline
+                        return@withTimeoutOrNull saved?.takeIf { it.known && it.pending && it.enabled == choice }
+                    }
+                    val status = exchange(owner, choice) ?: return@withTimeoutOrNull null
+                    if (choice != null) return@withTimeoutOrNull status
+                    ensureActive()
+                    if (row !== pending || !current()) return@withTimeoutOrNull null
+                    val start = startup.firstRead(owner) && opening && status.enabled && status.available
+                    if (!status.unconfirmed || (!start && retry != status.enabled)) return@withTimeoutOrNull status
+                    pending = LocalPiiRow.Pending(true)
+                    row = pending
+                    exchange(owner, status.enabled)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            ensureActive()
+            if (row === pending) {
+                row = if (!current()) LocalPiiRow.Offline else result ?: LocalPiiRow.Unconfirmed(pending.writing)
+            }
+        }
+    }
+
+    private fun decode(reply: SettingsBrokerReply, choice: Boolean?): LocalPiiRow.Status? {
+        if (!reply.isSuccess || reply.status != 200 || reply.body.length > 1_024) return null
+        val status = SettingsJson.parseObject(reply.body) ?: return null
+        if (status.entries.size != 3) return null
+        val enabled = status.bool("enabled") ?: return null
+        val loaded = status.bool("loaded") ?: return null
+        val available = status.bool("available") ?: return null
+        if (loaded && (!enabled || !available)) return null
+        if (choice != null && (!available || choice != enabled || choice != loaded)) return null
+        return LocalPiiRow.Status(enabled, loaded, available)
     }
 }
 
@@ -110,7 +267,7 @@ object CellularSecurityPolicy {
 data class DevicePrivacySnapshot(
     val canWriteSystemSettings: Boolean = false,
     val maxRefreshRateHz: Float = 60f,
-    val peakRefreshRateHz: Float = 60f,
+    val peakRefreshRateHz: Float? = null,
     val adaptiveBrightnessEnabled: Boolean = false,
     val isDeviceSecure: Boolean = false,
     val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
@@ -133,8 +290,7 @@ data class DevicePrivacyUiState(
     val loaded: Boolean = false,
     val canWriteSystemSettings: Boolean = false,
     val maxRefreshRateHz: Float = 60f,
-    val peakRefreshRateHz: Float = 60f,
-    val smoothDisplayEnabled: Boolean = false,
+    val peakRefreshRateHz: Float? = null,
     val adaptiveBrightnessEnabled: Boolean = false,
     val isDeviceSecure: Boolean = false,
     val usbProtectionCapability: HardwareControlCapability = HardwareControlCapability.SYSTEM_MANAGED,
@@ -154,19 +310,22 @@ data class DevicePrivacyUiState(
     val statusNote: String? = null,
 ) {
     val supportsHighRefreshRate: Boolean
-        get() = maxRefreshRateHz >= 90f
+        get() = maxRefreshRateHz.roundToInt() >= 90
 
-    val targetHighRefreshRateHz: Float
-        get() = maxRefreshRateHz.coerceAtLeast(120f)
+    val displayPeakHz: Int?
+        get() = peakRefreshRateHz?.coerceAtMost(maxRefreshRateHz)?.roundToInt()
+
+    val smoothDisplayEnabled: Boolean
+        get() = (displayPeakHz ?: 0) >= 90
 
     val hubSummaryLine: String
         get() = buildList {
             if (supportsHighRefreshRate) {
-                add(if (smoothDisplayEnabled) "${maxRefreshRateHz.roundToInt()} Hz display" else "60 Hz display")
+                add(displayPeakHz?.let { "$it Hz display" } ?: "System refresh rate")
             } else {
                 add(if (adaptiveBrightnessEnabled) "Adaptive brightness on" else "Manual brightness")
             }
-            if (autoRebootInterval != AutoRebootInterval.OFF) {
+            if (autoRebootEnforceable && autoRebootInterval != AutoRebootInterval.OFF) {
                 add("Auto-reboot ${autoRebootInterval.shortLabel}")
             } else if (batteryLimitCapability == HardwareControlCapability.ENFORCED && batteryLimitEnabled) {
                 add("80% battery limit")
@@ -228,8 +387,8 @@ class AndroidDevicePrivacyAdapter(
         val canWrite = runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)
         val maxHz = detectMaxDisplayRefreshRateHz()
         val storedPeakHz = runCatching {
-            Settings.System.getFloat(resolver, KEY_PEAK_REFRESH_RATE, maxHz)
-        }.getOrDefault(maxHz)
+            Settings.System.getFloat(resolver, KEY_PEAK_REFRESH_RATE)
+        }.getOrNull()?.takeIf { it.isFinite() && it > 0f }
         val brightnessMode = runCatching {
             Settings.System.getInt(
                 resolver,
@@ -281,7 +440,6 @@ class AndroidDevicePrivacyAdapter(
             else -> false
         }
 
-        val canReboot = hasPermission(Manifest.permission.REBOOT) || hasSecureWrite
         val savedHours = prefs.getInt(PREF_AUTO_REBOOT_HOURS, 0)
         val secureTimeoutMs = if (hasSecureWrite) {
             runCatching {
@@ -339,7 +497,6 @@ class AndroidDevicePrivacyAdapter(
             disable2gEnabled = twoGState.second,
             cellularSecuritySupported = cellularSecuritySupported,
             simStatus = simStatus,
-            autoRebootEnforceable = canReboot,
             autoRebootInterval = interval,
             lockedSinceEpochMs = lockedAt,
         )
@@ -349,9 +506,8 @@ class AndroidDevicePrivacyAdapter(
         if (!runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)) return false
         return runCatching {
             val resolver = appContext.contentResolver
-            val wrotePeak = Settings.System.putFloat(resolver, KEY_PEAK_REFRESH_RATE, hz)
-            Settings.System.putFloat(resolver, KEY_MIN_REFRESH_RATE, 60f)
-            wrotePeak
+            Settings.System.putFloat(resolver, KEY_PEAK_REFRESH_RATE, hz) &&
+                Settings.System.putFloat(resolver, KEY_MIN_REFRESH_RATE, 60f)
         }.getOrDefault(false)
     }
 
@@ -422,7 +578,7 @@ class AndroidDevicePrivacyAdapter(
     }
 
     override fun setAutoRebootInterval(interval: AutoRebootInterval): Boolean {
-        prefs.edit().putInt(PREF_AUTO_REBOOT_HOURS, interval.hours).apply()
+        prefs.edit { putInt(PREF_AUTO_REBOOT_HOURS, interval.hours) }
         if (hasPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
             runCatching {
                 Settings.Secure.putLong(
@@ -439,17 +595,17 @@ class AndroidDevicePrivacyAdapter(
     override fun recordLockState(locked: Boolean, nowEpochMs: Long) {
         if (locked) {
             if (prefs.getLong(PREF_LOCKED_SINCE_MS, -1L) <= 0L) {
-                prefs.edit().putLong(PREF_LOCKED_SINCE_MS, nowEpochMs).apply()
+                prefs.edit { putLong(PREF_LOCKED_SINCE_MS, nowEpochMs) }
             }
         } else {
-            prefs.edit().remove(PREF_LOCKED_SINCE_MS).apply()
+            prefs.edit { remove(PREF_LOCKED_SINCE_MS) }
         }
     }
 
     override fun openWriteSettingsPermission(): Boolean {
         val intent = Intent(
             Settings.ACTION_MANAGE_WRITE_SETTINGS,
-            Uri.parse("package:${appContext.packageName}"),
+            "package:${appContext.packageName}".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return launchIntent(intent)
     }
@@ -581,7 +737,7 @@ class AndroidDevicePrivacyAdapter(
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
             val maxMode = display?.supportedModes?.maxOfOrNull { it.refreshRate }
             val active = display?.refreshRate ?: 60f
-            maxOf(maxMode ?: 60f, active).coerceAtLeast(60f)
+            maxOf(maxMode ?: 60f, active).takeIf { it.isFinite() && it >= 60f } ?: 60f
         }.getOrDefault(60f)
     }
 
@@ -641,8 +797,10 @@ class DevicePrivacyController(
         }
     }
 
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     fun setSmoothDisplay(enabled: Boolean): Boolean {
         val current = _state.value
+        if (!current.supportsHighRefreshRate) return false
         if (!current.canWriteSystemSettings) {
             adapter.openWriteSettingsPermission()
             _state.update {
@@ -650,14 +808,15 @@ class DevicePrivacyController(
             }
             return false
         }
-        val targetHz = if (enabled) current.targetHighRefreshRateHz else 60f
-        val ok = adapter.setPeakRefreshRate(targetHz)
+        val targetHz = if (enabled) current.maxRefreshRateHz else 60f
+        val written = adapter.setPeakRefreshRate(targetHz)
         val snap = adapter.readSnapshot()
+        val confirmed = written && snap.peakRefreshRateHz == targetHz && snap.maxRefreshRateHz >= targetHz
         _state.value = applySnapshot(
             snap = snap,
-            statusNote = if (ok) null else "Could not update display refresh rate.",
+            statusNote = if (confirmed) null else "Could not confirm the display refresh rate.",
         )
-        return ok
+        return confirmed
     }
 
     fun setAdaptiveBrightness(enabled: Boolean): Boolean {
@@ -723,10 +882,14 @@ class DevicePrivacyController(
         return ok
     }
 
+    // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     fun selectAutoRebootInterval(interval: AutoRebootInterval) {
         adapter.setAutoRebootInterval(interval)
         val snap = adapter.readSnapshot()
-        _state.value = applySnapshot(snap = snap, statusNote = null)
+        _state.value = applySnapshot(
+            snap = snap,
+            statusNote = if (snap.autoRebootInterval == interval) null else "Could not confirm the saved reboot preference.",
+        )
     }
 
     fun onScreenLockChanged(locked: Boolean) {
@@ -774,13 +937,11 @@ class DevicePrivacyController(
         snap: DevicePrivacySnapshot,
         statusNote: String?,
     ): DevicePrivacyUiState {
-        val smoothEnabled = snap.peakRefreshRateHz >= 90f
         return DevicePrivacyUiState(
             loaded = true,
             canWriteSystemSettings = snap.canWriteSystemSettings,
             maxRefreshRateHz = snap.maxRefreshRateHz,
             peakRefreshRateHz = snap.peakRefreshRateHz,
-            smoothDisplayEnabled = smoothEnabled,
             adaptiveBrightnessEnabled = snap.adaptiveBrightnessEnabled,
             isDeviceSecure = snap.isDeviceSecure,
             usbProtectionCapability = snap.usbProtectionCapability,

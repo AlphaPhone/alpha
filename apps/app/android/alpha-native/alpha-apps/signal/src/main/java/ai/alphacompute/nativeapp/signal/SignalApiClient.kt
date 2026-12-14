@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.signal
 
 import ai.alphacompute.nativeapp.chatkit.AgentHttpResult
+import ai.alphacompute.nativeapp.chatkit.JsonNumber
 import ai.alphacompute.nativeapp.chatkit.JsonObject
 import ai.alphacompute.nativeapp.chatkit.JsonString
 import ai.alphacompute.nativeapp.chatkit.JsonWriter
@@ -249,8 +250,17 @@ class SignalApiClient(
                 val json = res.json ?: return invalid
                 if ("ok" in json.fields && json.boolOrNull("ok") != true) return invalid
                 val rows = json.arrayOrNull("chats") ?: return invalid
+                var imageBudget = 32 * 1024
                 val chats = rows.items.map { row ->
-                    parseChat(row as? JsonObject ?: return invalid) ?: return invalid
+                    val item = row as? JsonObject ?: return invalid
+                    val chat = parseChat(item)?.copy(
+                        nativeUniqueDirectName = item.boolOrNull("nativeUniqueDirectName") == true,
+                    ) ?: return invalid
+                    val picture = SignalThumbnail.fromList(item.stringOrNull("nativeContactThumbnail"))
+                    if (picture != null && picture.encoded.length <= imageBudget) {
+                        imageBudget -= picture.encoded.length
+                        chat.copy(thumbnail = picture)
+                    } else chat
                 }
                 if (chats.distinctBy { it.id }.size != chats.size) return invalid
                 val totalUnread = json.intOrNull("unread")
@@ -502,8 +512,15 @@ class SignalApiClient(
         }
     }
 
-    suspend fun markRead(chatId: String, upTo: Long): SignalApiResult<Int> {
-        if (upTo <= 0L) return SignalApiResult.Ok(0)
+    suspend fun markRead(
+        chatId: String,
+        upTo: Long,
+        listed: SignalChat? = null,
+        timestamp: Long? = listed?.lastMessageAt,
+    ): SignalApiResult<Int> {
+        if (upTo <= 0L || (listed != null && (listed.id != chatId || !listed.accepted || listed.listedMessageId != upTo))) {
+            return SignalApiResult.Error("Missing Signal message.")
+        }
         val body = JsonWriter.obj {
             put("chat", chatId)
             put("upTo", upTo)
@@ -512,13 +529,18 @@ class SignalApiClient(
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Missing read receipt.")
                 val chat = json.nonBlankStringOrNull("chat") ?: json.nonBlankStringOrNull("chatId")
-                val unread = json.intOrNull("unread") ?: if (json.boolOrNull("ok") == true) 0 else -1
-                if (unread < 0 || (chat != null && chat != chatId)) {
+                val unread = (json.fields["unread"] as? JsonNumber)?.raw?.toIntOrNull()
+                    ?: if (listed == null && json.boolOrNull("ok") == true) 0 else -1
+                val through = (json.fields["readUpTo"] as? JsonNumber)?.raw?.toLongOrNull()
+                val wrongTarget = "readUpTo" in json.fields &&
+                    (through == null || through <= 0 || (through != upTo && through != timestamp))
+                val incomplete = listed != null && (chat == null || through == null)
+                if (wrongTarget || incomplete || unread < 0 || (chat != null && chat != chatId) || json.boolOrNull("ok") == false) {
                     return SignalApiResult.Error("Signal could not confirm this read receipt.")
                 }
                 SignalApiResult.Ok(unread)
             }
-            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
+            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code, res.status)
             is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
         }
     }
@@ -827,7 +849,7 @@ class SignalApiClient(
             )
         }
         return agent.requestReplyDraft(
-            participant = chat.title,
+            participant = signalPersonLabel(signalTitle(chat.id, chat.title)),
             messages = turns,
             truncated = messages.size > 20,
         )
@@ -1013,7 +1035,7 @@ class SignalApiClient(
             val id = json.nonBlankStringOrNull("chat")
                 ?: json.nonBlankStringOrNull("id")
                 ?: return null
-            val title = json.nonBlankStringOrNull("title") ?: id
+            val title = signalTitle(id, json.nonBlankStringOrNull("title"))
             val rawKind = json.nonBlankStringOrNull("kind")
                 ?: json.nonBlankStringOrNull("type")
                 ?: "direct"
@@ -1030,6 +1052,7 @@ class SignalApiClient(
             } else {
                 json.nonBlankStringOrNull("lastMessage")
             }
+            val previewId = (lastMessageObj?.fields?.get("id") as? JsonNumber)?.raw?.toLongOrNull()
             val lastMessageAt = lastMessageObj?.longOrNull("timestamp")?.takeIf { it > 0L }
                 ?: json.longOrNull("lastMessageAt")
             val members = json.arrayOrNull("members")
@@ -1044,6 +1067,10 @@ class SignalApiClient(
                 aci = json.nonBlankStringOrNull("aci"),
                 lastMessage = lastMessage,
                 lastMessageAt = lastMessageAt,
+                listedMessageId = previewId?.takeIf {
+                    it in 1L..9_007_199_254_740_991L && !lastMessage.isNullOrBlank() &&
+                        json.stringOrNull("requestState") == "Accepted" && lastMessageObj?.stringOrNull("chat") == id
+                },
                 unreadCount = (json.intOrNull("unread") ?: json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                 pinned = json.boolOrNull("pinned") ?: false,
                 muted = json.boolOrNull("muted") ?: false,
@@ -1239,7 +1266,9 @@ class SignalApiClient(
                     val msg = parseMessage(obj) ?: return@mapNotNull null
                     SignalSearchResult(
                         chatId = msg.chatId,
-                        chatTitle = titlesByChat[msg.chatId] ?: msg.senderName.ifBlank { msg.chatId },
+                        chatTitle = titlesByChat[msg.chatId] ?: if (msg.chatId.startsWith("group:")) {
+                            "Signal Group"
+                        } else msg.senderName.ifBlank { msg.chatId },
                         messageId = msg.id,
                         senderId = msg.senderId,
                         senderName = msg.senderName,
@@ -1262,9 +1291,8 @@ class SignalApiClient(
             val senderId = json.stringOrNull("senderId").orEmpty()
             return SignalSearchResult(
                 chatId = chatId,
-                chatTitle = json.nonBlankStringOrNull("chatTitle")
-                    ?: json.nonBlankStringOrNull("title")
-                    ?: chatId,
+                chatTitle = signalTitle(chatId, json.nonBlankStringOrNull("chatTitle")
+                    ?: json.nonBlankStringOrNull("title")),
                 messageId = messageId,
                 senderId = senderId,
                 senderName = json.nonBlankStringOrNull("senderName") ?: senderId.ifBlank { "Contact" },
@@ -1288,11 +1316,11 @@ class SignalApiClient(
             } else {
                 return null
             }
-            val chatTitle = json.nonBlankStringOrNull("title")
+            val chatTitle = signalTitle(chatId, json.nonBlankStringOrNull("title")
                 ?: json.nonBlankStringOrNull("chatTitle")
                 ?: chatId.ifBlank {
                     if (opKind == "ChangePolicy") "Signal settings" else "Signal devices"
-                }
+                })
             val rawText = json.stringOrNull("text")?.trim().orEmpty()
             val targetMsg = json.longOrNull("targetMsg") ?: 0L
             val resolvedText = if (rawText.isNotEmpty()) {

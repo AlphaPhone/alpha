@@ -345,6 +345,9 @@ pure def stepThePromptNeedsTheControl(before: Phone, via: str, after: Phone, out
 On the standalone phone, a dial link fills the keypad once. The decoded
 number can contain a #. A failed call leaves the edited number in place.
 Saving a contact applies to the reviewed form and cannot clear a newer edit.
+In portrait the keys and call button sit together in the center of the
+space above Ask Alpha. A short screen keeps room for the number and a
+contact match, and lets the owner scroll to reach every key.
 
 ### Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone
 
@@ -401,7 +404,11 @@ pure def numberClassified(s: Phone, ticket: int, kind: DialNumberKind): Phone = 
 
 Contacts' Call and other keypad handoffs give Phone
 a number, also before Phone shows. The phone judges it and looks it up as
-if it had been typed.
+if it had been typed. A handoff may include spaces, parentheses, periods
+and dashes. After removing these separators the whole number must fit
+the keypad. A phone number with an extension, conflicting destinations
+or more than forty dial characters is refused. Phone never substitutes a
+shorter number. A request for an empty keypad opens it blank.
 
 ```quint
 pure def canPrefill(s: Phone, digits: int, typed: Typed): bool = 0 < digits and digits <= maxDigits and typed != Blank
@@ -608,6 +615,17 @@ pure def telecomReported(s: Phone, telecom: Telecom, carrier: Carrier): Phone = 
 ### A live call shows the strip and pauses Alpha's voice
 
 The strip returns to the phone's call screen. Other areas read this fact.
+
+When standalone Phone handles calls, the expanded call takes precedence
+over open sheets. Back minimizes only that call. A new call opens its own
+controls even if both callers use the same number. Returning to Phone
+keeps any unsaved contact draft.
+
+**Answer** and **Decline** stay reachable for incoming calls, **End** for
+ongoing calls and **Resume** for held calls. At large text sizes and in
+landscape, the caller details can scroll without moving those buttons
+behind Ask Alpha. Screen readers announce the Mute and Speaker states
+reported by Android. Notes is a separate action.
 
 ```quint
 pure def liveCall(s: Phone): bool = s.telecom == OrdinaryCall or s.telecom == MaybeEmergencyCall

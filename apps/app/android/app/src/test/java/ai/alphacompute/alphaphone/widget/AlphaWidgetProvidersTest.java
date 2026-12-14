@@ -3,17 +3,21 @@ package ai.alphacompute.alphaphone.widget;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import android.Manifest;
 import android.app.AlarmManager;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.RemoteViews;
 import android.widget.TextView;
@@ -23,7 +27,9 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
@@ -58,6 +64,63 @@ public final class AlphaWidgetProvidersTest {
         assertFalse(cache.contains("day_summary_subtitle"));
     }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    @Config(qualifiers = "mdpi")
+    public void smallestSearchWidgetKeepsVoiceAndAskSeparatelyReachable() {
+        for (int direction : new int[]{View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL}) {
+            ViewGroup widget = (ViewGroup) AlphaSearchWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+            measureWidget(widget, direction, 250, 52);
+            View ask = widget.findViewById(R.id.alpha_search_widget_root);
+            View voice = widget.findViewById(R.id.alpha_search_widget_mic);
+            assertTrue(ask.hasOnClickListeners());
+            assertTrue(voice.hasOnClickListeners());
+            assertEquals(app.getString(R.string.alpha_search_widget_prompt), ask.getContentDescription());
+            assertEquals(app.getString(R.string.alpha_search_widget_voice_desc), voice.getContentDescription());
+            Rect mic = bounds(widget, voice);
+            assertTrue(mic.toString(), mic.width() >= 48 && mic.height() >= 48);
+            assertFalse(Rect.intersects(mic, bounds(widget, widget.findViewById(R.id.alpha_search_widget_label))));
+        }
+    }
+
+    // spec/app/home/cards.md, "Story: See my running timer first"
+    @Test
+    @Config(qualifiers = "mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void resizedClockLeavesRoomForTimerEvenWithLongTimeAndTitle() {
+        String title = "Espresso timer with a very long name";
+        AlphaClockWidgetProvider.updateSummary(app, "8m 15s left", title);
+        for (int direction : new int[]{View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL}) {
+            ViewGroup widget = (ViewGroup) AlphaClockWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+            TextView clock = widget.findViewById(R.id.alpha_clock_time);
+            TextView status = widget.findViewById(R.id.alpha_clock_status);
+            clock.setText("11:59 PM");
+            measureWidget(widget, direction, 110, 48);
+            Rect time = bounds(widget, clock);
+            Rect timer = bounds(widget, status);
+            assertFalse(Rect.intersects(time, timer));
+            assertTrue(time.toString(), clock.getPaint().measureText("11:59 PM") <= time.width() + 1);
+            assertTrue(timer.toString(), status.getPaint().measureText("8m 15s") <= timer.width() + 1);
+            assertEquals("8m 15s left - " + title, status.getText().toString());
+        }
+    }
+
+    private static void measureWidget(ViewGroup widget, int direction, int width, int height) {
+        widget.setLayoutDirection(direction);
+        widget.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        widget.layout(0, 0, width, height);
+    }
+
+    private static Rect bounds(ViewGroup widget, View child) {
+        Rect bounds = new Rect();
+        child.getDrawingRect(bounds);
+        widget.offsetDescendantRectToMyCoords(child, bounds);
+        assertFalse(bounds.toString(), bounds.isEmpty());
+        assertTrue(bounds.toString(), new Rect(0, 0, widget.getWidth(), widget.getHeight()).contains(bounds));
+        return bounds;
+    }
+
     @Test
     public void searchWidgetBuildsAskAndVoiceLayoutCleanly() {
         RemoteViews views = AlphaSearchWidgetProvider.buildViews(app);
@@ -65,6 +128,44 @@ public final class AlphaWidgetProvidersTest {
         assertEquals(R.layout.alpha_search_widget, views.getLayoutId());
 
         new AlphaSearchWidgetProvider().onReceive(app, new Intent(AlphaSearchWidgetProvider.ACTION_REFRESH));
+    }
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    @Test
+    public void cachedRenderUsesOnePublicationGuardFromReadThroughHostUpdate() {
+        AlphaDayWidgetProvider.updateSummary(app, "Current", "Morning");
+        var delivered = new java.util.ArrayList<Integer>();
+        AlphaWidgetTheme.publish(app, new int[]{17, 29}, context -> {
+            assertTrue(Thread.holdsLock(AlphaWidgetTheme.PUBLICATION));
+            return AlphaDayWidgetProvider.buildViews(context);
+        }, (ids, views) -> {
+            assertTrue(Thread.holdsLock(AlphaWidgetTheme.PUBLICATION));
+            TextView title = views.apply(app, new FrameLayout(app)).findViewById(R.id.alpha_day_summary);
+            assertEquals("Current", title.getText().toString());
+            for (int id : ids) delivered.add(id);
+        });
+        assertEquals(java.util.List.of(17, 29), delivered);
+    }
+
+    // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
+    @Test
+    public void permissionLossBeforeACacheOnlyRenderRetiresCountsAndRoutingButKeepsNewRemoteResults() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_SMS);
+        var signal = AlphaCommsWidgetProvider.Source.SIGNAL;
+        AlphaCommsWidgetProvider.updateSummary(app, "Signal: Prior", "Messages, Signal", 1, "Live", signal, true);
+        assertEquals("SIGNAL", cache.getString("comms_unread_source", null));
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.READ_SMS);
+        View retired = AlphaCommsWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+        assertEquals(View.GONE, retired.findViewById(R.id.alpha_comms_badge).getVisibility());
+        assertFalse(cache.contains("comms_unread_source"));
+        assertFalse(cache.contains("comms_summary_headline"));
+        assertFalse(cache.contains("comms_summary_detail"));
+        assertEquals("Unavailable", cache.getString("comms_summary_status", null));
+        AlphaCommsWidgetProvider.updateSummary(app, "Signal: Current", "Signal", 1, "Partial", signal, false);
+        View remote = AlphaCommsWidgetProvider.buildViews(app).apply(app, new FrameLayout(app));
+        assertEquals(View.VISIBLE, remote.findViewById(R.id.alpha_comms_badge).getVisibility());
+        assertEquals("SIGNAL", cache.getString("comms_unread_source", null));
+        assertEquals("Signal: Current", cache.getString("comms_summary_headline", null));
     }
 
     @Test
@@ -86,6 +187,32 @@ public final class AlphaWidgetProvidersTest {
         AlphaCommsWidgetProvider.updateSummary(app, null, null);
         assertFalse(cache.contains("comms_summary_headline"));
         assertEquals(0, cache.getInt("comms_unread_count", -1));
+    }
+
+    // spec/app/home/cards.md, "Story: Open my day from a card"
+    @Test
+    public void namedCommsSummaryOpensOnlyItsTrustedAvailableAppAndNeverPassesPreviewData() {
+        for (var source : AlphaCommsWidgetProvider.Source.values()) {
+            var key = source.name().toLowerCase(Locale.ROOT);
+            var appName = Character.toUpperCase(key.charAt(0)) + key.substring(1);
+            AlphaCommsWidgetProvider.updateSummary(app, appName + ": Private", "Preview", 1, "Live", source);
+            var target = AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> true);
+            assertEquals("ai.alphacompute.native." + key, target.packageName());
+            assertEquals("ai.alphacompute.nativeapp." + key + "." + appName + "Activity", target.className());
+            var intent = AlphaWidgetTheme.buildActivityIntent(target);
+            assertEquals(Intent.ACTION_MAIN, intent.getAction());
+            assertNull(intent.getData());
+            assertFalse(intent.hasExtra("messageId"));
+            assertFalse(intent.hasExtra("conversationId"));
+            assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE, AlphaCommsWidgetProvider.resolveTarget(
+                cache, AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE::equals, activity -> true
+            ).packageName());
+            assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
+                AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> false).packageName());
+        }
+        AlphaCommsWidgetProvider.updateSummary(app, "Signal: an ordinary label", "Mixed", 2, "Partial");
+        assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
+            AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> true).packageName());
     }
 
     @Test
@@ -165,6 +292,49 @@ public final class AlphaWidgetProvidersTest {
         new AlphaMailWidgetProvider().onReceive(app, new Intent(AlphaMailWidgetProvider.ACTION_REFRESH));
         new AlphaClockWidgetProvider().onReceive(app, new Intent(AlphaClockWidgetProvider.ACTION_REFRESH));
         new AlphaBriefWidgetProvider().onReceive(app, new Intent(AlphaBriefWidgetProvider.ACTION_REFRESH));
+    }
+
+    @Test
+    public void homeKeepsRealSummariesAndDoesNotPresentSyncErrorsAsContent() {
+        FrameLayout parent = new FrameLayout(app);
+        AlphaMailWidgetProvider.updateSummary(app, "Team review", "Riley", 10, "More results");
+        var mail = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("10+", ((TextView) mail.findViewById(R.id.alpha_mail_badge)).getText().toString());
+        assertEquals(View.VISIBLE, mail.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_status).getVisibility());
+        AlphaMailWidgetProvider.showUnavailable(app);
+        AlphaMailWidgetProvider.buildViews(app).reapply(app, mail);
+        assertEquals("Open Inbox", ((TextView) mail.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_badge).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_status).getVisibility());
+        AlphaMailWidgetProvider.updateSummary(app, "Inbox clear", "No unread mail", 0, "Synced");
+        AlphaMailWidgetProvider.buildViews(app).reapply(app, mail);
+        assertEquals("Inbox clear", ((TextView) mail.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mail.findViewById(R.id.alpha_mail_status).getVisibility());
+
+        AlphaDayWidgetProvider.updateSummary(app, null, "Schedule incomplete", null);
+        var day = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals(View.GONE, day.findViewById(R.id.alpha_day_meta).getVisibility());
+        AlphaDayWidgetProvider.updateSummary(app, "Lunch", "12:30 PM - Reminders unavailable", "12:30 PM");
+        AlphaDayWidgetProvider.buildViews(app).reapply(app, day);
+        assertEquals("12:30 PM", ((TextView) day.findViewById(R.id.alpha_day_meta)).getText().toString());
+        assertEquals(View.VISIBLE, day.findViewById(R.id.alpha_day_meta).getVisibility());
+        AlphaCommsWidgetProvider.updateSummary(app, "Family", "Messages, Telegram, Signal", 3, "Partial");
+        var comms = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("3+", ((TextView) comms.findViewById(R.id.alpha_comms_badge)).getText().toString());
+        assertEquals(View.GONE, comms.findViewById(R.id.alpha_comms_status).getVisibility());
+        assertEquals(View.GONE, comms.findViewById(R.id.alpha_comms_detail).getVisibility());
+        AlphaCommsWidgetProvider.updateSummary(app, "Messages", "Messages (1)", 1, "Live");
+        AlphaCommsWidgetProvider.buildViews(app).reapply(app, comms);
+        assertEquals("Messages", ((TextView) comms.findViewById(R.id.alpha_comms_headline)).getText().toString());
+        assertEquals("1", ((TextView) comms.findViewById(R.id.alpha_comms_badge)).getText().toString());
+        assertEquals(View.GONE, comms.findViewById(R.id.alpha_comms_detail).getVisibility());
+        assertEquals(AlphaWidgetTheme.NATIVE_MESSAGES_PACKAGE,
+            AlphaCommsWidgetProvider.resolveTarget(cache, pkg -> true, activity -> true).packageName());
+        assertEquals("99+", AlphaWidgetTheme.formatUnreadBadge(121, true));
+        assertEquals("", AlphaWidgetTheme.formatUnreadBadge(0, true));
     }
 
     @Test

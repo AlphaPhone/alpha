@@ -1,12 +1,12 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, runtimeArchiveFetch, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
+import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, retirePreviousRuntimes, runtimeArchiveFetch, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -19,6 +19,26 @@ function manifestPlaceholderRefs(file: string): string[] {
 }
 
 describe("Android host profile manifest placeholders and flavors (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
+  it("keeps the last usable Android runtime until its replacement is complete", () => {
+    const dir = mkdtempSync(join(tmpdir(), "alpha-runtime-"));
+    try {
+      const prior = "0123456789abcdef";
+      const current = "0123456789abcde0";
+      const active = join(dir, current);
+      const assets = join(active, "android/app/src/main/assets/agent");
+      mkdirSync(assets, { recursive: true });
+      mkdirSync(join(dir, prior));
+      mkdirSync(join(dir, "keep"));
+      retirePreviousRuntimes(dir, active);
+      expect(readdirSync(dir).sort()).toEqual([current, prior, "keep"]);
+      writeFileSync(join(assets, "inventory.json"), "{}");
+      retirePreviousRuntimes(dir, active);
+      expect(readdirSync(dir).sort()).toEqual([current, "keep"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reuses only the pinned runtime archive and replaces corrupt bytes on a successful retry", async () => {
     const dir = mkdtempSync(join(tmpdir(), "alpha-runtime-"));
     const url = new URL("https://downloads.example.test/arm64.zip");

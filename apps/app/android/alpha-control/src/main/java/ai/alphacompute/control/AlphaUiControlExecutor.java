@@ -51,6 +51,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
 
         /** Whether Ask Alpha's sheet window is still on screen, where a gesture or a read would land on Alpha instead of the app. */
         boolean coversScreen();
+        BooleanSupplier ambientScreenConsent();
     }
 
     /** Minimal HTTP response returned by the native resident agent transport. */
@@ -105,8 +106,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         StepOutcome dispatch(JSONObject op, int boundSnapId, String expectedPackage);
     }
 
+    enum ObservationBody { SCREEN, TARGET, PRIVATE_READBACK }
+
+    record ObservationAccess(BooleanSupplier current, AcknowledgedObservation bound) {}
+
     interface ObservationPusher {
-        int push(boolean includeNonInteractive, int maxNodes, Readback readback);
+        int push(boolean includeNonInteractive, int maxNodes, Readback readback, ObservationAccess access);
     }
 
     /** The operation an observation reads back: the agent completes that operation with this observation as its post-action screen. */
@@ -151,6 +156,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean reportingTakeover = new AtomicBoolean(false);
     private final AtomicInteger interruptionVersion = new AtomicInteger(0);
+    private volatile CompletableFuture<Void> serviceRetired = CompletableFuture.completedFuture(null);
     private volatile AcknowledgedObservation acknowledgedObservation;
     private volatile OwnerObservation ownerObservation;
     private final AtomicInteger highestSeenOpId = new AtomicInteger(0);
@@ -234,7 +240,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         if (accessibilityLiveSupplier.getAsBoolean()) {
             ScheduledExecutorService activeWorker = activateConnectedWorkers();
             if (activeWorker != null) {
-                submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+                submitOn(activeWorker, ambientObservation());
             }
         }
         if (bridgeClient != null && appContext != null
@@ -245,7 +251,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     if (bridgeClient.connect(500L)) {
                         activateConnectedWorkers();
                         if (accessibilityLiveSupplier.getAsBoolean()) {
-                            observationPusher.push(false, 80, null);
+                            ambientObservation().run();
                         }
                     }
                 });
@@ -269,6 +275,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         ExecutorService interruptToShutdown;
         List<CompletableFuture<Integer>> refusedPublications;
         synchronized (workerLock) {
+            serviceRetired = CompletableFuture.completedFuture(null);
             stopPollingLocked(true);
             toShutdown = worker;
             worker = null;
@@ -331,6 +338,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onServiceStateChanged(boolean connected) {
         if (!connected) {
+            var retiring = new CompletableFuture<Void>();
+            synchronized (workerLock) {
+                if (running.get()) serviceRetired = retiring;
+            }
             interruptionVersion.incrementAndGet();
             acknowledgedObservation = null;
             ownerObservation = null;
@@ -342,23 +353,51 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 }
             }
             String pkg = lastObservedPackage;
-            submitInterrupt(() -> postInterrupt("service_disabled", pkg));
+            submitInterrupt(() -> {
+                try {
+                    postInterrupt("service_disabled", pkg);
+                } finally {
+                    retiring.complete(null);
+                }
+            });
             return;
         }
-        ScheduledExecutorService activeWorker = activateConnectedWorkers();
-        if (activeWorker != null) {
-            submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
-        }
+        var retired = serviceRetired;
+        Runnable observe = ambientObservation();
+        retired.thenRun(() -> {
+            if (retired != serviceRetired || !accessibilityLiveSupplier.getAsBoolean()) return;
+            ScheduledExecutorService activeWorker = activateConnectedWorkers();
+            if (activeWorker != null) submitOn(activeWorker, observe);
+        });
     }
 
     @Override
     public void onForegroundChanged(String packageName, String activityName) {
         boolean blocked = AlphaControlPolicy.isBlockedTarget(packageName, activityName);
         if (blocked && !"com.android.systemui".equals(packageName)) submitInterrupt(() -> postInterrupt("blocked_package", packageName));
+        Runnable observe = ambientObservation();
         submitWorker(() -> {
             if (!blocked && keepsOwnerObservation()) return;
             ownerObservation = null;
-            observationPusher.push(false, 80, null);
+            observe.run();
+        });
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    private Runnable ambientObservation() {
+        OverlayBridge source = overlayBridge;
+        BooleanSupplier consent = source == null ? () -> false : source.ambientScreenConsent();
+        var retired = serviceRetired;
+        return () -> {
+            if (retired != serviceRetired || !retired.isDone() || !running.get()) return;
+            observationPusher.push(false, 80, null, new ObservationAccess(() -> source == overlayBridge && consent.getAsBoolean(), null));
+        };
+    }
+
+    public void withdrawScreenContent() {
+        submitWorker(() -> {
+            ownerObservation = null;
+            observationPusher.push(false, 80, null, new ObservationAccess(() -> false, null));
         });
     }
 
@@ -389,12 +428,30 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     /** Push a fresh observation to the resident agent and return the assigned monotonic snapshotId. */
-    private int pushObservation(boolean includeNonInteractive, int maxNodes, Readback readback) {
+    private int pushObservation(boolean includeNonInteractive, int maxNodes, Readback readback, ObservationAccess access) {
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
-        if (service == null) return 0;
+        if (service == null || !serviceRetired.isDone()) return 0;
+        if (!access.current().getAsBoolean()) {
+            if (access.bound() != null) return 0;
+            return postObservation(service, service.captureControlTarget(), null, ObservationBody.TARGET, null, () -> true, null);
+        }
         AlphaAccessibilityService.CapturedObservation obs = service.captureObservation(includeNonInteractive, maxNodes);
         if (readback == null && obs.packageName.isEmpty()) return 0;
-        return postObservation(service, obs, null, true, null, () -> true, readback);
+        if (access.bound() == null) return postObservation(service, obs, null, ObservationBody.SCREEN, null, access.current(), readback);
+        return postLeasedTree(service, obs, access, () -> service.canCaptureTarget(obs.packageName, obs.primaryWindowId, false));
+    }
+
+    int postLeasedTree(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
+        ObservationAccess access, BooleanSupplier focused) {
+        var bound = access.bound();
+        if (bound == null || !bound.hasActionTarget(service) || !access.current().getAsBoolean()) return 0;
+        if (obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear) {
+            postObservation(service, obs, null, ObservationBody.TARGET, null, access.current(), null);
+            return 0;
+        }
+        if (!matchesCaptureWindow(obs, bound.packageName(), bound.primaryWindowId())) return 0;
+        return postObservation(service, obs, null, ObservationBody.SCREEN, null,
+            () -> access.current().getAsBoolean() && focused.getAsBoolean(), null);
     }
 
     /** Publishes the captured owner window and adopts its actual native handles only after the resident acknowledges it. */
@@ -420,7 +477,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 try {
                     AlphaAccessibilityService service = AlphaAccessibilityService.live();
                     if (service != null && eligible.getAsBoolean() && service.preparedOwnerCurrent(prepared)) {
-                        acknowledged = postObservation(service, prepared.observation(), null, true, prepared, eligible, null);
+                        acknowledged = postObservation(service, prepared.observation(), null, ObservationBody.SCREEN, prepared, eligible, null);
                         AcknowledgedObservation accepted = acknowledgedObservation;
                         if (acknowledged > 0 && accepted != null && accepted.snapshotId() == acknowledged) {
                             ownerObservation = new OwnerObservation(accepted, SystemClock.elapsedRealtime() + OWNER_OBSERVATION_LIMIT_MS, active);
@@ -437,9 +494,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         return publication;
     }
 
-    private int postObservation(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
-        AlphaAccessibilityService.ScreenshotCapture shot, boolean discloseContent,
+    int postObservation(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
+        AlphaAccessibilityService.ScreenshotCapture shot, ObservationBody body,
         AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current, Readback readback) {
+        boolean discloseContent = body == ObservationBody.SCREEN;
         int version = interruptionVersion.get();
         if (prepared == null && shot == null) lastObservedPackage = obs.packageName;
         try {
@@ -483,11 +541,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 payload.put("readbackOpId", readback.opId());
                 if (readback.result() != null) payload.put("result", readback.result());
             }
-            if (version != interruptionVersion.get() || !current.getAsBoolean()
+            if (version != interruptionVersion.get() || !current.getAsBoolean() || service != AlphaAccessibilityService.live()
                 || (appContext != null && !AlphaAccessibilityService.interactiveOwner(appContext))
                 || (prepared != null && !service.preparedOwnerCurrent(prepared))) return 0;
             TransportResponse response = sendJson("POST", ROUTE_OBSERVE, payload);
-            if (shot != null && !current.getAsBoolean()) return 0;
+            if (!current.getAsBoolean() || service != AlphaAccessibilityService.live()) return 0;
             if (response != null && response.status == 200) {
                 JSONObject reply = new JSONObject(new String(response.body, StandardCharsets.UTF_8));
                 int assigned = reply.optInt("snapshotId", 0);
@@ -502,7 +560,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     synchronized (opStateLock) {
                         if (interruptionVersion.get() != version) return 0;
                         acknowledgedObservation = new AcknowledgedObservation(
-                            service, assigned, discloseContent ? published.localRevision : 0, published.packageName, published.primaryWindowId
+                            service, assigned, body == ObservationBody.PRIVATE_READBACK ? 0 : published.localRevision,
+                            published.packageName, published.primaryWindowId
                         );
                     }
                 }
@@ -569,7 +628,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     && shouldRefreshPostActuation(opType)
                     && accessibilityLiveSupplier.getAsBoolean()) {
                     settleActuation();
-                    int postSnap = observationPusher.push(false, 120, new Readback(opId, outcome.result));
+                    int postSnap = observationPusher.push(false, 120, new Readback(opId, outcome.result), new ObservationAccess(() -> true, null));
                     if (postSnap > 0) {
                         outcome = new StepOutcome(outcome.outcome, outcome.refusalCode, outcome.result, postSnap);
                         readBack = true;
@@ -591,6 +650,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
 
     /** Execute a validated typed control operation against Android APIs with strict safety checks. */
     public StepOutcome executeOperation(JSONObject op, int boundSnapId, String expectedPackage) {
+        int operationInterruptionVersion = interruptionVersion.get();
         String type = op.optString("type", "");
         if (appContext != null && !allowsScreenState(type, AlphaAccessibilityService.interactiveOwner(appContext))) {
             return new StepOutcome("refused", "SCREEN_PROTECTED", null);
@@ -604,13 +664,17 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             return new StepOutcome("refused", "TAKEOVER_PAUSED", null);
         }
         AcknowledgedObservation observation = acknowledgedObservation;
-        int operationInterruptionVersion = interruptionVersion.get();
-        if (AlphaControlPolicy.requiresSnapshot(type)) {
+        int requestedDisplay = op.optInt("displayId", activeSession.displayId);
+        boolean bound = AlphaControlPolicy.requiresSnapshot(type);
+        if (bound) {
             if (observation == null || boundSnapId != observation.snapshotId()
                 || !expectedPackage.equals(observation.packageName()) || !expectedPackage.equals(lastObservedPackage)) {
                 return new StepOutcome("refused", "STALE_SNAPSHOT", null);
             }
-            int requestedDisplay = Math.max(Display.DEFAULT_DISPLAY, op.optInt("displayId", activeSession.displayId));
+            if (requestedDisplay < Display.DEFAULT_DISPLAY || requestedDisplay != activeSession.displayId
+                || (requestedDisplay != Display.DEFAULT_DISPLAY && ("ui_scroll".equals(type) || "ui_global_action".equals(type)))) {
+                return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
+            }
             AlphaAccessibilityService liveService = AlphaAccessibilityService.live();
             if (liveService != null) {
                 AlphaAccessibilityService.ForegroundTarget liveTarget = liveService.liveForegroundTarget();
@@ -634,30 +698,48 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             bridge.onControlStep(expectedPackage, type, true);
         }
         try {
-            if (staysCovered(type, op, bridge)) {
+            if (staysCovered(type, op, bridge, requestedDisplay)) {
                 return new StepOutcome("refused", "SCREEN_COVERED", null);
             }
+            boolean launch = "app_launch_package".equals(type) || "app_open_url".equals(type)
+                || "virtual_display_launch".equals(type) || "virtual_display_create".equals(type);
+            BooleanSupplier active = () -> !Thread.currentThread().isInterrupted()
+                && operationInterruptionVersion == interruptionVersion.get() && activeSession == sessionManager.currentSnapshot();
+            if ((launch || bound) && (!active.getAsBoolean() || (bound && observation != acknowledgedObservation))) {
+                return new StepOutcome("refused", "STALE_SNAPSHOT", null);
+            }
+            BooleanSupplier current = bound ? () -> uiOperationCurrent(observation, activeSession, active) : () -> launchCurrent(active);
             switch (type) {
                 case "app_launch_package":
-                    return executeLaunchPackage(
-                        op.optString("packageName", ""),
-                        expectedPackage,
-                        op.optInt("displayId", Display.DEFAULT_DISPLAY),
-                        op.optString("activityName", "")
-                    );
+                case "virtual_display_launch":
+                    if (requestedDisplay != activeSession.displayId || requestedDisplay < Display.DEFAULT_DISPLAY
+                        || (requestedDisplay > Display.DEFAULT_DISPLAY && !activeSession.packageName.equals(expectedPackage))
+                        || ("virtual_display_launch".equals(type) && requestedDisplay == Display.DEFAULT_DISPLAY
+                            && !activeSession.fellBackToForeground)) {
+                        return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
+                    }
+                    return executeLaunchPackage(op.optString("packageName", ""), expectedPackage, requestedDisplay,
+                        op.optString("activityName", ""), current);
                 case "app_open_url":
-                    return executeOpenUrl(op.optString("url", ""), op.optString("packageName", ""), expectedPackage);
+                    if (requestedDisplay != Display.DEFAULT_DISPLAY || activeSession.displayId != Display.DEFAULT_DISPLAY) {
+                        return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
+                    }
+                    return executeOpenUrl(op.optString("url", ""), op.optString("packageName", ""), expectedPackage, current);
                 case "ui_read_tree":
-                    return executeReadTree(op.optBoolean("includeNonInteractive", false), op.optInt("maxNodes", 120));
+                    if (requestedDisplay != Display.DEFAULT_DISPLAY) {
+                        return new StepOutcome("refused", "SCREEN_CHANGED", null);
+                    }
+                    return executeReadTree(observation, operationInterruptionVersion,
+                        op.optBoolean("includeNonInteractive", false), op.optInt("maxNodes", 120));
                 case "ui_capture_screen":
                     return executeCaptureScreen(
                         observation, operationInterruptionVersion,
                         op.optInt("maxWidth", 720),
                         op.optInt("quality", 70),
-                        op.optInt("displayId", sessionManager.currentSnapshot().displayId)
+                        requestedDisplay
                     );
                 case "ui_click":
-                    return executeClick(op, observation, operationInterruptionVersion);
+                    return executeClick(op, observation, operationInterruptionVersion, requestedDisplay, current);
                 case "ui_set_text":
                     if (activeSession.displayId != Display.DEFAULT_DISPLAY
                         || op.optInt("displayId", Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY) {
@@ -665,26 +747,21 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     }
                     return executeSetText(op, observation, operationInterruptionVersion);
                 case "ui_scroll":
-                    return executeScroll(op);
+                    return executeScroll(op, observation, current);
                 case "ui_key_event":
-                    return executeKeyEvent(
-                        op.optString("keyCode", ""),
-                        op.optInt("displayId", sessionManager.currentSnapshot().displayId)
-                    );
+                    return executeKeyEvent(op.optString("keyCode", ""), requestedDisplay, current);
                 case "ui_gesture":
-                    return executeGesture(op);
+                    return executeGesture(op, requestedDisplay, current);
                 case "ui_global_action":
-                    return executeGlobalAction(op.optString("action", ""));
+                    return executeGlobalAction(op.optString("action", ""), current);
                 case "app_functions_discover":
                     return executeAppFunctionsDiscover(op.optString("packageName", ""), expectedPackage);
                 case "app_function_execute":
-                    return executeAppFunction(op, expectedPackage);
+                    return executeAppFunction(op, expectedPackage, current);
                 case "virtual_display_create":
-                    return executeVirtualDisplayCreate(op, expectedPackage);
+                    return executeVirtualDisplayCreate(op, expectedPackage, current);
                 case "virtual_display_release":
                     return executeVirtualDisplayRelease(op);
-                case "virtual_display_launch":
-                    return executeVirtualDisplayLaunch(op, expectedPackage);
                 case "profile_preview":
                     return executeProfilePreview(op);
                 case "profile_apply":
@@ -702,8 +779,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     /** Whether Ask Alpha's sheet still covers the screen a step reads or lands on, after the overlay was asked to step aside; a step on an observed node is never covered. */
-    private boolean staysCovered(String type, JSONObject op, OverlayBridge bridge) {
-        int display = Math.max(Display.DEFAULT_DISPLAY, op.optInt("displayId", sessionManager.currentSnapshot().displayId));
+    private boolean staysCovered(String type, JSONObject op, OverlayBridge bridge, int display) {
         boolean onNode = "ui_set_text".equals(type) || "ui_click".equals(type) && op.has("nodeId");
         if (bridge == null || onNode || display != Display.DEFAULT_DISPLAY || !AlphaControlPolicy.requiresSnapshot(type)) return false;
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(UNCOVER_WAIT_MS);
@@ -913,7 +989,19 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         return !explicitPkg.isEmpty() ? explicitPkg : leasedPkg;
     }
 
-    private StepOutcome executeLaunchPackage(String packageName, String expectedPackage, int displayId, String activityName) {
+    private boolean launchCurrent(BooleanSupplier active) {
+        AlphaAccessibilityService service = AlphaAccessibilityService.live();
+        try {
+            if (appContext != null && (service == null || service.isForegroundProtectedOrBlockedForCapture())) return false;
+            return accessibilityLiveSupplier.getAsBoolean() && service == AlphaAccessibilityService.live() && active.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private StepOutcome executeLaunchPackage(
+        String packageName, String expectedPackage, int displayId, String activityName, BooleanSupplier current
+    ) {
         String targetPkg = resolveLeasedPackage(packageName, expectedPackage);
         if (targetPkg == null) {
             return new StepOutcome("refused", "PACKAGE_MISMATCH", null);
@@ -928,6 +1016,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             if (bridgeClient == null || !bridgeClient.supportsVirtualDisplay()) {
                 return new StepOutcome("refused", "VIRTUAL_DISPLAY_UNAVAILABLE", null);
             }
+            if (!current.getAsBoolean()) return new StepOutcome("refused", "SCREEN_CHANGED", null);
             boolean launched = bridgeClient.launchPackageOnDisplay(displayId, targetPkg, activityName);
             return launched
                 ? new StepOutcome("done", null, null)
@@ -937,6 +1026,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         Intent intent = appContext.getPackageManager().getLaunchIntentForPackage(targetPkg);
         if (intent == null) return new StepOutcome("refused", "APP_NOT_FOUND", null);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (!current.getAsBoolean()) return new StepOutcome("refused", "SCREEN_CHANGED", null);
         try {
             appContext.startActivity(intent);
             return new StepOutcome("done", null, null);
@@ -947,7 +1037,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
-    private StepOutcome executeOpenUrl(String url, String packageName, String expectedPackage) {
+    private StepOutcome executeOpenUrl(String url, String packageName, String expectedPackage, BooleanSupplier current) {
         if (!AlphaControlPolicy.isValidHttpsUrl(url)) return new StepOutcome("refused", "INVALID_URL", null);
         String targetPkg = resolveLeasedPackage(packageName, expectedPackage);
         if (targetPkg == null) {
@@ -960,6 +1050,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.setPackage(targetPkg);
+        if (!current.getAsBoolean()) return new StepOutcome("refused", "SCREEN_CHANGED", null);
         try {
             appContext.startActivity(intent);
             return new StepOutcome("done", null, null);
@@ -970,8 +1061,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
-    private StepOutcome executeReadTree(boolean includeNonInteractive, int maxNodes) {
-        int snapId = observationPusher.push(includeNonInteractive, maxNodes, null);
+    private StepOutcome executeReadTree(AcknowledgedObservation observation, int version, boolean includeNonInteractive, int maxNodes) {
+        var access = new ObservationAccess(() -> observation == acknowledgedObservation && version == interruptionVersion.get(), observation);
+        int snapId = observationPusher.push(includeNonInteractive, maxNodes, null, access);
         if (snapId <= 0) return new StepOutcome("refused", "OBSERVE_FAILED", null);
         try {
             return new StepOutcome("done", null, new JSONObject().put("snapshotId", snapId), snapId);
@@ -1019,7 +1111,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 return new StepOutcome("refused", "SCREEN_CHANGED", null);
             }
         }
-        int snapId = postObservation(service, fresh, shot, true, null, current, null);
+        int snapId = postObservation(service, fresh, shot, ObservationBody.SCREEN, null, current, null);
         return snapId > 0 ? new StepOutcome("done", null, null, snapId)
             : new StepOutcome("refused", current.getAsBoolean() ? "OBSERVE_FAILED" : "SCREEN_CHANGED", null);
     }
@@ -1062,8 +1154,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         return publishCapture(service, observation, version, wholeDisplay, null, shot);
     }
 
-    private StepOutcome executeClick(JSONObject op, AcknowledgedObservation observation, int operationInterruptionVersion) {
-        int targetDisplay = Math.max(Display.DEFAULT_DISPLAY, op.optInt("displayId", sessionManager.currentSnapshot().displayId));
+    private StepOutcome executeClick(
+        JSONObject op, AcknowledgedObservation observation, int operationInterruptionVersion, int targetDisplay, BooleanSupplier current
+    ) {
         if (targetDisplay > Display.DEFAULT_DISPLAY && !isOwnedActiveVirtualDisplay(targetDisplay)) {
             return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
         }
@@ -1084,17 +1177,20 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             dodgeOverlayIfNeeded(x, y, longClick ? 700L : 150L);
         }
         if (bridgeClient != null && bridgeClient.supportsInjectEvents() && !longClick) {
+            if (!current.getAsBoolean()) return new StepOutcome("refused", "STALE_SNAPSHOT", null);
             long down = SystemClock.uptimeMillis();
             boolean ok = bridgeClient.injectMotionEventOnDisplay(targetDisplay, MotionEvent.ACTION_DOWN, x, y, down, down)
                 && bridgeClient.injectMotionEventOnDisplay(targetDisplay, MotionEvent.ACTION_UP, x, y, down, down + 40L);
             if (ok) return new StepOutcome("done", null, null);
+            return new StepOutcome("refused", targetDisplay == Display.DEFAULT_DISPLAY
+                ? "GESTURE_CLICK_FAILED" : "VIRTUAL_DISPLAY_INPUT_FAILED", null);
         }
         if (targetDisplay > Display.DEFAULT_DISPLAY) {
             return new StepOutcome("refused", "VIRTUAL_DISPLAY_INPUT_FAILED", null);
         }
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
         if (service == null) return new StepOutcome("refused", "SERVICE_DISCONNECTED", null);
-        return service.dispatchPointGesture(x, y, longClick ? 650L : 80L)
+        return service.dispatchPointGesture(x, y, longClick ? 650L : 80L, current)
             ? new StepOutcome("done", null, null)
             : new StepOutcome("refused", "GESTURE_CLICK_FAILED", null);
     }
@@ -1156,7 +1252,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 if (!interrupted.getAsBoolean() && refreshed.primaryWindowId >= 0 && refreshed.packageName.equals(previous.packageName())
                     && (!text || refreshed.primaryWindowId == previous.primaryWindowId())
                     && refreshed.protection == AlphaControlPolicy.ScreenProtection.ScreenClear) {
-                    postSnapId = postObservation(service, refreshed, null, !text, null, () -> true, null);
+                    postSnapId = postObservation(service, refreshed, null,
+                        text ? ObservationBody.PRIVATE_READBACK : ObservationBody.SCREEN, null, () -> true, null);
                 }
             }
         } catch (RuntimeException failed) {
@@ -1198,25 +1295,26 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             ? "TEXT_FILL_UNCONFIRMED" : "NAMED_PRESS_UNCONFIRMED", null);
     }
 
-    private StepOutcome executeScroll(JSONObject op) {
+    private StepOutcome executeScroll(JSONObject op, AcknowledgedObservation observation, BooleanSupplier current) {
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
         if (service == null) return new StepOutcome("refused", "SERVICE_DISCONNECTED", null);
         String nodeId = op.has("nodeId") && !op.isNull("nodeId") ? op.optString("nodeId", null) : null;
         String direction = op.optString("direction", "down");
-        if (service.scrollNode(nodeId, direction)) return new StepOutcome("done", null, null);
+        if (service.scrollNode(nodeId, direction, observation.packageName(), observation.primaryWindowId(),
+            observation.localRevision(), current)) return new StepOutcome("done", null, null);
         return new StepOutcome("refused", "SCROLL_FAILED", null);
     }
 
-    private StepOutcome executeKeyEvent(String keyCodeName, int displayId) {
+    private StepOutcome executeKeyEvent(String keyCodeName, int targetDisplay, BooleanSupplier current) {
         int keyCode = AlphaControlPolicy.resolveAllowlistedKeyCode(keyCodeName);
         if (keyCode < 0) return new StepOutcome("refused", "KEYCODE_NOT_ALLOWED", null);
-        int targetDisplay = Math.max(Display.DEFAULT_DISPLAY, displayId);
         if (targetDisplay > Display.DEFAULT_DISPLAY && !isOwnedActiveVirtualDisplay(targetDisplay)) {
             return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
         }
         if (bridgeClient == null || !bridgeClient.supportsInjectEvents()) {
             return new StepOutcome("refused", "TIER_PRIVILEGED_REQUIRED", null);
         }
+        if (!current.getAsBoolean()) return new StepOutcome("refused", "STALE_SNAPSHOT", null);
         boolean ok = bridgeClient.injectKeyEventOnDisplay(targetDisplay, keyCode, 0, KeyEvent.ACTION_DOWN)
             && bridgeClient.injectKeyEventOnDisplay(targetDisplay, keyCode, 0, KeyEvent.ACTION_UP);
         return ok ? new StepOutcome("done", null, null) : new StepOutcome("refused", "KEY_INJECT_FAILED", null);
@@ -1246,8 +1344,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         return null;
     }
 
-    private StepOutcome executeGesture(JSONObject op) {
-        int targetDisplay = Math.max(Display.DEFAULT_DISPLAY, op.optInt("displayId", sessionManager.currentSnapshot().displayId));
+    private StepOutcome executeGesture(JSONObject op, int targetDisplay, BooleanSupplier current) {
         String refusal = validateGestureOp(op, targetDisplay);
         if (refusal != null) {
             return new StepOutcome("refused", refusal, null);
@@ -1263,12 +1360,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             float endY = (float) op.optDouble("endY", -1.0);
             dodgeOverlayIfNeeded(startX, startY, Math.max(150L, durationMs));
             dodgeOverlayIfNeeded(endX, endY, Math.max(150L, durationMs));
-            return service.dispatchSwipeGesture(startX, startY, endX, endY, durationMs)
+            return service.dispatchSwipeGesture(startX, startY, endX, endY, durationMs, current)
                 ? new StepOutcome("done", null, null)
                 : new StepOutcome("refused", "GESTURE_FAILED", null);
         }
         dodgeOverlayIfNeeded(startX, startY, Math.max(150L, durationMs));
-        return service.dispatchPointGesture(startX, startY, durationMs)
+        return service.dispatchPointGesture(startX, startY, durationMs, current)
             ? new StepOutcome("done", null, null)
             : new StepOutcome("refused", "GESTURE_FAILED", null);
     }
@@ -1280,10 +1377,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
-    private StepOutcome executeGlobalAction(String action) {
+    private StepOutcome executeGlobalAction(String action, BooleanSupplier current) {
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
         if (service == null) return new StepOutcome("refused", "SERVICE_DISCONNECTED", null);
-        return service.runGlobalAction(action)
+        return service.runGlobalAction(action, current)
             ? new StepOutcome("done", null, null)
             : new StepOutcome("refused", "GLOBAL_ACTION_FAILED", null);
     }
@@ -1304,7 +1401,27 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
-    private StepOutcome executeAppFunction(JSONObject op, String expectedPackage) {
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    private boolean uiOperationCurrent(
+        AcknowledgedObservation observation, VirtualDisplaySessionManager.SessionSnapshot session, BooleanSupplier active
+    ) {
+        if (observation == null || observation != acknowledgedObservation || !active.getAsBoolean()) return false;
+        AlphaAccessibilityService service = AlphaAccessibilityService.live();
+        if (service == null || service != observation.service()) return false;
+        if (session.mode == VirtualDisplaySessionManager.ExecutionMode.VIRTUAL_DISPLAY) {
+            if (!AlphaAccessibilityService.interactiveOwner(service)
+                || session.state != VirtualDisplaySessionManager.SessionState.RUNNING || session.displayId <= Display.DEFAULT_DISPLAY
+                || !observation.packageName().equals(session.packageName) || bridgeClient == null || !bridgeClient.isConnected()) return false;
+        } else {
+            OverlayBridge bridge = overlayBridge;
+            if ((bridge != null && bridge.coversScreen()) || !observation.hasActionTarget(service)
+                || !service.canActOnWindow(observation.packageName(), observation.primaryWindowId(), observation.localRevision())) return false;
+        }
+        return observation == acknowledgedObservation && observation.packageName().equals(lastObservedPackage)
+            && service == AlphaAccessibilityService.live() && active.getAsBoolean();
+    }
+
+    private StepOutcome executeAppFunction(JSONObject op, String expectedPackage, BooleanSupplier current) {
         String functionId = op.optString("functionId", "");
         String explicitPkg = op.optString("expectedPackage", "").trim();
         if (explicitPkg.isEmpty()) explicitPkg = op.optString("packageName", "").trim();
@@ -1313,14 +1430,14 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             return new StepOutcome("refused", "PACKAGE_MISMATCH", null);
         }
         JSONObject parameters = op.optJSONObject("parameters");
-        AppFunctionsBridge.ExecutionOutcome outcome = appFunctionsBridge.execute(targetPkg, functionId, parameters);
+        AppFunctionsBridge.ExecutionOutcome outcome = appFunctionsBridge.execute(targetPkg, functionId, parameters, current);
         if (!outcome.ok) {
             return new StepOutcome("refused", outcome.refusalCode, null);
         }
         return new StepOutcome("done", null, outcome.result);
     }
 
-    private StepOutcome executeVirtualDisplayCreate(JSONObject op, String expectedPackage) {
+    private StepOutcome executeVirtualDisplayCreate(JSONObject op, String expectedPackage, BooleanSupplier current) {
         String targetPkg = resolveLeasedPackage(op.optString("packageName", ""), expectedPackage);
         if (targetPkg == null) {
             return new StepOutcome("refused", "PACKAGE_MISMATCH", null);
@@ -1337,7 +1454,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             width,
             height,
             densityDpi,
-            allowFallback
+            allowFallback,
+            current
         );
         if (!started.ok) {
             return new StepOutcome("refused", started.refusalCode, null);
@@ -1375,14 +1493,6 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         } catch (JSONException failed) {
             return new StepOutcome("refused", "EXECUTION_FAILED", null);
         }
-    }
-
-    private StepOutcome executeVirtualDisplayLaunch(JSONObject op, String expectedPackage) {
-        int displayId = op.optInt("displayId", sessionManager.currentSnapshot().displayId);
-        String targetPkg = op.optString("packageName", expectedPackage);
-        if (targetPkg == null || targetPkg.isEmpty()) targetPkg = expectedPackage;
-        String activityName = op.optString("activityName", "");
-        return executeLaunchPackage(targetPkg, expectedPackage, displayId, activityName);
     }
 
     private StepOutcome executeProfilePreview(JSONObject op) {
@@ -1661,7 +1771,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     private void pollOnceSafe() {
-        if (!running.get() || !isControlConnected()) return;
+        if (!running.get() || !serviceRetired.isDone() || !isControlConnected()) return;
         try {
             pollOnce();
         } catch (RuntimeException ignored) {

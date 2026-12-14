@@ -12,10 +12,10 @@ import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
   aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseAaptAttributeValue, parseArgs, parseXmlTree,
-  prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
+  prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, systemUpdaterVersionCode, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
-import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
+import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, resolveAapt2Path, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import headlessRuntime from "../aosp/headless-runtime.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
@@ -24,6 +24,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
+import { passedPixelInput } from "./cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
 import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, runCli } from "./release.ts";
@@ -84,8 +85,6 @@ const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
 const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.native.browser",
   NOTES: "ai.alphacompute.native.notes",
-  DIALER: ALPHA_NATIVE_PHONE_PACKAGE,
-  SMS: ALPHA_NATIVE_MESSAGES_PACKAGE,
   SYSTEM_GALLERY: "ai.alphacompute.native.photos",
 };
 const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
@@ -348,7 +347,8 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   }
   const reviewed = yield* attempt(() => found.values.purpose === "qualification" ? reviewedPixelQualification(app) : reviewedPixelEnrollment(app));
   const buildDate = found.values["updater-build-date-utc"] === undefined ? Math.floor(Date.now() / 1000) : Number(found.values["updater-build-date-utc"]);
-  if (!Number.isSafeInteger(buildDate) || buildDate <= 0) return yield* new UsageError({ message: "The updater needs a positive OS build date in UTC seconds" });
+  const updaterVersion = systemUpdaterVersionCode(buildDate);
+  if (updaterVersion === undefined) return yield* new UsageError({ message: "The OS build date must produce a supported Android updater version" });
   const production = stage.mode === "Production" || listenerImage(stage);
   const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [sdkSourcePatch("soong-app-native")]),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
@@ -409,8 +409,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
       updaterBuildDateUtc: buildDate,
     };
     const product = yield* composeProduct(composition);
-    if (product.systemUpdater === null || !("versionCode" in product.systemUpdater) ||
-        typeof product.systemUpdater.versionCode !== "number" || !Number.isSafeInteger(product.systemUpdater.versionCode) || product.systemUpdater.versionCode <= 0) {
+    if (product.systemUpdater?.versionCode !== updaterVersion) {
       return yield* new UsageError({ message: "The staged Alpha OS needs a system updater version bound to its build date" });
     }
     const launcherPolicy = yield* refuseUnheldLauncher(output, launcherApk, source, aapt, launcher.packageName);
@@ -915,6 +914,7 @@ async function verifyPixelSigningUpdater(archive: string) {
 
 const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  yield* verifyArchiveInputDefaults(archive, resolveAapt2Path() ?? "aapt2");
   return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
 });
 
@@ -1351,7 +1351,9 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   }))(read(full.correctedRecovery));
   requireHistorical(attestation.engine.elfSha256 !== "02a0f5bc2e9df6a514fd07d5012d7196b3203609488d515f5eb1d800402b3dce" &&
     attestation.otaVendorBootSha256 === attestation.vendorBootSha256, "full cable source recovery is uncorrected");
-  const common = { from: fullPackage, to: fullPackage, device: preservingRead };
+  const fullRead = Schema.Struct({ ...deviceRead.fields, bootIdSha256: reviewDigest });
+  const common = { from: fullPackage, to: fullPackage, device: Schema.Struct({ before: fullRead, after: fullRead }),
+    sourceInput: passedPixelInput, input: passedPixelInput };
   const cable = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("recovery-sideload-full"),
     journal: reviewFile, channel: reviewFile, recoveryAttestationSha256: reviewDigest }))(read(full.cable));
   const automatic = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("android-scheduled-update-engine-full"),
@@ -1418,6 +1420,14 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   requireHistorical(automatic.systemJob.manifestUrl === manifestUrl, "scheduled updater observed a different feed from the enrolled source");
   objects.push(enrolled);
   preservedDevice(automatic.device, autoFrom.fingerprint, autoTo.fingerprint, device);
+  const boots = new Set<string>();
+  for (const [name, drill] of [["cable", cable], ["scheduled", automatic]] as const) {
+    for (const [reading, input] of [[drill.device.before, drill.sourceInput], [drill.device.after, drill.input]] as const) {
+      requireHistorical(input.fingerprint === reading.boot.fingerprint && input.bootIdSha256 === reading.bootIdSha256 && !boots.has(input.bootIdSha256),
+        name + " keyboard and Send observations must match distinct installed boots");
+      boots.add(input.bootIdSha256);
+    }
+  }
   requireHistorical(BigInt(autoTo.build.dateUtc) > BigInt(autoFrom.build.dateUtc) && automatic.systemJob.archiveSha256 === autoTo.otaSha256 &&
     BigInt(automatic.device.before.at) <= BigInt(automatic.systemJob.schedulerStartedAt) &&
     BigInt(automatic.systemJob.schedulerStartedAt) < BigInt(automatic.systemJob.engineCompletedAt) &&
@@ -1426,6 +1436,7 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
   "unattended update_engine evidence does not identify a separate complete full update");
 }
 
+const installedInput = { bootIdSha256: reviewDigest, input: passedPixelInput };
 const approvalFields = {
   schema: Schema.Literal(1), ledger: reviewFile, knownGood: reviewFile, manifest: reviewFile,
   sourceLockSha256: reviewDigest, productMakefileSha256: reviewDigest,
@@ -1541,6 +1552,12 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
   }
   const historical = approval.historicalApply && historicalQualification(purpose, approval, approval.historicalApply,
     ref => load(reviewed(ref)), manifest);
+  if (!historical && purpose === "fleet") {
+    const proof = Schema.decodeUnknownSync(Schema.Struct(installedInput))(load(reviewed(approval.evidence["signed-update"])));
+    if (proof.input.fingerprint !== manifest.buildFingerprint || proof.input.bootIdSha256 !== proof.bootIdSha256) {
+      throw new UsageError({ message: "The signed update needs a passing keyboard and Send check on the observed production boot" });
+    }
+  }
   if (!historical && approval.knownGood.sha256 === knownSourceRecord && manifest.sha256 === knownPublicFull) {
     const actual = Schema.decodeUnknownSync(Schema.Struct({ journal: reviewFile }))(load(reviewed(approval.evidence["signed-update"])));
     const journal = Schema.decodeUnknownSync(journalReview)(load(reviewed(actual.journal))).journal;
@@ -1571,7 +1588,7 @@ const fieldApproval = Schema.Struct({
 const fieldFingerprint = Schema.String.check(Schema.isPattern(/^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[1-9][0-9]*\.[1-9][0-9]*:user\/release-keys$/));
 const fieldSource = Schema.Struct({ fingerprint: fieldFingerprint, versionCode: Schema.Literal(37), sha256: reviewDigest });
 const productionFieldBundle = Schema.Struct({
-  schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: Schema.String, buildNumber: Schema.String }),
+  schema: Schema.Literal("alpha-release-bundle/v1"), version: Schema.Int, pixel: Schema.Struct({ fingerprint: fieldFingerprint, buildNumber: Schema.String }),
   ota: Schema.Struct({ sha256: reviewDigest }), signedRecord: Schema.Struct({ sha256: reviewDigest }),
   systemUpdater: Schema.Struct({ packageName: Schema.Literal("ai.eliza.systemupdater"), versionCode: Schema.Int,
     certificateSha256: reviewDigest, sha256: reviewDigest, bytes: Schema.Int }),
@@ -1582,9 +1599,7 @@ const fieldObservation = Schema.Struct({
   }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
-  input: Schema.Struct({ stage: Schema.Literal("public-launcher-ask-input"), ok: Schema.Literal(true), fingerprint: fieldFingerprint,
-    activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
-    navigation: Schema.Literal("2"), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true) }),
+  ...installedInput,
 });
 
 /** Derives the field offer from the public production bundle and the reviewed physical result for each admitted source. */
@@ -1603,14 +1618,16 @@ export function reviewedFieldUpdater(root: string) {
       updater.bytes <= 0 || updater.bytes > (16 << 20) || updater.certificateSha256 !== descriptor.signer.platformCertificateSha256) {
     throw new UsageError({ message: "The field offer requires an enrolled production Pixel updater" });
   }
+  const boots = new Set<string>();
   const sources = approval.evidence.map(ref => {
     const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
     if (result.source.fingerprint === result.targetFingerprint ||
+        result.input.bootIdSha256 !== result.bootIdSha256 || boots.has(result.bootIdSha256) ||
         result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
-        result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter ||
-        !/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(result.input.activeIme)) {
+        result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter) {
       throw new UsageError({ message: "Field evidence must show this confirmed updater, preserved data, and the published native OS on the same source" });
     }
+    boots.add(result.bootIdSha256);
     return result.source;
   });
   if (new Set(sources.map(row => row.fingerprint)).size !== sources.length) throw new UsageError({ message: "Duplicate field source fingerprint" });
@@ -1960,7 +1977,7 @@ function validateLauncher3Module(enabled: boolean): ModuleCheck {
   };
 }
 
-function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelection {
+function suiteModuleSelection(switches: ReadonlySet<string>, target: Target | undefined): SuiteModuleSelection {
   const explicit = [
     "with-launcher3",
     "with-control-bridge",
@@ -1986,7 +2003,7 @@ function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelecti
     controlBridge: true,
     sandboxedPlay: true,
     themes: existsSync(place(`${SUITE_THEMES_DIR}/Android.bp`)),
-    heliboard: existsSync(place(`${SUITE_HELIBOARD_DIR}/Android.bp`)),
+    heliboard: target !== "Pixel10a" && existsSync(place(`${SUITE_HELIBOARD_DIR}/Android.bp`)),
     seedvault: existsSync(place(`${SUITE_SEEDVAULT_DIR}/Android.bp`)),
     nativeSuite: false,
   };
@@ -2351,9 +2368,8 @@ function renderSuiteBlueprint(
 
 function writeAlphaNextRolesOverlay(
   outputDir: string,
-  withNativeUi = false,
-): { readonly files: readonly string[]; readonly roles: Readonly<Record<string, string>> } {
-  const effectiveRoles = withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+  effectiveRoles: Readonly<Record<string, string>>,
+): void {
   const rolesDir = join(outputDir, "roles");
   const valuesDir = join(rolesDir, "res", "values");
   mkdirSync(valuesDir, { recursive: true });
@@ -2404,15 +2420,6 @@ function writeAlphaNextRolesOverlay(
   writeFileSync(manifestPath, manifestXml, { flag: "wx" });
   writeFileSync(configPath, configXml, { flag: "wx" });
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
-  return {
-    files: [
-      "roles/Android.bp",
-      "roles/AndroidManifest.xml",
-      "roles/res/values/config.xml",
-      "roles/roles-overrides.json",
-    ],
-    roles: effectiveRoles,
-  };
 }
 
 /** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
@@ -2596,8 +2603,8 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
   };
 }
 
-const validateSuiteFor = (switches: ReadonlySet<string>, registryFile: string | undefined) => {
-  const selection = suiteModuleSelection(switches);
+const validateSuiteFor = (switches: ReadonlySet<string>, registryFile: string | undefined, target?: Target) => {
+  const selection = suiteModuleSelection(switches, target);
   return validateSuiteState({
     ...(registryFile === undefined ? {} : { registryFile }),
     selection,
@@ -2716,6 +2723,9 @@ const stageSuiteLauncher = (options: {
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
     const nativeTelephony = core === "HeadlessCore" && options.withNativeUi;
+    const uiRoles = options.withNativeUi ? ALPHA_NEXT_NATIVE_DEFAULT_ROLES : ALPHA_NEXT_DEFAULT_ROLES;
+    const roleOverrides = nativeTelephony ? { ...uiRoles, DIALER: ALPHA_NATIVE_PHONE_PACKAGE, SMS: ALPHA_NATIVE_MESSAGES_PACKAGE } : uiRoles;
+    yield* attempt(() => writeAlphaNextRolesOverlay(options.output, roleOverrides));
     const writePolicy = Effect.gen(function* () {
       yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
       yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
@@ -2738,7 +2748,7 @@ const stageSuiteLauncher = (options: {
         return staged.evidence;
       });
     const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName, core, options.withNativeUi);
-    return { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report };
+    return { launcher: { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report }, roleOverrides };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
 
@@ -2870,7 +2880,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       if (target === "Pixel10a" && found.switches.has("with-heliboard")) {
         return yield* new UsageError({ message: "Alpha Pixel images use the compact dark LatinIME. Remove --with-heliboard." });
       }
-      const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
+      const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry, target));
       const withNativeUi = checked.modules.nativeSuite.enabled;
       if (existsSync(output)) {
         return yield* new UsageError({ message: `--output ${output} already exists; provide a new directory` });
@@ -3022,13 +3032,11 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (permissionFiles.length > 0) stagedDirs.push("permissions");
         const overlayConfigFile = writeSuiteOverlayConfig(output, checked.modules);
         stagedDirs.push("overlay-config");
-        const roles = writeAlphaNextRolesOverlay(output, withNativeUi);
-        stagedDirs.push("roles");
         const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
-        return { roles, permissionFiles, overlayConfigFile, productFiles };
+        return { permissionFiles, overlayConfigFile, productFiles };
       });
-      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
-      stagedDirs.push(SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
+      const { launcher, roleOverrides } = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
+      stagedDirs.push("roles", SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
       const effectiveStagedApps = effectiveSuiteApps(stagedApps, launcher.headlessCore, withNativeUi);
       const manifest = {
         schemaVersion: 1,
@@ -3041,7 +3049,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         stagedDirectories: stagedDirs,
         permissionFiles: stageOutputs.permissionFiles,
         overlayConfigFile: stageOutputs.overlayConfigFile,
-        roleOverrides: stageOutputs.roles.roles,
+        roleOverrides,
         launcher,
         nativeLibraries: stagedNativeLibraries,
         skippedThinAppIds,
@@ -3076,32 +3084,36 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
-  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
-  const archive = found.values["target-files"];
-  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
-  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pilot-input-")));
-  return yield* Effect.ensuring(Effect.gen(function* () {
+const verifyArchiveInputDefaults = (archive: string, aapt2: string) => Effect.gen(function* () {
+  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pixel-input-")));
+  yield* Effect.ensuring(Effect.gen(function* () {
     yield* attempt(() => {
       const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 32 << 20 }).trimEnd().split("\n");
-      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pilot image contains a competing keyboard");
+      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pixel image contains a competing keyboard");
       for (const name of entries) {
-        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/(?:[\w.+-]+\/)*[\w.+-]+\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
+        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/.*\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
         if (!member) continue;
-        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pilot overlay activation order cannot be verified");
+        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pixel overlay activation order cannot be verified");
         const [, partition = "", relative = ""] = member;
-        if (relative.split("/").some(part => part === "." || part === "..")) throw new Error("Invalid pilot archive path");
+        if (relative.split("/").some(part => !/^[\w.+-]+$/.test(part) || part === "." || part === "..")) throw new Error("Invalid Pixel archive path");
         const dest = join(work, partition.toLowerCase(), relative);
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, execFileSync("unzip", ["-p", archive, name], { maxBuffer: 256 << 20 }), { flag: "wx" });
       }
-      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
+      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pixel image must have exactly one LatinIME");
     });
-    yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
-    const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
+    const problems = yield* builtKeyboardAndNavigationProblems(work, aapt2, true);
     if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
-    return { verified: true };
   }), Effect.sync(() => rmSync(work, { recursive: true, force: true })));
+});
+
+const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
+  const archive = found.values["target-files"];
+  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
+  yield* verifyArchiveInputDefaults(archive, found.values.aapt2 ?? "aapt2");
+  yield* Effect.tryPromise({ try: () => checkPilotUpdater(archive, found.values.aapt2), catch: cause => new InputUnreadable({ message: cause instanceof Error ? cause.message : String(cause) }) });
+  return { verified: true };
 });
 
 const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {

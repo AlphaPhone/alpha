@@ -19,6 +19,7 @@ class SlackDmNameResolutionTest {
         val userQueries = mutableListOf<String>()
         var failStrangerLookupWithUnreachable = false
         var strangerLookupEnabled = true
+        var strangerTitle = "U08EXT12345"
         var pauseFirstLookup: (suspend () -> Unit)? = null
 
         override val isConnected: Boolean = true
@@ -48,7 +49,7 @@ class SlackDmNameResolutionTest {
                         {"id":"D_USLACK","kind":"direct","name":"D_USLACK","title":"USLACK","peer":"USLACK","latestTs":"1700000010.000100","unread":1,"mentions":1,"threadReplies":0,"muted":false},
                         {"id":"D_SELF","kind":"direct","name":"D_SELF","title":"nubs (you)","peer":"U01SELF1234","latestTs":"1700000009.000100","unread":0,"mentions":0,"threadReplies":0,"muted":false},
                         {"id":"D_BOT","kind":"direct","name":"D_BOT","title":"Slackbot","peer":"USLACKBOT","latestTs":"1700000008.000100","unread":0,"mentions":0,"threadReplies":0,"muted":false},
-                        {"id":"D_STRANGER","kind":"direct","name":"D_STRANGER","title":"U08EXT12345","peer":"U08EXT12345","latestTs":"1700000007.000100","unread":0,"mentions":0,"threadReplies":0,"muted":false},
+                        {"id":"D_STRANGER","kind":"direct","name":"D_STRANGER","title":"$strangerTitle","peer":"U08EXT12345","latestTs":"1700000007.000100","unread":0,"mentions":0,"threadReplies":0,"muted":false},
                         {"id":"D_MISMATCH","kind":"direct","name":"D_MISMATCH","title":"U08MISS9999","peer":"U08MISS9999","latestTs":"1700000006.000100","unread":0,"mentions":0,"threadReplies":0,"muted":false}
                       ]
                     }
@@ -203,6 +204,21 @@ class SlackDmNameResolutionTest {
             "Ping @Slack and @Slackbot",
             SlackTextFormatter.formatMessageText("Ping <@USLACK> and <@USLACKBOT>"),
         )
+    }
+
+    @Test
+    fun aNamedDmOutsideTheFirstDirectoryPageLooksUpItsExactPeerForTheAvatar() = runTest {
+        val probe = DmResolutionProbe().apply { strangerTitle = "Already named" }
+        val client = BinderResidentAgentClient(probe, clientTag = "slack-dm-avatar")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+        store.refreshConversations(isBackgroundPoll = true)
+        val dm = store.uiState.value.conversations.single { it.id == "D_STRANGER" }
+        assertEquals("Already named", dm.title)
+        assertEquals("https://avatars.slack-edge.com/maya_72.jpg", dm.peerImage)
+        assertEquals(1, probe.userQueries.count { it == "U08EXT12345" })
+        assertFalse(probe.userQueries.contains("Already named"))
     }
 
     @Test

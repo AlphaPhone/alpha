@@ -21,9 +21,12 @@ class ResidentSession private constructor(
     val ownerScope: String,
     val epoch: Long,
     val signalLoopback: Boolean,
+    val assistantDraftVisit: String?,
 ) {
     private val provider = MutableStateFlow<HostedInference?>(null)
     val inferenceProvider = provider.asStateFlow()
+    private val calendarRevision = MutableStateFlow(0L)
+    val calendarCompletionRevision = calendarRevision.asStateFlow()
 
     companion object {
         private val ownerPattern = Regex("[0-9a-f]{64}")
@@ -40,12 +43,19 @@ class ResidentSession private constructor(
             }
             if (epoch <= 0L || !ownerPattern.matches(owner)) return null
             val loopback = json.opt("signalBackend") == "android-loopback"
-            val session = if (previous?.ownerScope == owner && previous.epoch == epoch && previous.signalLoopback == loopback) {
+            val draftVisit = (json.opt("assistantDraftVisit") as? String)?.takeIf(ownerPattern::matches)
+            val session = if (previous?.ownerScope == owner && previous.epoch == epoch &&
+                previous.signalLoopback == loopback && previous.assistantDraftVisit == draftVisit
+            ) {
                 previous
             } else {
-                ResidentSession(owner, epoch, loopback)
+                ResidentSession(owner, epoch, loopback, draftVisit)
             }
             session.provider.value = HostedInference.fromId(json.opt("inferenceProvider") as? String)
+            val revision = json.opt("calendarCompletionRevision")
+            if (revision is Long || revision is Int) {
+                (revision as Number).toLong().takeIf { it > 0 }?.let { session.calendarRevision.value = it }
+            }
             return session
         }
     }
@@ -57,6 +67,8 @@ class ResidentSessions {
     val session = current.asStateFlow()
     private val alerts = MutableStateFlow<AlertSession?>(null)
     val alertSession = alerts.asStateFlow()
+    private val requiresSignIn = MutableStateFlow(false)
+    val signInRequired = requiresSignIn.asStateFlow()
     private var observer: Job? = null
     private var active: String? = null
     private var sequence = 0L
@@ -65,6 +77,7 @@ class ResidentSessions {
     fun bind(service: IBinder?) {
         active = null
         observer?.cancel()
+        requiresSignIn.value = false
         current.value = null
         alerts.value = null
         sequence = 0L
@@ -99,7 +112,15 @@ class ResidentSessions {
     private fun update(id: String, index: Long, status: String?) {
         if (id != active || index <= sequence) return
         sequence = index
-        current.value = ResidentSession.read(status, current.value)
+        // Display only. A fresh event replaces the hint even when both session reads are null.
+        val next = ResidentSession.read(status, current.value)
+        requiresSignIn.value = next == null && status != null && runCatching {
+            val raw = JSONObject(status)
+            raw.opt("signInRequired") == true && raw.opt("available") == true && !raw.has("ownerScope") &&
+                ((raw.opt("state") == "stopped" && !raw.has("failure")) ||
+                    (raw.opt("state") == "failed" && raw.opt("failure") == "credential"))
+        }.getOrDefault(false)
+        current.value = next
         alerts.value = AlertSession.read(status, current.value)
     }
 }

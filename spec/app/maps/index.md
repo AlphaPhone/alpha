@@ -32,7 +32,8 @@ locate waits for Android's answer, whether the location disclosure is
 showing, whether a search waits for a provider, whether another app
 handed the search over, whether the last fix of guidance could not guide,
 whether this build has Phone, and the pin dropped last with the name the
-owner gave it before it is saved.
+owner gave it before it is saved. The card remembers whether its saved
+place belongs to a provider that is unavailable here.
 
 ```quint
 import read as R from "../../kit/read"
@@ -64,7 +65,7 @@ type Maps = {
   following: bool, guideNotice: GuideNotice, copyNotice: CopyNotice,
   typingChars: int, copying: bool, renaming: bool, quiet: bool, quietDone: bool, missedFix: bool,
   owedLocate: bool, waitingProvider: bool, imprecise: bool, dialer: bool, pin: int, pinName: str, explaining: bool,
-  handedOver: bool,
+  handedOver: bool, restricted: bool,
 }
 
 pure val initial: Maps = {
@@ -80,7 +81,7 @@ pure val initial: Maps = {
   following: false, guideNotice: Quiet, copyNotice: Uncopied,
   typingChars: 0, copying: false, renaming: false, quiet: false, quietDone: false, missedFix: false,
   owedLocate: false, waitingProvider: false, imprecise: false, dialer: false, pin: 0, pinName: "", explaining: false,
-  handedOver: false,
+  handedOver: false, restricted: false,
 }
 
 pure def onScreen(m: Maps): bool = not(m.trip.away)
@@ -229,8 +230,9 @@ pure def voided(r: V::Review): V::Review = V::revise(V::dismiss(r))
 pure def unnamed(n: SavedNotice): SavedNotice = if (n == PinNamed) NoNotice else n
 
 pure def chosen(place: int, m: Maps): Maps =
+  val base = if (handedUnanswered(m)) { ...m, query: "", search: cleared(m.search), results: 0, pausing: false } else m
   if (place == m.place) m
-  else { ...m, place: place, directions: false, sheet: Half, trip: N::forgetRoute(m.trip),
+  else { ...base, place: place, restricted: false, directions: false, sheet: Half, trip: N::forgetRoute(m.trip),
     question: NoQuestion, review: voided(m.review), details: cleared(m.details),
     startPlace: 0, origins: cleared(m.origins), originsFound: 0, copyNotice: Uncopied, guideNotice: Quiet,
     copying: false, renaming: false, missedFix: false, waitingProvider: false, handedOver: false, notice: unnamed(m.notice) }
@@ -248,7 +250,8 @@ Leaving navigation ends guidance and keeps the route; an open name field
 closes, then the starting places listed, before the directions; leaving a
 place forgets its route; leaving the search clears it. Back from the place
 a Calendar event opened goes back to that event. The agent's question is
-dropped, and the location disclosure closes unread.
+dropped, and the location disclosure closes unread. Leaving a place or
+search retires its pending location fix, even when Back returns to Browse.
 
 ```quint
 pure def withoutFinder(c: C::Connection): C::Connection =
@@ -257,27 +260,32 @@ pure def withoutFinder(c: C::Connection): C::Connection =
 pure def finderStops(c: C::Connection): List[Effect] =
   if (c.locator == C::Finder) List(StopLocation) else List()
 
+pure def leftDirections(review: V::Review, m: Maps): Stepped =
+  { state: { ...m, directions: false, link: withoutFinder(m.link), quiet: false, owedLocate: false,
+      trip: { ...m.trip, plan: N::withdrawn(m.trip.plan) }, origins: cleared(m.origins), originsFound: 0,
+      question: NoQuestion, review: review, explaining: false, guideNotice: Quiet },
+    out: finderStops(m.link) }
+
 pure def canGoBack(m: Maps): bool = layers(m) > 0
 
 pure def goBack(m: Maps): Stepped =
-  val dropped = { ...m, question: NoQuestion, review: V::dismiss(m.review), explaining: false, notice: unnamed(m.notice) }
+  val dropped = { ...m, question: NoQuestion, review: V::dismiss(m.review), explaining: false, notice: unnamed(m.notice), guideNotice: Quiet }
   if (m.trip.guidance != N::Stopped) endGuidance(dropped)
   else if (m.renaming) { state: { ...dropped, renaming: false }, out: List() }
   else if (choosingStart(m)) { state: { ...dropped, origins: cleared(m.origins), originsFound: 0 }, out: List() }
   else if (m.place != 0 and not(m.directions) and m.fromEvent > 0 and not(m.searching) and m.trip.guidance == N::Stopped)
-    { state: { ...dropped, place: 0, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: Peek, review: voided(m.review),
-        copyNotice: Uncopied, copying: false, fromEvent: 0, startPlace: 0, origins: cleared(m.origins), originsFound: 0 },
-      out: List(OpenEvent({ meeting: m.fromEvent })) }
-  else if (m.directions)
-    { state: { ...dropped, directions: false, link: withoutFinder(m.link),
-        trip: { ...m.trip, plan: N::withdrawn(m.trip.plan) },
-        origins: cleared(m.origins), originsFound: 0, guideNotice: Quiet, quiet: false },
-      out: finderStops(m.link) }
+    { state: { ...dropped, place: 0, restricted: false, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: Peek, review: voided(m.review),
+        copyNotice: Uncopied, copying: false, fromEvent: 0, startPlace: 0, origins: cleared(m.origins), originsFound: 0,
+        link: withoutFinder(m.link), quiet: false, owedLocate: false },
+      out: finderStops(m.link).concat(List(OpenEvent({ meeting: m.fromEvent }))) }
+  else if (m.directions) leftDirections(dropped.review, dropped)
   else if (m.place != 0)
-    { state: { ...dropped, place: 0, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: if (m.searching) Half else Peek,
-        review: voided(m.review), copyNotice: Uncopied, copying: false, startPlace: 0, origins: cleared(m.origins), originsFound: 0 }, out: List() }
-  else { state: { ...dropped, searching: false, query: "", search: cleared(m.search), results: 0, sheet: Peek, waitingProvider: false, handedOver: false, pausing: false, fromEvent: 0 },
-    out: if (m.fromEvent > 0) List(OpenEvent({ meeting: m.fromEvent })) else List() }
+    { state: { ...dropped, place: 0, restricted: false, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: if (m.searching) Half else Peek,
+        review: voided(m.review), copyNotice: Uncopied, copying: false, startPlace: 0, origins: cleared(m.origins), originsFound: 0,
+        link: withoutFinder(m.link), quiet: false, owedLocate: false }, out: finderStops(m.link) }
+  else { state: { ...dropped, searching: false, query: "", search: cleared(m.search), results: 0, sheet: Peek, waitingProvider: false,
+      handedOver: false, pausing: false, fromEvent: 0, link: withoutFinder(m.link), quiet: false, owedLocate: false },
+    out: finderStops(m.link).concat(if (m.fromEvent > 0) List(OpenEvent({ meeting: m.fromEvent })) else List()) }
 ```
 
 ### Back never leaves more than one mode
@@ -342,8 +350,9 @@ pure def alwaysNavigationKeepsItsDirections(m: Maps): bool =
 
 ### The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works
 
-An empty query asks nothing and shows the prompt. A search ends a pending
-"Use my location". With no provider working the search is kept, the
+An empty query asks nothing and shows the prompt. Every search ends a
+pending "Use my location", even Clear or a repeat of the same query.
+With no provider working the search is kept, the
 coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
 input.
@@ -352,6 +361,9 @@ In standalone Maps, Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
 the empty prompt. Previous searches and saved places stay available to the
 owner. Query text and place details stay on the phone.
+
+When Back closes Search, the field gives up focus. Selecting it again
+opens a new search even when the keyboard stayed on screen.
 
 ```quint
 pure def canOpenSearch(m: Maps): bool = mode(m) == Browse and onScreen(m)
@@ -370,15 +382,15 @@ pure def answering(m: Maps, query: str): bool =
 
 pure def search(m: Maps, query: str, chars: int): Stepped =
   val asked = R::ask(m.search)
-  val unpaused = { ...m, pausing: false, quiet: false, handedOver: false }
+  val unpaused = { ...m, pausing: false, link: withoutFinder(m.link), quiet: false, owedLocate: false, handedOver: false }
   val reading = C::canConnect(m.link)
-  if (query == "") { state: { ...unpaused, query: "", search: cleared(m.search), results: 0, waitingProvider: false }, out: List() }
-  else if (answering(m, query)) { state: unpaused, out: List() }
+  if (query == "") { state: { ...unpaused, query: "", search: cleared(m.search), results: 0, waitingProvider: false }, out: finderStops(m.link) }
+  else if (answering(m, query)) { state: unpaused, out: finderStops(m.link) }
   else if (not(C::working(m.link)))
     { state: { ...unpaused, query: query, search: cleared(m.search), results: 0, recent: remembered(m.recent, query),
-        link: withoutFinder(if (reading) C::connect(m.link) else m.link), waitingProvider: true },
+        link: if (reading) C::connect(unpaused.link) else unpaused.link, waitingProvider: true },
       out: (if (reading) List(ReadCoverage({ ticket: C::connect(m.link).coverage.ticket })) else List()).concat(finderStops(m.link)) }
-  else { state: { ...unpaused, query: query, search: asked, results: 0, recent: remembered(m.recent, query), link: withoutFinder(m.link),
+  else { state: { ...unpaused, query: query, search: asked, results: 0, recent: remembered(m.recent, query),
       waitingProvider: false },
     out: List(FindPlaces({ ticket: asked.ticket, query: query })).concat(finderStops(m.link)) }
 
@@ -394,7 +406,8 @@ the text at once; searching the text whose answer is on its way or shown
 asks nothing again, whether it came from Enter, a pause or a recent search.
 A recent search is the same as another in any case: the shell sends the one
 already listed. Typing ends a pending "Use my location", so a late fix
-never replaces what the owner typed.
+never replaces what the owner typed. Editing a query waiting for a
+provider withdraws it immediately, before the typing pause ends.
 
 ```quint
 pure val typingMs = 350
@@ -403,8 +416,10 @@ pure def canTypeQuery(m: Maps, query: str, chars: int, now: int): bool =
   mode(m) == Search and onScreen(m) and (query == "" or fits(chars))
 
 pure def typeQuery(m: Maps, query: str, chars: int, now: int): Stepped =
-  { state: { ...m, typing: query, typingChars: chars, typedAt: now, types: m.types + 1, pausing: query != "",
-      link: withoutFinder(m.link), quiet: false },
+  val changed = query != m.query
+  val editing = if (changed and m.waitingProvider) { ...m, query: "", waitingProvider: false } else m
+  { state: { ...editing, typing: query, typingChars: chars, typedAt: now, types: m.types + 1, pausing: query != "",
+      handedOver: m.handedOver and not(changed), link: withoutFinder(m.link), quiet: false, owedLocate: false },
     out: finderStops(m.link) }
 
 pure def canTypingSettled(m: Maps, typed: int): bool = m.pausing and typed == m.types
@@ -413,7 +428,9 @@ pure def typingSettled(m: Maps, typed: int): Stepped =
   if (canSearch(m, m.typing, m.typingChars)) search(m, m.typing, m.typingChars) else { state: { ...m, pausing: false }, out: List() }
 
 pure def stepTypingEndsALocate(before: Maps, via: str, after: Maps): bool =
-  via == "typeQuery" implies after.link.locator != C::Finder
+  ((via == "typeQuery" or via == "search") implies (after.link.locator != C::Finder and not(after.owedLocate)))
+    and ((via == "typeQuery" and before.waitingProvider and after.typing != before.query)
+      implies (not(after.waitingProvider) and not(after.handedOver) and after.query == ""))
 
 pure def stepTheSameTextIsNotAskedAgain(before: Maps, via: str, after: Maps, out: List[Effect]): bool =
   ((via == "search" or via == "typingSettled") and after.query == before.query
@@ -538,7 +555,8 @@ pure def stepAMenuPinsOnlyWithNoFingerDown(before: Maps, via: str, after: Maps, 
 ### A query another app hands to Maps opens as a search, never over navigation
 
 A query handed over while no provider works waits for one, as a search
-does, and the owner's next action drops it before it is sent. A Calendar
+does. Editing the search, clearing it, going Back or choosing a place
+drops the pending query before it can be sent. A Calendar
 event hands over its place's words with its own number (other apps with
 none), and Back from that search goes back to the event. Another
 account never drops it before it is answered: Maps reads the account as it
@@ -552,7 +570,7 @@ pure def canHandOver(m: Maps, query: str, chars: int, meeting: int): bool =
 
 pure def handOver(m: Maps, query: str, chars: int, meeting: int): Stepped =
   val rev = if (m.place != 0 or m.trip.route != 0 or m.directions or m.question != NoQuestion or not(m.searching)) voided(m.review) else V::dismiss(m.review)
-  val opened = { ...m, searching: true, query: "", search: cleared(m.search), place: 0, directions: false, sheet: Half, fromEvent: meeting,
+  val opened = { ...m, searching: true, query: "", search: cleared(m.search), place: 0, restricted: false, directions: false, sheet: Half, fromEvent: meeting,
       trip: N::forgetRoute(m.trip), copyNotice: Uncopied, copying: false, renaming: false, startPlace: 0,
       origins: cleared(m.origins), originsFound: 0, question: NoQuestion, review: rev, details: cleared(m.details),
       notice: unnamed(m.notice) }
@@ -564,6 +582,10 @@ pure def handedUnanswered(m: Maps): bool =
 
 pure def stepAHandedQueryNeverInterruptsGuidance(before: Maps, via: str, after: Maps): bool =
   via == "handOver" implies (before.trip.guidance == N::Stopped and after.searching and after.place == 0)
+
+pure def stepChoosingAPlaceRetiresAnUnansweredHandoff(before: Maps, via: str, after: Maps): bool =
+  (handedUnanswered(before) and (via == "dropPin" or via == "pickSaved")) implies
+    (not(after.handedOver) and not(after.waitingProvider) and after.query == "" and after.search.status == R::Idle)
 ```
 
 ### Results answer the query typed, in an open search
@@ -617,7 +639,7 @@ Maps treated a pin as a local place (prototype/maps-adapter.ts:378, 489).
 pure def googleShown(m: Maps): bool = m.link.google and m.place > 0 and not(S::isSaved(m.saved, m.place)) and m.place != m.pin
 
 pure def canNamePlace(m: Maps, name: str): bool =
-  m.place > 0 and name != "" and S::hasRoom(m.saved, m.place) and not(googleShown(m)) and m.keepable and onScreen(m)
+  m.place > 0 and not(m.restricted) and name != "" and S::hasRoom(m.saved, m.place) and not(googleShown(m)) and m.keepable and onScreen(m)
 
 pure def namePlace(m: Maps, name: str): Stepped =
   val saved = S::named(m.saved, m.place, name)
@@ -643,16 +665,21 @@ message there (ui/maps/maps-screen.ts:600, 649, 727, 823, 838, 995). Save
 then keeps the pin under that name, as v119's applyName did
 (ui/maps/maps-screen.ts:880-893).
 
+On a native card that offers Rename, Ask Alpha can open the dialog
+and, after review, fill Place name or cancel. The name must have
+nonblank text on one line and fit the field's 300-character limit.
+Neither action applies a new name or saves the place.
+
 ```quint
 pure def isThePin(m: Maps): bool = m.place > 0 and m.place == m.pin
 
 pure def canStartRenaming(m: Maps): bool =
-  mode(m) == Place and (S::isSaved(m.saved, m.place) or (isThePin(m) and S::hasRoom(m.saved, m.place) and not(googleShown(m)))) and not(m.renaming) and m.keepable and onScreen(m)
+  mode(m) == Place and not(m.restricted) and (S::isSaved(m.saved, m.place) or (isThePin(m) and S::hasRoom(m.saved, m.place) and not(googleShown(m)))) and not(m.renaming) and m.keepable and onScreen(m)
 
 pure def startRenaming(m: Maps): Maps = { ...m, renaming: true }
 
 pure def canNamePin(m: Maps, name: str): bool =
-  m.renaming and isThePin(m) and not(S::isSaved(m.saved, m.place)) and name != "" and onScreen(m)
+  m.renaming and not(m.restricted) and isThePin(m) and not(S::isSaved(m.saved, m.place)) and name != "" and onScreen(m)
 
 pure def namePin(m: Maps, name: str): Maps = { ...m, pinName: name, renaming: false, notice: PinNamed }
 
@@ -668,11 +695,34 @@ pure def sometimesRenaming(m: Maps): bool = m.renaming
 
 ### Saved places open from the map or the search
 
-```quint
-pure def canPickSaved(m: Maps, place: int): bool =
-  (mode(m) == Browse or mode(m) == Search) and S::isSaved(m.saved, place) and not(m.trip.away)
+The shell checks [the saved provider](./places.md) against the current
+coverage before opening a saved card. The owner can still see the name and
+remove a place from another provider. Until its own open-data provider is
+available, the card cannot be renamed, saved again, shared, copied or used
+for directions. Removing it keeps these limits on the open card. A pin the
+owner dropped needs no provider.
 
-pure def pickSaved(m: Maps, place: int): Maps = chosen(place, m)
+When coverage arrives after the card opens, only a match for that same
+saved place under the current coverage ticket lifts these limits. A tap
+from a previous provider cannot open the card under the next one.
+
+```quint
+pure def savedTicket(m: Maps): int = if (C::working(m.link)) m.link.coverage.ticket else 0
+
+pure def canPickSaved(m: Maps, place: int, ticket: int): bool =
+  (mode(m) == Browse or mode(m) == Search) and S::isSaved(m.saved, place) and onScreen(m) and ticket == savedTicket(m)
+
+pure def pickSaved(m: Maps, place: int, ticket: int, restricted: bool): Maps =
+  { ...chosen(place, m), restricted: restricted }
+
+pure def canVerifySaved(m: Maps, place: int, ticket: int): bool =
+  m.restricted and m.place == place and S::isSaved(m.saved, place) and onScreen(m)
+    and C::working(m.link) and not(m.link.google) and ticket == savedTicket(m)
+
+pure def verifySaved(m: Maps, place: int, ticket: int): Maps = { ...m, restricted: false }
+
+pure def lawOnlyTheCurrentSavedCardCanBeVerified(m: Maps, place: int, ticket: int): bool =
+  canVerifySaved(m, place, ticket) implies (m.place == place and ticket == m.link.coverage.ticket and not(m.link.google))
 
 pure def stepASavedPlaceOpensOnlyWhenSaved(before: Maps, via: str, after: Maps): bool =
   via == "pickSaved" implies S::isSaved(after.saved, after.place)
@@ -766,8 +816,14 @@ none; a saved place reads "Saved on this device", the phone's position
 card is handed on, and an arrival time only with a route, as the time of
 arrival. A place with a dialable number is called through the phone's
 dialer, on the build that has Phone: Phone opens with the number filled in
-and nothing dials until the owner does it there. Its number is copied only
-from a place that is not Google's. A place Google served is never shared.
+and nothing dials until the owner does it there. The card accepts one
+main line with 3 to 15 digits, an optional leading plus and ordinary
+spacing, parentheses, dots or hyphens. With an extension of 1 to 10 digits
+marked by ext, ext., x or ;ext=, it offers “Call main number” and sends
+only that line. Ambiguous numbers, post-dial instructions, control
+characters and fields over 96 characters offer no call. Copy keeps the
+listed number including its extension, only for places that are not
+Google's. A place Google served is never shared.
 The card's row holds Directions, Save, Share and Website, as v119's did
 (prototype/template.html:2459-2466): Share opens Alpha's share panel, which
 offers Email, the phone's share sheet (which, where the phone has none,
@@ -777,7 +833,7 @@ once one is chosen.
 ```quint
 pure def canHandOn(m: Maps, kind: HandOff): bool =
   m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and (mode(m) == Directions or mode(m) == Navigating)))
-    and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies not(googleShown(m)))
+    and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies (not(googleShown(m)) and not(m.restricted)))
     and (kind == Call implies m.dialer)
     and (kind == CopyNumber implies not(m.copying))
 
@@ -792,6 +848,14 @@ pure def admitDialer(m: Maps, on: bool): Maps = { ...m, dialer: on }
 pure def lawNoCallWithoutPhone(m: Maps): bool = not(m.dialer) implies not(canHandOn(m, Call))
 
 pure def lawGoogleNumbersAreNeverCopied(m: Maps): bool = googleShown(m) implies not(canHandOn(m, CopyNumber))
+
+pure def lawARestrictedCardCannotBeKeptOrShared(m: Maps, name: str): bool =
+  m.restricted implies (not(canNamePlace(m, name)) and not(canStartRenaming(m)) and not(canNamePin(m, name))
+    and not(canHandOn(m, SharePlace)) and not(canHandOn(m, EmailPlace))
+    and not(canHandOn(m, CopyLink)) and not(canHandOn(m, CopyNumber)))
+
+pure def lawARestrictedSavedPlaceCanStillBeRemoved(m: Maps): bool =
+  (m.restricted and S::isSaved(m.saved, m.place) and m.keepable and onScreen(m)) implies canForgetPlace(m)
 
 pure def stepOnlyThePlaceShownIsHandedOn(before: Maps, after: Maps, out: List[Effect]): bool =
   out.every(e => match e {
@@ -821,7 +885,7 @@ only while Maps shows it: leaving Maps or another account forgets them.
 
 ```quint
 pure def canReadDetails(m: Maps, place: int): bool =
-  place > 0 and place == m.place and onScreen(m) and C::working(m.link) and not(C::holding(m.link)) and m.details.status == R::Idle
+  place > 0 and place == m.place and not(m.restricted) and onScreen(m) and C::working(m.link) and not(C::holding(m.link)) and m.details.status == R::Idle
 
 pure def readDetails(m: Maps, place: int): Stepped =
   val asked = R::ask(m.details)
@@ -865,7 +929,8 @@ pure def sometimesASavedPlaceShown(m: Maps): bool = mode(m) == Place and S::isSa
 A route kept from an earlier visit to this place shows again. A place whose
 details are still on their way, or could not be read, opens no directions.
 With no route yet and location already allowed, the phone's position is
-found and the route asked from it. The standalone app offers Directions from
+found and the route asked from it. A pending quiet fix now serves that
+request and reports a timeout like "Use my location". The standalone app offers Directions from
 the current place card and Back to place when it returns directly to that
 same card. The phone confirms either change when the chosen place's
 destination panel is drawn. The Directions panel can be described while
@@ -875,13 +940,13 @@ listed, and a way it does not offer is refused by name.
 
 ```quint
 pure def canOpenDirections(m: Maps): bool =
-  mode(m) == Place and onScreen(m) and C::working(m.link)
+  mode(m) == Place and onScreen(m) and C::working(m.link) and not(m.restricted)
     and m.details.status != R::Loading and m.details.status != R::Failed
 
 pure def openDirections(m: Maps): Stepped =
-  val opened = { ...m, directions: true, sheet: Half, renaming: false, notice: unnamed(m.notice) }
+  val opened = { ...m, directions: true, sheet: Half, renaming: false, quiet: false, notice: unnamed(m.notice) }
   if (m.trip.route == 0 and P::allows(m.link.location) and C::canLocate(m.link, C::Finder))
-    { state: { ...opened, link: C::locate(m.link, C::Finder), quiet: false, missedFix: false },
+    { state: { ...opened, link: C::locate(m.link, C::Finder), missedFix: false },
       out: List(StartLocation({ session: m.link.session + 1, once: true })) }
   else { state: opened, out: List() }
 
@@ -903,9 +968,12 @@ to use it. An agent proposal still uses its own review, and Google Maps
 refuses coordinate origins.
 
 ```quint
+pure def offeredStart(google: bool, origin: N::Origin): bool =
+  origin == N::SomePlace or (origin == N::Coordinates and not(google))
+
 pure def canPlanFrom(m: Maps, origin: N::Origin, lat: int, lng: int): bool =
-  mode(m) == Directions and onScreen(m) and (origin == N::Coordinates or origin == N::SomePlace) and C::working(m.link)
-    and not(C::holding(m.link)) and coordinatesValid(lat, lng) and not(origin == N::Coordinates and m.link.google)
+  mode(m) == Directions and onScreen(m) and offeredStart(m.link.google, origin) and C::working(m.link)
+    and not(C::holding(m.link)) and coordinatesValid(lat, lng)
 
 pure def asked(m: Maps, trip: N::Trip, place: int): Effect =
   PlanRoute({ ticket: trip.plan.ticket, origin: trip.origin, travel: trip.travel, place: place,
@@ -916,8 +984,8 @@ pure def planFrom(m: Maps, origin: N::Origin, lat: int, lng: int): Stepped =
   val started = { ...m, trip: trip, link: withoutFinder(m.link), startLat: lat, startLng: lng, startPlace: 0, quiet: false }
   { state: started, out: List(asked(started, trip, m.place)).concat(finderStops(m.link)) }
 
-pure def lawGoogleOffersNoCoordinatePrompt(m: Maps, lat: int, lng: int): bool =
-  m.link.google implies not(canPlanFrom(m, N::Coordinates, lat, lng))
+pure def lawGoogleOffersNoCoordinatePrompt(m: Maps, place: int, lat: int, lng: int): bool =
+  m.link.google implies (not(canPlanFrom(m, N::Coordinates, lat, lng)) and not(canProposeRoute(m, place, N::Coordinates, lat, lng)))
 ```
 
 ### Directions are asked for a way of travelling the provider offers, and another way asks again from the same start
@@ -937,7 +1005,11 @@ pure def chooseTravel(m: Maps, travel: N::Travel): Stepped =
 ### The route's answer is the trip's, and a new route is put to the owner when the agent proposed it
 
 The provider answers one to three routes in its order, the first shown;
-`turns` are the first route's.
+`turns` are the first route's. In classic Maps, each alternative must
+match the start, destination and travel mode sent to Cloud. Each needs a
+line between distinct points, positive distance and duration, and at
+least one real instruction. If any alternative fails, the whole answer
+fails and the previous route stays available.
 
 ```quint
 pure def canAnswerRoute(m: Maps, ticket: int, ok: bool, turns: int, routes: int): bool =
@@ -1041,7 +1113,10 @@ the coordinates of the place the route went to.
 
 ```quint
 pure def canSwapEnds(m: Maps, lat: int, lng: int): bool =
-  m.startPlace > 0 and canPlanFrom(m, N::SomePlace, lat, lng)
+  m.startPlace > 0 and not(m.restricted) and canPlanFrom(m, N::SomePlace, lat, lng)
+
+pure def lawARestrictedDestinationNeverBecomesTheStart(m: Maps, origin: N::Origin, lat: int, lng: int): bool =
+  m.restricted implies (not(canOpenDirections(m)) and not(canSwapEnds(m, lat, lng)) and not(canProposeRoute(m, m.place, origin, lat, lng)))
 
 pure def swapEnds(m: Maps, lat: int, lng: int): Stepped =
   val turned = { ...m, place: m.startPlace, details: cleared(m.details), question: NoQuestion, review: voided(m.review),
@@ -1103,7 +1178,9 @@ pure def sometimesNotFollowing(m: Maps): bool = m.trip.guidance == N::Going and 
 ### Arriving with Maps away is told once on the phone
 
 The owner reads "Arrived at <place>." in a notice of the phone, once,
-before guidance's notification goes.
+before guidance's notification goes. The phone handles this as one
+request for the journey that arrived. Even if it cannot show the notice,
+it stops that journey's service.
 
 ```quint
 pure def stepArrivalAwayIsToldOnce(before: Maps, via: str, after: Maps, out: List[Effect]): bool =
@@ -1115,6 +1192,14 @@ pure def stepArrivalAwayIsToldOnce(before: Maps, via: str, after: Maps, out: Lis
 ```
 
 ### The phone guides with the screen off only for the journey that just started
+
+On the separate Android Maps app the owner starts directions while
+Maps is visible. Background guidance needs precise location, a visible
+ongoing notification and a service for the same live journey. When a
+requirement is missing the owner can still use Maps in front. Leaving it
+pauses guidance and releases location. A stopped or replaced journey
+cannot be reopened by an old notification. A service restart cannot
+restore a route after process death.
 
 ```quint
 pure def stepScreenOffOnlyForThisJourney(before: Maps, after: Maps, out: List[Effect]): bool =
@@ -1164,7 +1249,7 @@ pure def locationFix(m: Maps, session: int, fix: N::Fix): Stepped =
   else if (m.link.locator == C::Finder) { state: found, out: List(ShowMyLocation) }
   else if (followed.guidance == N::Arrived)
     { state: { ...m, link: C::stopLocating(link), trip: followed, following: false, imprecise: false },
-      out: List(StopGuidance).concat(if (m.trip.away) List(TellArrival({ place: m.place })) else List()) }
+      out: if (m.trip.away) List(TellArrival({ place: m.place })) else List(StopGuidance) }
   else if (followed.rerouting and not(m.trip.rerouting))
     { state: { ...m, link: link, trip: followed, imprecise: false },
       out: List(asked(m, { ...followed, origin: N::MyLocation }, m.place)) }
@@ -1266,7 +1351,7 @@ pure def sometimesArrived(m: Maps): bool = m.trip.guidance == N::Arrived
 pure val eval_witness_sometimesArrived = (
   ("changeAccount", 1),
   ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
-  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("enterFromEvent", 7, 1), "useMyLocation", "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
   ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("locationFix", 2, N::There)
 )
 ```
@@ -1279,7 +1364,7 @@ pure def sometimesRerouting(m: Maps): bool = m.trip.rerouting
 pure val eval_witness_sometimesRerouting = (
   ("changeAccount", 1),
   ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
-  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("enterFromEvent", 7, 1), "useMyLocation", "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
   ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("locationFix", 2, N::Strayed)
 )
 ```
@@ -1359,6 +1444,11 @@ Read while Maps cannot be shown (the phone locked or shaded, Ask Alpha's
 own window, Alpha not on screen), the record is used up and opens nothing.
 Going Home clears a record not yet read.
 
+Guidance and arrival notices keep route and destination details private.
+The public lock-screen version shows a generic Maps notice without the
+place, turn instructions or action buttons. A new navigation channel uses
+private visibility. Android keeps the owner's existing channel settings.
+
 ```quint
 pure def canOpenNotification(m: Maps, journey: int, showable: bool): bool = N::canOpenNotification(m.trip, journey)
 
@@ -1372,7 +1462,7 @@ pure def stepANotificationOpensOnlyWhatCanShow(before: Maps, via: str, after: Ma
 pure val eval_witness_canOpenNotification = (
   ("changeAccount", 1),
   ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
-  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("enterFromEvent", 7, 1), "useMyLocation", "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
   ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("serviceReport", 1, true), "leaveMaps",
   ("openNotification", 1, true)
 )
@@ -1398,18 +1488,19 @@ kept." Starting again, Back or another place clears what was told.
 
 ```quint
 pure def stepGuidanceNoticesNameTheirCause(before: Maps, via: str, after: Maps): bool =
-  (after.guideNotice != before.guideNotice and after.guideNotice != Quiet) implies
+  (via == "goBack" implies after.guideNotice == Quiet)
+  and ((after.guideNotice != before.guideNotice and after.guideNotice != Quiet) implies
     ((after.guideNotice == StoppedFromNotification and via == "stopFromNotification")
       or (after.guideNotice == PausedAway and (via == "leaveMaps" or via == "serviceReport"))
       or (after.guideNotice == AccountChanged and via == "changeAccount")
-      or (after.guideNotice == RerouteKept and via == "agentReroute"))
+      or (after.guideNotice == RerouteKept and via == "agentReroute")))
 
 pure def sometimesPausedAway(m: Maps): bool = m.guideNotice == PausedAway and mode(m) == Directions
 
 pure val eval_witness_sometimesPausedAway = (
   ("changeAccount", 1),
   ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
-  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("enterFromEvent", 7, 1), "useMyLocation", "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
   ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("serviceReport", 1, false), "leaveMaps"
 )
 ```
@@ -1440,7 +1531,7 @@ pure def sometimesGuidingAway(m: Maps): bool = m.trip.guidance == N::Going and m
 pure val eval_witness_sometimesGuidingAway = (
   ("changeAccount", 1),
   ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
-  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("enterFromEvent", 7, 1), "useMyLocation", "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
   ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", "leaveMaps"
 )
 ```
@@ -1465,7 +1556,7 @@ pure def changeAccount(m: Maps, account: int): Stepped =
   val handed = handedUnanswered(m)
   val changed = m.place != 0 or m.trip.route != 0 or m.directions or m.question != NoQuestion or (m.searching and not(handed) and not(m.trip.away))
   { state: { ...m, link: link, trip: N::retireTrip(m.trip), searching: handed, query: if (handed) m.query else "",
-      search: cleared(m.search), results: 0, recent: List(), place: 0, details: cleared(m.details), directions: false,
+      search: cleared(m.search), results: 0, recent: List(), place: 0, restricted: false, details: cleared(m.details), directions: false,
       sheet: if (handed) m.sheet else Peek, handedOver: handed,
       copyNotice: Uncopied, startPlace: 0, origins: cleared(m.origins), originsFound: 0, typing: "", pausing: false,
       following: false, guideNotice: if (guided) AccountChanged else Quiet, waitingProvider: handed, copying: false,
@@ -1495,7 +1586,8 @@ pure def stepAHandedQuerySurvivesAnotherAccount(before: Maps, via: str, after: M
 ### Opening Maps, the network returning or Retry reads the coverage when no provider works, and leaves a working one alone
 
 A deployment that does not offer Maps reads "Maps unavailable" and is not
-read again on its own.
+read again on its own. Reconnecting the network leaves that answer alone.
+Opening Maps again or searching can ask again.
 
 ```quint
 pure def canConnect(m: Maps): bool = C::canConnect(m.link)
@@ -1579,7 +1671,7 @@ pure def sometimesBrokenMapWhileGuiding(m: Maps): bool =
 pure val eval_witness_sometimesBrokenMapWhileGuiding = (
   ("changeAccount", 1),
   ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
-  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("enterFromEvent", 7, 1), "useMyLocation", "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
   ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("reportMap", 2, false)
 )
 ```
@@ -1727,9 +1819,14 @@ The shell brings Maps forward first.
 pure def canEnterFromEvent(m: Maps, meeting: int, place: int): bool =
   meeting > 0 and place > 0 and m.trip.guidance == N::Stopped and not(m.trip.away)
 
-pure def enterFromEvent(m: Maps, meeting: int, place: int): Maps =
+pure def placeCard(place: int, m: Maps): Stepped =
   val there = chosen(place, m)
-  { ...there, fromEvent: meeting }
+  if (m.directions) leftDirections(voided(m.review), { ...there, sheet: Half })
+  else { state: there, out: List() }
+
+pure def enterFromEvent(m: Maps, meeting: int, place: int): Stepped =
+  val card = placeCard(place, m)
+  { ...card, state: { ...card.state, fromEvent: meeting } }
 ```
 
 ### Back to the event opens the event Maps came from, once, and not while navigating
@@ -1786,7 +1883,7 @@ card, the card does not bring Maps forward again.
 pure def canOpenFromChat(m: Maps, place: int): bool =
   place > 0 and m.trip.guidance == N::Stopped and not(m.trip.away)
 
-pure def openFromChat(m: Maps, place: int): Maps = chosen(place, m)
+pure def openFromChat(m: Maps, place: int): Stepped = placeCard(place, m)
 ```
 
 ### While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only
@@ -1847,10 +1944,10 @@ Start begins guidance.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =
-  place > 0 and m.trip.guidance == N::Stopped
+  place > 0 and not(m.restricted and m.place == place) and m.trip.guidance == N::Stopped
     and onScreen(m) and C::working(m.link) and not(C::holding(m.link)) and m.question == NoQuestion
     and coordinatesValid(lat, lng)
-    and ((origin == N::Coordinates or origin == N::SomePlace)
+    and (offeredStart(m.link.google, origin)
       or (origin == N::MyLocation and P::allows(m.link.location) and C::canLocate(C::stopLocating(m.link), C::Finder)))
 
 pure def proposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): Stepped =
@@ -2030,7 +2127,7 @@ pure def alwaysTheTripKeepsItsRules(m: Maps): bool =
     and N::alwaysArrivingStopsEverything(m.trip) and N::alwaysJourneysAreCounted(m.trip)
     and N::alwaysARerouteBelongsToGuidance(m.trip) and N::alwaysTheServiceRunsOnlyWhileGuiding(m.trip)
     and N::alwaysGuidanceAwayHasItsService(m.trip) and N::alwaysOnlyTheNewestInstructionIsSpoken(m.trip)
-    and N::alwaysSomethingRemainsWhileGoing(m.trip)
+    and N::alwaysSomethingRemainsWhileGoing(m.trip) and N::alwaysClearingCountsOneFix(m.trip)
 ```
 
 ### The connection keeps every rule of its own
@@ -2041,4 +2138,5 @@ pure def alwaysTheConnectionKeepsItsRules(m: Maps): bool =
     and C::alwaysTheWorldMapStandsInForTheProvider(m.link) and C::alwaysASurfaceIsNumbered(m.link)
     and C::alwaysAskedAfterTheDisclosure(m.link) and C::alwaysASessionHasPermission(m.link)
     and C::alwaysSessionsAreNumbered(m.link) and C::alwaysGoogleIsDrawnOnItsOwnMap(m.link)
+    and C::alwaysAnUnofferedDeploymentHasNoProvider(m.link) and C::alwaysAWaitIsBounded(m.link)
 ```

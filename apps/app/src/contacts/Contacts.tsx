@@ -582,6 +582,8 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
   };
   const title = state.form === "Changing" ? "Edit contact" : "New contact";
   const newDraft = state.form === "Adding" && !state.brought;
+  const blankProposal = state.form === "Proposed" && !state.dirty && !form.givenName && !form.familyName
+    && !form.phones.some(Boolean) && !form.emails.some(Boolean) && !form.notes;
   const existingDraft = state.form === "Changing" && contactVisit !== undefined
     && card?.id === state.contact && editBase === card && problem !== "stale" && problem !== "not-found"
     && can({ type: "fill", part: standalone ? "Names" : "Notes", count: 0 });
@@ -623,7 +625,8 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
         if (canSave) void send({ type: "save", clear: safe });
       }}>
         <div data-host-chrome="" className="flex shrink-0 items-center gap-2 px-3 pb-3">
-          <Button type="button" variant="ghost" size="icon" aria-label="Cancel"
+          <Button key={draftRevision} type="button" variant="ghost" size="icon" aria-label="Cancel"
+            data-alpha-contact-discard={blankProposal ? undefined : ""} data-consequence={blankProposal ? undefined : "destructive"}
             data-alpha-thin-control={newDraft ? "contacts-list" : existingDraft ? "contacts-detail" : undefined}
             data-alpha-thin-ready={existingDraft ? contactVisit : undefined} disabled={!can({ type: "discard" })}
             onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
@@ -638,7 +641,7 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
             }));
           }}><Check className="size-4" />Save</Button>
         </div>
-        <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
+        <div data-screen-scrollport="" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
           <Input className={nameField} aria-label="First name" data-alpha-thin-control={newDraft || thinIdentity ? "" : undefined}

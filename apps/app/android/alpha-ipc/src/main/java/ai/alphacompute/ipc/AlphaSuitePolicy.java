@@ -15,8 +15,13 @@ import org.json.JSONObject;
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
     public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
+    public static final String LOCAL_PII_PATH = "/api/alpha/privacy/local-pii";
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
+    public static final String CALENDAR_REOPEN = "/api/alpha/calendar/reopen-reminder";
+    private static final String CALENDAR_DAYS = "/api/alpha/calendar/reminder-days";
+    private static final java.util.regex.Pattern DAYS_REQUEST = java.util.regex.Pattern.compile(
+        CALENDAR_DAYS + "[?]from=([0-9]{4}-[0-9]{2}-[0-9]{2})&until=([0-9]{4}-[0-9]{2}-[0-9]{2})");
     private static final String NOTIFICATIONS_PATH = "/api/notifications";
     private static final String RESUME_PREFIX = "{\"resumeTakeover\":true,\"takeoverId\":\"";
     private static final String RESUME_SUFFIX = "\"}";
@@ -157,7 +162,16 @@ public final class AlphaSuitePolicy {
     public boolean isAgentRouteAllowed(String packageName, String rawPath) {
         AppRule rule = ruleForPackage(packageName);
         String normalized = normalizePath(rawPath);
-        return rule != null && normalized != null && matchesPrefix(normalized, rule.agentRoutePrefixes());
+        if (rule == null || normalized == null) return false;
+        if (normalized.equals(CALENDAR_DAYS) || normalized.startsWith(CALENDAR_DAYS + "/")
+            || normalized.equals(CALENDAR_REOPEN) || normalized.startsWith(CALENDAR_REOPEN + "/")) return false;
+        if (normalized.equals(AlphaIpcContract.CONTROL_UPGRADE_ROUTE)
+            || normalized.startsWith(AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "/")) return false;
+        if (normalized.equals(LOCAL_PII_PATH) || normalized.startsWith(LOCAL_PII_PATH + "/")) {
+            return LOCAL_PII_PATH.equals(rawPath) && (AlphaIpcContract.CORE_PACKAGE.equals(packageName)
+                || "ai.alphacompute.os.settings".equals(packageName) && rule.agentRoutePrefixes().contains(LOCAL_PII_PATH));
+        }
+        return matchesPrefix(normalized, rule.agentRoutePrefixes());
     }
 
     public static boolean isTakeoverId(String id) {
@@ -180,6 +194,31 @@ public final class AlphaSuitePolicy {
         String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
     ) {
         String normalized = normalizePath(path);
+        if (CALENDAR_REOPEN.equals(normalized)) {
+            var rule = ruleForPackage(packageName);
+            return rule != null && "native_calendar".equals(rule.id()) && rule.agentRoutePrefixes().contains(CALENDAR_REOPEN)
+                && CALENDAR_REOPEN.equals(path) && "POST".equals(method) && !hasBodyDescriptor
+                && inlineBody != null && inlineBody.length > 0 && inlineBody.length <= 1024;
+        }
+        if (CALENDAR_DAYS.equals(normalized)) {
+            var rule = ruleForPackage(packageName);
+            if (rule == null || !"native_calendar".equals(rule.id()) || !rule.agentRoutePrefixes().contains(CALENDAR_DAYS)
+                || !"GET".equals(method) || hasBodyDescriptor || (inlineBody != null && inlineBody.length != 0)) return false;
+            var range = DAYS_REQUEST.matcher(path);
+            if (!range.matches()) return false;
+            try {
+                var from = java.time.LocalDate.parse(range.group(1));
+                var until = java.time.LocalDate.parse(range.group(2));
+                return from.getYear() >= 1970 && from.isBefore(until) && until.toEpochDay() - from.toEpochDay() <= 92;
+            } catch (java.time.format.DateTimeParseException invalidDate) {
+                return false;
+            }
+        }
+        if (LOCAL_PII_PATH.equals(normalized)) {
+            int length = inlineBody == null ? 0 : inlineBody.length;
+            return !hasBodyDescriptor && isAgentRouteAllowed(packageName, path)
+                && (("GET".equals(method) && length == 0) || ("POST".equals(method) && length > 0 && length <= 1024));
+        }
         if (OVERLAY_PACKAGE.equals(packageName) && CONTROL_LEASE_PATH.equals(normalized)) {
             return isKnownPackage(packageName)
                 && "POST".equals(method)
@@ -428,7 +467,8 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/wallet", "/api/approvals", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
         put(rules, "settings", "Settings", "app", "ai.alphacompute.settings",
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/conversations", "/api/agents", "/api/turns/", "/api/lifeops/calendar", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
-            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
+            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status",
+                "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"),
             Set.of(), false);
         put(rules, "native_assistant", null, "native", "ai.alphacompute.native.assistant",
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
@@ -441,8 +481,9 @@ public final class AlphaSuitePolicy {
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm"),
-            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", LOCAL_PII_PATH),
+            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status",
+                "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"),
             Set.of(), false);
         put(rules, "native_contacts", null, "native", "ai.alphacompute.native.contacts",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
@@ -459,7 +500,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_signal", null, "native", "ai.alphacompute.native.signal",
             Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/signal/account"), Set.of(), Set.of(), false);
         put(rules, "native_calendar", null, "native", "ai.alphacompute.native.calendar",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar", CALENDAR_DAYS, CALENDAR_REOPEN),
             Set.of("/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"),
             Set.of(), false);
         put(rules, "native_clock", null, "native", "ai.alphacompute.native.clock",

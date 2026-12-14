@@ -1,5 +1,5 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"
-import type { ClockSound } from "@repo/launcher-records";
+import type { ClockSound, WorldCityRecord } from "@repo/launcher-records";
 import { Option, Schema } from "effect";
 import { initial as stopwatchInitial } from "../../gen/app__clock__stopwatch.ts";
 import { remembered } from "../../gen/kit__merge.ts";
@@ -70,6 +70,7 @@ export interface ClockMetaState {
   readonly dirty: boolean;
   readonly localSeq: number;
   readonly stopwatchStamp: StopwatchStamp;
+  readonly syncedWorld: readonly WorldCityRecord[];
 }
 
 interface PersistedMeta {
@@ -82,6 +83,7 @@ interface PersistedMeta {
   readonly version: number;
   readonly dirty: boolean;
   readonly stopwatchStamp: StopwatchStamp;
+  readonly syncedWorld: readonly WorldCityRecord[];
 }
 
 const PersistedAlarmEntrySchema = Schema.Tuple([
@@ -113,6 +115,9 @@ const PersistedMetaSchema = Schema.fromJsonString(
     pendingTimerIds: Schema.optionalKey(Schema.Array(Schema.String)),
     version: Schema.optionalKey(Schema.Finite),
     dirty: Schema.optionalKey(Schema.Boolean),
+    syncedWorld: Schema.optionalKey(Schema.Array(Schema.Struct({
+      id: Schema.String, city: Schema.String, region: Schema.String, timeZone: Schema.String, order: Schema.Finite,
+    }))),
     stopwatchStamp: Schema.optionalKey(Schema.Struct({ revision: Schema.Finite, updatedAtMs: Schema.Finite, shown: Schema.String })),
   }),
 );
@@ -171,6 +176,7 @@ export function emptyClockMeta(hour24 = false): ClockMetaState {
     dirty: false,
     localSeq: 0,
     stopwatchStamp: freshStopwatchStamp,
+    syncedWorld: [],
   };
 }
 
@@ -212,6 +218,8 @@ export interface ClockRecordsStore {
   readonly localSeq: () => number;
   /** @throws {never} */
   readonly setStopwatchStamp: (stamp: StopwatchStamp) => void;
+  /** @throws {never} */
+  readonly setSyncedWorld: (world: readonly WorldCityRecord[]) => void;
   /** @throws {never} */
   readonly setVersion: (version: number) => void;
   /** @throws {never} */
@@ -339,6 +347,9 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
     setStopwatchStamp: (stopwatchStamp: StopwatchStamp): void => {
       shelf.set({ ...shelf.get(), stopwatchStamp });
     },
+    setSyncedWorld: (syncedWorld): void => {
+      shelf.set({ ...shelf.get(), syncedWorld });
+    },
     setVersion: (version: number): void => {
       const state = shelf.get();
       if (version <= state.version) return;
@@ -370,6 +381,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         version: state.version,
         dirty: state.dirty,
         stopwatchStamp: state.stopwatchStamp,
+        syncedWorld: state.syncedWorld,
       };
       return JSON.stringify(payload);
     },
@@ -408,6 +420,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         version: parsed.version !== undefined && parsed.version >= 0 ? Math.floor(parsed.version) : 0,
         dirty: parsed.dirty ?? false,
         stopwatchStamp: parsed.stopwatchStamp ?? freshStopwatchStamp,
+        syncedWorld: parsed.syncedWorld ?? [],
       });
     },
   };

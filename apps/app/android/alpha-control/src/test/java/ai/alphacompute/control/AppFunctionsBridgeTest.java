@@ -9,6 +9,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -19,7 +21,7 @@ public final class AppFunctionsBridgeTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static final class FakeBackend implements AppFunctionsBridge.Backend {
+    private static class FakeBackend implements AppFunctionsBridge.Backend {
         int apiLevel = 36;
         boolean available = true;
         final List<Map<String, Object>> docs = new ArrayList<>();
@@ -47,8 +49,8 @@ public final class AppFunctionsBridgeTest {
         }
 
         @Override
-        public Boolean checkFunctionEnabled(String targetPackage, String functionId) {
-            return enabledOverrides.get(targetPackage + "/" + functionId);
+        public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+            return CompletableFuture.completedFuture(enabledOverrides.get(targetPackage + "/" + functionId));
         }
 
         @Override
@@ -83,6 +85,8 @@ public final class AppFunctionsBridgeTest {
     public void testDiscoveryFilteringCompactScopingAndBlockedPackages() throws Exception {
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 37;
+        backend.enabledOverrides.put("org.mozilla.firefox/browser.openTab", true);
+        backend.enabledOverrides.put("com.spotify.music/media.play", true);
 
         Map<String, Object> enabledFirefox = new LinkedHashMap<>();
         enabledFirefox.put("packageName", "org.mozilla.firefox");
@@ -130,9 +134,153 @@ public final class AppFunctionsBridgeTest {
     }
 
     @Test
+    public void discoveryDistinguishesEmptyDisabledAndUnconfirmedMetadata() {
+        FakeBackend backend = new FakeBackend();
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 2_000L);
+        AppFunctionsBridge.DiscoveryOutcome empty = bridge.discover("");
+        check(empty.ok && empty.functions.isEmpty(), "empty metadata is a successful read");
+        backend.docs.add(Map.of(
+            "packageName", "org.mozilla.firefox", "functionId", "tab", "enabledByDefault", true
+        ));
+        AppFunctionsBridge.DiscoveryOutcome unknown = bridge.discover("");
+        check(!unknown.ok && unknown.functions.isEmpty(), "default metadata cannot confirm a live action");
+        backend.enabledOverrides.put("org.mozilla.firefox/tab", false);
+        AppFunctionsBridge.DiscoveryOutcome disabled = bridge.discover("");
+        check(disabled.ok && disabled.functions.isEmpty(), "confirmed disabled actions produce an empty read");
+        for (int i = 1; i <= 32; i++) {
+            String id = "tab" + i;
+            backend.docs.add(Map.of("packageName", "org.mozilla.firefox", "functionId", id));
+            backend.enabledOverrides.put("org.mozilla.firefox/" + id, i == 32);
+        }
+        AppFunctionsBridge.DiscoveryOutcome truncated = bridge.discover("");
+        check(!truncated.ok && truncated.functions.isEmpty(), "unchecked actions cannot confirm an empty search");
+        backend.enabledOverrides.put("org.mozilla.firefox/tab", true);
+        AppFunctionsBridge.DiscoveryOutcome partial = bridge.discover("");
+        check(partial.ok && partial.functions.size() == 1 && "tab".equals(partial.functions.get(0).functionId),
+            "only a confirmed action can be offered from a limited search");
+    }
+
+    @Test
+    public void discoveryStartsAllEnabledChecksBeforeWaitingAndOnlyPublishesConfirmedActions() {
+        CompletableFuture<Boolean> first = new CompletableFuture<>();
+        FakeBackend backend = new FakeBackend() {
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String pkg, String id) {
+                if ("first".equals(id)) return first;
+                first.complete(true);
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        backend.docs.add(Map.of("packageName", "org.mozilla.firefox", "functionId", "first", "enabledByDefault", false));
+        backend.docs.add(Map.of("packageName", "org.mozilla.firefox", "functionId", "second", "enabledByDefault", true));
+        AppFunctionsBridge.DiscoveryOutcome result = new AppFunctionsBridge(backend, 250L).discover("org.mozilla.firefox");
+        check(result.ok && result.functions.size() == 1, "only one action is confirmed");
+        check("first".equals(result.functions.get(0).functionId) && result.functions.get(0).enabled,
+            "live confirmation overrides disabled metadata");
+    }
+
+    @Test
+    public void sessionArrivingAfterDeadlineIsClosedExactlyOnce() throws Exception {
+        AtomicInteger closes = new AtomicInteger();
+        CompletableFuture<Object> late = new CompletableFuture<>();
+        try {
+            AppFunctionsBridge.awaitSession(late, 0L, session -> closes.incrementAndGet());
+            throw new AssertionError("an incomplete session must time out");
+        } catch (TimeoutException expected) {
+            check(closes.get() == 0, "there is no session to close yet");
+        }
+        late.complete(new Object());
+        check(closes.get() == 1, "the abandoned session is closed on arrival");
+        Object ready = new Object();
+        Object owned = AppFunctionsBridge.awaitSession(
+            CompletableFuture.completedFuture(ready), 0L, session -> closes.incrementAndGet()
+        );
+        check(owned == ready && closes.get() == 1, "an on-time session remains owned by the caller");
+    }
+
+    @Test
+    public void executionRequiresFreshConfirmationEvenAfterDiscovery() {
+        FakeBackend backend = new FakeBackend();
+        String pkg = "org.mozilla.firefox";
+        String fn = "browser.openTab";
+        backend.docs.add(Map.of("packageName", pkg, "functionId", fn));
+        backend.enabledOverrides.put(pkg + "/" + fn, true);
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 250L);
+        check(bridge.discover(pkg).functions.size() == 1, "discovery confirmed the action");
+        backend.enabledOverrides.clear();
+        check("APP_FUNCTIONS_FAILED".equals(bridge.execute(pkg, fn, new JSONObject()).refusalCode),
+            "an unknown live status cannot authorize a previously discovered action");
+        check(backend.lastExecutedPackage == null, "no dispatch without fresh confirmation");
+    }
+
+    // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
+    @Test
+    public void appFunctionNeedsTheOriginalSnapshotAfterEnabledConfirmation() throws Exception {
+        String pkg = "org.mozilla.firefox";
+        var changes = new java.util.ArrayDeque<Runnable>();
+        FakeBackend backend = new FakeBackend() {
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String target, String id) {
+                changes.remove().run();
+                return CompletableFuture.completedFuture(true);
+            }
+        };
+        var bridge = new AppFunctionsBridge(backend, 250L);
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) -> CompletableFuture.completedFuture(
+            new AlphaUiControlExecutor.TransportResponse(200, "{\"snapshotId\":9}".getBytes(StandardCharsets.UTF_8))
+        ), null, null, () -> true, 0L, bridge, null, null);
+        var screen = new AlphaAccessibilityService.CapturedObservation(7, pkg, "Browser", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 4, List.of());
+        Runnable observe = () -> check(executor.postObservation(null, screen, null,
+            AlphaUiControlExecutor.ObservationBody.TARGET, null, () -> true, null) == 9, "target acknowledged");
+        var op = new JSONObject().put("type", "app_function_execute").put("expectedPackage", pkg)
+            .put("snapshotId", 9).put("functionId", "browser.openTab");
+        changes.add(() -> executor.onPhysicalPreemption(pkg));
+        changes.add(executor::onScreenOff);
+        changes.add(() -> executor.onServiceStateChanged(false));
+        changes.add(observe);
+        for (int i = 0; i < 4; i++) {
+            observe.run();
+            var outcome = executor.executeOperation(op, 9, pkg);
+            check("refused".equals(outcome.outcome) && "STALE_SNAPSHOT".equals(outcome.refusalCode),
+                "revocation or replacement during confirmation retires the operation");
+            check(backend.lastExecutedPackage == null, "a late enabled reply cannot dispatch");
+        }
+        check(changes.isEmpty(), "each interruption occurred during the enabled check");
+        changes.add(() -> {});
+        check(bridge.execute(pkg, "browser.openTab", new JSONObject(), changes::isEmpty).ok
+            && pkg.equals(backend.lastExecutedPackage), "a still-current action dispatches after confirmation");
+    }
+
+    @Test
+    public void timedOutOrInterruptedChecksNeverDispatchOnLateConfirmation() {
+        CompletableFuture<Boolean> late = new CompletableFuture<>();
+        FakeBackend backend = new FakeBackend() {
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String pkg, String id) {
+                return late;
+            }
+        };
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 250L);
+        check("APP_FUNCTIONS_FAILED".equals(bridge.execute("org.mozilla.firefox", "tab", new JSONObject()).refusalCode),
+            "confirmation must arrive before the deadline");
+        Thread.currentThread().interrupt();
+        try {
+            check("APP_FUNCTION_CANCELLED".equals(bridge.execute("org.mozilla.firefox", "tab", new JSONObject()).refusalCode),
+                "a stopped worker cannot dispatch");
+            check(Thread.currentThread().isInterrupted(), "preserve interrupt status");
+        } finally {
+            Thread.interrupted();
+        }
+        late.complete(true);
+        check(backend.lastExecutedPackage == null, "no late dispatch");
+    }
+
+    @Test
     public void testExecutionValidationRoutingAndExecutorWiring() throws Exception {
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 36;
+        backend.enabledOverrides.put("org.mozilla.firefox/browser.openTab", true);
         backend.enabledOverrides.put("org.mozilla.firefox/browser.disabled", Boolean.FALSE);
 
         AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 2_000L);
@@ -227,6 +375,7 @@ public final class AppFunctionsBridgeTest {
 
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 36;
+        backend.enabledOverrides.put("org.mozilla.firefox/browser.openTab", true);
         backend.nextOutcome = AppFunctionsBridge.ExecutionOutcome.success(
             new JSONObject(Map.of("ok", true, "tabId", "t-99"))
         );
@@ -276,7 +425,7 @@ public final class AppFunctionsBridgeTest {
                     ? new AlphaUiControlExecutor.StepOutcome("done", null, out.result)
                     : new AlphaUiControlExecutor.StepOutcome("refused", out.refusalCode, null);
             },
-            (includeNonInteractive, maxNodes, readback) -> {
+            (includeNonInteractive, maxNodes, readback, share) -> {
                 readBack.set(readback);
                 return 4;
             },
@@ -341,6 +490,56 @@ public final class AppFunctionsBridgeTest {
         public AppFunctionsBridge.DocumentView[] documentArray(String prop) {
             Object val = props.get(prop);
             return val instanceof AppFunctionsBridge.DocumentView[] arr ? arr : null;
+        }
+    }
+
+    // spec/app/control/index.md, "Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix"
+    @Test
+    public void appFunctionReadbackBoundsPrimitiveAndDocumentArraysBeforeCopying() throws Exception {
+        long[] ids = new long[4096];
+        double[] scores = new double[65];
+        boolean[] flags = new boolean[65];
+        ids[63] = Long.MAX_VALUE;
+        scores[63] = -0.25;
+        scores[64] = Double.NaN;
+        flags[63] = true;
+        var sample = new MapDocumentView("sample", Map.of("ids", ids, "scores", scores, "flags", flags));
+        var doc = new MapDocumentView("response", Map.of(
+            "nested", new AppFunctionsBridge.DocumentView[] { sample },
+            "id", new long[] { 12 }, "score", new double[] { 0.5 }, "flag", new boolean[] { false }
+        ));
+        JSONObject out = AppFunctionsBridge.documentViewToJson(doc, 0);
+        check(out.getLong("id") == 12L && out.getDouble("score") == 0.5 && !out.getBoolean("flag"),
+            "one value remains a scalar");
+        JSONObject nested = out.getJSONObject("nested");
+        for (String field : List.of("ids", "scores", "flags")) {
+            check(nested.getJSONArray(field).length() == 64, "only the first 64 entries of " + field + " travel");
+        }
+        check(nested.getJSONArray("ids").getLong(63) == Long.MAX_VALUE
+                && nested.getJSONArray("scores").getDouble(63) == -0.25 && nested.getJSONArray("flags").getBoolean(63),
+            "preserve the last retained element and ignore the tail");
+
+        var children = new String[65];
+        java.util.Arrays.fill(children, "child");
+        var wrapped = new AtomicInteger();
+        var views = AppFunctionsBridge.wrapDocuments(children, id -> {
+            wrapped.incrementAndGet();
+            return new MapDocumentView(id, Map.of());
+        });
+        check(views.length == 64 && wrapped.get() == 64, "no wrapper allocated for a discarded child");
+    }
+
+    // spec/app/control/index.md, "Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix"
+    @Test
+    public void appFunctionReadbackRejectsNonfiniteScalarsAndRetainedArrayItems() {
+        for (double bad : new double[] { Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY }) {
+            double[] scores = new double[65];
+            scores[63] = bad;
+            for (double[] values : List.of(new double[] { bad }, scores)) {
+                var inner = new MapDocumentView("item", Map.of("values", values));
+                var doc = new MapDocumentView("reply", Map.of("items", new AppFunctionsBridge.DocumentView[] { inner }));
+                org.junit.Assert.assertThrows(org.json.JSONException.class, () -> AppFunctionsBridge.documentViewToJson(doc, 0));
+            }
         }
     }
 

@@ -18,7 +18,7 @@ import { AccountPanel } from "./AccountPanel.tsx";
 import { useIosLiveAiSummary } from "./ProviderView.tsx";
 import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
 import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
-import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
+import { checkCodePlan, type codes, codeStorageIssue, readReferral, submitCode, visibleCodes } from "./codes.vibe";
 import { type managePlan, manageSubscription } from "./change.vibe";
 import { planUsageDescription } from "./phone.ts";
 import { ManagePlan } from "./ManagePlan.tsx";
@@ -338,20 +338,21 @@ function BrowserAccount({ open, reading, inbox, retry, close }: { open: boolean;
 }
 
 // spec/app/account/codes.md, "Story: Redeem a code"
-function AccountCodes({ runtime, showRedemption }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime"> & { showRedemption: boolean }) {
+function AccountCodes({ runtime, visit, showRedemption }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime"> & { visit: number; showRedemption: boolean }) {
   const { state } = useCodes(runtime);
   const billing = useBilling(runtime).state;
   if (state === undefined || billing === undefined) return null;
   const sending = state.redeem.outcome === "Sent" || state.apply.outcome === "Sent";
-  const ownCodeExit = state.referral.status === "Loaded" ? runtime.runSyncExit(referralCode(state.authority)) : undefined;
-  const ownCode = ownCodeExit && Exit.isSuccess(ownCodeExit) ? ownCodeExit.value : undefined;
+  const offered = runtime.runSyncExit(visibleCodes(visit, state));
+  if (Exit.isFailure(offered) || offered.value === undefined) return null;
+  const ownCode = offered.value.code;
   const busy = sending || state.unsettled || billing.unsettled || billing.pending || billing.visit.open || billing.visit.orphan;
-  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "Couldn’t redeem code"
+  const message = codeStorageIssue(state) ?? (state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "Couldn’t redeem code"
     : state.notice === "ReferralApplied" ? "Referral applied"
     : state.notice === "ReferralInvalid" ? "Invalid referral code"
     : state.notice === "ReferralUsed" ? "Referral already applied"
     : state.notice === "ReferralRefused" ? "Couldn’t apply referral"
-    : state.notice === "OutcomeUnknown" ? "Status unconfirmed · Check plan" : "";
+    : state.notice === "OutcomeUnknown" ? "Status unconfirmed · Check plan" : "");
   return (
     <>
       {showRedemption && <details className="rounded-lg border px-3 py-2">
@@ -369,7 +370,7 @@ function AccountCodes({ runtime, showRedemption }: Pick<Shown<Resident | Checkou
             return;
           }
           const entered = input.value;
-          void runtime.runPromise(submitCode(code)).then((sent) => { if (sent && input.value === entered) input.value = ""; });
+          void runtime.runPromise(submitCode(visit, code)).then((sent) => { if (sent && input.value === entered) input.value = ""; });
         }}>
           <label className="flex flex-col gap-1 text-sm">
             Code
@@ -383,8 +384,8 @@ function AccountCodes({ runtime, showRedemption }: Pick<Shown<Resident | Checkou
       {state.unsettled && <Button type="button" variant="ghost" onClick={() => runtime.runFork(checkCodePlan())}>Check plan</Button>}
       <details className="rounded-lg border px-3 py-2">
         <summary className="min-h-9 cursor-pointer rounded-sm text-sm font-medium">Referral</summary>
-        {ownCode !== undefined ? <p className="select-all text-sm">Your referral code <strong>{ownCode}</strong></p> : (
-          <Button type="button" variant="ghost" onClick={() => runtime.runFork(readReferral())} disabled={state.referral.status === "Loading"}>
+        {ownCode !== undefined ? <p data-screen-withheld="" className="select-all text-sm">Your referral code <strong>{ownCode}</strong></p> : (
+          <Button type="button" variant="ghost" onClick={() => runtime.runFork(readReferral(visit))} disabled={state.referral.status === "Loading"}>
             {state.referral.status === "Loading" ? "Reading referral…" : "Show my referral code"}
           </Button>
         )}
@@ -394,7 +395,7 @@ function AccountCodes({ runtime, showRedemption }: Pick<Shown<Resident | Checkou
           const input = event.currentTarget.elements.namedItem("referral");
           if (!(input instanceof HTMLInputElement)) return;
           const entered = input.value;
-          void runtime.runPromise(submitCode(entered, "applyReferral")).then((sent) => { if (sent && input.value === entered) input.value = ""; });
+          void runtime.runPromise(submitCode(visit, entered, "applyReferral")).then((sent) => { if (sent && input.value === entered) input.value = ""; });
         }}>
           <label className="flex flex-col gap-1 text-sm">Friend’s code<Input name="referral" data-secret="" maxLength={100} autoComplete="off" required disabled={busy} /></label>
           <Button type="submit" variant="secondary" disabled={busy}>Apply referral</Button>
@@ -454,7 +455,7 @@ function AccountSheetBody({ runtime, alpha, commerce, panel, open, onClose }: Sh
           canSubscribe={plan.name === "No plan"}
           subscription={plan.subscription}
         /> : null}
-        {shown.codesAvailable ? <AccountCodes runtime={commerce} showRedemption={plan !== undefined && !plan.includedUsage} /> : null}
+        {open && shown.codeVisit !== undefined ? <AccountCodes key={shown.codeVisit} visit={shown.codeVisit} runtime={commerce} showRedemption={plan !== undefined && !plan.includedUsage} /> : null}
       </> : null}
     </AccountSheetFrame>
   );

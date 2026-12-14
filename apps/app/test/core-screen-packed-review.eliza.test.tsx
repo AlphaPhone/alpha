@@ -12,6 +12,7 @@ import {
   agentCall, makeScratch, packedAgentRequest, startOfflineLocalAgent, waitForReady, writeOfflineLaunchDocument,
 } from "./eliza/packed-agent.ts";
 import { plugIn } from "./fakes/phone.ts";
+import { enrollCorePhone } from "./fakes/text-review.ts";
 import { plugins } from "./fakes/plugins.ts";
 
 const conversationFrom = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }));
@@ -161,6 +162,7 @@ it('Shows a packed Notes screen review after another turn (spec/app/assistant/co
   try {
     await waitForReady(resident);
     expect((await agentCall(resident, "GET", "/api/alpha/local-llm/status")).body).toMatchObject({ mode: "local" });
+    await enrollCorePhone((request) => packedAgentRequest(resident, request));
     await attachCoreScreen();
     const held = await session.open();
     session.send("screen-read", question, held);
@@ -299,6 +301,7 @@ it('Fills the same Wallet draft after an earlier screen press (spec/app/assistan
   });
   try {
     await waitForReady(resident);
+    await enrollCorePhone((request) => packedAgentRequest(resident, request));
     await attachCoreScreen();
     const streamOf = ({ id }: ReturnType<typeof conversationFrom>["conversation"]) => `/api/conversations/${id}/messages/stream`;
     const done = (id: string) => vi.waitFor(() => expect(replies.get(id)).toMatchObject({ kind: "finished", text: "Done." }), { timeout: 15_000 });

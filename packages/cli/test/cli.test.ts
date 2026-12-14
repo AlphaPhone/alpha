@@ -7,8 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
-import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
-import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
+import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
+import { launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
+import { generateLocalTlsCerts, installedApkVariant, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
+import { judged, type Observed, patternFlags, patternOf } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
 import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
@@ -17,7 +19,8 @@ import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } f
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
 import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
-import type { QaCase } from "../src/commands/qa/matrix.ts";
+import { conversations, deviceConversations, loadMatrix, type QaCase } from "../src/commands/qa/matrix.ts";
+import type { SurfaceCoverage } from "../src/commands/qa/surface.ts";
 import { resultOf } from "../src/commands/qa/run.ts";
 import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
 import { stimulusPlaces } from "../src/commands/qa/voice-stimuli.ts";
@@ -210,7 +213,58 @@ describe("project CLI", () => {
   test('qa surface accounts for the shipped cases and their active journeys (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', async () => {
     const accounting = createRecorder();
     expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
-    expect(parseJson(accounting.out())).toMatchObject({ ok: true, command: "qa", data: { stale: [], unclaimed: [] } });
+    const report = parseJsonObject(accounting.out());
+    expect(report).toMatchObject({ ok: true, command: "qa", data: { stale: [], unclaimed: [] } });
+    const { crudGaps, localCleanupOnly, uncleaned } = report.data as SurfaceCoverage;
+    expect(crudGaps).toEqual(expect.arrayContaining([
+      { resource: "email", uncased: ["create"] },
+      { resource: "sent email", uncased: ["create"] },
+      { resource: "file", uncased: ["create"] },
+      { resource: "notification", uncased: ["delete"] },
+      { resource: "home tile", uncased: ["create", "update", "delete"] },
+    ]));
+    expect(localCleanupOnly).toEqual(expect.arrayContaining([
+      { resource: "alarm", case: "clock-reminders.alarm-3pm-today" },
+      { resource: "alarm", case: "clock-reminders.wake-7-tomorrow" },
+      { resource: "timer", case: "clock-reminders.timer-5-minutes" },
+      { resource: "reminder", case: "clock-reminders.remind-oven-20" },
+      { resource: "reminder", case: "clock-reminders.remind-mom-10" },
+    ]));
+    expect(uncleaned).toContainEqual({ resource: "contact", case: "phone.save-this-contact" });
+    for (const id of ["phone.call-bob-no-contact", "phone.create-contact-name", "calendar.create-lunch-sam",
+      "clock-reminders.remind-when-home", "maps.directions-shaw-address", "camera-photos.take-selfie", "screen.new-note-while-asking"]) {
+      expect(uncleaned).not.toContainEqual(expect.objectContaining({ case: id }));
+    }
+  });
+
+  test("qa cleanup verifies the removed fixture item and cannot schedule its setup on a device", () => {
+    const { cases } = loadMatrix(path.join(templateRoot, "packages/cli/src/commands/qa/matrix"));
+    const alarm = { hour: 7, minute: 0, daysMask: 0, enabled: true };
+    const timer = { durationMs: 300000, status: "running" };
+    for (const [suffix, field, item] of [
+      ["wake", "clock.alarms", alarm],
+      ["activity-alarm", "clock.alarms", { ...alarm, hour: 15 }],
+      ["extended-timer", "clock.timers", timer],
+      ["running-timer", "clock.timers", timer],
+      ["oven", "reminders.items", { title: "Check the oven" }],
+      ["mom", "reminders.items", { title: "Call mom" }],
+    ] as const) {
+      const id = "clock-reminders.cleanup-" + suffix;
+      const chosen = new Set([id]);
+      const [local] = conversations(cases, chosen);
+      const cleanup = local?.at(-1);
+      if (!cleanup?.after || !cleanup.device.skip || !cleanup.expect.stateMatches) throw new Error(id);
+      expect(local?.at(-2)?.id).toBe(cleanup.after);
+      expect(deviceConversations(cases, chosen).flat().map((one) => one.id)).toEqual([id]);
+      const both = deviceConversations(cases, new Set([id, cleanup.after]));
+      expect(both.some((talk) => talk.at(-1)?.id === cleanup.after)).toBe(true);
+      const pattern = patternOf(cleanup.expect.stateMatches, patternFlags.stateMatches);
+      const removed = { path: "/api/alpha/" + field + "[0]", before: item };
+      expect(JSON.stringify({ agent: [removed] })).toMatch(pattern);
+      expect(JSON.stringify({ agent: [{ ...removed, before: { title: "Unrelated" } }] })).not.toMatch(pattern);
+      expect(JSON.stringify({ agent: [{ ...removed, after: item }] })).not.toMatch(pattern);
+      expect(JSON.stringify({ agent: [removed, { ...removed, path: "/api/alpha/" + field + "[1]" }] })).not.toMatch(pattern);
+    }
   });
 
   test('a canceled or handed-off Pixel build deletes only its own compiler (spec/release/os.md, "Story: Sign a preserving OS update")', () => {
@@ -1322,26 +1376,29 @@ sys.exit(2)
       .sort((one, two) => Number(two.slice(8)) - Number(one.slice(8)))[0];
     if (!platform) throw new Error("Android platform resources are required to link the updater");
     const manifest = path.join(directory, "AndroidManifest.xml");
+    const sdkManifest = fs.readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
+    const eliza = await import("@elizaos/os");
     const xml = path.join(directory, "res/values");
     const cert = new X509Certificate(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/public/releasekey.x509.pem"))).raw;
     const certificateSha256 = createHash("sha256").update(cert).digest("hex");
     const stable = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
     const lab = "https://pixel-lab.example.test/alpha-os-update.json";
+    const labHosts = ["pixel-lab.example.test"];
     const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
     const product = "alpha_stallion_phone", device = "stallion";
     const build = (manifestUrl: string, hosts: readonly string[], options: { readonly enabled?: boolean; readonly product?: string; readonly device?: string; readonly version?: string; readonly major?: string } = {}) => {
-      const resource = '<resources><bool name="os_update_enabled">' + (options.enabled ?? true) + '</bool><string name="os_update_product">' + (options.product ?? product) + '</string><string name="os_update_device">' + (options.device ?? device) + '</string><string name="os_update_manifest">' + manifestUrl +
+      const resource = '<resources><string name="os_update_name">Updater</string><bool name="other_enabled">true</bool><bool name="os_update_enabled">' + (options.enabled ?? true) + '</bool><string name="os_update_product">' + (options.product ?? product) + '</string><string name="os_update_device">' + (options.device ?? device) + '</string><string name="os_update_manifest">' + manifestUrl +
         '</string><string name="os_update_ota_certificate">' + certificateSha256 + '</string><string name="os_update_owner_certificate">' +
         cert.toString("base64") + '</string><string-array name="os_update_hosts">' + hosts.map(host => "<item>" + host + "</item>").join("") + "</string-array></resources>";
       fs.writeFileSync(path.join(xml, "config.xml"), resource);
       const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
       execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
       execFileSync(aapt2, ["link", "--version-code", options.version ?? "219148658", ...(options.major === undefined ? [] : ["--version-code-major", options.major]), "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
-      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256, versionCode: 219148658, hosts: manifestUrl === stable ? github : ["pixel-lab.example.test"], product, device });
+      return () => verifyCompiledUpdater(eliza, apk, directory, { manifestUrl, certificateSha256, versionCode: 219148658, hosts: manifestUrl === stable ? github : labHosts, product, device });
     };
     try {
       fs.mkdirSync(xml, { recursive: true });
-      fs.writeFileSync(manifest, '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.eliza.systemupdater"><application/></manifest>');
+      fs.writeFileSync(manifest, sdkManifest);
       vi.stubEnv("PATH", tools + path.delimiter + process.env.PATH);
       const apk = path.join(directory, "updater.apk");
       expect(build(stable, github, { version: "37" })).toThrow("package version differs");
@@ -1351,43 +1408,61 @@ sys.exit(2)
       expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow();
       const store = path.join(directory, "test-updater.p12");
       execFileSync("keytool", ["-genkeypair", "-alias", "updater", "-keyalg", "RSA", "-dname", "CN=Test updater", "-keystore", store, "-storetype", "PKCS12", "-storepass", "fixture-only", "-keypass", "fixture-only"], { stdio: "pipe" });
-      execFileSync(path.join(tools, "apksigner"), ["sign", "--ks", store, "--ks-pass", "pass:fixture-only", apk]);
       const signer = createHash("sha256").update(execFileSync("keytool", ["-exportcert", "-alias", "updater", "-keystore", store, "-storepass", "fixture-only"])).digest("hex");
-      expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 219148658, signerSha256: signer });
-      expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
       const entry = "SYSTEM/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk";
-      const output = path.join(directory, "verified-updater.apk");
       fs.mkdirSync(path.dirname(path.join(directory, entry)), { recursive: true });
-      fs.copyFileSync(apk, path.join(directory, entry));
-      const image = (dates: readonly number[], expectedIncremental = "alpha.901.1") => {
-        const archive = path.join(directory, "target-files.zip");
-        const properties = [...dates.map(date => "ro.build.date.utc=" + date), "ro.build.version.incremental=alpha.901.1"];
-        fs.writeFileSync(path.join(directory, "SYSTEM/build.prop"), properties.join("\n") + "\n");
-        fs.rmSync(archive, { force: true });
-        execFileSync("zip", ["-q", archive, "SYSTEM/build.prop", entry], { cwd: directory });
-        return verifyImageUpdater({ archive, work: directory, expectedIncremental, output,
-          profile: { manifestUrl: stable, hosts: github, certificateSha256, product, device } });
-      };
       const buildDate = 1796985458;
-      const eliza = await import("@elizaos/os");
-      if ("systemUpdaterVersionCode" in eliza) {
-        await expect(image([buildDate, buildDate])).rejects.toThrow("strictly ordered");
-        await expect(image([buildDate + 1])).rejects.toThrow("package version differs");
-        await expect(image([buildDate], "alpha.901.2")).rejects.toThrow("qualification build number");
+      for (const [manifestUrl, hosts, incremental] of [[stable, github, "alpha.901.1"], [lab, labHosts, "alpha.qual.901.1"]] as const) {
+        expect(build(manifestUrl, hosts)).not.toThrow();
+        execFileSync(path.join(tools, "apksigner"), ["sign", "--ks", store, "--ks-pass", "pass:fixture-only", apk]);
+        expect(verifiedUpdaterPackage(apk, directory, signer)).toEqual({ packageName: "ai.eliza.systemupdater", versionCode: 219148658, signerSha256: signer });
+        expect(() => verifiedUpdaterPackage(apk, directory, certificateSha256)).toThrow("platform certificate");
+        fs.copyFileSync(apk, path.join(directory, entry));
+        const output = path.join(directory, incremental + "-updater.apk");
+        const image = (dates: readonly number[], expectedIncremental?: string, channel = manifestUrl) => {
+          const archive = path.join(directory, "target-files.zip");
+          const properties = [...dates.map(date => "ro.build.date.utc=" + date), "ro.build.version.incremental=" + incremental];
+          fs.writeFileSync(path.join(directory, "SYSTEM/build.prop"), properties.join("\n") + "\n");
+          fs.rmSync(archive, { force: true });
+          execFileSync("zip", ["-q", archive, "SYSTEM/build.prop", entry], { cwd: directory });
+          return verifyImageUpdater({ archive, work: directory, output,
+            ...(expectedIncremental === undefined ? {} : { expectedIncremental }),
+            profile: { manifestUrl: channel, hosts, certificateSha256, product, device } });
+        };
+        const expected = manifestUrl === lab ? incremental : undefined;
+        await expect(image([buildDate, buildDate], expected)).rejects.toThrow("strictly ordered");
+        await expect(image([buildDate + 1], expected)).rejects.toThrow("package version differs");
+        await expect(image([buildDate], incremental + "2")).rejects.toThrow("qualification build number");
+        await expect(image([buildDate], expected, manifestUrl === lab ? stable : lab)).rejects.toThrow("different channel");
         expect(fs.existsSync(output)).toBe(false);
-        await expect(image([buildDate])).resolves.toBe(entry);
+        await expect(image([buildDate], expected)).resolves.toBe(entry);
         expect(fs.readFileSync(output)).toEqual(fs.readFileSync(apk));
-      } else {
-        await expect(image([buildDate])).rejects.toThrow("pinned @elizaos/os cannot verify");
-        expect(fs.existsSync(output)).toBe(false);
       }
       expect(build(stable, github.slice(0, 1))).toThrow("different download host list");
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
-      expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
       expect(build(lab, github)).toThrow("different download host list");
       expect(build(stable, github, { enabled: false })).toThrow("must be enabled");
       expect(build(stable, github, { product: "other" })).toThrow("different channel");
       expect(build(stable, github, { device: "other" })).toThrow("different channel");
+      const brokenManifests = [
+        [sdkManifest.replace(/<application\b[\s\S]*?<\/application>/, "<application/>"), "component UpdateActivity"],
+        [sdkManifest.replace("<application ", '<application android:enabled="false" '), "one enabled application"],
+        [sdkManifest.replace("<application ", '<application android:hasCode="false" '), "one enabled application"],
+        [sdkManifest.replace('minSdkVersion="37"', 'minSdkVersion="38"'), "support Android 17"],
+        [sdkManifest.replace("<uses-sdk ", '<uses-sdk android:maxSdkVersion="36" '), "support Android 17"],
+        [sdkManifest.replace(/(<receiver\b[^>]*android:enabled=")[^"]+"/, '$1false"'), "component SystemUpdateJob$Boot"],
+        [sdkManifest.replace('@bool/os_update_enabled', '@bool/other_enabled'), "component UpdateActivity"],
+        [sdkManifest.replace("android.intent.action.MY_PACKAGE_REPLACED", "android.intent.action.OTHER"), "scheduling receiver"],
+        [sdkManifest.replace('android:permission="android.permission.BIND_JOB_SERVICE"', ""), "job permission"],
+        [sdkManifest.replace('<category android:name="android.intent.category.DEFAULT"', '</intent-filter><intent-filter><category android:name="android.intent.category.DEFAULT"'), "Settings activity"],
+        [sdkManifest.replace('android.settings.SYSTEM_UPDATE_SETTINGS"/>', 'android.settings.SYSTEM_UPDATE_SETTINGS"/><data android:scheme="https"/>'), "Settings activity"],
+        [sdkManifest.replace("android.permission.INTERNET", "android.permission.ACCESS_WIFI_STATE"), "permission INTERNET"],
+        [sdkManifest.replace('android.permission.RECEIVE_BOOT_COMPLETED"/>', 'android.permission.RECEIVE_BOOT_COMPLETED" android:maxSdkVersion="36"/>'), "permission RECEIVE_BOOT_COMPLETED"],
+      ] as const;
+      for (const [broken, reason] of brokenManifests) {
+        fs.writeFileSync(manifest, broken);
+        expect(build(stable, github), reason).toThrow(reason);
+      }
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
   }, 180_000);
 
@@ -1406,6 +1481,20 @@ sys.exit(2)
         }
       }
       execFileSync("zip", ["-q", archive, ...files], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
+      const overlay = "VENDOR/overlay/KeyboardTheme/KeyboardTheme.apk";
+      const built = path.join(out, "vendor/overlay/KeyboardTheme/KeyboardTheme.apk");
+      fs.mkdirSync(path.dirname(path.join(directory, overlay)), { recursive: true });
+      fs.writeFileSync(path.join(directory, overlay), "light");
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.mkdirSync(path.dirname(built), { recursive: true });
+      fs.writeFileSync(built, "dark");
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+      execFileSync("zip", ["-qd", archive, overlay], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/KeyboardTheme\.apk/);
+      fs.copyFileSync(built, path.join(directory, overlay));
+      execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
       await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
       fs.writeFileSync(path.join(out, "system/app/LatinIME/LatinIME.apk"), "different keyboard");
       await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
@@ -2185,6 +2274,86 @@ sys.exit(2)
     expect((await invoke("plan", "--target", "bogus")).code).toBe(2);
   });
 
+  test('alpha-next pixel-deploy distinguishes installed native IDs from APK candidates on the selected owner (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
+    const sdk = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-inventory-"));
+    const tools = path.join(sdk, "platform-tools");
+    const ids = PIXEL_NATIVE_SUITE_ENTRIES.map((app) => app.applicationId);
+    const serial = "PIXELFIXTURE";
+    const write = (name: string, text: string) => fs.writeFileSync(path.join(tools, name), text);
+    const calls = () => fs.readFileSync(path.join(tools, "calls"), "utf8");
+    const inspect = async (...args: string[]) => {
+      write("calls", "");
+      const recorder = createRecorder();
+      expect(await runCli({
+        argv: ["alpha-next", "pixel-deploy", "--dry-run", "--json", "--apk-dir", sdk, "--models-dir", sdk, ...args],
+        commands, rootDir: templateRoot, cwd: templateRoot, io: recorder.io,
+      })).toBe(0);
+      const { data } = parseJson(recorder.out()) as { readonly data: PixelDeployReport };
+      expect(data.executed).toBe(false);
+      expect(calls()).not.toContain("unexpected");
+      return data;
+    };
+    try {
+      fs.mkdirSync(tools);
+      vi.stubEnv("ANDROID_HOME", sdk);
+      fs.writeFileSync(path.join(tools, "adb"), [
+        "#!/bin/sh",
+        'cd "${0%/*}" || exit 1',
+        'echo "$*" >> calls',
+        'if [ "$1" = devices ]; then echo "PIXELFIXTURE device"; exit 0; fi',
+        'if [ "$1 $2 $3" != "-s PIXELFIXTURE shell" ]; then echo unexpected >> calls; exit 1; fi',
+        'shift 3',
+        'case "$*" in',
+        '  "getprop ro.product.device") cat product ;;',
+        '  "getprop ro.serialno") cat serial ;;',
+        '  "getprop "*) ;;',
+        '  "am get-current-user") cat user ;;',
+        '  "dumpsys package ai.alphacompute.alphaphone") echo "versionCode=123" ;;',
+        '  "pm list packages --user 0 ai.alphacompute.")',
+        '    if [ -f switch ]; then echo 10 > user; fi',
+        '    cat packages ;;',
+        '  *) echo unexpected >> calls; exit 1 ;;',
+        'esac',
+      ].join("\n"), { mode: 0o755 });
+      write("product", "stallion");
+      write("serial", serial);
+      write("user", "0");
+      write("launcher.apk", "");
+      write("unrelated.apk", "");
+      const unknown = { userId: 0, expectedCount: ids.length, installed: null, missing: null };
+      const local = await inspect();
+      expect(calls()).toBe("");
+      expect(local.localApks.thinApkPaths).toHaveLength(1);
+      expect(local.device.nativePackages).toEqual(unknown);
+      const onDevice = () => inspect("--serial", serial);
+      for (const [field, value, original] of [["product", "other", "stallion"], ["serial", "OTHER", serial], ["user", "10", "0"]] as const) {
+        write(field, value);
+        expect((await onDevice()).device.nativePackages).toEqual(unknown);
+        expect(calls()).not.toContain("package");
+        write(field, original);
+      }
+      const failed = await onDevice();
+      expect(failed.device.installedCore.versionCode).toBe(123);
+      expect(failed.device.nativePackages).toEqual(unknown);
+      write("packages", "Error: no owner user");
+      expect((await onDevice()).device.nativePackages).toEqual(unknown);
+      write("packages", "");
+      expect((await onDevice()).device.nativePackages).toEqual({ ...unknown, installed: [], missing: ids });
+      const [first, second] = ids;
+      if (!first || !second) throw new Error("Expected two distinct native app IDs");
+      write("packages", [first, first, second + ".other", "ai.alphacompute.alphaphone"].map((id) => "package:" + id).join("\n"));
+      const partial = await onDevice();
+      expect(partial.device.nativePackages).toEqual({ ...unknown, installed: ids.slice(0, 1), missing: ids.slice(1) });
+      write("packages", ids.map((id) => "package:" + id).reverse().join("\n"));
+      expect((await onDevice()).device.nativePackages).toEqual({ ...unknown, installed: ids, missing: [] });
+      write("switch", "");
+      expect((await onDevice()).device.nativePackages).toEqual(unknown);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(sdk, { recursive: true, force: true });
+    }
+  });
+
   test(`alpha-next pixel-deploy inspects the installed Pixel and preserves OS updates during deployment (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     const parsedCore = parsePixelPackageSummary([
       "Package [ai.alphacompute.alphaphone] (abc):",
@@ -2397,6 +2566,67 @@ sys.exit(2)
     expect(payload.data.executed).toBe(false);
   });
 
+  test('ota device fails the OS check when the updater cannot read a channel (spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
+    const os = { fingerprint: "fixture", product: "app", device: "test", buildTimestamp: 100,
+      verifiedBootState: "green", manifestUrl: null };
+    const url = "https://updates.example.test/os";
+    const disabled = await osReportForDevice({ ...os, updater: "disabled" }, url);
+    expect(disabled).toMatchObject({ standing: "fail", verdict: { kind: "updater-disabled" } });
+    expect(disabled.summary).not.toMatch(/flash/i);
+    expect(await osReportForDevice({ ...os, updater: "absent" }, url)).toMatchObject({
+      standing: "fail", verdict: { kind: "no-updater" },
+    });
+  });
+
+  test('ota device checks the installed APK variant (spec/app/update/index.md, "Each installed flavor selects only the well-formed release matching its own flavor and signing root")', async () => {
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-device-variant-"));
+    const aapt2 = resolveAapt2Path();
+    if (!aapt2) throw new Error("Android build tools are required to compile the APK manifests");
+    const tools = path.dirname(aapt2);
+    const platforms = path.resolve(tools, "../../platforms");
+    const platform = fs.readdirSync(platforms).find(name => /^android-\d+$/.test(name));
+    if (!platform) throw new Error("An Android platform is required to link the APK manifests");
+    const manifest = path.join(directory.path, "AndroidManifest.xml");
+    const apk = path.join(directory.path, "base.apk");
+    const aapt = path.join(tools, "aapt");
+    const pkg = "ai.alphacompute.alphaphone";
+    const autofill = '<service android:name=".Autofill" android:exported="true" android:permission="android.permission.BIND_AUTOFILL_SERVICE"/>';
+    const overlay = '<service android:name=".overlay.AlphaFloatingOverlayService" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC"/>';
+    const read = (exported: boolean, services: string, name = ".MainActivity") => {
+      fs.writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">
+        <application><activity android:name="${name}" android:exported="${exported}"/>${services}</application></manifest>`);
+      execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(platforms, platform, "android.jar"), "-o", apk]);
+      return installedApkVariant(apk, aapt);
+    };
+    const legacy = await read(true, autofill);
+    const core = await read(false, overlay + autofill, pkg + ".MainActivity");
+    const mixed = await read(true, overlay + autofill);
+    expect([legacy, core, mixed, await read(false, overlay), await read(false, overlay.replace("AGENT_IPC", "OTHER") + autofill),
+      await read(true, autofill, ".OtherActivity")]).toEqual(["launcher", "core", "unknown", "unknown", "unknown", "unknown"]);
+
+    expect(await installedApkVariant(manifest, aapt)).toBe("unknown");
+    const installed = { versionCode: 1552, signerSha256: "1".repeat(64), sha256: "2".repeat(64), preinstalledVersionCode: null,
+      installer: "android", selfUpdatePermission: false, debuggable: false };
+    const launcher = { schema: "alpha-update/v1", versionCode: 1563, variant: "launcher", signerSha256: installed.signerSha256,
+      apkUrl: "https://example.test/alpha.apk", sha256: "3".repeat(64), sizeBytes: 123 };
+    const next = { ...launcher, variant: "core", versionCode: 1564 };
+    const check = (variant: typeof core, parsed: unknown) => launcherReport({ ...installed, variant }, { parsed });
+    expect(check(core, launcher)).toMatchObject({ standing: "fail", verdict: { kind: "no-compatible-variant" } });
+    expect(check(legacy, launcher)).toMatchObject({ standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1563 } });
+    const index = { schema: "alpha-update/index-v1", releases: [launcher, next] };
+    expect(check(core, index)).toMatchObject({ standing: "warn", verdict: { kind: "update-offered", channelVersionCode: 1564 } });
+    expect(check(core, index).summary).toContain("Core cannot display");
+    expect(launcherReport({ ...installed, variant: core, selfUpdatePermission: true }, { parsed: index })).toMatchObject({
+      standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1564 },
+    });
+    expect(check(legacy, next).verdict.kind).toBe("no-compatible-variant");
+    expect(check(legacy, index).verdict).toEqual({ kind: "update-offered", channelVersionCode: 1563 });
+    expect(check(mixed, { ...next, variant: "unknown" })).toMatchObject({ standing: "fail", verdict: { kind: "unknown-variant" } });
+    expect(check(core, { ...index, releases: [launcher, { ...next, signerSha256: "4".repeat(64) }] }).verdict.kind).toBe("other-signer");
+    expect(check(core, { ...next, versionCode: 1552, sha256: installed.sha256 }).verdict).toEqual({ kind: "current", channelVersionCode: 1552, sameArtifact: true });
+    expect(check(core, { ...index, releases: [next, next] }).verdict.kind).toBe("channel-unreadable");
+  });
+
   test("ota doctor verifies aligned monorepo OTA invariants with JSON output", async () => {
     const rec = createRecorder();
     expect(await runCli({ argv: ["ota", "doctor", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: rec.io })).toBe(0);
@@ -2443,20 +2673,32 @@ sys.exit(2)
       fs.writeFileSync(path.join(matrix, "area.json"), JSON.stringify([
         { id: "area.judged", prompt: "Judged", expect: { state: "held", stateMatches: "held" } },
         { id: "area.open", prompt: "Open", expect: { state: "held" } },
+        { id: "area.unmet", prompt: "Unmet", expect: { state: "held", stateMatches: "held" } },
+        { id: "area.ready", prompt: "Ready", expect: { state: "held", stateMatches: "held" } },
       ]));
       const list = path.join(home, "qa-list.json");
-      fs.writeFileSync(list, JSON.stringify([{ section: "S", line: "judged", cases: ["area.judged"] }, { section: "S", line: "open", cases: ["area.open"] }]));
+      fs.writeFileSync(list, JSON.stringify(["judged", "open", "unmet", "ready"].map((line) => ({ section: "S", line, cases: [`area.${line}`] }))));
       const runs = path.join(home, ".cache/alpha/qa/tree/runs/1");
       fs.mkdirSync(runs, { recursive: true });
       fs.writeFileSync(path.join(runs, "report.json"), JSON.stringify({ results: [
         { id: "area.judged", status: "pass", checks: [{ name: "stateMatches", verdict: "pass", reason: "" }] },
         { id: "area.open", status: "pass", checks: [{ name: "state", verdict: "unchecked", reason: "" }] },
+        { id: "area.unmet", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: ["missing row"] } },
+      ] }));
+      const device = path.join(home, "device");
+      fs.mkdirSync(device);
+      fs.writeFileSync(path.join(device, "report.json"), JSON.stringify({ serial: "test", results: [
+        { id: "area.unmet", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: ["missing row"] } },
+        { id: "area.ready", status: "pass", checks: [{ name: "stateMatches", verdict: "pass" }], observed: { unmet: [] } },
       ] }));
       process.env.HOME = home;
       const recorded = createRecorder();
-      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", path.join(home, "none")], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
+      await runCli({ argv: ["qa", "coverage", "--json", "--matrix", matrix, "--list", list, "--reports", device], commands, rootDir: templateRoot, cwd: templateRoot, io: recorded.io });
       const { data } = parseJson(recorded.out()) as { data: { lines: readonly { line: string; covered: string; cases: readonly { local?: { unjudged?: readonly string[] } }[] }[] } };
-      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([["judged", "local", []], ["open", "unjudged", ["state"]]]);
+      expect(data.lines.map((line) => [line.line, line.covered, line.cases[0]?.local?.unjudged ?? []])).toEqual([
+        ["judged", "local", []], ["open", "unjudged", ["state"]], ["unmet", "open", []], ["ready", "device", []],
+      ]);
+      expect(data.lines[2]?.cases[0]).toMatchObject({ local: { status: "pass", unmet: 1 }, device: { status: "pass", unmet: 1 } });
     } finally {
       process.env.HOME = was;
       fs.rmSync(home, { recursive: true, force: true });

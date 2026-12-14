@@ -530,6 +530,59 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close file", "Retry")));
     }
 
+    // spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
+    @Test public void admitsOnlyTheSignedAutomationOpenerAndReviewedDraft() {
+        var workflows = ThinNotesObservation.profileFor("ai.alphacompute.workflows", AlphaSuitePolicy.THIN_ACTIVITY);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String opener = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-add","revision":1,"controls":[
+              {"role":"button","label":"Automation","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(workflows, opener));
+        assertNotNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-add-more")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, opener));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-list")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("\"id\"", "\"disabled\":true,\"id\"")));
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-automation-draft","revision":2,"controls":[
+              {"role":"field","label":"Time","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"field","label":"Name","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+              {"role":"field","label":"Instructions","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+              {"role":"button","label":"Cancel","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5"}]}
+            """;
+        var offer = ThinNotesObservation.offer(workflows, draft);
+        assertNotNull(offer);
+        assertEquals("New automation", offer.publicTitle());
+        var layer = offer.layer();
+        for (var control : offer.controls()) {
+            assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(workflows, layer, control.role(), control.label()));
+            assertNull(ThinNotesObservation.offer(workflows, draft.replace(",\"id\":\"" + control.id() + "\"", "")));
+        }
+        assertNull(ThinNotesObservation.offer(wrongCarrier, draft));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace(layer, "workflows-step-draft")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("63c5", "63c2")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("\"consequence\":\"destructive\",", "")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("\"Name\"", "\"Name\",\"value\":\"private\"")));
+        for (String label : List.of("Review", "Save", "Run now", "Schedule")) {
+            assertNull(ThinNotesObservation.offer(workflows, draft.replace("Cancel", label)));
+        }
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", ""));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", "a".repeat(80)));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", "a".repeat(81)));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", "a\nb"));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Instructions", "\n\t" + "a".repeat(1_998)));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Instructions", "a".repeat(2_001)));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Time", "23:59"));
+        for (String value : List.of("24:00", "09:60", "9:00", "09:30 AM", "")) {
+            assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Time", value));
+        }
+        assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, layer, "field", "Name", "Wake up"));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "button", "Cancel", ""));
+    }
+
     @Test public void admitsOnlyTheSignedWorkflowsClockOpenDraftAndClose() {
         var workflows = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
@@ -1321,6 +1374,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(detail, longest.replace("x ", "xx "))));
     }
 
+    // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
     @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
@@ -1365,6 +1419,9 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Timers", "New timer", "Pause timer in row 1", "Pause timer in row 2", "Resume timer in row 3"),
             rows.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNotNull(ThinNotesObservation.offer(clock, template.formatted(first + "," + second + "," + resume)));
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + resumeThird)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + second)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(resumeThird + "," + pause.replace("Pause", "Resume"))));
         assertNotNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 16")));
         assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 17")));
         assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 2")));
@@ -4298,6 +4355,21 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(contacts, access.replace("[]",
                 "[{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}]".formatted(label, handle))));
         }
+        for (String layer : List.of("contacts-new", "contacts-edit")) {
+            String cancel = """
+                [{"role":"button","label":"Cancel","id":"%s","consequence":"destructive"}]
+                """.formatted(handle);
+            String offered = description.formatted(layer).replace("[]", cancel);
+            var draft = ThinNotesObservation.offer(contacts, offered);
+            assertNotNull(draft);
+            assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Cancel", "destructive", false)), draft.controls());
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace(",\"consequence\":\"destructive\"", "")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace("destructive", "outward")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace(layer, "contacts-detail")));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(legacy, layer, "button", "Cancel"));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(files, layer, "button", "Cancel"));
+        }
         record ContactScreen(String layer, String title, String role, String control) {}
         var screens = List.of(
             new ContactScreen("contacts-list", "Contacts", "button", "Clear filter"),
@@ -4546,6 +4618,8 @@ public final class AlphaSuitePolicyTest {
             assertTrue("Expected native package in policy: " + pkg, policy.isKnownPackage(pkg));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/health"));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/status"));
+            assertFalse(policy.isAgentRouteAllowed(pkg, AlphaIpcContract.CONTROL_UPGRADE_ROUTE));
+            assertFalse(policy.isAgentRouteAllowed(pkg, AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "?from=settings"));
             assertFalse(policy.isAgentRouteAllowed(pkg, "/api/alpha-control/interrupt"));
             if (!"ai.alphacompute.native.wallet".equals(pkg)) {
                 assertFalse(policy.isAgentRouteAllowed(pkg, "/api/wallet"));
@@ -4601,6 +4675,20 @@ public final class AlphaSuitePolicyTest {
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/auth/me"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
+        String settings = "ai.alphacompute.os.settings";
+        String pii = "/api/alpha/privacy/local-pii";
+        byte[] choice = "{\"enabled\":false}".getBytes(StandardCharsets.UTF_8);
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, null, false));
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, choice, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, new byte[1025], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", pii, null, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, choice, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(settings, "DELETE", pii, null, false));
+        assertFalse(policy.isAgentRouteAllowed(settings, pii + "/other"));
+        assertFalse(policy.isAgentRouteAllowed(settings, pii + "?enabled=true"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.settings", pii));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/privacy/local-pii-other"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/privacy/local-pii"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
         assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/billing/limits"));
         assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/subscriptions/plans"));
@@ -4729,6 +4817,50 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.os.settings", "POST", lease, resume, false));
         assertFalse(policy.isAgentUnaryRequestAllowed("com.example.untrusted", "POST", lease, resume, false));
         assertTrue(policy.isAgentUnaryRequestAllowed(AlphaIpcContract.CORE_PACKAGE, "POST", lease, grant, false));
+    }
+
+    // spec/app/calendar/index.md, "Calendar shows the reminders it is told of for the day it shows, among that day's events"
+    @Test public void datedReminderRowsAreForOneCalendarReadOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String base = "/api/alpha/calendar/reminder-days";
+        String days = base + "?from=2026-06-01&until=2026-09-01";
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, false));
+        assertFalse(policy.isAgentRouteAllowed(app, days));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", days, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, new byte[1], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", days, null, true));
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "GET", days, null, false));
+        }
+        for (String target : java.util.List.of(base, base + "/extra", days + "&owner=another", days + "&from=2026-06-01",
+            days.replace("09-01", "09-02"), days.replace("06-01", "06-31"), days.replace("09-01", "06-01"),
+            days.replace("09-01", "05-01"), "/api/alpha/reminders")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", target, null, false));
+        }
+    }
+
+    // spec/app/calendar/reminderReopen.md, "Confirm submits only the same reviewed reminder once"
+    @Test public void reviewedReopenUsesAnExactBoundedCalendarPostOnly() {
+        var policy = AlphaSuitePolicy.defaults();
+        String app = "ai.alphacompute.native.calendar";
+        String route = "/api/alpha/calendar/reopen-reminder";
+        byte[] bytes = new byte[1024];
+        assertTrue(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, false));
+        assertFalse(policy.isAgentRouteAllowed(app, route));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "GET", route, bytes, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, bytes, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[0], false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", route, new byte[1025], false));
+        for (String target : java.util.List.of(route + "?id=other", route + "/extra", "/api/alpha/reminders/items/a/reopen")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(app, "POST", target, bytes, false));
+        }
+        for (String other : java.util.List.of("ai.alphacompute.native.reminders", "ai.alphacompute.os.overlay",
+            "ai.alphacompute.calendar", "other.app")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(other, "POST", route, bytes, false));
+        }
     }
 
     @Test public void nativeOverlayCanReadNotificationsFeedWithoutMarkingRead() {
@@ -4895,6 +5027,22 @@ public final class AlphaSuitePolicyTest {
             assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", chosen));
             assertTrue(AlphaIpcContract.isReadablePreferenceKey(chosen));
         }
+    }
+
+    @Test public void googleSettingsCanManageConnectionsWithoutAccessToDriveFiles() {
+        var policy = AlphaSuitePolicy.defaults();
+        String google = "/api/v1/eliza/google/";
+        for (String pkg : new String[]{"ai.alphacompute.settings", "ai.alphacompute.os.settings"}) {
+            for (String path : new String[]{"accounts", "status", "connect/initiate", "disconnect"}) {
+                assertTrue(path, policy.isCloudRouteAllowed(pkg, google + path));
+            }
+            for (String path : new String[]{"drive/files", "drive/files/one", "drive/files/id/content",
+                "drive/files?side=owner", "drive/about", "drive/drives", "drive/files/id/export"}) {
+                assertFalse(path, policy.isCloudRouteAllowed(pkg, google + path));
+                assertTrue(path, policy.isCloudRouteAllowed("ai.alphacompute.native.files", google + path));
+            }
+        }
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.native.files", google + "disconnect"));
     }
 
     @Test public void parsesCompiledSuitePolicyMatchingDefaults() throws Exception {

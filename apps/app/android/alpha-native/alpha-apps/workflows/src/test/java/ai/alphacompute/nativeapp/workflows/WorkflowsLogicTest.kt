@@ -69,7 +69,7 @@ class WorkflowsLogicTest {
     private val stopped = runDetails.replace("running", "cancelled").replace("false", "true")
 
     private class FakeWorkflowsProbe(
-        override val isConnected: Boolean = true,
+        override var isConnected: Boolean = true,
         private val responder: suspend (BrokerRequestFrame) -> BrokerResponseFrame?,
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
@@ -90,6 +90,92 @@ class WorkflowsLogicTest {
         assertTrue(store.uiState.value.routines.isEmpty())
         assertTrue(store.uiState.value.approvals.isEmpty())
         assertTrue(store.uiState.value.runLogs.isEmpty())
+    }
+
+    // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"
+    @Test
+    fun scheduledTasksKeepHistoryAndOnlyOfferChangesTheSchedulerAccepts() = runTest {
+        val open = listOf("scheduled", "fired", "acknowledged")
+        val settled = listOf("completed", "skipped", "failed")
+        val statuses = open + settled + listOf("dismissed", "unknown", "missing", "manual")
+        val current = statuses.associateWith { if (it == "manual") "scheduled" else it }.toMutableMap()
+        var denyReopen = false
+        fun rows() = statuses.joinToString(",") { id ->
+            val state = when (val status = current.getValue(id)) {
+                "missing" -> "{}"
+                else -> """{"status":"$status","lastDecisionLog":"retained"}"""
+            }
+            val trigger = if (id == "manual") """{"kind":"manual"}""" else """{"kind":"cron","expression":"0 8 * * *","tz":"UTC"}"""
+            """{"taskId":"$id","ownerVisible":true,"state":$state,"trigger":$trigger}"""
+        }
+        val probe = FakeWorkflowsProbe { frame ->
+            val body = when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> """{"workflows":[]}"""
+                WorkflowsApiRoutes.TRIGGERS -> """{"triggers":[]}"""
+                WorkflowsApiRoutes.SCHEDULED_TASKS -> """{"tasks":[${rows()}]}"""
+                WorkflowsApiRoutes.APPROVALS_PENDING -> """{"proposals":[]}"""
+                else -> {
+                    val id = frame.path.substringBeforeLast('/').substringAfterLast('/')
+                    when (frame.path.substringAfterLast('/')) {
+                        "fire" -> """{"fire":{"kind":"fired","task":{"taskId":"$id"}}}"""
+                        "skip", "reopen" -> {
+                            if (denyReopen) return@FakeWorkflowsProbe BrokerResponseFrame(
+                                frame.callId, 409, """{"error":"not_applicable"}""",
+                            )
+                            val updated = if (frame.path.endsWith("/skip")) "skipped" else "scheduled"
+                            current[id] = updated
+                            """{"task":{"taskId":"$id","state":{"status":"$updated"}}}"""
+                        }
+                        else -> error("Unexpected request ${frame.path}")
+                    }
+                }
+            }
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val all = store.uiState.value
+        assertEquals(statuses, all.filteredRoutines.map { it.id })
+        val active = all.copy(filters = all.filters.copy(status = OgStatusFilter.ACTIVE))
+        assertEquals(open, active.filteredRoutines.map { it.id })
+        fun writes() = probe.requests.filter { it.method == "POST" }.map { it.path }
+        for (id in statuses) {
+            assertTrue(store.openRoutineDetail(id))
+            val before = writes()
+            val canRun = id in open || id in settled || id == "manual"
+            assertEquals(id, canRun, store.reviewRoutine(store.uiState.value, RoutineAction.RUN))
+            assertEquals(before, writes())
+            if (canRun) {
+                val review = requireNotNull(store.uiState.value.routineReview)
+                assertTrue(store.confirmRoutine(review))
+                assertFalse(store.confirmRoutine(review))
+                assertEquals(before + WorkflowsApiRoutes.taskFire(id), writes())
+                assertEquals(current.getValue(id), store.uiState.value.selectedRoutine?.status)
+            }
+            store.showPanel(WorkflowsPanel.ROUTINE_MENU)
+            val menu = store.uiState.value
+            val log = menu.selectedRoutineLogs
+            val prior = writes()
+            assertEquals(id, canRun, store.changeTask(menu))
+            if (canRun) {
+                val verb = if (id in settled) "reopen" else "skip"
+                assertEquals(WorkflowsPanel.LIST, store.uiState.value.panel)
+                assertFalse(store.changeTask(menu))
+                assertEquals(prior + WorkflowsApiRoutes.taskVerb(id, verb), writes())
+                assertEquals(current.getValue(id), store.uiState.value.selectedRoutine?.status)
+            } else assertEquals(prior, writes())
+            assertEquals(log, store.uiState.value.selectedRoutineLogs)
+        }
+        denyReopen = true
+        assertTrue(store.openRoutineDetail("fired"))
+        store.showPanel(WorkflowsPanel.ROUTINE_MENU)
+        val expired = store.uiState.value
+        val prior = writes()
+        assertFalse(store.changeTask(expired))
+        assertFalse(store.changeTask(expired))
+        assertEquals(prior + WorkflowsApiRoutes.taskVerb("fired", "reopen"), writes())
+        assertEquals("skipped", store.uiState.value.selectedRoutine?.status)
+        assertNotNull(store.uiState.value.statusNotice)
     }
 
     @Test
@@ -334,7 +420,8 @@ class WorkflowsLogicTest {
         assertFalse(editContext.toBoundedSnapshotJson().contains("evening-wrap"))
         val frames = WorkflowsScreenFrames()
         val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
-        val visible = WorkflowEditorField.entries.map { it.label }.toSet() + setOf("Close editor", "Review workflow")
+        val visible = WorkflowEditorField.entries.map { it.label }.toSet() +
+            SchedulePreset.entries.map { it.label } + setOf("Close editor", "Cancel", "Review workflow")
         assertNull(actions.offer(Any(), frames.capture(store.uiState.value, visible)))
         store.updateEditorDraft {
             it.copy(
@@ -504,7 +591,23 @@ class WorkflowsLogicTest {
         store.updateEditorDraft { it.copy(timeInput = "08:30") }
         render(timing)
         assertEquals(false, actions.perform(assistant, frame(), staleTime, ScreenInput.Fill("18:00")))
-        store.updateEditorDraft { it.copy(preset = SchedulePreset.ONCE) }
+        val presets = setOf("Daily", "Weekdays", "Weekends", "Mondays", "One-time")
+        val scheduleControls = editor + time + presets + "Cancel"
+        render(scheduleControls)
+        assertEquals(setOf("Daily"), selected())
+        assertEquals(presets - "Daily" + setOf("Close editor", "Cancel"),
+            offer().targets.filter { it.role == "button" }.map { it.label }.toSet())
+        assertEquals(false, act("Daily").await())
+        val clippedOnce = offer().targets.single { it.label == "One-time" }.id
+        render(scheduleControls - "One-time")
+        assertEquals(false, actions.perform(assistant, frame(), clippedOnce, ScreenInput.Press))
+        render(scheduleControls)
+        val change = act("One-time")
+        render(scheduleControls - "One-time")
+        assertFalse(change.isCompleted)
+        render(scheduleControls)
+        assertEquals(true, change.await())
+        assertEquals(setOf("One-time"), selected())
         render(editor + time)
         assertFalse(offer().targets.any { it.label == date })
         render(timing)
@@ -518,6 +621,21 @@ class WorkflowsLogicTest {
         assertFalse(dated.isCompleted)
         render(timing)
         assertEquals(true, dated.await())
+        assertEquals(once.copy(onceDate = "2032-02-29"), store.uiState.value.editorDraft)
+        render(scheduleControls + date)
+        val staleDate = offer().targets.single { it.label == date }.id
+        val staleCancel = offer().targets.single { it.label == "Cancel" }.id
+        val weekdays = act("Weekdays")
+        render(scheduleControls + date)
+        assertEquals(true, weekdays.await())
+        assertEquals(setOf("Weekdays"), selected())
+        assertFalse(offer().targets.any { it.label == date })
+        assertEquals(false, actions.perform(assistant, frame(), staleDate, ScreenInput.Fill("2033-05-07")))
+        assertEquals(false, actions.perform(assistant, frame(), staleCancel, ScreenInput.Press))
+        assertEquals(once.copy(preset = SchedulePreset.WEEKDAYS, onceDate = "2032-02-29"), store.uiState.value.editorDraft)
+        val restoreOnce = act("One-time")
+        render(scheduleControls + date)
+        assertEquals(true, restoreOnce.await())
         assertEquals(once.copy(onceDate = "2032-02-29"), store.uiState.value.editorDraft)
         val interrupted = act(time, ScreenInput.Fill("18:45"))
         frames.leave()
@@ -533,6 +651,17 @@ class WorkflowsLogicTest {
         val discard = act("Close editor")
         render(home)
         assertEquals(true, discard.await())
+        assertNull(store.uiState.value.editorDraft)
+        val reopenAdd = act("Add to Workflows")
+        render(add)
+        assertEquals(true, reopenAdd.await())
+        val digest = act("Scheduled digest")
+        render(setOf("Cancel"))
+        assertEquals(true, digest.await())
+        val cancel = act("Cancel")
+        assertFalse(cancel.isCompleted)
+        render(home)
+        assertEquals(true, cancel.await())
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.isEmpty())
 
@@ -899,7 +1028,7 @@ class WorkflowsLogicTest {
                 frame.method == "POST" -> executionApprovals("approved", digest = "c".repeat(64))
                 else -> "{}"
             }
-            BrokerResponseFrame(frame.callId, 200, json)
+            BrokerResponseFrame(frame.callId, if (frame.method == "POST") 202 else 200, json)
         }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
         assertTrue(store.refreshAll())
@@ -912,6 +1041,29 @@ class WorkflowsLogicTest {
         assertFalse(store.decideApproval(requireNotNull(store.uiState.value.review), true))
         assertEquals(1, probe.requests.count { it.method == "POST" })
         assertNull(store.uiState.value.review)
+    }
+
+    // spec/app/workflows/approvals.md, "The agent's answer shows what it took: approved, denied, or not applied because the asking moved on"
+    @Test
+    fun unchangedApprovalCardStillOpensAfterRefreshButCannotAnswerAReplacement() = runTest {
+        var pending = agentApprovals()
+        val probe = FakeWorkflowsProbe { frame ->
+            if (frame.path == WorkflowsApiRoutes.APPROVALS_PENDING) BrokerResponseFrame(frame.callId, 200, pending) else null
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val card = store.uiState.value.approvals.single()
+        assertTrue(store.refreshAll())
+        assertFalse(store.openReview(card.copy()))
+        assertTrue(store.openReview(card))
+        val old = requireNotNull(store.uiState.value.review)
+        pending = agentApprovals(reason = "Different request")
+        assertTrue(store.refreshAll())
+        assertFalse(store.openReview(card))
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        assertFalse(store.decideApproval(old, true))
+        assertEquals("Different request", store.uiState.value.review?.item?.summary)
+        assertTrue(probe.requests.all { it.method == "GET" })
     }
 
     @Test
@@ -949,13 +1101,247 @@ class WorkflowsLogicTest {
         assertTrue(store.uiState.value.approvals.isEmpty())
     }
 
+    // spec/app/workflows/approvals.md, "The agent's answer shows what it took: approved, denied, or not applied because the asking moved on"
+    @Test
+    fun approvalRequiresACompleteMatchingPreflightAndAnAppliedReceipt() = runTest {
+        for (failure in listOf("partial read", "other read", "accepted", "partial", "other answer", "error")) {
+            var reads = 0
+            val probe = FakeWorkflowsProbe { frame ->
+                when (frame.path) {
+                    WorkflowsApiRoutes.APPROVALS_PENDING -> {
+                        val checking = ++reads == 2
+                        BrokerResponseFrame(
+                            if (checking && failure == "other read") "other" else frame.callId,
+                            if (checking && failure == "partial read") 206 else 200, agentApprovals(),
+                        )
+                    }
+                    WorkflowsApiRoutes.approvalResolve("prop-101") -> BrokerResponseFrame(
+                        if (failure == "other answer") "other" else frame.callId,
+                        when (failure) {
+                            "accepted" -> 202
+                            "partial" -> 206
+                            else -> 200
+                        },
+                        """{"requestId":"prop-101","decision":"approve","kind":"succeeded"}""",
+                        errorMessage = if (failure == "error") "unconfirmed" else null,
+                    )
+                    else -> null
+                }
+            }
+            val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+            assertTrue(store.refreshAll())
+            assertTrue(store.openReview(store.uiState.value.approvals.single()))
+            val review = requireNotNull(store.uiState.value.review)
+            assertFalse(store.decideApproval(review, true))
+            assertEquals(if (failure.endsWith(" read")) 0 else 1, probe.requests.count { it.method == "POST" })
+            assertFalse(store.uiState.value.statusNotice.orEmpty().startsWith("Approved"))
+            assertFalse(store.decideApproval(review, true))
+        }
+    }
+
+    @Test
+    fun confirmedDecisionSurvivesDismissalAndARefreshReturningTheSameRequest() = runTest {
+        val receipt = CompletableDeferred<Unit>()
+        var pending = agentApprovals()
+        val probe = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.APPROVALS_PENDING -> BrokerResponseFrame(frame.callId, 200, pending)
+                WorkflowsApiRoutes.approvalResolve("prop-101") -> {
+                    receipt.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"requestId":"prop-101","decision":"approve","kind":"succeeded"}""")
+                }
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        val shown = requireNotNull(store.uiState.value.review)
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { store.decideApproval(shown, true) }
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+        store.dismissReview()
+        assertTrue(store.refreshAll())
+        assertFalse(store.openReview(store.uiState.value.approvals.single()))
+        receipt.complete(Unit)
+        assertTrue(decision.await())
+        assertEquals("Approved ${shown.item.title}", store.uiState.value.statusNotice)
+        assertTrue(store.uiState.value.approvals.isEmpty())
+        assertTrue(store.uiState.value.busyItemIds.isEmpty())
+        assertTrue(store.refreshAll())
+        assertTrue(store.uiState.value.approvals.isEmpty())
+        pending = agentApprovals(reason = "New revision")
+        assertTrue(store.refreshAll())
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        assertFalse(store.decideApproval(shown, true))
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+    }
+
+    @Test
+    fun aLateDecisionCannotCloseANewerReviewOrRemoveAReplacementWithTheSameId() = runTest {
+        val receipt = CompletableDeferred<Unit>()
+        var pending = agentApprovals()
+        val probe = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.APPROVALS_PENDING -> BrokerResponseFrame(frame.callId, 200, pending)
+                WorkflowsApiRoutes.approvalResolve("prop-101") -> {
+                    receipt.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"requestId":"prop-101","decision":"reject","kind":"rejected"}""")
+                }
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        val first = requireNotNull(store.uiState.value.review)
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { store.decideApproval(first, false) }
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+        store.dismissReview()
+        val second = agentApprovals(id = "prop-102").substringAfter("[").substringBeforeLast("]")
+        pending = agentApprovals(reason = "Replacement").substringBeforeLast("]") + ",$second]}"
+        assertTrue(store.refreshAll())
+        val replacement = store.uiState.value.approvals.single { it.id == first.item.id }
+        assertTrue(store.openReview(store.uiState.value.approvals.single { it.id == "prop-102" }))
+        val newer = requireNotNull(store.uiState.value.review)
+        receipt.complete(Unit)
+        assertTrue(decision.await())
+        assertTrue(store.uiState.value.review === newer)
+        assertTrue(store.uiState.value.approvals.any { it === replacement })
+        assertNull(store.uiState.value.statusNotice)
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+    }
+
+    @Test
+    fun uncertainDecisionRequiresAReadStartedAfterTheMissingReplyAndAnotherOwnerReview() = runTest {
+        val receipt = CompletableDeferred<Unit>()
+        val reading = CompletableDeferred<Unit>()
+        val stale = CompletableDeferred<Unit>()
+        var delayRead = false
+        val probe = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.APPROVALS_PENDING -> {
+                    if (delayRead) {
+                        reading.complete(Unit)
+                        stale.await()
+                    }
+                    BrokerResponseFrame(frame.callId, 200, agentApprovals())
+                }
+                WorkflowsApiRoutes.approvalResolve("prop-101") -> {
+                    receipt.await()
+                    null
+                }
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        val old = requireNotNull(store.uiState.value.review)
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { store.decideApproval(old, false) }
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+        store.dismissReview()
+        delayRead = true
+        val reload = async { store.refreshAll() }
+        reading.await()
+        receipt.complete(Unit)
+        assertFalse(decision.await())
+        assertTrue(store.uiState.value.statusNotice.orEmpty().startsWith("Decision unconfirmed"))
+        stale.complete(Unit)
+        assertTrue(reload.await())
+        assertTrue(store.uiState.value.incomplete)
+        assertTrue(store.uiState.value.approvals.isEmpty())
+        delayRead = false
+        assertTrue(store.refreshAll())
+        assertFalse(store.openReview(old.item))
+        assertTrue(store.openReview(store.uiState.value.approvals.single()))
+        assertFalse(store.decideApproval(old, false))
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+    }
+
+    @Test
+    fun aRetiredSessionCannotDeliverAReceiptIntoANewOwnersMatchingRequest() = runTest {
+        val receipt = CompletableDeferred<Unit>()
+        val old = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.APPROVALS_PENDING -> BrokerResponseFrame(frame.callId, 200, agentApprovals())
+                WorkflowsApiRoutes.approvalResolve("prop-101") -> {
+                    receipt.await()
+                    BrokerResponseFrame(frame.callId, 200, """{"requestId":"prop-101","decision":"approve","kind":"succeeded"}""")
+                }
+                else -> null
+            }
+        }
+        val prior = WorkflowsStore(WorkflowsAgentClient(old), InMemoryWorkflowsCachePersistence())
+        assertTrue(prior.refreshAll())
+        assertTrue(prior.openReview(prior.uiState.value.approvals.single()))
+        val decision = async(start = CoroutineStart.UNDISPATCHED) {
+            prior.decideApproval(requireNotNull(prior.uiState.value.review), true)
+        }
+        assertEquals(1, old.requests.count { it.method == "POST" })
+        old.isConnected = false
+        val active = FakeWorkflowsProbe { frame ->
+            if (frame.path == WorkflowsApiRoutes.APPROVALS_PENDING) {
+                BrokerResponseFrame(frame.callId, 200, agentApprovals(owner = "next"))
+            } else null
+        }
+        val next = WorkflowsStore(WorkflowsAgentClient(active), InMemoryWorkflowsCachePersistence())
+        assertTrue(next.refreshAll())
+        assertTrue(next.openReview(next.uiState.value.approvals.single()))
+        receipt.complete(Unit)
+        assertFalse(decision.await())
+        assertNull(prior.uiState.value.statusNotice)
+        assertEquals("next", next.uiState.value.review?.item?.ownerEntityId)
+        assertNull(next.uiState.value.statusNotice)
+        assertTrue(active.requests.all { it.method == "GET" })
+    }
+
+    @Test
+    fun runHistoryCannotRestoreTheExactApprovedDigestAfterLeavingTheReview() = runTest {
+        var digest = "a".repeat(64)
+        val receipt = CompletableDeferred<Unit>()
+        val probe = FakeWorkflowsProbe { frame ->
+            when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> BrokerResponseFrame(frame.callId, 200,
+                    """{"workflows":[{"id":"monthly-statement","name":"Statement","active":true,"versionId":"monthly-statement-v3"}]}""")
+                WorkflowsApiRoutes.workflowExecutions("monthly-statement") -> BrokerResponseFrame(frame.callId, 200,
+                    """{"executions":[${runDetails.substringAfter(":").dropLast(1)}]}""")
+                WorkflowsApiRoutes.executionApprovals("run-1") -> BrokerResponseFrame(frame.callId, 200, executionApprovals(digest = digest))
+                WorkflowsApiRoutes.executionApprovalDecide("run-1", "preview", 0) -> {
+                    receipt.await()
+                    BrokerResponseFrame(frame.callId, 202, executionApprovals("approved"))
+                }
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val card = store.uiState.value.approvals.single()
+        assertTrue(store.openRoutineDetail("monthly-statement"))
+        assertTrue(store.openReview(card))
+        val decision = async(start = CoroutineStart.UNDISPATCHED) {
+            store.decideApproval(requireNotNull(store.uiState.value.review), true)
+        }
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+        store.dismissReview()
+        receipt.complete(Unit)
+        assertTrue(decision.await())
+        assertTrue(store.openRoutineDetail("monthly-statement"))
+        assertTrue(store.uiState.value.approvals.isEmpty())
+        digest = "b".repeat(64)
+        assertTrue(store.openRoutineDetail("monthly-statement"))
+        assertEquals(digest, store.uiState.value.approvals.single().requestDigest)
+        assertFalse(store.openReview(card))
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+    }
+
     @Test
     fun mismatchedReceiptsOrMalformedApprovalsCannotBecomeSuccess() = runTest {
         val codec = WorkflowsJsonCodec
         assertFalse(codec.confirmsAgentDecision("""{"requestId":"other","decision":"approve","kind":"succeeded"}""", "id", true))
         assertFalse(codec.confirmsAgentDecision("""{"requestId":"id","decision":"approve","kind":"blocked"}""", "id", true))
         assertFalse(codec.confirmsTriggerRun("""{"ok":true,"result":{"status":"skipped"}}"""))
-        assertFalse(codec.taskFired("""{"fire":{"kind":"raced"}}"""))
+        assertFalse(codec.taskFired("""{"fire":{"kind":"raced"}}""", "id"))
+        assertFalse(codec.taskFired("""{"fire":{"kind":"fired","task":{"taskId":"other"}}}""", "id"))
         assertNull(codec.parseAgentApprovals(agentApprovals().replaceFirst("Lunch", "Dinner")))
         assertNull(codec.parseAgentApprovals(agentApprovals().replaceFirst("\"pending\"", "\"done\"")))
         fun read(value: String) = codec.parseExecutionApprovals(value, "run-1", "monthly-statement", "monthly-statement-v3")
@@ -980,7 +1366,7 @@ class WorkflowsLogicTest {
         store.updateEditorDraft { it.copy(preset = SchedulePreset.WEEKDAYS, timeInput = "9:45 PM") }
         val draft = requireNotNull(store.uiState.value.editorDraft)
         val frames = WorkflowsScreenFrames()
-        fun frame() = frames.capture(store.uiState.value, setOf("Name", "Instructions", "Review workflow"))
+        fun frame() = frames.capture(store.uiState.value, setOf("Name", "Instructions", "Weekdays", "One-time", "Cancel", "Review workflow"))
         val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         val assistant = Any()
         val target = requireNotNull(actions.offer(assistant, frame())).targets.single { it.label == "Review workflow" }

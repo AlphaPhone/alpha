@@ -8,17 +8,18 @@ import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
 import { ChevronRight, FileText, FileWarning } from "lucide-react";
 import { type FormEvent, type ReactNode, memo, useCallback, useDeferredValue, useId, useMemo } from "react";
-import { type Conversation as Talking, Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
+import type { Conversation as Talking } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight, pending } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
-import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
+import { loading as pageLoading, making, sendResumesFollowing, unsure } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
 import { draftDrawnAtFoot, offerShown, reviewCardAnchor, reviewShown } from "../../gen/app__assistant__cards.ts";
 import { type Composer as Writing, type Event as ComposerEvent, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
-import { enabled as composerAllows, textLimit } from "../../gen/app__assistant__composer.ts";
+import { canHoldAnswer, enabled as composerAllows } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import { live as replyLive, liveAddsToHistory } from "../../gen/app__assistant__reply.ts";
+import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { useMachine as useReply } from "../../gen/app__assistant__reply.react.ts";
 import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
@@ -33,7 +34,7 @@ import type { EmailDraftOffer } from "../inbox/handoff.vibe";
 import { openPlanFromReply } from "../account/allowance.vibe";
 import { shallow, useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
-import { checkAgain, damagedCopyKept, draftCardOf, holds, itWasSent, keepBoth } from "./assistant.vibe";
+import { answerChoice, checkAgain, damagedCopyKept, draftCardOf, holds, itWasSent, keepBoth, type ReplyChoice, reviewsLeaveChoicesFree, voiceLeavesChoicesFree } from "./assistant.vibe";
 import { EmailDraftReview } from "./EmailDraftReview.tsx";
 import { HeldConversation, useMessageRows, useSeen } from "./history.tsx";
 import { mapsCardQuery } from "./maps-cards.tsx";
@@ -270,13 +271,15 @@ const DraftCard = memo(function DraftCard({ runtime, board }: { runtime: Assista
  * changes, is read only by the controls that leave it (`HeldConversation`).
  */
 const sameForRows = (before: Writing | undefined, after: Writing | undefined) => before === after || (before !== undefined && after !== undefined
-  && before.slot === after.slot && before.away === after.away && before.editor.text === after.editor.text && before.unsettled === after.unsettled);
+  && before.slot === after.slot && before.away === after.away && before.editor.text === after.editor.text && before.unsettled === after.unsettled
+  && before.binding.owner === after.binding.owner && before.binding.conversation === after.binding.conversation
+  && canHoldAnswer(before, true) === canHoldAnswer(after, true));
 const whole = (writing: Writing | undefined) => writing;
 /** Whether the turn's reply is still being written: neither settled nor ended. */
 const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => reply !== undefined && replyLive(reply);
 /** The board's words the transcript draws: never what is typed, so a keystroke leaves it alone. */
 const shownSeen = (seen: Seen) => ({
-  waitingToSend: seen.waitingToSend, pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure,
+  empty: seen.typed === "", waitingToSend: seen.waitingToSend, pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure,
   media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
 });
 
@@ -320,6 +323,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const chats = useChats(runtime);
   const writing = useComposer(runtime, whole, sameForRows).state;
   const shell = useShell(runtime);
+  const voiceFree = useVoice(runtime, voiceLeavesChoicesFree).state;
   const writingNow = useReply(runtime, writingLive).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const seen = useSeen(board, shownSeen);
@@ -370,23 +374,15 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     });
   }, [mapsAction, runtime, sendChats]);
   // spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
-  const onChoose = useCallback((question: string, value: string) => {
-    if (board.snapshot().typed.trim() !== "") return;
-    const edit = { type: "edit", blank: false, long: value.length > textLimit } as const;
-    const current = runtime.runSyncExit(Effect.all([Effect.flatMap(ComposerMachine, (machine) => machine.get()), Effect.flatMap(ConversationMachine, (machine) => machine.get())]));
-    if (current._tag !== "Success" || !composerAllows(current.value[0], edit)) return;
-    const answer = { type: "hold", askable: askable(current.value[1]) } as const;
-    const send = (event: ComposerEvent) => runtime.runPromiseExit(Effect.flatMap(ComposerMachine, (machine) => machine.send(event)));
-    void sendChats({ type: "answerQuestion", question }).then(async (taken) => {
-      if (taken._tag !== "Success") return;
-      board.type(value);
-      await send(edit);
-      board.hold(value);
-      board.type("");
-      const sent = await send(answer);
-      if (sent._tag !== "Success") void sendChats({ type: "unanswered", question });
-    });
-  }, [board, runtime, sendChats]);
+  const onChoose = useCallback((offer: Omit<ReplyChoice, "route">) => {
+    if (route !== undefined) void runtime.runPromiseExit(answerChoice({ ...offer, route }));
+  }, [runtime, route]);
+  const canChoose = open && voiceFree && seen.empty && seen.waitingToSend === undefined
+    && shown !== undefined && !making(shown) && !unsure(shown)
+    && talking !== undefined && askable(talking) && !pending(talking)
+    && writing !== undefined && canHoldAnswer(writing, true)
+    && writing.binding.owner === board.draftSeat?.number && writing.binding.conversation === shown.chosen
+    && reviewsLeaveChoicesFree(board, shown.chosen, talking.context.revision, calendar);
   const onOpenLink = messageActions?.openLink;
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
   const writingReply = useMemo(() => replyWords !== "" || seen.replyUntold.length > 0 ? [{
@@ -420,7 +416,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     onSettings: settingsAction ? onSettings : undefined,
     onPreview,
     onOpenMaps: shell.can(maps) || mapsShowing ? onOpenMaps : undefined,
-    onChoose,
+    onChoose, canChoose,
   });
   if (!talking || !shown || !writing) return null;
   const checkable = conversation.can(check) && !writing.unsettled && (talking.turn.send.outcome === "Unknown" || talking.turn.reply === "Stopped" || talking.check === "LookLater");
@@ -489,7 +485,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const mediaNote = notes.filter((note, at) => note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note))).map(receipt);
   const failure = seen.failure;
   // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
-  const liveFix = failure?.kind === "OutOfFunds" ? "FundingFix" : failure?.fix ?? "NoFix";
+  const liveFix = failure?.fix ?? "NoFix";
   const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live runtime={runtime} onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
   return (

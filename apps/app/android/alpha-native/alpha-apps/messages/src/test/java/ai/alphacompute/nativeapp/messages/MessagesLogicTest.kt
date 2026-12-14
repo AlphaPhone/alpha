@@ -33,11 +33,14 @@ class MessagesLogicTest {
     ) : SmsSystemProvider {
         val carrierSent = mutableListOf<Pair<String, String>>()
         val markedReadThreads = mutableListOf<String>()
+        var page: ((Int, String?) -> MessagePage?)? = null
 
         override fun permissionsSnapshot(): SmsPermissionsSnapshot = perms
 
         override fun readPage(limit: Int, activeThreadId: String?, target: MessageNotice?): MessagePage? {
-            return if (perms.readSms) MessagePage(systemThreads) else null
+            if (!perms.readSms) return null
+            val read = page ?: return MessagePage(systemThreads)
+            return read(limit, activeThreadId)
         }
 
         override fun resolveContactName(address: String): String? {
@@ -738,6 +741,112 @@ class MessagesLogicTest {
         assertNull(SmsSendGate.destination("111;222"))
         assertNull(SmsSendGate.destination("Alex123"))
         assertNull(SmsSendGate.destination("1++2"))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun earlierPagesRequireTheSameDrawnPaneAndPreserveTheReadVisitAndReply() = runTest {
+        val grants = SmsPermissionsSnapshot(readSms = true)
+        val provider = FakeSmsSystemProvider(grants)
+        val newest = MessageBubble("new", false, "Private update", "Today")
+        val previous = newest.copy(id = "previous", body = "Private archive")
+        val recent = fixtureThreads().last().copy(id = "sys-thread-1", unreadCount = 0, messages = listOf(newest))
+        val older = recent.copy(
+            id = "sys-thread-2", phoneNumber = "4155550999", lastUpdatedEpochSec = recent.lastUpdatedEpochSec - 1,
+            messages = listOf(newest.copy(id = "archive")),
+        )
+        var extra = previous
+        provider.page = { limit, active ->
+            val open = active == recent.id
+            val thread = if (open && limit > 2 * MESSAGE_PAGE_SIZE) recent.copy(messages = listOf(extra, newest)) else recent
+            val more = limit == MESSAGE_PAGE_SIZE
+            MessagePage(if (more) listOf(thread) else listOf(thread, older), more = more, earlier = open && thread == recent)
+        }
+        val store = MessagesStore(provider)
+        store.refreshFromSystemTelephony()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        var bottom = 800f
+        val mounts = MessagesScreenMounts { bottom }
+        val assistant = Any()
+        val actions = ScreenActions<Any, MessagesScreenFrame> {
+            store.messagesScreenSurface(it, mounts, dispatcher, refreshThread = store::refreshFromSystemTelephony)
+        }
+        fun frame() = mounts.frame(store.uiState.value)
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        fun id(label: String) = offer().targets.single { it.label == label }.id
+        fun press(label: String) = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), id(label), ScreenInput.Press)
+        }
+        val viewport = Any()
+        fun draw(pane: EarlierPage, earlier: Boolean) {
+            val page = DrawnMessagePage(pane, viewport, store.uiState.value) { true }
+            mounts.page(page, true)
+            if (earlier) mounts.earlier(MountedEarlier(page) { it >= 800f }, true)
+        }
+        val list = MountedMessageList(MountedMessageControl { true }, MountedMessageControl { true })
+        mounts.foregroundChanged(true)
+        mounts.list(DrawnMessageList(list, ""))
+        draw(EarlierPage.CONVERSATIONS, true)
+        val loadList = "Load earlier conversations"
+        val clipped = id(loadList)
+        bottom = 799f
+        assertEquals(false, actions.perform(assistant, frame(), clipped, ScreenInput.Press))
+        assertTrue(offer().targets.none { it.label == loadList })
+        bottom = 800f
+        val stale = press(loadList)
+        store.refreshFromSystemTelephony()
+        assertEquals(false, stale.await())
+        assertEquals(listOf(recent), store.uiState.value.threads)
+        draw(EarlierPage.CONVERSATIONS, true)
+        val loading = press(loadList)
+        runCurrent()
+        assertEquals(listOf(recent, older), store.uiState.value.threads)
+        assertFalse(loading.isCompleted)
+        draw(EarlierPage.CONVERSATIONS, false)
+        assertEquals(true, loading.await())
+        assertTrue(offer().targets.none { it.label == loadList })
+
+        mounts.row(MountedMessageRow(list, recent, 1) { true }, true)
+        val opening = press("Open conversation in position 1")
+        val visit = requireNotNull(store.uiState.value.readConversationVisit)
+        val thread = MountedReadThread(visit, MountedMessageControl { true }, MountedMessageControl { true })
+        mounts.retireList(list)
+        mounts.readThread(DrawnReadThread(thread))
+        assertEquals(true, opening.await())
+        assertTrue(store.uiState.value.earlierMessages)
+        store.updateComposer("Unsent draft")
+        val reply = MountedMessageReply(recent.id, recent.transport, visit) { "Unsent draft" }
+        mounts.reply(DrawnMessageReply(reply))
+        draw(EarlierPage.MESSAGES, true)
+        val loadThread = "Load earlier messages"
+        val revoked = id(loadThread)
+        provider.perms = SmsPermissionsSnapshot()
+        assertEquals(false, actions.perform(assistant, frame(), revoked, ScreenInput.Press))
+        provider.perms = grants
+        for (hidden in listOf(previous.copy(unread = true), previous.copy(body = "Verification code 147913"))) {
+            extra = hidden
+            assertEquals(false, press(loadThread).await())
+            assertEquals(recent, store.uiState.value.activeThread)
+        }
+        extra = previous
+        val interrupted = press(loadThread)
+        mounts.foregroundChanged(false)
+        mounts.foregroundChanged(true)
+        assertEquals(false, interrupted.await())
+        val history = press(loadThread)
+        runCurrent()
+        assertFalse(history.isCompleted)
+        draw(EarlierPage.MESSAGES, false)
+        assertEquals(true, history.await())
+        val loaded = store.uiState.value
+        assertEquals(listOf(previous, newest), loaded.activeThread?.messages)
+        assertTrue(loaded.readConversationVisit === visit)
+        assertEquals("Unsent draft", loaded.composerText)
+        assertEquals(setOf("Back", "Text message"), offer().targets.map { it.label }.toSet())
+        val context = MessagesContextBuilder.fromState(loaded).toBoundedSnapshotJson()
+        assertTrue(listOf(recent.id, recent.phoneNumber, recent.senderName, previous.body, loaded.composerText).none { it in context })
+        assertTrue(provider.markedReadThreads.isEmpty())
+        assertTrue(provider.carrierSent.isEmpty())
     }
 
     @Test

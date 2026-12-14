@@ -78,6 +78,7 @@ function createSettingsState() {
       appearance: "light", // system | light | dark
       brightness: 74,
       legibleText: false,
+      peakHz: 60,
       notice: null,
     },
     notifications: {
@@ -132,6 +133,7 @@ function createSettingsState() {
       notes: "Improves on-device Gemma 4 startup, Wallet NFC tap reliability, and offline calendar sync.",
     },
     privacy: {
+      rebootHours: 0,
       permissions: [
         { id: "camera", label: "Camera", status: "Allowed" },
         { id: "mic", label: "Microphone", status: "Allowed" },
@@ -142,6 +144,8 @@ function createSettingsState() {
         { id: "notifications", label: "Notifications", status: "Allowed", opens: "PrivacyNotifications" },
       ],
       askBefore: { web: true, files: true, comms: true, calendar: true },
+      seeScreen: true,
+      localPii: new Map(),
       locationForAlpha: false,
       browserForAlpha: true,
       inboxLoadImages: false,
@@ -211,21 +215,60 @@ function billingReady(S) {
     && !["signed-out", "loading", "offline"].includes(S.scenario);
 }
 
-function billingBusy(B) {
-  return !!(B.visit || B.purchaseReview || B.stepUpOpen);
+// spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+function codeVisit(S, el) {
+  const A = S.account;
+  const B = A.billing;
+  if (!billingReady(S) || A.trouble || !A.email || A.sheetOpen || S.drawerOpen
+    || A.signIn.trouble || A.signIn.method !== "Email" || A.signIn.address.trim().toLowerCase() !== A.email) {
+    B.codeVisit = null;
+    return null;
+  }
+  if (A.signIn.codes?.owner !== A.email) {
+    A.signIn.codes = { owner: A.email, held: new Set(), unsettled: false };
+  }
+  if (B.codeVisit?.receipts !== A.signIn.codes) {
+    B.codeVisit = { id: String(++nextVisit), receipts: A.signIn.codes, gift: "", friend: "", shown: false };
+  }
+  return !el || el.dataset.visit === B.codeVisit.id ? B.codeVisit : null;
+}
+
+function billingBusy(S) {
+  const B = S.account.billing;
+  return !!(B.visit || B.purchaseReview || B.stepUpOpen || S.account.signIn.codes?.unsettled);
+}
+
+function editCode(S, el, field) {
+  const visit = codeVisit(S, el);
+  if (visit && !billingBusy(S)) visit[field] = el.value;
+  return false;
+}
+
+// spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code"
+function previewCode(S, el, ctx, field) {
+  const visit = codeVisit(S, el);
+  if (!visit || billingBusy(S)) return;
+  const sample = ["GIFT-50", "FRIEND-2026"].indexOf(visit[field].trim().toUpperCase());
+  visit[field] = "";
+  if (visit.receipts.held.has(sample)) return ctx.showToast("Outcome still unknown. This code cannot be sent again.");
+  if (sample !== (field === "gift" ? 0 : 1)) return ctx.showToast("Use the sample code for this field.");
+  visit.receipts.held.add(sample);
+  visit.receipts.unsettled = true;
 }
 
 function canManageBilling(S) {
   const B = S.account.billing;
-  return billingReady(S) && !B.visit && !B.purchaseReview && (B.standing === "Active" || B.invoices.length > 0);
+  return billingReady(S) && !S.account.signIn.codes?.unsettled && !B.visit && !B.purchaseReview && (B.standing === "Active" || B.invoices.length > 0);
 }
 
 function canSubscribe(S) {
   const B = S.account.billing;
-  return billingReady(S) && !B.visit && !B.stepUpOpen && ["NoPlan", "BillingNeeded"].includes(B.standing);
+  return billingReady(S) && !S.account.signIn.codes?.unsettled && !B.visit && !B.stepUpOpen && ["NoPlan", "BillingNeeded"].includes(B.standing);
 }
 
 function closeBillingReview(billing) {
+  // spec/app/account/codes.md, "Leaving or refreshing the account page retires its referral without changing a submission"
+  billing.codeVisit = null;
   billing.stepUpOpen = false;
   billing.stepUpCode = "";
   billing.purchaseReview = null;
@@ -268,10 +311,7 @@ function createAccountState() {
       verifiedUntil: 0,
       stepUpOpen: false,
       stepUpCode: "",
-      giftCode: "",
-      friendCode: "",
-      ownReferral: "ALPHA-ALEX-42",
-      referralUsed: 3,
+      codeVisit: null,
       invoices: [
         { id: "inv1", num: "INV-2026-11", date: "Nov 1, 2026", status: "Paid", amount: "$" + monthlyUsd.Pro.toFixed(2) },
         { id: "inv2", num: "INV-2026-10", date: "Oct 1, 2026", status: "Paid", amount: "$" + monthlyUsd.Pro.toFixed(2) },
@@ -446,6 +486,10 @@ function renderAccountOverview(S) {
 }
 
 function renderAccountBilling(S) {
+  const codes = codeVisit(S);
+  const referralStory = 'spec/app/account/codes.md, "Story: Share or apply a referral"';
+  const redeemStory = 'spec/app/account/codes.md, "Story: Redeem a code"';
+  const codeAction = (story, action) => ({ "data-story": story, "data-quint": action, "data-visit": codes.id });
   const B = S.account.billing;
   const signedIn = S.account.signedIn && S.scenario !== "signed-out";
   if (!signedIn) return ui.alert({ id: "billing-signed-out", variant: "info", text: "Sign in to see your plan and invoices." });
@@ -455,7 +499,7 @@ function renderAccountBilling(S) {
 
   const metered = ["Credits", "NoPlan", "BillingNeeded"].includes(standing);
   const manage = canManageBilling(S);
-  const busy = billingBusy(B);
+  const busy = billingBusy(S);
   const review = B.purchaseReview;
   const visit = B.visit;
   const checking = visit?.goal === "CheckPayment";
@@ -543,22 +587,30 @@ function renderAccountBilling(S) {
       footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-stepup-cancel", id: "billing-stepup-cancel" })}${ui.button({ label: "Verify", size: "sm", variant: "primary", act: "acct-stepup-confirm", id: "billing-stepup-confirm" })}`,
     }) : ""}
 
-    ${ui.card({
+    ${codes ? ui.card({
       id: "billing-codes-card",
       title: metered ? "Gift & referral codes" : "Referral codes",
-      body: `${metered ? `<div style="display:flex;gap:0.5rem">
-        <input class="field mono" placeholder="Gift code" value="${esc(B.giftCode)}" data-input="acct-gift-code" data-proto-id="billing-gift-input" />
-        ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", disabled: !billingReady(S) || billingBusy(B), act: "acct-redeem-gift", id: "billing-redeem-btn" })}
-      </div>` : ""}
-      <div style="display:flex;gap:0.5rem">
-        <input class="field mono" placeholder="Friend's referral code" value="${esc(B.friendCode)}" data-input="acct-friend-code" data-proto-id="billing-friend-input" />
-        ${ui.button({ label: "Apply", size: "sm", variant: "secondary", disabled: !billingReady(S) || billingBusy(B), act: "acct-apply-referral", id: "billing-apply-ref-btn" })}
-      </div>
-      <div class="sys-code-box" data-proto-id="billing-own-referral">
-        <span>Your code: <strong>${esc(B.ownReferral)}</strong> · ${B.referralUsed} used</span>
-        ${ui.button({ label: "Copy", size: "sm", variant: "ghost", act: "toast-msg", attrs: { "data-text": `Copied ${B.ownReferral}` }, id: "billing-copy-ref-btn" })}
+      body: `<div class="sys-stack" data-screen-withheld>
+        <small>Preview an interrupted request with ${metered ? "GIFT-50 or " : ""}FRIEND-2026. Use sample codes only.</small>
+        ${metered ? `<div style="display:flex;gap:0.5rem">
+          <input class="field mono" placeholder="Gift code" value="${esc(codes.gift)}" data-secret autocomplete="off" maxlength="64" data-visit="${codes.id}" data-input="acct-gift-code" data-proto-id="billing-gift-input" ${busy ? "disabled" : ""} />
+          ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", disabled: busy, act: "acct-redeem-gift", attrs: codeAction(redeemStory, "redeem"), id: "billing-redeem-btn" })}
+        </div>` : ""}
+        <div style="display:flex;gap:0.5rem">
+          <input class="field mono" placeholder="Friend's referral code" value="${esc(codes.friend)}" data-secret autocomplete="off" maxlength="64" data-visit="${codes.id}" data-input="acct-friend-code" data-proto-id="billing-friend-input" ${busy ? "disabled" : ""} />
+          ${ui.button({ label: "Apply", size: "sm", variant: "secondary", disabled: busy, act: "acct-apply-referral", attrs: codeAction(referralStory, "applyReferral"), id: "billing-apply-ref-btn" })}
+        </div>
+        ${codes.receipts.unsettled ? `<div class="sys-inline-actions">
+          <span role="status">Status unconfirmed</span>
+          ${ui.button({ label: "Check plan", size: "sm", variant: "ghost", act: "acct-code-check", attrs: codeAction(redeemStory, "planAnswered"), id: "billing-code-check" })}
+        </div>` : ""}
+        <div class="sys-code-box" data-proto-id="billing-own-referral">
+          ${codes.shown ? `<span>Sample referral <strong style="user-select:all">ALPHA-ALEX-42</strong></span>
+            ${ui.button({ label: "Refresh account", size: "sm", variant: "ghost", act: "acct-code-refresh", attrs: codeAction(referralStory, "retireReferral"), id: "billing-code-refresh" })}`
+            : ui.button({ label: "Show my referral code", size: "sm", variant: "ghost", act: "acct-read-referral", attrs: codeAction(referralStory, "readReferral"), id: "billing-read-ref-btn" })}
+        </div>
       </div>`,
-    })}
+    }) : ""}
 
     ${B.invoices.length ? ui.listGroup({
       id: "billing-invoices",
@@ -1409,9 +1461,47 @@ const NATIVE_PAGES = {
   Top: "Alpha OS", LocalAI: "Local AI", Summaries: "Notifications", Play: "Sandboxed Play", Linux: "Linux Terminal",
 };
 
+const devicePreferenceStory = 'spec/app/settings/preferences.md, "Story: Check which device settings took effect"';
+const rebootChoices = [0, 12, 18, 24, 72];
+
+const localPiiStory = 'spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"';
+
+function localPiiState(S) {
+  const account = S.account;
+  const checking = S.scenario === "loading" || account.signIn.step !== "Closed" || account.profileStatus !== "ready";
+  const owner = checking ? null : account.signedIn ? account.email : "device";
+  const offline = S.scenario === "offline" || account.records.agentState !== "Ready";
+  return { owner, offline, saved: S.sys.privacy.localPii.get(owner) };
+}
+
+function localPiiRows(S) {
+  const { owner, offline, saved } = localPiiState(S);
+  const title = "Local PII redaction";
+  const attrs = { "data-story": localPiiStory, "data-quint": "setEnabled" };
+  if (!owner) return [ui.listRow({ title, detail: "Checking the setting…", attrs: { role: "status" } })];
+  if (offline && !saved) return [
+    ui.listRow({ title, detail: "Alpha is offline. Choose what happens when it reconnects." }),
+    ui.listRow({ title: "Turn on local redaction", id: "os-pii-on", act: "os-pii", attrs: { ...attrs, "data-on": "true" } }),
+    ui.listRow({ title: "Leave local redaction off", id: "os-pii-off", act: "os-pii", attrs: { ...attrs, "data-on": "false" } }),
+  ];
+  if (!offline && saved?.pending) return [ui.listRow({ title, detail: "Updating the setting…", attrs: { role: "status" } })];
+  const enabled = saved?.enabled ?? true;
+  const detail = offline ? (saved.pending ? "Saved. Change pending until Alpha reconnects." : "Saved preference. Alpha is offline.")
+    : saved?.unconfirmed ? "Local protection hasn’t been confirmed."
+    : enabled ? "Hides personal details on this phone before cloud requests." : "Local scanning is off. Secret protection stays on.";
+  const rows = [ui.listRow({
+    title, detail, attrs: { "aria-live": "polite" },
+    trailing: ui.switchEl({ checked: enabled, ariaLabel: title, act: "os-pii", id: "os-pii-switch", attrs: { ...attrs, "data-on": String(!enabled) } }),
+  })];
+  if (!offline && saved?.unconfirmed) rows.push(ui.listRow({
+    title: "Retry loading the model", id: "os-pii-retry", act: "os-pii", attrs: { ...attrs, "data-on": "true" },
+  }));
+  return rows;
+}
+
 function renderNativeSettings(S, ctx) {
   const sys = S.sys;
-  const page = sys.page;
+  const page = sys.page === "Privacy" ? "DevicePrivacy" : sys.page;
   const title = NATIVE_PAGES[page] || HUB.find(([id]) => id === page)?.[1];
   if (!title) return;
   const top = page === "Top";
@@ -1436,6 +1526,13 @@ function renderNativeSettings(S, ctx) {
     ]);
   } else if (page === "PhoneUse") {
     body = group([
+      ui.listRow({
+        id: "os-see-screen-row", title: "See screen", detail: "Let Alpha read the current screen when you ask for help",
+        trailing: ui.switchEl({
+          checked: sys.privacy.seeScreen, ariaLabel: "See screen", act: "sys-priv-toggle", id: "os-see-screen",
+          attrs: { "data-key": "seeScreen", "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed" },
+        }),
+      }),
       row("Accessibility fallback", "os-owner-control", { role: "switch", "aria-checked": "false", disabled: true }),
       choice("Foreground display", true), choice("Background VirtualDisplay", false),
       ...["Focus Mode", "Recording Mode"].map(mode => row("Preview diff for " + mode, "os-preview", { "data-mode": mode })),
@@ -1448,13 +1545,46 @@ function renderNativeSettings(S, ctx) {
     });
   } else if (page === "Play") {
     body = group([row("Install Play services", "os-owner-control", { disabled: true })]);
-  } else if (page === "LocalAI" || page === "Linux") {
-    body = group([row(page === "Linux" ? "Refresh status" : "Refresh local AI status", "os-status")])
+  } else if (["SystemUpdates", "LocalAI", "Linux"].includes(page)) {
+    const refresh = { SystemUpdates: "Refresh update status", Linux: "Refresh status", LocalAI: "Refresh local AI status" };
+    body = group([row(refresh[page], "os-status")])
       + ui.banner({ text: sys.statusChecked ? "No device connected to this prototype." : "Device status unavailable." });
   } else if (page === "Account" || page === "Passwords") {
     body = renderSettingsSubPage(S, ctx);
   } else if (page === "DevicePrivacy") {
-    body = renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
+    const limit = S.scenario === "display-60" ? 60 : 90;
+    const peak = S.scenario === "device-unconfirmed" ? null : Math.min(sys.display.peakHz, limit);
+    const hours = sys.privacy.rebootHours;
+    const displayRows = [ui.listRow({
+      title: "Smooth display", id: "os-peak",
+      detail: limit < 90 ? `This display reports up to ${limit} Hz.`
+        : peak === null ? `Peak setting unavailable. This display supports up to ${limit} Hz.`
+        : `Peak refresh rate set to ${peak} Hz`,
+      trailing: ui.switchEl({
+        checked: peak !== null && peak >= 90, disabled: limit < 90, ariaLabel: "Smooth display",
+        id: "os-smooth", act: "os-smooth",
+        attrs: { "data-story": devicePreferenceStory, "data-quint": "requestedPeak" },
+      }),
+    })];
+    if (S.scenario === "display-access") displayRows.unshift(ui.listRow({
+      title: "Modify system settings", id: "os-display-access", act: "os-smooth", trailing: ui.icon("external"),
+      attrs: { "data-story": devicePreferenceStory, "data-quint": "requestedPeak" },
+    }));
+    body = ui.listGroup({ id: "os-local-pii", heading: "Privacy", rows: localPiiRows(S) })
+      + ui.listGroup({ id: "os-display", heading: "Display", rows: displayRows })
+      + ui.listGroup({ id: "os-reboot", heading: "Auto-reboot", rows: [
+        ui.listRow({
+          title: "Inactivity reboot timer", id: "os-reboot-status", trailing: hours ? "Saved" : "Off",
+          detail: "Preference only. This build does not restart your phone after inactivity.",
+        }),
+        ...rebootChoices.map(value => ui.listRow({
+          title: value ? `${value} hours` : "Off", selected: value === hours,
+          id: `os-reboot-${value}`, act: "os-reboot", trailing: value === hours ? ui.icon("check") : "",
+          attrs: { "aria-pressed": String(value === hours), "data-hours": value,
+            "data-story": devicePreferenceStory, "data-quint": "rebootPreferenceSaved" },
+        })),
+      ] })
+      + renderSettingsSubPage({ ...S, sys: { ...sys, page: "Privacy" } }, ctx);
   } else {
     body = ui.banner({ text: page === "ProviderKeys" ? "Manage provider access on your phone. This prototype collects no keys."
       : "Check for updates on your phone." });
@@ -1551,6 +1681,16 @@ P.registerDomain("settings-account", {
       Object.assign(S.account.billing, { plan: null, creditsUsd: "0.00", invoices: [] });
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "billing" });
     },
+    "display-60": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "display-access": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "device-unconfirmed": (_S, ctx) => ctx.navTo("Settings", { settingsPage: "DevicePrivacy" }),
+    "pii-retry": (S, ctx) => {
+      if (!P.nativeSuite) return;
+      S.account.records.agentState = "Ready";
+      const { owner } = localPiiState(S);
+      if (owner) S.sys.privacy.localPii.set(owner, { enabled: true, unconfirmed: true });
+      ctx.navTo("Settings", { settingsPage: "DevicePrivacy" });
+    },
     "model-memory": (S) => {
       S.view = "Settings";
       S.sys.page = "Account";
@@ -1601,6 +1741,7 @@ P.registerDomain("settings-account", {
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
       if (name !== "signed-out") {
+        if (!S.account.signedIn) S.account.records.agentState = "Ready";
         S.account.signedIn = true;
         S.account.notice = null;
       }
@@ -1638,6 +1779,13 @@ P.registerDomain("settings-account", {
     const B = S.account.billing;
     const visit = B.visit;
     let dirty = false;
+    if (P.nativeSuite) {
+      const { owner, offline, saved } = localPiiState(S);
+      if (owner && !offline && saved?.pending) {
+        saved.pending = false;
+        dirty = true;
+      }
+    }
     if (visit) {
       const now = Date.now();
       const elapsed = now - visit.started;
@@ -1728,8 +1876,8 @@ P.registerDomain("settings-account", {
     "acct-signin-code": (S, el) => { S.account.signIn.code = el.value; return false; },
     "acct-signin-second": (S, el) => { S.account.signIn.secondCode = el.value; return false; },
     "acct-stepup-code": (S, el) => { S.account.billing.stepUpCode = el.value; return false; },
-    "acct-gift-code": (S, el) => { S.account.billing.giftCode = el.value; return false; },
-    "acct-friend-code": (S, el) => { S.account.billing.friendCode = el.value; return false; },
+    "acct-gift-code": (S, el) => editCode(S, el, "gift"),
+    "acct-friend-code": (S, el) => editCode(S, el, "friend"),
     "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value; return false; },
     "sys-wifi-pass": (S, el) => { S.sys.network.joinPass = el.value; return false; },
     "sys-pw-query": (S, el) => { S.sys.passwords.query = el.value; },
@@ -1742,6 +1890,26 @@ P.registerDomain("settings-account", {
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
     "acct-sheet-close": (S) => { closeBillingReview(S.account.billing); S.account.sheetOpen = false; },
 
+    "os-smooth": (S, _el, ctx) => {
+      if (S.scenario === "display-60") return;
+      if (S.scenario === "display-access") return ctx.showToast("Allow Modify system settings to adjust display refresh rate.");
+      if (S.scenario === "device-unconfirmed") return ctx.showToast("Could not confirm the display refresh rate.");
+      S.sys.display.peakHz = S.sys.display.peakHz >= 90 ? 60 : 90;
+    },
+    "os-reboot": (S, el, ctx) => {
+      const hours = Number(el.dataset.hours);
+      if (!rebootChoices.includes(hours)) return;
+      if (S.scenario === "device-unconfirmed" && S.sys.privacy.rebootHours !== hours) {
+        return ctx.showToast("Could not confirm the saved reboot preference.");
+      }
+      S.sys.privacy.rebootHours = hours;
+    },
+    "os-pii": (S, el) => {
+      const { owner, offline, saved } = localPiiState(S);
+      if (owner && (offline || !saved?.pending)) {
+        S.sys.privacy.localPii.set(owner, { enabled: el.dataset.on === "true", pending: true });
+      }
+    },
     "os-bundles": (S) => { S.sys.smartBundles = S.sys.smartBundles === false; },
     "os-preview": (S, el) => { S.sys.preview = el.dataset.mode; },
     "os-cancel": (S) => { S.sys.preview = null; },
@@ -1989,7 +2157,7 @@ P.registerDomain("settings-account", {
     /* Account Billing */
     "acct-ask-switch-plan": (S, _el, ctx) => {
       const B = S.account.billing;
-      if (!billingReady(S) || billingBusy(B) || B.standing !== "Active") return;
+      if (!billingReady(S) || billingBusy(S) || B.standing !== "Active") return;
       const current = B.plan;
       const next = current === "Pro" ? "Plus" : "Pro";
       const price = monthlyPrice(next);
@@ -2000,7 +2168,7 @@ P.registerDomain("settings-account", {
         confirmLabel: `Switch to ${next}`,
         cancelLabel: "Keep current",
         onConfirm: () => {
-          if (S.account.billing !== B || !billingReady(S) || billingBusy(B) || B.standing !== "Active" || B.plan !== current) return;
+          if (S.account.billing !== B || !billingReady(S) || billingBusy(S) || B.standing !== "Active" || B.plan !== current) return;
           B.plan = next;
           ctx.showToast(`Switched to Alpha ${next}`);
         },
@@ -2008,7 +2176,7 @@ P.registerDomain("settings-account", {
     },
     "acct-ask-cancel-plan": (S, _el, ctx) => {
       const B = S.account.billing;
-      if (!billingReady(S) || billingBusy(B) || B.standing !== "Active") return;
+      if (!billingReady(S) || billingBusy(S) || B.standing !== "Active") return;
       const { ending, plan } = B;
       ctx.openConfirm({
         id: "billing-cancel-dialog",
@@ -2018,7 +2186,7 @@ P.registerDomain("settings-account", {
         cancelLabel: "Go back",
         danger: !ending,
         onConfirm: () => {
-          if (S.account.billing !== B || !billingReady(S) || billingBusy(B) || B.standing !== "Active" || B.plan !== plan || B.ending !== ending) return;
+          if (S.account.billing !== B || !billingReady(S) || billingBusy(S) || B.standing !== "Active" || B.plan !== plan || B.ending !== ending) return;
           B.ending = !ending;
           ctx.showToast(B.ending ? "Plan ends after this period" : "Plan kept");
         },
@@ -2074,17 +2242,23 @@ P.registerDomain("settings-account", {
       B.verifiedUntil = Date.now() + freshSession;
       ctx.showToast("Verified. Tap Manage billing to open Stripe.");
     },
-    "acct-redeem-gift": (S, _el, ctx) => {
-      if (!billingReady(S) || billingBusy(S.account.billing)) return;
-      if (!S.account.billing.giftCode.trim()) { ctx.showToast("Enter a gift code"); return; }
-      S.account.billing.giftCode = "";
-      ctx.showToast("Gift code redeemed");
+    "acct-redeem-gift": (S, el, ctx) => previewCode(S, el, ctx, "gift"),
+    "acct-apply-referral": (S, el, ctx) => previewCode(S, el, ctx, "friend"),
+    "acct-read-referral": (S, el, ctx) => {
+      const visit = codeVisit(S, el);
+      if (!visit) return;
+      if (visit.receipts.owner !== "alex@alphacompute.ai") return ctx.showToast("Referral unavailable");
+      visit.shown = true;
     },
-    "acct-apply-referral": (S, _el, ctx) => {
-      if (!billingReady(S) || billingBusy(S.account.billing)) return;
-      if (!S.account.billing.friendCode.trim()) { ctx.showToast("Enter a referral code"); return; }
-      S.account.billing.friendCode = "";
-      ctx.showToast("Referral code applied");
+    "acct-code-refresh": (S, el) => {
+      if (codeVisit(S, el)) S.account.billing.codeVisit = null;
+    },
+    "acct-code-check": (S, el, ctx) => {
+      const visit = codeVisit(S, el);
+      if (!visit?.receipts.unsettled) return;
+      visit.receipts.unsettled = false;
+      S.account.billing.codeVisit = null;
+      ctx.showToast("Sample plan checked. Code outcome still unknown.");
     },
 
     /* Account AI & Models & Keys */
@@ -2211,6 +2385,7 @@ P.registerDomain("settings-account", {
 
     /* Sign-In Flow */
     "acct-signin-begin": (S) => {
+      closeBillingReview(S.account.billing);
       S.account.signIn = { step: "Choose", method: "Email", address: S.account.email, code: "", resendCooldown: 0, expired: false, secondKind: "Authenticator", secondCode: "", trouble: null };
     },
     "acct-signin-back": (S) => {

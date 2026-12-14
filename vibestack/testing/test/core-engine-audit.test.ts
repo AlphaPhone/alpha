@@ -31,7 +31,7 @@ import {
 import { codeOf, expandListHelpers } from "../../parse.ts";
 import { isolatedCopies, readVerdict } from "../../prove.ts";
 import { defines } from "../../review.ts";
-import { quoteCmdArg } from "../../run.ts";
+import { quoteCmdArg, spawnable } from "../../run.ts";
 import { parseStamps } from "../../toolchain.ts";
 import { checkVerifiedSource } from "../../units.ts";
 
@@ -304,6 +304,13 @@ describe("command quoting and portability", () => {
     expect(() => quoteCmdArg("bad\narg")).toThrow();
     expect(() => quoteCmdArg("bad\rarg")).toThrow();
     expect(() => quoteCmdArg("bad\0arg")).toThrow();
+  });
+
+  it("starts a .cmd shim or a bare name through cmd.exe on Windows, and an .exe or anything elsewhere directly", () => {
+    expect(spawnable("pnpm", ["dlx", "a b"], true)).toEqual({ command: "pnpm", argv: ["dlx", '"a b"'], shell: true });
+    expect(spawnable("C:\\x\\vibestack-studio.cmd", ["--open"], true)).toEqual({ command: "C:\\x\\vibestack-studio.cmd", argv: ["--open"], shell: true });
+    expect(spawnable("C:\\node\\node.exe", ["a b"], true)).toEqual({ command: "C:\\node\\node.exe", argv: ["a b"], shell: false });
+    expect(spawnable("pnpm", ["a b"], false)).toEqual({ command: "pnpm", argv: ["a b"], shell: false });
   });
 });
 

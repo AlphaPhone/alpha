@@ -3,9 +3,11 @@ package ai.alphacompute.nativeapp.files.drive
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import java.security.MessageDigest
+import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.Base64
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -22,7 +24,16 @@ internal const val FOLDER = "application/vnd.google-apps.folder"
 private val driveId = Regex("[A-Za-z0-9_-]{1,256}")
 private val mimeType = Regex("[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+")
 
-internal data class DriveAccount(val grant: String, val subject: String, val email: String, val writable: Boolean)
+internal data class DriveAccount(
+    val grant: String,
+    val subject: String,
+    val email: String,
+    val writable: Boolean,
+    val linkedAt: Instant? = null,
+)
+
+// A linked Google identity may have Gmail access only. It is never a Drive request target.
+internal data class DriveInventory(val readable: List<DriveAccount>, val linkedEmails: List<String?>)
 
 internal enum class DriveSection(val title: String) {
     HOME("Home"), STARRED("Starred"), SHARED("Shared"), FILES("My Drive"), DRIVES("Shared drives"),
@@ -147,9 +158,13 @@ internal data class DriveReview(
 
 internal data class DrivePage(val items: List<DriveEntry>, val next: String?, val incomplete: Boolean)
 internal data class DriveQuota(val used: Long, val limit: Long?)
-internal class DriveFailure(val status: Int) : Exception() {
-    val lostAccess get() = status == 401 || status == 403 || status == 409
-}
+internal open class DriveFailure(
+    val status: Int,
+    val transportFailure: Boolean = false,
+    val lostAccess: Boolean = status == 401 || status == 403 || status == 409,
+) : Exception()
+
+internal class DriveMailLeaseRequired : DriveFailure(403)
 
 internal enum class DrivePreviewKind(val key: String, val limit: Int) {
     TEXT("text", 2 shl 20), HTML("html", 512 shl 10), IMAGE("image", 10 shl 20), PDF("pdf", 10 shl 20),
@@ -191,15 +206,19 @@ internal class DriveApi(private val transport: DriveTransport) {
             UUID.randomUUID().toString(), method, path, body?.toString(),
             if (body == null) "{}" else """{"content-type":"application/json"}""",
         )
-        val reply = transport.send(frame, JSONObject(query).toString(), limit) ?: throw DriveFailure(0)
+        val reply = transport.send(frame, JSONObject(query).toString(), limit) ?: throw DriveFailure(0, transportFailure = true)
         currentCoroutineContext().ensureActive()
         require(reply.callId == frame.callId)
         when (reply.errorCode) {
-            "sign-in-required", "mail-lease-upgrade-required", "reauth-required", "cancelled" -> throw DriveFailure(401)
+            "mail-lease-upgrade-required" -> {
+                if (method == "GET" && reply.status == 0) throw DriveMailLeaseRequired()
+                throw DriveFailure(401)
+            }
+            "sign-in-required", "reauth-required", "cancelled" -> throw DriveFailure(401)
             "reply-too-large", "body-too-large" -> throw DriveFailure(413)
         }
         if (!reply.isSuccess || (reply.status != 200 && !(method == "POST" && reply.status == 201))) {
-            throw DriveFailure(reply.status)
+            throw DriveFailure(reply.status, transportFailure = reply.errorCode == "network")
         }
         val token = JSONTokener(reply.bodyJson)
         val value = token.nextValue()
@@ -207,17 +226,26 @@ internal class DriveApi(private val transport: DriveTransport) {
         return requireNotNull(value)
     }
 
-    suspend fun accounts(): List<DriveAccount> {
+    suspend fun accounts(): DriveInventory {
         val rows = call("$GOOGLE/accounts", mapOf("side" to "owner")) as JSONArray
         require(rows.length() <= 256)
-        val accounts = (0 until rows.length()).mapNotNull { rows.getJSONObject(it).account() }
+        val links = (0 until rows.length()).mapNotNull { rows.getJSONObject(it).googleLink() }
+        val accounts = links.mapNotNull { it.driveAccount() }
         require(accounts.distinctBy { it.grant }.size == accounts.size)
-        return accounts
+        return DriveInventory(accounts, if (accounts.isEmpty()) links.map { it.email } else emptyList())
     }
 
     suspend fun verify(account: DriveAccount) {
-        val row = call("$GOOGLE/status", mapOf("side" to "owner", "grantId" to account.grant)) as JSONObject
-        if (row.account() != account) throw DriveFailure(403)
+        val current = try {
+            val row = call("$GOOGLE/status", mapOf("side" to "owner", "grantId" to account.grant)) as JSONObject
+            row.googleLink()?.driveAccount()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (failure is DriveMailLeaseRequired) throw failure
+            throw DriveFailure((failure as? DriveFailure)?.status ?: 0, lostAccess = true)
+        }
+        if (current != account) throw DriveFailure(403)
     }
 
     suspend fun list(account: DriveAccount, location: DriveLocation, token: String?): DrivePage {
@@ -316,19 +344,36 @@ internal class DriveApi(private val transport: DriveTransport) {
 
 private fun DriveAccount.scope() = mapOf("side" to "owner", "grantId" to grant, "expectedAccountId" to subject)
 
-private fun JSONObject.account(): DriveAccount? {
+private data class GoogleLink(
+    val grant: String,
+    val subject: String,
+    val email: String?,
+    val capabilities: List<String>,
+    val linkedAt: Instant?,
+) {
+    fun driveAccount() = if (READ in capabilities && email != null) {
+        DriveAccount(grant, subject, email, WRITE in capabilities, linkedAt)
+    } else null
+}
+
+private fun JSONObject.googleLink(): GoogleLink? {
     if (opt("connected") != true || opt("configured") != true) return null
     require(opt("side") == "owner" && opt("provider") == "google")
     val caps = strings("grantedCapabilities")
-    if (READ !in caps) return null
-    val identity = getJSONObject("identity")
-    val grant = get("connectionId") as String
-    val subject = identity.get("id") as String
-    val email = identity.get("email") as String
-    require(listOf(grant, subject, email).all { value ->
-        value.isNotBlank() && value.trim() == value && value.length <= 512 && value.none(Char::isISOControl)
-    })
-    return DriveAccount(grant, subject, email, WRITE in caps)
+    fun value(raw: Any?): String? = (raw as? String)?.takeIf {
+        it.isNotBlank() && it.trim() == it && it.length <= 512 && it.none(Char::isISOControl)
+    }
+    val identity = optJSONObject("identity")
+    val grant = value(opt("connectionId"))
+    val subject = value(identity?.opt("id"))
+    val email = value(identity?.opt("email"))
+    if (READ in caps) require(grant != null && subject != null && email != null)
+    if (grant == null || subject == null) return null
+    val linkedAt = if (READ !in caps) null else stringOrNull("linkedAt")?.let {
+        require(it.length <= 64)
+        Instant.parse(it)
+    }
+    return GoogleLink(grant, subject, email, caps, linkedAt)
 }
 
 private fun JSONObject.entry(sharedDrive: Boolean = false): DriveEntry {

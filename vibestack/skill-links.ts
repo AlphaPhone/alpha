@@ -85,9 +85,24 @@ function availableDirectory(directory: string, warn: (message: string) => void):
   return false;
 }
 
-function pointsTo(destination: string, source: string): boolean {
-  return fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink() === true
-    && path.resolve(path.dirname(destination), fs.readlinkSync(destination)) === source;
+export function pointsTo(destination: string, source: string): boolean {
+  const entry = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+  if (entry?.isSymbolicLink()) return path.resolve(path.dirname(destination), fs.readlinkSync(destination)) === source;
+  const target = entry?.isFile() && entry.nlink > 1n ? fs.statSync(source, { bigint: true, throwIfNoEntry: false }) : undefined;
+  return target !== undefined && target.ino === entry!.ino && target.dev === entry!.dev;
+}
+
+const copied = (destination: string, source: string) => fs.lstatSync(destination, { throwIfNoEntry: false })?.isFile() === true
+  && fs.statSync(source, { throwIfNoEntry: false })?.isFile() === true && fs.readFileSync(destination).equals(fs.readFileSync(source));
+
+function link(source: string, destination: string, type: "dir" | "file") {
+  try {
+    fs.symlinkSync(path.relative(path.dirname(destination), source), destination, type);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+    if (type === "dir") fs.symlinkSync(source, destination, "junction");
+    else try { fs.linkSync(source, destination); } catch { fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL); }
+  }
 }
 
 const realPath = (file: string) => { try { return fs.realpathSync(file); } catch { return undefined; } };
@@ -162,17 +177,18 @@ export function linkProjectAgents(project: string, warn: (message: string) => vo
 
   function ensureLink(source: string, destination: string, type: "dir" | "file", preserved = `Preserved ${destination}. Expected a link to ${source}.`) {
     const note = () => { if (preserved) warn(preserved); };
-    if (pointsTo(destination, source)) return;
+    const holds = () => pointsTo(destination, source) || (type === "file" && copied(destination, source));
+    if (holds()) return;
     if (source === canonical && pointsTo(destination, path.join(project, ".claude/skills"))) fs.unlinkSync(destination);
     if (!fs.lstatSync(destination, { throwIfNoEntry: false })) {
       const parent = path.dirname(destination);
       fs.mkdirSync(parent, { recursive: true });
       try {
-        fs.symlinkSync(path.relative(parent, source), destination, type);
+        link(source, destination, type);
         record(destination);
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-        if (!pointsTo(destination, source)) note();
+        if (!holds()) note();
       }
     } else note();
   }
@@ -211,7 +227,7 @@ export function linkProjectAgents(project: string, warn: (message: string) => vo
     const existing = fs.lstatSync(claudeFile, { throwIfNoEntry: false });
     if (!existing) {
       try {
-        fs.symlinkSync("AGENTS.md", claudeFile, "file");
+        link(agentsFile, claudeFile, "file");
         linked.push("CLAUDE.md");
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
@@ -761,7 +777,7 @@ export function setupProjectAgents(project: string, warn: (message: string) => v
       added.push("CLAUDE.md (imports AGENTS.md in place of its older Vibestack instructions)");
     } else if (own?.trim() === "" || own?.trim() === "@AGENTS.md" || (own !== undefined && claudeMdImportsOldBlock(project))) {
       fs.unlinkSync(claude);
-      fs.symlinkSync("AGENTS.md", claude, "file");
+      link(path.join(project, "AGENTS.md"), claude, "file");
       added.push("CLAUDE.md (symlink to AGENTS.md)");
     } else if (own !== undefined && claudeMdReads(project) === "own") {
       const eol = own.includes("\r\n") ? "\r\n" : "\n";

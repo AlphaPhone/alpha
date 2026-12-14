@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal enum class DriveRecovery { ACCOUNT, RETRY, VERIFY_MAIL }
+
 internal data class DriveState(
     val accounts: List<DriveAccount> = emptyList(),
     val account: DriveAccount? = null,
@@ -29,6 +31,9 @@ internal data class DriveState(
     val busy: Boolean = false,
     val writing: Boolean = false,
     val message: String? = null,
+    val requestId: Long = 0L,
+    val recovery: DriveRecovery = DriveRecovery.ACCOUNT,
+    val linkedEmails: List<String?> = emptyList(),
 ) {
     val canSelect get() = account?.writable == true && !location.drives && !location.searching &&
         location.section != DriveSection.STORAGE && selected == null
@@ -65,8 +70,9 @@ internal class DriveStore(
     private var work: Job? = null
     private var watch: Job? = null
     private var closed = false
+    private var sequence = 0L
 
-    private fun active() = !closed && isCurrent()
+    fun active() = !closed && isCurrent()
 
     fun close() {
         closed = true
@@ -75,30 +81,66 @@ internal class DriveStore(
         model.value = DriveState()
     }
 
+    private suspend fun landing(inventory: DriveInventory): DriveState {
+        val base = DriveState(accounts = inventory.readable, linkedEmails = inventory.linkedEmails)
+        val only = inventory.readable.singleOrNull() ?: return base
+        return page(base.copy(account = only))
+    }
+
+    private fun DriveFailure.transient() =
+        (transportFailure && status == 0) || status in setOf(408, 500, 502, 503, 504)
+
+    private suspend fun inventory(): DriveInventory? = try {
+        api.accounts()
+    } catch (failure: DriveFailure) {
+        if (failure.transient()) null else throw failure
+    }
+
+    private fun retryInventory() = DriveState(
+        message = "Couldn’t reach Drive.", recovery = DriveRecovery.RETRY,
+    )
+
+    private fun accessFailure(error: Exception, fallback: String, outcome: String = "") =
+        if (error is DriveMailLeaseRequired) DriveState(
+            recovery = DriveRecovery.VERIFY_MAIL,
+            message = outcome + "To restore Drive access, open Account settings and choose Verify Alpha sign-in.",
+        ) else DriveState(message = outcome + fallback)
+
     fun connect() {
         if (!active() || model.value.writing) return
         watch?.cancel()
         run(DriveState()) {
-            val accounts = api.accounts()
-            val base = DriveState(accounts = accounts)
-            val only = accounts.singleOrNull()
-            if (only == null) base else page(base.copy(account = only))
+            val accounts = inventory() ?: return@run retryInventory()
+            landing(accounts)
         }
         watch = scope.launch {
             while (active()) {
                 delay(30_000)
-                val accounts = model.value.accounts
-                if (accounts.isEmpty()) continue
+                if (!active()) break
+                val snapshot = model.value
+                val accounts = snapshot.accounts
+                if (accounts.isEmpty() && (snapshot.busy || (snapshot.recovery != DriveRecovery.RETRY && snapshot.message != null))) continue
                 try {
-                    val refreshed = withContext(io) { api.accounts() }
-                    if (refreshed.toSet() != accounts.toSet()) throw DriveFailure(403)
+                    val refreshed = withContext(io) { inventory() }
+                    if (accounts.isEmpty()) {
+                        if (!active() || model.value !== snapshot) continue
+                        when {
+                            refreshed == null -> model.value = retryInventory()
+                            refreshed.readable.isEmpty() -> model.value = DriveState(linkedEmails = refreshed.linkedEmails)
+                            else -> run(DriveState()) { landing(refreshed) }
+                        }
+                    } else if (refreshed == null && !snapshot.writing) {
+                        if (!active() || model.value !== snapshot) continue
+                        work?.cancel()
+                        model.value = retryInventory()
+                    } else if (refreshed?.readable?.toSet() != accounts.toSet()) throw DriveFailure(403)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    if (!active() || model.value.accounts !== accounts) continue
+                } catch (error: Exception) {
+                    if (!active() || model.value.accounts !== accounts || (accounts.isEmpty() && model.value !== snapshot)) continue
                     work?.cancel()
                     val warning = if (model.value.writing) "Change unconfirmed. " else ""
-                    model.value = DriveState(message = warning + "Drive access could not be verified. Reconnect to continue.")
+                    model.value = accessFailure(error, "Couldn’t verify Drive access.", warning)
                 }
             }
         }
@@ -110,8 +152,12 @@ internal class DriveStore(
         load: suspend () -> DriveState,
     ) {
         work?.cancel()
-        model.value = pending.copy(busy = true, writing = writing, review = null, undo = false, message = null)
-        val loading = model.value
+        // spec/app/drive/index.md, "Only the newest listing ticket's answer updates the view"
+        val requestId = ++sequence
+        val loading = pending.copy(
+            busy = true, writing = writing, review = null, undo = false, message = null, requestId = requestId,
+        )
+        model.value = loading
         work = scope.launch {
             val next = try {
                 withContext(io) { load() }
@@ -120,13 +166,15 @@ internal class DriveStore(
             } catch (error: Exception) {
                 val failure = error as? DriveFailure
                 when {
-                    failure?.lostAccess == true -> DriveState(
-                        message = if (writing) "Change unconfirmed. Check your Drive account in Settings."
-                        else "Drive access changed. Check your account in Settings.",
+                    failure?.lostAccess == true -> accessFailure(
+                        failure,
+                        if (writing) "Check your Drive account in Settings." else "Drive access could not be verified. Refresh or check your account in Settings.",
+                        if (writing) "Change unconfirmed. " else "",
                     )
                     writing && failure?.status != 412 -> DriveState(
                         message = "Change unconfirmed. Refresh and check Drive before trying again.",
                     )
+                    pending.account == null && failure?.transient() == true -> retryInventory()
                     failure?.status == 412 -> pending.copy(message = "Item or access changed. Refresh before editing.")
                     failure?.status == 429 -> pending.copy(message = "Drive is busy. Please try again later.")
                     failure?.status == 404 -> DriveState(pending.accounts, pending.account,
@@ -137,7 +185,10 @@ internal class DriveStore(
             }
             ensureActive()
             if (active() && model.value === loading) {
-                model.value = next.copy(busy = false, writing = false, undo = false)
+                model.value = next.copy(
+                    busy = false, writing = false, undo = false,
+                    requestId = if (next.accounts.isEmpty()) 0L else requestId,
+                )
             }
         }
     }
@@ -160,10 +211,10 @@ internal class DriveStore(
 
     fun choose(snapshot: DriveState, account: DriveAccount) {
         if (!accepts(snapshot) || account !in snapshot.accounts) return
-        val base = DriveState(accounts = snapshot.accounts, account = account)
-        run(base) {
+        val pending = DriveState(accounts = snapshot.accounts)
+        run(pending) {
             api.verify(account)
-            page(base)
+            page(pending.copy(account = account))
         }
     }
 
@@ -285,8 +336,8 @@ internal class DriveStore(
                 throw cancelled
             } catch (error: Exception) {
                 if (completed == 0) throw error
-                return@run DriveState(
-                    message = "$completed of ${targets.size} changes confirmed. Check Drive before trying again.",
+                return@run accessFailure(
+                    error, "Check Drive before trying again.", "$completed of ${targets.size} changes confirmed. ",
                 )
             }
             val reset = DriveState(base.accounts, review.account, base.location)

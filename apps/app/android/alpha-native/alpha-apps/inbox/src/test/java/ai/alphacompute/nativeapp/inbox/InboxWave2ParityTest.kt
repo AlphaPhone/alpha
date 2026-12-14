@@ -68,21 +68,21 @@ class InboxWave2ParityTest {
     private fun prepareOrDispatchResponse(frame: CloudRequestFrame, review: String = ""): CloudResponseFrame? {
         val body = frame.bodyJson.orEmpty()
         if (frame.method == "POST" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS) {
-            val reqId = Regex(""""requestId":"([^"]+)"""").find(body)!!.groupValues[1]
+            val reqId = frame.mailOperationId()
             val kind = Regex(""""kind":"([^"]+)"""").find(body)!!.groupValues[1]
             return CloudResponseFrame(
                 frame.callId,
                 200,
-                """{"version":1,"receipt":{"requestId":"$reqId","kind":"$kind","reviewDigest":"dig-1","state":"prepared"}$review}""",
+                mailReceipt(reqId, kind, "prepared", review = review),
             )
         }
         if (frame.method == "POST" && frame.path.startsWith(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS) && frame.path.endsWith("/dispatch")) {
-            val reqId = Regex(""""requestId":"([^"]+)"""").find(body)!!.groupValues[1]
+            val reqId = frame.mailOperationId()
             val kind = Regex(""""kind":"([^"]+)"""").find(body)!!.groupValues[1]
             return CloudResponseFrame(
                 frame.callId,
                 200,
-                """{"version":1,"receipt":{"requestId":"$reqId","kind":"$kind","reviewDigest":"dig-1","state":"succeeded"}}""",
+                mailReceipt(reqId, kind, "succeeded"),
             )
         }
         return null
@@ -248,8 +248,9 @@ class InboxWave2ParityTest {
         assertNull(store.uiState.value.downloadingAttachmentKey)
     }
 
+    // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
     @Test
-    fun draftsFolderLoadsFromDraftsEndpointOpensIntoComposeAndSendsWithDraftMetadata() = runTest {
+    fun draftsFolderLoadsFromDraftsEndpointAndNeverSendsAnUnboundCopy() = runTest {
         var draftReachable = false
         var draftThreaded = true
         val probe = ScriptedCloudProbe { frame ->
@@ -337,14 +338,11 @@ class InboxWave2ParityTest {
         assertEquals("d-42", draft.draftId)
         assertEquals("sha-draft-42", draft.expectedDigest)
 
-        assertTrue(store.sendCurrentDraft())
-        assertNull(store.uiState.value.composeDraft)
-        assertTrue(store.uiState.value.messages.isEmpty())
-        val sendPrep = probe.requests.first {
-            it.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS && it.bodyJson.orEmpty().contains(""""kind":"send"""")
-        }
-        assertTrue(sendPrep.bodyJson.orEmpty().contains(""""draftId":"d-42""""))
-        assertTrue(sendPrep.bodyJson.orEmpty().contains(""""expectedDigest":"sha-draft-42""""))
+        assertFalse(store.sendCurrentDraft())
+        assertEquals(SAVED_DRAFT_NOTICE, store.uiState.value.statusNotice)
+        assertEquals(draft, store.uiState.value.composeDraft)
+        assertEquals(draftRow, store.uiState.value.messages.single())
+        assertTrue(probe.requests.none { it.method == "POST" })
     }
 
     @Test
@@ -434,6 +432,7 @@ class InboxWave2ParityTest {
         assertEquals(true, actions.perform(caller, message, forward.id, ScreenInput.Press))
         assertEquals(ComposeMode.FORWARD, store.uiState.value.composeDraft?.mode)
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
 
         assertTrue(store.restoreMessage("tr-1"))
         assertTrue(store.uiState.value.messages.isEmpty())

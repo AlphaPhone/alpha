@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +16,7 @@ enum class UriGrantMode {
 }
 
 object AlphaIntentUriGrants {
+    const val MAX_SHARE_URIS = 10
     const val FLAG_READ: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION
     const val FLAG_READ_WRITE: Int =
         Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -73,6 +75,20 @@ object AlphaIntentUriGrants {
         return attachReadUri(intent, uri, label)
     }
 
+    fun buildShareMultipleIntent(uris: List<Uri>, mimeType: String, label: String): Intent {
+        require(uris.size in 1..MAX_SHARE_URIS)
+        val streams = ArrayList(uris)
+        require(streams.distinct().size == streams.size)
+        require(streams.all {
+            it.scheme == ContentResolver.SCHEME_CONTENT && !it.authority.isNullOrBlank() && it.pathSegments.isNotEmpty()
+        })
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = mimeType.ifBlank { "*/*" }
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams)
+        }
+        return attachReadUris(intent, streams, label)
+    }
+
     fun buildViewUriIntent(
         uri: Uri,
         mimeType: String,
@@ -100,6 +116,7 @@ object AlphaIntentUriGrants {
 
     // spec/app/assistant/attachments.md, "Story: Choose files to attach"
     class PendingPicker {
+        val pending: Boolean get() = scope != null
         private var scope: String? = null
         private var epoch: Long = 0
         private var deferred: (() -> Unit)? = null

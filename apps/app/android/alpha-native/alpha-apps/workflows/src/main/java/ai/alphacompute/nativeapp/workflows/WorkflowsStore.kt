@@ -10,6 +10,8 @@ import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +33,42 @@ class WorkflowsStore(
     )
 
     val uiState: StateFlow<WorkflowsUiState> = _uiState.asStateFlow()
+
+    // spec/app/workflows/approvals.md, "An answer is sent only from a confirmed review of the asking shown, once per asking unless the agent's record says it never arrived"
+    private data class Asking(
+        val source: ApprovalSource,
+        val id: String,
+        val owner: String?,
+        val workflow: String?,
+        val version: String?,
+        val revision: String?,
+    )
+
+    private fun PendingApprovalItem.asking() = Asking(
+        source, id, ownerEntityId, workflowId, workflowVersionId, requestDigest ?: revision,
+    )
+
+    private data class Decision(val expiresAt: Long, val retryAfterRead: Long?)
+    private val decisions = mutableMapOf<Asking, Decision>()
+    private var decisionSequence = 0L
+
+    private fun PendingApprovalItem.pending(now: Long, readStarted: Long): Boolean {
+        if (!waiting(now)) return false
+        val decision = decisions[asking()] ?: return true
+        return decision.retryAfterRead != null && readStarted >= decision.retryAfterRead
+    }
+
+    private fun WorkflowsUiState.pendingApprovals(
+        rows: List<PendingApprovalItem>,
+        now: Long,
+        readStarted: Long,
+    ): List<PendingApprovalItem> {
+        val shown = approvals.associateBy { it.id }
+        return rows.mapNotNull { row ->
+            if (!row.pending(now, readStarted)) return@mapNotNull null
+            shown[row.id]?.takeIf { it == row } ?: row
+        }
+    }
 
     private var listRequest = 0L
     private var detailRequest = 0L
@@ -97,6 +135,7 @@ class WorkflowsStore(
         if (fromFilters != null && (_uiState.value !== fromFilters || !fromFilters.showsFilters ||
                 fromFilters.isLoading || !agentClient.isLive)) return false
         val request = ++listRequest
+        val readStarted = decisionSequence
         ++detailRequest
         _uiState.update {
             it.copy(isLoading = true, agentLive = agentClient.isLive, review = null, routineReview = null, isLoadingDetail = false)
@@ -142,14 +181,14 @@ class WorkflowsStore(
         _uiState.update { state ->
             state.copy(
                 routines = combined,
-                approvals = payload.approvals.filter { it.waiting(now) },
+                approvals = state.pendingApprovals(payload.approvals, now, readStarted),
                 runLogs = logs,
                 selectedRoutineLogs = payload.logs[state.selectedRoutineId] ?: state.selectedRoutineLogs,
                 isLoading = false,
                 agentLive = agentClient.isLive,
                 unavailableKinds = AutomationKind.entries.toSet() - payload.routines.keys,
-                incomplete = payload.incomplete,
-                lastSyncedAtMs = if (payload.incomplete) state.lastSyncedAtMs else now,
+                incomplete = payload.incomplete || readStarted != decisionSequence,
+                lastSyncedAtMs = if (payload.incomplete || readStarted != decisionSequence) state.lastSyncedAtMs else now,
             )
         }
         return true
@@ -171,6 +210,7 @@ class WorkflowsStore(
     suspend fun openRoutineDetail(routineId: String): Boolean {
         val routine = _uiState.value.routines.singleOrNull { it.id == routineId } ?: return false
         val request = ++detailRequest
+        val readStarted = decisionSequence
         val existingLogs = _uiState.value.runLogs.filter { it.automationId == routineId }
         _uiState.update {
             it.atList().copy(
@@ -232,11 +272,13 @@ class WorkflowsStore(
             return true
         }
         if (request != detailRequest) return false
+        val now = nowProvider()
         _uiState.update { state ->
             val others = state.approvals.filterNot { it.workflowId == routineId }
             state.copy(
                 selectedRoutineLogs = freshLogs,
-                approvals = (extraApprovals + others).distinctBy { it.id }.filter { it.waiting(nowProvider()) },
+                approvals = (state.pendingApprovals(extraApprovals, now, readStarted) + others)
+                    .distinctBy { it.id }.filter { it.waiting(now) },
                 isLoadingDetail = false,
             )
         }
@@ -282,7 +324,7 @@ class WorkflowsStore(
             if (draft != null || routine(target.id) !== target) return false
             if (action == RoutineAction.DELETE && target.kind != AutomationKind.TRIGGER) return false
             if (target.kind == AutomationKind.SCHEDULED_TASK &&
-                (action != RoutineAction.RUN || target.status != "scheduled")
+                (action != RoutineAction.RUN || !target.canRunNow)
             ) return false
             target
         }
@@ -307,12 +349,25 @@ class WorkflowsStore(
 
     suspend fun changeTask(shown: WorkflowsUiState): Boolean {
         val task = shown.selectedRoutine ?: return false
-        if (uiState.value !== shown || task.kind != AutomationKind.SCHEDULED_TASK || routine(task.id) !== task ||
+        val change = task.taskState?.change ?: return false
+        if (uiState.value !== shown || shown.panel != WorkflowsPanel.ROUTINE_MENU || routine(task.id) !== task ||
+            !agentClient.isLive || shown.isLoadingDetail || shown.busyItemIds.isNotEmpty() ||
             shown.editorDraft != null || shown.routineReview != null || shown.review != null
         ) return false
-        val skip = task.status == "scheduled"
-        val ok = runWhileBusy(task.id) { agentClient.applyScheduledTaskVerb(task.id, if (skip) "skip" else "reopen") }
-        if (ok) refreshAll() else _uiState.update { it.copy(statusNotice = "Task update unconfirmed") }
+        if (!_uiState.compareAndSet(shown, shown.atList())) return false
+        var result = TaskChangeResult.UNCONFIRMED
+        val ok = runWhileBusy(task.id) {
+            result = agentClient.applyScheduledTaskVerb(task.id, change)
+            result == TaskChangeResult.APPLIED
+        }
+        if (ok) refreshAll() else {
+            val notice = when {
+                result != TaskChangeResult.NOT_APPLICABLE -> "Task update unconfirmed"
+                change == TaskChange.REOPEN -> "This task can no longer be reopened."
+                else -> "This task can no longer be skipped."
+            }
+            _uiState.update { it.copy(statusNotice = notice) }
+        }
         return ok
     }
 
@@ -449,20 +504,37 @@ class WorkflowsStore(
                 item.waiting(now) && (!approve || item.supported) && agentClient.isLive
         }
         if (!current() || item.busy(uiState.value.busyItemIds)) return false
-        val ok = runWhileBusy(item.id) { agentClient.decideApproval(item, approve, ::current) }
-        if (uiState.value.review !== review) return false
+        var dispatched = false
+        val ok = runWhileBusy(item.id) {
+            agentClient.decideApproval(item, approve, ::current) { dispatched = true }
+        }
+        currentCoroutineContext().ensureActive()
+        if (!agentClient.isLive) return false
+        val sameReview = uiState.value.review === review
+        if (!sameReview && !dispatched) return false
+        val asking = item.asking()
+        if (dispatched) {
+            val now = nowProvider()
+            decisions.entries.removeAll { it.value.expiresAt <= now }
+            decisions[asking] = Decision(requireNotNull(item.expiresAtMs), if (ok) null else ++decisionSequence)
+        }
         _uiState.update { state ->
+            val replaced = state.approvals.any { it.id == item.id && it.asking() != asking }
             state.copy(
-                review = null,
-                approvals = state.approvals.filterNot { it === item },
+                review = state.review?.takeUnless { it === review },
+                approvals = state.approvals.filterNot { it.asking() == asking },
+                incomplete = state.incomplete || dispatched && !ok,
                 statusNotice = when {
-                    !ok -> "Decision unconfirmed. Review the current request before trying again."
+                    replaced || state.review != null && state.review !== review ||
+                        state.routineReview != null || state.editorDraft != null -> state.statusNotice
+                    !dispatched -> "Request changed or could not be verified."
+                    !ok -> "Decision unconfirmed. Check the current request before trying again."
                     approve -> "Approved ${item.title}"
                     else -> "Denied ${item.title}"
                 },
             )
         }
-        refreshAll()
+        if (sameReview) refreshAll()
         return ok
     }
 

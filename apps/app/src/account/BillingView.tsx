@@ -1,12 +1,13 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, Spinner, StatusDot } from "@repo/ui";
 import { ExternalLink, RefreshCw } from "lucide-react";
+import { Exit } from "effect";
 import { useState } from "react";
 import { type Notice as BillingNotice, quiet as billingQuiet } from "../../gen/app__account__billing.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import type { Notice as ChangeNotice } from "../../gen/app__account__change.ts";
 import { useMachine as useChange } from "../../gen/app__account__change.react.ts";
-import type { Notice as CodesNotice } from "../../gen/app__account__codes.ts";
+import { mayShareReferral, type Notice as CodesNotice } from "../../gen/app__account__codes.ts";
 import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { aiOn, type Standing } from "../../gen/app__account__plan.ts";
 import { useMachine as usePlan } from "../../gen/app__account__plan.react.ts";
@@ -20,7 +21,8 @@ import { authorityOf, type InvoiceEntry } from "./bridge.vibe";
 import { formatDate, planUsageDescription, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { billingSubscription } from "./profile.vibe";
 import { permitsAction } from "./change-cloud.vibe";
-import { openInvoiceLink } from "./machines.vibe";
+import { codeStorageIssue } from "./codes.vibe";
+import { billingInFront, openInvoiceLink } from "./machines.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
@@ -75,6 +77,9 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
   const [referralInput, setReferralInput] = useState("");
   const codeState = codes.state;
   if (!codeState) return null;
+  const referral = shelf.referral;
+  const front = runtime.runSyncExit(billingInFront);
+  const foreground = Exit.isSuccess(front) && front.value;
   const redeem = { type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
   const applyReferral = { type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
 
@@ -144,26 +149,26 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
         </Button>
       </form>
 
-      {shelf.referral ? (
-        <div className="flex items-center justify-between gap-2 text-sm">
-          <span className="select-all font-medium">{shelf.referral.code}</span>
-          <span className="text-caption text-muted-foreground">{shelf.referral.total_referrals} used</span>
+      {referral?.is_active && mayShareReferral(codeState, shelf.identity?.credentialId ?? "", referral.ticket, "ByOwner", foreground) ? (
+        <div data-screen-withheld="" className="flex items-center justify-between gap-2 text-sm">
+          <span className="select-all font-medium">{referral.code}</span>
+          <span className="text-caption text-muted-foreground">{referral.total_referrals} used</span>
         </div>
       ) : codeState.referral.status === "Loading" ? (
         <Spinner size="sm" label="Loading referral" />
-      ) : codeState.referral.status === "Failed" ? (
+      ) : (
         <div className="flex items-center justify-between gap-2">
-          <span className="text-sm text-muted-foreground">Referral unavailable</span>
+          {codeState.referral.status === "Failed" && <span className="text-sm text-muted-foreground">Referral unavailable</span>}
           <Button
             size="sm"
             variant="ghost"
             disabled={!codes.can({ type: "readReferral", signIn })}
             onClick={() => { void codes.send({ type: "readReferral", signIn }); }}
           >
-            Retry
+            {codeState.referral.status === "Failed" ? "Retry" : "Show my referral code"}
           </Button>
         </div>
-      ) : null}
+      )}
     </Card>
   );
 }
@@ -448,7 +453,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant={codeState.notice === "Redeemed" || codeState.notice === "ReferralApplied" ? "info" : "warn"}
           action={<Button size="sm" variant="ghost" onClick={() => { void codes.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          {codesNotices[codeState.notice]}
+          {codeStorageIssue(codeState) ?? codesNotices[codeState.notice]}
         </Banner>
       ) : null}
 

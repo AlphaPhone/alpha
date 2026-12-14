@@ -131,9 +131,14 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         this.signInObserver = AlphaCorePluginDispatch.observeSignIn(appContext, receipt ->
             emitPluginEvent("ElizaSignIn", "signInSettled", receipt)
         );
-        this.signInHostObserver = AlphaCoreSignInHost.shared(appContext).subscribe((eventName, data) ->
-            emitPluginEvent("ElizaSignIn", eventName, data)
-        );
+        this.signInHostObserver = AlphaCoreSignInHost.shared(appContext).subscribe((eventName, data) -> {
+            if (closed) return;
+            if (AlphaIpcContract.CREDENTIAL_RETIRED.equals(eventName)) {
+                scriptSink.accept(AlphaIpcContract.CREDENTIAL_RETIRED_SCRIPT);
+            } else {
+                emitPluginEvent("ElizaSignIn", eventName, data);
+            }
+        });
         this.billingReturnObserver = BillingReturn.subscribe(sessionId -> {
             if (!closed) {
                 scriptSink.accept("window.dispatchEvent(new Event('alpha-billing-return'))");
@@ -772,6 +777,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     }
 
     private void submitAgentRequest(String callId, String operation, JSONObject options) {
+        if (AlphaControlUpgrade.reserved(options)) {
+            rejectCall(callId, "RouteRefused", "RouteRefused");
+            return;
+        }
         var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(AgentService.channel());
         String method = options.optString("method");
         String path = options.optString("path");

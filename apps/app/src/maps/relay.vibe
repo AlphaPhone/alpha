@@ -83,18 +83,23 @@ effect function carriedOut(operation: DeviceNavigationOperation, onlyWhileShown?
     const travel = travels[travelMode]
     const front = try inFront(onlyWhileShown)
     if (!offers(front.link.offer, travel)) throw new DeviceNavigationFailure({ code: "MAPS_UNSUPPORTED_REGION", message: `Cloud Maps does not plan ${travelMode} routes.` })
-    const place = store.numberOf(try spotOf(destination, front))
-    if (!allows(front.link.location)) {
-      const grant = allowedOf(try (try Location).permission())
-      if (grant !== front.link.location.grant) try ignore(screen.send({ type: "observeLocation", grant }))
-    }
-    const proposed = Effect.option(screen.send({ type: "proposeRoute", place, origin: "MyLocation", lat: 0, lng: 0 }))
-    const asked = try proposed
-    if (Option.isNone(asked)) {
-      try told({ type: "openFromChat", place }, "Maps cannot propose a route from the phone now.")
+    const spot = try spotOf(destination, front)
+    const grant = allows(front.link.location) ? front.link.location.grant : allowedOf(try (try Location).permission())
+    const current = try screen.get()
+    const { link } = current
+    const refused = "Maps cannot propose a route from the phone now."
+    if (current.trip.away || current.question !== "NoQuestion" || current.trip.guidance !== "Stopped"
+      || link.account !== front.link.account || link.plane !== front.link.plane
+      || link.coverage.ticket !== front.link.coverage.ticket || !working(link) || holding(link)
+      || (link.location.grant !== front.link.location.grant && link.location.grant !== grant)) throw unavailable(refused)
+    const observed = grant === link.location.grant ? current : try told({ type: "observeLocation", grant }, refused)
+    const place = store.numberOf(spot)
+    if (!allows(observed.link.location)) {
+      try told({ type: "openFromChat", place }, refused)
       return { state: "awaiting-location", placeName: destination.name }
     }
-    if (asked.value.state.trip.travel !== travel) try ignore(screen.send({ type: "chooseTravel", travel }))
+    const asked = try told({ type: "proposeRoute", place, origin: "MyLocation", lat: 0, lng: 0 }, refused)
+    if (asked.trip.travel !== travel) try ignore(screen.send({ type: "chooseTravel", travel }))
     return { state: "awaiting-confirmation", placeName: destination.name, travelMode: modes[(try screen.get()).trip.travel] }
   }
   if (operation.kind === "reroute") {

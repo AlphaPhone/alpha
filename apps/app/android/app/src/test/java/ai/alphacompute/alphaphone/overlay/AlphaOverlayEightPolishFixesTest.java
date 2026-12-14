@@ -3,9 +3,12 @@ package ai.alphacompute.alphaphone.overlay;
 import android.app.Application;
 import android.content.Intent;
 import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -255,12 +258,27 @@ public class AlphaOverlayEightPolishFixesTest {
                 controller.setSeeScreenEnabledForTest(true);
                 controller.setCapturedScreenForTest(screen);
                 View send = root.findViewById(R.id.alpha_overlay_send);
+                ViewGroup tray = org.robolectric.util.ReflectionHelpers.getField(controller, "attachMediaSheet");
+                var option = new android.widget.Button(host);
+                var consent = new android.widget.Button(host);
+                tray.addView(option);
+                tray.addView(consent);
+                setField(controller, "screenshotChoice", option);
+                setField(controller, "screenContextButton", consent);
+                java.util.function.Supplier<AlphaScreenContextActivity.Access> access =
+                    () -> AlphaScreenContextActivity.Access.REQUESTABLE;
                 Runnable take = () -> {
                     root.findViewById(R.id.alpha_overlay_attach).performClick();
                     settleMainLooper();
                     View tile = findDescendant(root, "Capture screenshot", null);
                     assertTrue(tile.isShown());
+                    org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "bindScreenTile",
+                        org.robolectric.util.ReflectionHelpers.ClassParameter.from(java.util.function.Supplier.class, access));
                     assertTrue(tile.performClick());
+                    assertFalse(option.isShown());
+                    assertFalse(consent.isShown());
+                    assertFalse(tray.isShown());
+                    assertTrue(Shadows.shadowOf(host).getNextStartedActivity() == null);
                 };
                 if (BuildConfig.ALPHA_CORE_HEADLESS) {
                     take.run();
@@ -324,7 +342,6 @@ public class AlphaOverlayEightPolishFixesTest {
 
     @Test
     public void screenshotTileNeedsAnObservedWindowAndSurfacesSettingsNoticeWhenUnavailable() {
-        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
         try (var activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup()) {
             var owner = new AlphaAgentService.Session(5, "owner");
@@ -374,6 +391,7 @@ public class AlphaOverlayEightPolishFixesTest {
         }
     }
 
+    // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"
     @Test
     public void attachTraySearchKeepsHistoryAndNewChatOutOfTheHeader() {
         runWithExpandedSheet(controller -> {
@@ -410,6 +428,8 @@ public class AlphaOverlayEightPolishFixesTest {
             assertFalse(historyBtn.isShown());
             findDescendant(attachSheet, "Search chat", null).performClick();
             settleMainLooper();
+            View search = root.findViewById(R.id.alpha_overlay_search_input);
+            assertTrue(search.isFocused());
             assertTrue(historyBtn.isShown());
             assertEquals("Chat history", String.valueOf(historyBtn.getContentDescription()));
             historyBtn.performClick();
@@ -418,6 +438,35 @@ public class AlphaOverlayEightPolishFixesTest {
             assertEquals("Start new chat", String.valueOf(newChatBtn.getContentDescription()));
             assertFalse(controller.isSheetSearchOpen());
             assertEquals(View.GONE, attachSheet.getVisibility());
+            assertTrue(newChatBtn.performClick());
+            settleMainLooper();
+            EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            assertFalse(newChatBtn.isShown());
+            assertFalse(search.isFocused());
+            controller.onOverlayEnvironmentChanged(false, true, false);
+            controller.setImeBottomInsetForTest(root.getHeight() / 3);
+            settleMainLooper();
+            assertTrue(composer.getHeight() > 0);
+            for (int key : new int[]{KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_B}) {
+                root.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+                root.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+                settleMainLooper();
+                assertEquals("Key " + key + " dismissed the sheet", AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            }
+            assertTrue("a b".equalsIgnoreCase(composer.getText().toString()));
+            assertTrue("New chat must focus its visible composer", composer.isFocused());
+            assertEquals(composer, root.findFocus());
+            var info = new EditorInfo();
+            var connection = root.findFocus().onCreateInputConnection(info);
+            assertNotNull(connection);
+            assertEquals(EditorInfo.IME_ACTION_SEND, info.imeOptions & EditorInfo.IME_MASK_ACTION);
+            assertTrue(connection.commitText("fixture", 1));
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertTrue("a bfixture".equalsIgnoreCase(composer.getText().toString()));
+            assertEquals(composer, root.findFocus());
+            assertFalse(controller.isTurnInFlight());
+            controller.onOverlayEnvironmentChanged(false, false, false);
         });
     }
 

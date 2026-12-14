@@ -843,6 +843,12 @@ eliza's (`followLauncher`): if the phone cannot report its installed version or
 the signing root cannot be kept, it tries again after one, two, four and eight
 minutes, then every fifteen minutes until it succeeds.
 
+When the owner shares the current General page, Ask Alpha can report the
+Automatic updates row alongside the update check control. Allowed,
+Starting and a request to allow updates describe the launcher's install
+permission. An earlier check, another page or an incomplete screen
+cannot establish that permission. Reading the row changes nothing.
+
 ```quint
 pure def automaticStatus(s: Updates): str =
   if (s.permission == Supported) "Allowed" else if (s.permission == Starting) "Starting" else ""
@@ -902,6 +908,13 @@ After Install update, it says what came of it. A check that failed, a
 missing permission, an install that could not start and a channel whose
 newer release is signed for another build are marked as trouble.
 
+When native Settings loses contact with Core during installation, or Core
+returns no valid answer about whether installation is pending, Settings
+keeps watching the same installation while the page is visible. It cannot
+start a second install on the strength of a missing answer. A refresh
+holds Android confirmation until Core confirms the current request. A
+cancelled or failed refresh leaves the owner free to try again.
+
 ```quint
 pure def noteText(s: Updates): str =
   if (s.note == Ready) "A compatible update is ready below."
@@ -923,6 +936,22 @@ pure def noteIsTrouble(s: Updates): bool =
 ```
 
 ### Native Settings shows when no compatible Core update is offered
+
+An explicit request from the signed Core app to open Alpha updates on
+Android 15 or later starts one channel check when the destination becomes
+active. Settings verifies the caller for each launch, including later
+intents delivered to the same activity. A restored screen, ordinary visit
+or unverified link only refreshes local status. A pending installation or
+unavailable Core prevents another check. A check cannot start an install
+or open the Android system updater.
+
+Settings identifies the installed Core app separately from Android. A
+current or available result requires the installed Core build and a live
+reply from its update coordinator. When the connection drops or the build
+changes, clear idle offers and results while preserving any installation
+already in progress. A running APK needs no restart unless the coordinator
+explicitly requests one. An offer alone establishes neither the uploaded
+APK's signature nor readiness for automatic OS updates.
 
 When Headless Core checks a complete channel response that has no well-formed
 Core release for its signing root, Core answers without a selected offer and

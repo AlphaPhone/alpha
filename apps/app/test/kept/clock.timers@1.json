@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/clock/timers@1",
   "spec": "spec/app/clock/timers.md",
-  "shape": "8233a0d5bd24b038",
+  "shape": "4aef3a82e0d10544",
   "sealed": {
-    "shape": "8233a0d5bd24b038",
+    "shape": "4aef3a82e0d10544",
     "state": "1e1d6177e13d3d3e"
   },
   "state": {
@@ -23,5 +23,26 @@
   },
   "kept": [
     "items"
+  ],
+  "earlier": [
+    {
+      "from": "1524a684c3",
+      "until": "c2ae57e7e7",
+      "state": {
+        "issued": 1,
+        "items": [
+          {
+            "id": 1,
+            "durationMs": 300000,
+            "remainingMs": 180000,
+            "status": "Paused",
+            "startedAt": 0,
+            "endAt": 0,
+            "ringStartedAt": 0,
+            "revision": 2
+          }
+        ]
+      }
+    }
   ]
 }

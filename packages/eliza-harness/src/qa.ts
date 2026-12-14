@@ -91,6 +91,7 @@ export async function serveQa(): Promise<void> {
   const real = realModel();
   const modelLog = path.join(state, "model.jsonl");
   if (real !== undefined) process.env.ALPHA_MODEL_TIMING_LOG = modelLog;
+  const mailbox = qaGmail(Date.now(), gmailOwner.email);
   const cloud: Cloud = await startCloud(
     path.join(state, "harness"),
     [owner.email, gmailOwner.email, freeOwner],
@@ -98,7 +99,14 @@ export async function serveQa(): Promise<void> {
     real,
     { emulated: true },
     qaMaps,
-    qaGmail(Date.now(), gmailOwner.email),
+    {
+      ...mailbox,
+      messages: [...mailbox.messages, {
+        id: "qa-msg-sent-minutes", threadId: "qa-thread-sent-minutes", from: mailbox.email,
+        to: ["minutes@garden.example"], subject: "Garden club minutes", bodyText: "Thanks for taking notes.",
+        labels: ["SENT"], receivedAt: Date.now() - 8 * 86_400_000,
+      }],
+    },
     [gmailOwner.email],
     [freeOwner],
   );
@@ -126,7 +134,9 @@ export async function serveQa(): Promise<void> {
     const { character } = await builtPack();
     const slack = asked.slack === true ? await startQaSlack(Date.now()) : undefined;
     if (slack !== undefined) slacks.set(id, slack);
-    const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))
+    const { localInference: _localInference, ...hosted } = cloud;
+    const service = asked.plan === "free-zero-balance" ? hosted : cloud;
+    const running = await startAgent(directory(id), cloudApi === undefined ? service : { ...service, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))
       .catch(async (cause: unknown) => { await retire(id, undefined); throw cause; });
     agents.set(id, running);
     if (slack !== undefined) await signedInToSlack(running, slack.origin).catch(async (cause: unknown) => { agents.delete(id); await retire(id, running); throw cause; });

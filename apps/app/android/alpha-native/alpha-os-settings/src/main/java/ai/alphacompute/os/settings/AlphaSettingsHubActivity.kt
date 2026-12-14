@@ -25,6 +25,8 @@ import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
+import ai.alphacompute.os.settings.vault.PasswordVaultUiState
+import ai.alphacompute.os.settings.vault.VaultClipboard
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -34,6 +36,7 @@ import ai.alphacompute.nativeipc.SandboxedPlayStateMachine
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalContext
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,10 +52,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -80,12 +85,25 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
+
+        internal fun shouldConsumeLaunch(flags: Int, restored: Boolean = false): Boolean =
+            !restored && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+
+        internal fun shortcutRoute(page: String?, theme: String?): String? = when {
+            DevicePrivacyRoute.matches(page) -> DevicePrivacyRoute.ROUTE
+            page == "google" -> AlphaSettingsRoute.ACCOUNT
+            !page.isNullOrBlank() -> AlphaSettingsRoute.normalize(page)
+            AlphaThemeMode.fromId(theme) != null -> AlphaSettingsRoute.THEMES
+            else -> null
+        }
     }
 
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private lateinit var devicePrivacyController: DevicePrivacyController
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableIntStateOf(0)
+    private var driveFocusRequest by mutableStateOf<Int?>(null)
+    private var pendingUpdateCheck: Int? = null
     private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,7 +111,9 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         enableEdgeToEdge()
         devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
         devicePrivacyController.refresh()
-        applyLaunchIntent(intent)
+        if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
+            applyLaunchIntent(intent, newIntent = false)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -116,30 +136,46 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                 onDispose {}
             }
 
-            AlphaNativeTheme(
-                themeMode = state.themes.activeThemeMode,
-                systemDarkTheme = systemDark,
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides ai.alphacompute.nativeapp.common.theme.rememberAlphaTextDensity(),
+                ai.alphacompute.nativeapp.common.theme.LocalAlphaTextScaleApplied provides true,
             ) {
-                AlphaSettingsNavApp(
-                    viewModel = viewModel,
-                    devicePrivacyController = devicePrivacyController,
-                    requestedRoute = requestedRoute,
-                    routeRequestNonce = routeRequestNonce,
-                    routeFrames = routeFrames,
-                    onRouteRendered = ::routeRendered,
-                    onRouteChanged = {
-                        routeFrames.changed()
-                        screenRendered(null)
-                    },
-                )
+                AlphaNativeTheme(
+                    themeMode = state.themes.activeThemeMode,
+                    systemDarkTheme = systemDark,
+                ) {
+                    AlphaSettingsNavApp(
+                        viewModel = viewModel,
+                        devicePrivacyController = devicePrivacyController,
+                        foregroundVisit = { foregroundVisitToken },
+                        requestedRoute = requestedRoute,
+                        routeRequestNonce = routeRequestNonce,
+                        takeUpdateCheck = ::takeUpdateCheck,
+                        driveFocusRequest = driveFocusRequest,
+                        onDriveFocusHandled = { if (driveFocusRequest == it) driveFocusRequest = null },
+                        routeFrames = routeFrames,
+                        onRouteRendered = ::routeRendered,
+                        onRouteChanged = {
+                            routeFrames.changed()
+                            screenRendered(null)
+                        },
+                    )
+                }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        pendingUpdateCheck = null
+        if (!shouldConsumeLaunch(intent.flags)) return
         setIntent(intent)
-        applyLaunchIntent(intent)
+        applyLaunchIntent(intent, newIntent = true)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) VaultClipboard.expire(applicationContext)
     }
 
     override fun onResume() {
@@ -163,19 +199,40 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         screenRendered(visit())
     }
 
-    private fun applyLaunchIntent(launchIntent: Intent?) {
-        val requestedTheme = AlphaThemeMode.fromId(launchIntent?.getStringExtra(EXTRA_THEME))
-        if (requestedTheme != null) {
-            viewModel.selectThemeMode(requestedTheme)
-        }
-        val rawRoute = launchIntent?.getStringExtra(EXTRA_ROUTE)
-        if (!rawRoute.isNullOrBlank()) {
-            requestedRoute = if (DevicePrivacyRoute.matches(rawRoute)) {
-                DevicePrivacyRoute.ROUTE
-            } else {
-                AlphaSettingsRoute.normalize(rawRoute)
-            }
+    override fun onStop() {
+        pendingUpdateCheck = null
+        super.onStop()
+    }
+
+    private fun trustedUpdateEntry(newIntent: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < 35) return false
+        return runCatching {
+            val caller = if (newIntent) currentCaller else initialCaller
+            caller.getPackage() == AlphaIpcContract.CORE_PACKAGE &&
+                caller.uid == packageManager.getPackageUid(AlphaIpcContract.CORE_PACKAGE, 0) &&
+                AlphaIpcContract.hasSameSignatureAsCore(this)
+        }.getOrDefault(false)
+    }
+
+    private fun takeUpdateCheck(nonce: Int): Boolean {
+        if (pendingUpdateCheck != nonce) return false
+        pendingUpdateCheck = null
+        return nonce == routeRequestNonce && AlphaIpcContract.isInteractiveAndUnlocked(this)
+    }
+
+    private fun applyLaunchIntent(launchIntent: Intent?, newIntent: Boolean) {
+        val page = launchIntent?.getStringExtra(EXTRA_ROUTE)
+        shortcutRoute(page, launchIntent?.getStringExtra(EXTRA_THEME))?.let { route ->
+            requestedRoute = route
             routeRequestNonce += 1
+            if (page == AlphaSettingsRoute.UPDATES && launchIntent?.action == "ai.alphacompute.os.settings.OPEN" &&
+                trustedUpdateEntry(newIntent)
+            ) pendingUpdateCheck = routeRequestNonce
+        }
+        // Navigation only. The owner still chooses the level of access and confirms in Google.
+        driveFocusRequest = routeRequestNonce.takeIf {
+            page == "google" || (page == AlphaSettingsRoute.ACCOUNT &&
+                launchIntent?.getBooleanExtra("ai.alphacompute.os.settings.FOCUS_GOOGLE_DRIVE", false) == true)
         }
     }
 }
@@ -184,8 +241,12 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     devicePrivacyController: DevicePrivacyController,
+    foregroundVisit: () -> Any?,
     requestedRoute: String?,
     routeRequestNonce: Int,
+    takeUpdateCheck: (Int) -> Boolean,
+    driveFocusRequest: Int?,
+    onDriveFocusHandled: (Int) -> Unit,
     routeFrames: SettingsRouteFrames<NavBackStackEntry>,
     onRouteRendered: (NavBackStackEntry, () -> SettingsScreenFrame?) -> Unit,
     onRouteChanged: () -> Unit,
@@ -197,7 +258,7 @@ private fun AlphaSettingsNavApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
-    val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
+    val vaultState by viewModel.vaultState.collectAsState()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
     val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
@@ -271,14 +332,23 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.ACCOUNT) { entry ->
-            LaunchedEffect(Unit) {
-                viewModel.refreshAccountBilling()
-            }
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
                 val reviewed = accountState
-                PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
+                val view = androidx.compose.ui.platform.LocalView.current
+                val visit = foregroundVisit()
+                val accountCurrent = {
+                    visit != null && foregroundVisit() === visit && view.hasWindowFocus() && navController.presents(entry)
+                }
+                PlanSwitchDialog(
+                    reviewed.planSwitch,
+                    viewModel::decidePlanSwitch,
+                    onLeave = viewModel::leaveBilling,
+                    onEnter = viewModel::enterBilling,
+                )
                 AccountBillingScreen(
                     state = reviewed,
+                    driveFocusRequest = driveFocusRequest,
+                    onDriveFocusHandled = onDriveFocusHandled,
                     onBack = back,
                     onRefresh = viewModel::refreshAccountBilling,
                     onOpenSignIn = viewModel::openAccountSignIn,
@@ -293,28 +363,48 @@ private fun AlphaSettingsNavApp(
                     onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
                     onKeepSubscription = { viewModel.keepSubscription(reviewed) },
-                    onRedeemCode = viewModel::redeemSubscriptionCode,
-                    onCopyReferralCode = viewModel::copyReferralCode,
-                    onShareReferralCode = viewModel::shareReferralCode,
-                    onApplyReferralCode = viewModel::applyReferralCode,
-                    onConnectGoogle = viewModel::connectGoogleAccount,
+                    onRedeemCode = { viewModel.redeemSubscriptionCode(it, reviewed, accountCurrent) },
+                    onCopyReferralCode = { viewModel.copyReferralCode(reviewed, accountCurrent) },
+                    onShareReferralCode = { viewModel.shareReferralCode(reviewed, accountCurrent) },
+                    onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, accountCurrent) },
+                    onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
                     onDisconnectGoogle = viewModel::disconnectGoogleAccount,
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
-                    onUpgradeGoogleMailLease = viewModel::upgradeGoogleMailLease,
+                    onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )
             }
         }
 
         composable(AlphaSettingsRoute.UPDATES) { entry ->
-            LaunchedEffect(entry) {
-                entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.observeSystemUpdates() }
+            LaunchedEffect(entry, routeRequestNonce) {
+                entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    viewModel.observeSystemUpdates {
+                        takeUpdateCheck(routeRequestNonce) && navController.presents(entry)
+                    }
+                }
             }
-            SettingsDetail(SettingsHubSection.UPDATES, entry, navController, onRouteRendered) { back ->
+            val refresh = remember(entry, navController) {
+                UpdateRefreshVisit(
+                    foreground = { foregroundVisit().takeIf { navController.presents(entry) } },
+                    live = { viewModel.updatesState.value },
+                    refresh = viewModel::refreshSystemUpdates,
+                )
+            }
+            DisposableEffect(refresh) { onDispose { refresh.retire() } }
+            val drawnUpdates = updatesState
+            SideEffect { refresh.rendered(drawnUpdates) }
+            SettingsDetail(
+                SettingsHubSection.UPDATES, entry, navController, onRouteRendered,
+                covered = refresh::covered, readButtons = refresh::buttons,
+            ) { back ->
                 SystemUpdatesScreen(
-                    state = updatesState,
+                    state = drawnUpdates,
                     onBack = back,
-                    onRefresh = viewModel::refreshSystemUpdates,
+                    onRefresh = { viewModel.refreshSystemUpdates() },
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed(coordinates::fullyVisibleInWindow)
+                    },
                     onCheckForUpdates = viewModel::checkForSystemUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
                     onContinueUpdate = { id ->
@@ -325,7 +415,14 @@ private fun AlphaSettingsNavApp(
                         }
                     },
                     onOpenInstallPermission = viewModel::openUpdateInstallPermission,
-                    onOpenAndroidSystemUpdate = viewModel::openAndroidSystemUpdate,
+                    onOpenAndroidSystemUpdate = {
+                        val visit = foregroundVisit()
+                        if (visit != null && navController.presents(entry)) {
+                            viewModel.openAndroidSystemUpdate(drawnUpdates) {
+                                foregroundVisit() === visit && navController.presents(entry)
+                            }
+                        }
+                    },
                     onRequestReboot = viewModel::requestRebootConfirmation,
                     onDismissReboot = viewModel::dismissRebootConfirmation,
                     onConfirmReboot = viewModel::confirmReboot,
@@ -334,12 +431,22 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PASSWORDS) { entry ->
-            LaunchedEffect(Unit) {
-                viewModel.refreshPasswordVaultStatus()
+            val session by viewModel.residentSession.collectAsStateWithLifecycle()
+            val owner = session
+            val signIn = accountState.signIn
+            val current = remember(entry, owner, signIn.signedIn, signIn.credentialId) {
+                {
+                    val live = viewModel.accountState.value.signIn
+                    navController.currentBackStackEntry === entry && owner === viewModel.residentSession.value &&
+                        signIn.signedIn == live.signedIn && signIn.credentialId == live.credentialId
+                }
             }
             SettingsDetail(SettingsHubSection.PASSWORDS, entry, navController, onRouteRendered) { back ->
                 PasswordVaultScreen(
-                    state = vaultState,
+                    state = if (vaultState.unlocked && !viewModel.vaultVisible(vaultState.unlockVisit)) {
+                        PasswordVaultUiState()
+                    } else vaultState,
+                    current = current,
                     onBack = back,
                     onRefresh = viewModel::refreshPasswordVaultStatus,
                     onUnlockAuthenticated = viewModel::onVaultUnlockAuthenticated,
@@ -455,14 +562,23 @@ private fun AlphaSettingsNavApp(
                 OverlayChatReset()
             }
             val current = remember(entry, navController) { { navController.presents(entry) } }
+            val owner = viewModel.residentSession.collectAsStateWithLifecycle().value
+            val visit = foregroundVisit()
+            val account = accountState.signIn
+            val controls = remember(entry, owner, visit, account, routeRequestNonce) { PhoneControlReview() }
+            PhoneControlDialog(controls, owner?.epoch ?: 0L) {
+                owner != null && owner === viewModel.residentSession.value && visit != null && foregroundVisit() === visit &&
+                    account.signedIn && !account.credentialId.isNullOrBlank() && account == viewModel.accountState.value.signIn &&
+                    current() && !reset.active && viewModel.uiState.value.phoneUse.previewingProfile == null && previewVisit.heading == null
+            }
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
                 covered = {
-                    reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                    controls.active || reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
                 },
                 readChoices = choices::read,
                 readCovered = {
-                    if (reset.active) null else previewVisit.frame(
+                    if (controls.active || reset.active) null else previewVisit.frame(
                         viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
                     )
                 },
@@ -470,6 +586,7 @@ private fun AlphaSettingsNavApp(
                 PhoneUseScreen(
                     state = state.phoneUse,
                     reset = reset,
+                    controls = controls,
                     seeScreenEnabled = seeScreenEnabled,
                     askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,
@@ -518,12 +635,27 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(DevicePrivacyRoute.ROUTE) { entry ->
+            val scope = rememberCoroutineScope()
+            val owner by viewModel.residentSession.collectAsStateWithLifecycle()
+            val visit = foregroundVisit()
+            val account = accountState.signIn
+            val pii = remember(entry, owner, visit, account) {
+                viewModel.localPiiVisit(scope, owner) {
+                    visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                        account == viewModel.accountState.value.signIn
+                }
+            }
+            LifecycleResumeEffect(pii) {
+                pii.resume()
+                onPauseOrDispose { pii.pause() }
+            }
             LaunchedEffect(Unit) {
                 devicePrivacyController.refresh()
             }
             SettingsDetail(SettingsHubSection.DEVICE_PRIVACY, entry, navController, onRouteRendered) { back ->
                 DevicePrivacyScreen(
                     state = devicePrivacyState,
+                    pii = pii,
                     onBack = back,
                     onSmoothDisplayToggle = { devicePrivacyController.setSmoothDisplay(it) },
                     onAdaptiveBrightnessToggle = { devicePrivacyController.setAdaptiveBrightness(it) },
@@ -586,6 +718,13 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.LINUX_TERMINAL) { entry ->
+            val visit = foregroundVisit()
+            val owner = viewModel.residentSession.collectAsStateWithLifecycle().value
+            val account = accountState.signIn
+            val bridge = state.linuxBridge
+            LifecycleResumeEffect(entry, visit, Triple(owner, account, bridge)) {
+                onPauseOrDispose { viewModel.retireLinuxSetupCopy() }
+            }
             LaunchedEffect(Unit) {
                 if (state.linuxBridge.brokerConnected) {
                     viewModel.refreshLinuxBridgeStatus()
@@ -608,7 +747,13 @@ private fun AlphaSettingsNavApp(
                     onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
                     onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
                     onRotateToken = viewModel::rotateLinuxBridgeToken,
-                    onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                    onCopySetupCommand = {
+                        viewModel.copyLinuxBridgeSetupCommand {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry) &&
+                                owner === viewModel.residentSession.value && account == viewModel.accountState.value.signIn &&
+                                bridge === viewModel.uiState.value.linuxBridge
+                        }
+                    },
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->
                         refresh.placed(coordinates::fullyVisibleInWindow)
                     },

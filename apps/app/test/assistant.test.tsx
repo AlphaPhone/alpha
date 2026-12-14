@@ -18,6 +18,7 @@ import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import type { Detent, Event as ShellEvent } from "../gen/app__shell.ts";
 import { Machine as Layers, listed as layerListed } from "../gen/app__shell__layers.effect.vibe";
+import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
@@ -25,7 +26,9 @@ import home from "../src/home/index.tsx";
 import { savedKey, written } from "../src/home/saved.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
+import { answerChoice } from "../src/assistant/assistant.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
@@ -55,6 +58,19 @@ const mounts: Mount[] = [
   { at: "view:Settings", load: () => import("../src/settings/index.tsx") },
   { at: "settings/activity", load: () => import("../src/assistant/settingsActivity.tsx") },
 ];
+
+// spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
+it("takes the owner to Manage plan even if an exhausted allowance also suggests retry", async () => {
+  const world = scene();
+  world.ask.refusal = { failureKind: "insufficient_credits", cloudCode: "allowance_exhausted", planAction: "retry" };
+  const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home", "overlay")]);
+  write("Check my afternoon");
+  await press("Send");
+  await until(alpha, runtime, Reply, (s) => s.status === "Interrupted");
+  expect(button("Try again")).toBeUndefined();
+  await press("Manage plan");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Settings") && s.assistant === "Bar");
+});
 
 it.each([false, true])('Manage plan takes the owner from the refused reply to offers without checkout on phone %s (spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"; spec/app/account/outside.md, "Story: Keep the agent out of my account")', async (phone) => {
   const world = { ...scene(), phone };
@@ -365,6 +381,105 @@ it('Keeps unverified scratch separate when the resident owner returns (spec/app/
   await runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
   await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open");
   expect([composerText(), [...world.ask.drafts.values()].some((draft) => draft.includes("Unverified scratch"))]).toEqual(["", false]);
+});
+
+// spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+it("A reply option sends its words without running an owner-only voice command", async () => {
+  const world = { ...scene(), phone: true };
+  const { alpha, runtime } = await openAssistant(world);
+  world.ask.nextReplyChunks = ["Which option?\n[CHOICE:maps-share id=pick]\nUse local voice=First option\nNeither=Neither option\n[/CHOICE]"];
+  write("Show options");
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
+  await drawn(() => vi.waitFor(() => expect(button("First option")?.disabled).toBe(false)));
+  const before = alpha.runtime.runSync(AccountShelf).snapshot().voiceMode;
+  await press("First option");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+  expect(alpha.runtime.runSync(AccountShelf).snapshot().voiceMode).toBe(before);
+  expect(world.ask.said).toEqual(["Show options", "Use local voice"]);
+});
+
+// spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"; spec/app/assistant/composer.md, "A reply choice holds only the answer in an empty composer"
+it("Only a current reply can answer, without taking a draft or quote, and a refused sending mark returns the question", async () => {
+  const world = { ...scene(), phone: true };
+  const { alpha, runtime } = await openAssistant(world);
+  world.ask.nextReplyChunks = ["The station is nearby.\n[CHOICE:maps-share id=station]\nShare the station.=Share station\nDo not share.=Keep private\n[/CHOICE]"];
+  write("Where is the station?");
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
+  const available = () => drawn(() => vi.waitFor(() => expect(button("Share station")?.disabled).toBe(false)));
+  await available();
+  const board = runtime.runSync(Talk).board;
+  const chats = runtime.runSync(Effect.flatMap(Chats, (machine) => machine.get()));
+  const seat = board.draftSeat;
+  const line = board.page(chats.page.ticket).at(-1);
+  if (!seat || !line) throw new Error("missing current reply");
+  const selection = { conversation: chats.chosen, page: chats.page.ticket, message: board.numbered(line.id) };
+  const placed = () => runtime.runSync(Effect.flatMap(Shell, (machine) => machine.get()));
+  const offer = { seat, selection, line, route: placed().route, question: "station", value: "Share the station." };
+  const tap = (choice = { ...offer, route: placed().route }) => drawn(() => runtime.runPromise(answerChoice(choice)));
+  await tap({ ...offer, value: "Not one of the offered answers." });
+  await tap({ ...offer, seat: { ...seat } });
+  const reviews = runtime.runSync(CalendarReviews).asked;
+  await drawn(() => {
+    reviews.file(chats.chosen, line.id, [{ action: "CALENDAR", data: { approvalRequestId: "visit-review" } }]);
+    reviews.show("ChangeUnderWay", "visit-review");
+  });
+  await drawn(() => vi.waitFor(() => expect(button("Share station")?.disabled).toBe(true)));
+  await tap();
+  expect(world.ask.said).toEqual(["Where is the station?"]);
+  await drawn(() => reviews.show("ChangeEnded", "visit-review"));
+  await available();
+  const starting = placed().assistant;
+  const changePanel = (event: ShellEvent) => drawn(() => runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
+  await changePanel({ type: "goBack" });
+  if (placed().assistant !== "Bar") await changePanel({ type: "goBack" });
+  await tap(offer);
+  await changePanel({ type: "raise", detent: starting });
+  await available();
+  expect(placed().route).not.toBe(offer.route);
+  await tap(offer);
+  expect(world.ask.said).toEqual(["Where is the station?"]);
+  await until(alpha, runtime, Voice, (s) => s.warmed);
+  await press("Talk");
+  await until(alpha, runtime, Voice, (s) => s.phase === "Listening" && s.mic === "On");
+  await tap();
+  expect(runtime.runSync(Effect.flatMap(Chats, (machine) => machine.get())).answered).not.toContain("station");
+  await press("Stop voice conversation");
+  await until(alpha, runtime, Voice, (s) => s.phase === "Idle");
+  if (runtime.runSync(Effect.flatMap(Shell, (machine) => machine.get())).assistant === "Bar") await press("Open conversation");
+  await available();
+  onMessage("Where is the station?", "Reply");
+  await until(alpha, runtime, Composer, (s) => s.editor.quote > 0);
+  await drawn(() => vi.waitFor(() => expect(button("Share station")?.disabled).toBe(true)));
+  await tap();
+  expect(button("Remove quote")).toBeDefined();
+  await press("Remove quote");
+  write("Keep my words");
+  await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+  await tap();
+  expect(composerText()).toBe("Keep my words");
+  write("");
+  await available();
+  await drawn(() => runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.send({ type: "reread" }))));
+  await until(alpha, runtime, Chats, (s) => s.page.ticket > selection.page && s.page.status === "Loaded");
+  await available();
+  await tap();
+  expect(runtime.runSync(Effect.flatMap(Chats, (machine) => machine.get())).answered).not.toContain("station");
+  expect([composerText(), world.ask.said]).toEqual(["", ["Where is the station?"]]);
+
+  world.ask.draftReadsFail = true;
+  await press("Share station");
+  await until(alpha, runtime, Composer, (s) => s.failing && s.away === "Free");
+  expect(runtime.runSync(Effect.flatMap(Chats, (machine) => machine.get())).answered).not.toContain("station");
+  expect([composerText(), world.ask.said]).toEqual(["Share the station.", ["Where is the station?"]]);
+  world.ask.draftReadsFail = false;
+  write("");
+  await drawn(() => runtime.runPromise(Effect.flatMap(Composer, (machine) => machine.send({ type: "retry" }))));
+  await available();
+  await press("Keep private");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+  expect(world.ask.said).toEqual(["Where is the station?", "Do not share."]);
 });
 
 it('Restoring an existing chat never adopts the draft from a vanished one (spec/app/assistant/composer.md, "Story: Write in the conversation showing")', async () => {
@@ -1193,7 +1308,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === asked + 1 && s.turn.reply === "Complete");
     await until(alpha, runtime, Reply, (s) => s.status === "Settled");
-    await drawn(() => vi.waitFor(() => expect(button("Share location")).toBeDefined()));
+    await drawn(() => vi.waitFor(() => expect(button("Share location")?.disabled).toBe(false)));
     const share = button("Share location");
     act(() => { share?.click(); share?.click(); });
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === asked + 2 && s.turn.reply === "Complete");
@@ -1619,7 +1734,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
     world.ask.kept.set("c8", { roomId: "r8", title: "Dinner", messages: Array.from({ length: 205 }, (_, at) => ({
-      id: `history-${at + 1}`, role: "user", text: `History ${at + 1}`,
+      id: `history-${at + 1}`, role: at === 4 ? "assistant" : "user",
+      text: at === 4 ? "History 5\n[CHOICE:maps-share id=old]\nOld place.=Share old place\nNo.=No\n[/CHOICE]" : `History ${at + 1}`,
     })) });
     const long = await open(world, mounts);
     runtime = assistant.runtime(long.alpha);
@@ -1636,6 +1752,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await press("Earlier");
       await until(long.alpha, runtime, Chats, (s) => s.page.status === "Loaded" && s.page.ticket > laterPage);
       expect([lines()[0], lines().at(-1), button("Earlier")]).toEqual(["History 1", "History 106", undefined]);
+      // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+      expect(button("Share old place")).toBeUndefined();
       expect(button("Remove quote")?.parentElement?.textContent).toContain("History 205");
 
       const earlierPage = currentPage();

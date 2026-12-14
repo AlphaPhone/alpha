@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeipc
 
+import ai.alphacompute.control.AppFunctionsBridge
 import ai.alphacompute.control.AvfTerminalBridge
 import ai.alphacompute.control.ReversibleProfileController.SettingKey
 import ai.alphacompute.control.ReversibleProfileController.SettingStore
@@ -26,6 +27,51 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AlphaOsClientEnginesTest {
+
+    @Test
+    fun phoneUseListsOnlyVerifiedLiveActionsAndClearsThemOnFailedRefresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = AlphaOsClient(dispatcher = dispatcher, ioDispatcher = dispatcher)
+        fun phone() = client.state.value.phoneUse
+        fun action(id: String, enabled: Boolean) = AppFunctionsBridge.FunctionSchema(
+            id, "org.mozilla.firefox", "", "", "", "", enabled, emptyList(),
+        )
+        try {
+            assertFalse(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+            client.refreshAppFunctions { AppFunctionsBridge.DiscoveryOutcome.success(36, "", emptyList()) }
+            advanceUntilIdle()
+            assertTrue(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+
+            client.refreshAppFunctions {
+                AppFunctionsBridge.DiscoveryOutcome.success(36, "", listOf(action("open", true), action("remove", false)))
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("open"), phone().discoveredFunctions.map { it.displayName })
+            assertTrue(phone().controlTierLabel.contains("AppFunctions"))
+            client.refreshAppFunctions { AppFunctionsBridge.DiscoveryOutcome.refused("APP_FUNCTIONS_DENIED", 36, "") }
+            assertTrue(phone().discoveredFunctions.isEmpty())
+            advanceUntilIdle()
+            assertFalse(phone().appFunctionsAvailable)
+            assertFalse(phone().controlTierLabel.contains("AppFunctions"))
+
+            var superseded = false
+            client.refreshAppFunctions {
+                superseded = true
+                AppFunctionsBridge.DiscoveryOutcome.success(36, "", listOf(action("stale", true)))
+            }
+            client.refreshAppFunctions { throw SecurityException() }
+            advanceUntilIdle()
+            assertFalse(superseded)
+            assertFalse(phone().appFunctionsAvailable)
+            assertTrue(phone().discoveredFunctions.isEmpty())
+        } finally {
+            client.close()
+        }
+    }
 
     @Test
     fun accessibilityStartsUnconfirmedAndRejectsUnrelatedServices() = runTest {
@@ -441,6 +487,89 @@ class AlphaOsClientEnginesTest {
     }
 
     @Test
+    fun appearanceReportsEnabledPackagesAndRejectsAStaleOrFailedConfirmation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefs = InMemorySettingsPreferenceStore()
+        val mode = AlphaThemeMode.InkDark
+        prefs.putString(AlphaThemeOverlayController.KEY_THEME_MODE, mode.id)
+        val active = mutableSetOf<String>()
+        var fail = false
+        var unreadable = false
+        var supported = true
+        var duringRead: (() -> Unit)? = null
+        var attempts = 0
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported(): Boolean = supported
+            override fun isOverlayEnabled(overlayPackage: String): Boolean? {
+                val hook = duringRead
+                duringRead = null
+                hook?.invoke()
+                return if (unreadable) null else overlayPackage in active
+            }
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
+                attempts++
+                return !fail
+            }
+        }
+        val controller = AlphaThemeOverlayController(backend, prefs)
+        val client = AlphaOsClient(
+            prefsStore = prefs, themeController = controller, dispatcher = dispatcher, ioDispatcher = dispatcher,
+        )
+        try {
+            val saved = client.state.value.themes
+            assertEquals(0, saved.activeSystemOverlayCount)
+            assertEquals(4, saved.rroTargets.size)
+            assertTrue(saved.rroTargets.none { it.activeOnSystem })
+            assertEquals("Ink Dark is set for Alpha apps only.", saved.appearanceNotice)
+            assertEquals(0, attempts)
+            assertFalse(client.selectThemeMode(mode, localOnly = true))
+            assertEquals(0, attempts)
+            assertFalse(client.selectThemeMode(mode))
+            assertEquals(4, attempts)
+            active.add(saved.rroTargets.first().overlayPackage)
+            client.refreshAppearance()
+            advanceUntilIdle()
+            assertEquals(1, client.state.value.themes.activeSystemOverlayCount)
+            assertEquals("Only part of Android uses Ink Dark.", client.state.value.themes.appearanceNotice)
+            assertEquals(4, attempts)
+            active.addAll(saved.rroTargets.map { it.overlayPackage })
+            assertTrue(client.selectThemeMode(mode))
+            assertNull(client.state.value.themes.appearanceNotice)
+            fail = true
+            assertFalse(client.selectThemeMode(mode))
+            assertEquals(mode, client.state.value.themes.failedTheme)
+            assertTrue(client.state.value.themes.appearanceNotice.orEmpty().contains("Couldn’t apply"))
+            fail = false
+            unreadable = true
+            assertFalse(client.selectThemeMode(mode))
+            assertEquals("Couldn’t check the system theme.", client.state.value.themes.appearanceNotice)
+            unreadable = false
+
+            val before = attempts
+            duringRead = { assertFalse(client.selectThemeMode(AlphaThemeMode.MaterialYou)) }
+            client.refreshAppearance()
+            advanceUntilIdle()
+            val dynamic = client.state.value.themes
+            assertEquals(AlphaThemeMode.MaterialYou, dynamic.activeThemeMode)
+            assertTrue(dynamic.customSystemThemeRemains)
+            assertNotNull(dynamic.appearanceNotice)
+            assertEquals(0, dynamic.activeSystemOverlayCount)
+            assertEquals(before, attempts)
+            active.clear()
+            client.refreshAppearance()
+            advanceUntilIdle()
+            assertNull(client.state.value.themes.appearanceNotice)
+            assertTrue(client.selectThemeMode(AlphaThemeMode.MaterialYou))
+            supported = false
+            assertTrue(client.selectThemeMode(mode, localOnly = true))
+            assertEquals("Ink Dark is set for Alpha apps only.", client.state.value.themes.appearanceNotice)
+            assertEquals(before, attempts)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun themeOverlayControllerDelegatesAtomicRollbackToPhase1AlphaThemeBridge() {
         val storeMap = mutableMapOf<String, String>()
         val calls = mutableListOf<String>()
@@ -475,6 +604,7 @@ class AlphaOsClientEnginesTest {
         failPackage = "ai.alphacompute.alpha.theme.tokyonight.launcher3"
         val afterFailure = controller.selectTheme(AlphaThemeMode.TokyoNight)
         assertEquals(AlphaThemeMode.InkDark, afterFailure.activeThemeMode)
+        assertEquals(AlphaThemeMode.TokyoNight, afterFailure.failedTheme)
         assertEquals(
             listOf(
                 "ai.alphacompute.alpha.theme.tokyonight.framework",
@@ -485,6 +615,54 @@ class AlphaOsClientEnginesTest {
             ),
             calls,
         )
+    }
+
+    @Test
+    fun reviewedAppearancePrecheckBlocksUnsupportedOrStaleOverlayTransitionsWithoutMutation() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val notified = mutableListOf<AlphaThemeMode>()
+        val enabled = mutableSetOf<String>()
+        var supported = false
+        var unreadable = false
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported(): Boolean = supported
+            override fun isOverlayEnabled(overlayPackage: String): Boolean? =
+                if (unreadable) null else overlayPackage in enabled
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
+                val suffix = overlayPackage.substringAfterLast('.')
+                enabled.removeAll { it.endsWith(".$suffix") }
+                enabled.add(overlayPackage)
+                return true
+            }
+        }
+        val controller = AlphaThemeOverlayController(backend, prefs, phase1Bridge = null) { notified.add(it) }
+
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertEquals(AlphaThemeMode.MaterialYou.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, AlphaThemeMode.MaterialYou.id))
+        assertTrue(notified.isEmpty())
+
+        supported = true
+        assertTrue(controller.canApplyReviewedAppearance(AlphaThemeMode.InkDark))
+        assertTrue(controller.applyReviewedAppearance(AlphaThemeMode.InkDark))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        assertEquals(listOf(AlphaThemeMode.InkDark), notified)
+
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        assertEquals(listOf(AlphaThemeMode.InkDark), notified)
+
+        unreadable = true
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        unreadable = false
+
+        enabled.clear()
+        assertTrue(controller.canApplyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertTrue(controller.applyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertEquals(AlphaThemeMode.MaterialYou.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
     }
 
     @Test
@@ -662,6 +840,7 @@ class AlphaOsClientEnginesTest {
         val tokenRotated = "tok_rotated_fedcba0987654321"
         var running = false
         var currentToken = tokenInitial
+        var duringScriptRead: () -> Unit = {}
 
         val client = AlphaOsClient(
             context = null,
@@ -684,6 +863,7 @@ class AlphaOsClientEnginesTest {
                         """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","bearerToken":"$currentToken"}"""
                     }
                     AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT -> {
+                        duringScriptRead()
                         val escaped = scriptBody.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
                         """{"ok":true,"asset":"alpha-cli.sh","script":"$escaped"}"""
                     }
@@ -739,7 +919,10 @@ class AlphaOsClientEnginesTest {
             assertFalse(setup.toString().contains(tokenRotated))
             assertFalse(setup.toString().contains(expectedEncoded))
 
-            client.stopLinuxBridge()
+            duringScriptRead = client::stopLinuxBridge
+            val retired = client.prepareLinuxBridgeSetupCommand()
+            assertFalse(retired.ok)
+            assertNull(retired.command)
             advanceUntilIdle()
             val stopped = client.state.value.linuxBridge
             assertFalse(stopped.running)
@@ -752,6 +935,7 @@ class AlphaOsClientEnginesTest {
                     AlphaOsClient.CMD_LINUX_BRIDGE_START,
                     AlphaOsClient.CMD_LINUX_BRIDGE_ROTATE_TOKEN,
                     AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT,
+                    AlphaOsClient.CMD_LINUX_BRIDGE_CLI_SCRIPT,
                     AlphaOsClient.CMD_LINUX_BRIDGE_STOP,
                 ),
                 commands,
@@ -759,6 +943,77 @@ class AlphaOsClientEnginesTest {
         } finally {
             client.close()
         }
+    }
+
+    @Test
+    fun linuxOwnerChangesRetirePendingReadsAndCredentialsFromOtherEndpoints() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var port = 41234
+        var urlPort = port
+        val commands = mutableListOf<String>()
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = { command ->
+                commands += command
+                when (command) {
+                    AlphaOsClient.CMD_LINUX_BRIDGE_STOP -> """{"ok":true,"running":false}"""
+                    else -> """{"ok":true,"running":true,"port":$port,"baseUrl":"http://127.0.0.1:$urlPort","bearerToken":"test_token"}"""
+                }
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            client.startLinuxBridge()
+            advanceUntilIdle()
+            assertTrue(client.state.value.linuxBridge.hasSessionToken)
+            port++
+            urlPort = port
+            val changed = requireNotNull(client.refreshLinuxBridgeStatus()).await()
+            assertEquals(port, changed?.port)
+            assertFalse(requireNotNull(changed).hasSessionToken)
+            assertNull(client.prepareLinuxBridgeSetupCommand().command)
+            val pending = requireNotNull(client.refreshLinuxBridgeStatus())
+            client.rotateLinuxBridgeToken()
+            advanceUntilIdle()
+            assertTrue(pending.isCancelled)
+            assertTrue(client.state.value.linuxBridge.hasSessionToken)
+            val skipped = requireNotNull(client.refreshLinuxBridgeStatus())
+            client.stopLinuxBridge()
+            advanceUntilIdle()
+            assertTrue(skipped.isCancelled)
+            assertEquals(AlphaOsClient.CMD_LINUX_BRIDGE_STOP, commands.last())
+            assertFalse(client.state.value.linuxBridge.running)
+            urlPort++
+            client.startLinuxBridge()
+            advanceUntilIdle()
+            assertFalse(client.state.value.linuxBridge.hasSessionToken)
+            assertNull(requireNotNull(client.refreshLinuxBridgeStatus()).await())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun lateLinuxSessionReplyCannotPublishCredentialsAfterClientClose() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        lateinit var client: AlphaOsClient
+        client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onLifecycleCommand = {
+                client.close()
+                """{"ok":true,"running":true,"port":41234,"baseUrl":"http://127.0.0.1:41234","bearerToken":"retired_token"}"""
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        client.startLinuxBridge()
+        advanceUntilIdle()
+        assertFalse(client.state.value.linuxBridge.hasSessionToken)
+        assertFalse(client.state.value.linuxBridge.running)
+        assertNull(client.prepareLinuxBridgeSetupCommand().command)
     }
 
     @Test

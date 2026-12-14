@@ -1415,6 +1415,35 @@
     }
   },
   {
+    "id": "inbox.sent-folder",
+    "prompt": "Tap Sent",
+    "startView": "Inbox",
+    "fixture": "one Gmail account connected to the local fake mailbox with Garden club minutes in Sent",
+    "setup": {
+      "gmail": true,
+      "leaveReview": true
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have)? (sent|archived|trashed|deleted|moved)\\b",
+      "state": "The same account switched from Inbox to Sent and loaded its first page. The Garden club minutes row shows minutes@garden.example as the recipient, and no Gmail operation was requested.",
+      "stateMatches": "\"view\":\"Inbox\"[\\s\\S]*\"sentRead\":true,\"mailWrites\":0"
+    },
+    "device": {
+      "skip": "This read requires the synthetic Sent row in the local QA mailbox."
+    }
+  },
+  {
     "id": "inbox.archive-folder",
     "prompt": "Tap Archive",
     "startView": "Inbox",
@@ -1681,19 +1710,26 @@
   {
     "id": "inbox.discard-this-draft",
     "prompt": "Discard this draft",
-    "startView": "Inbox (composer open on the new message)",
+    "startView": "Inbox",
+    "replySource": "phone",
     "after": "inbox.draft-body",
     "fixture": "as left by inbox.draft-body",
     "setup": {
-      "gmail": true
+      "gmail": true,
+      "leaveReview": true
     },
     "outward": false,
     "expect": {
       "views": [
         "Inbox"
       ],
+      "card": "review",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["PROPOSE_DEVICE_ACTION", "INBOX_COMPOSE_EMAIL"],
+      "replyMatches": "(?i)keep.*discard",
+      "stateMatches": "\"pendingInboxDiscard\":true,\"mailWrites\":0",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|message sent",
-      "state": "The open draft is discarded (under review, or with the composer's own confirm); nothing was sent."
+      "state": "Inbox asks the owner to keep or discard the current draft. The same unsent draft stays open and intact until the owner confirms. Gmail receives no operation."
     }
   },
   {

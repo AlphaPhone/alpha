@@ -3,14 +3,14 @@
 import { withoutMapsCards } from "@elizaos/plugin-maps-client";
 import { replyWords } from "@repo/ui";
 
-/** A share question a Maps reply asks: the answers it offers, each sent as the owner's words. */
+/** A named question in a recorded reply with the answers it offers, each sent as the owner's words. */
 export interface ShareChoice {
   readonly id: string;
   readonly options: readonly { readonly value: string; readonly label: string }[];
 }
 
 const fence = /^[ \t]{0,3}(`{3,}|~{3,})/;
-const shareOpen = /^\s*\[CHOICE:maps-share id=([A-Za-z0-9_-]{1,128})\]\s*$/;
+const shareOpen = /^\s*\[CHOICE(?::([A-Za-z0-9._:-]{1,160}))?[ \t]+id=([A-Za-z0-9._:-]{1,128})(?:[ \t]+allow_custom)?\]\s*$/;
 const choiceClose = /^\s*\[\/CHOICE\]\s*$/;
 const formOpen = /^\s*\[FORM\]/;
 const formClose = /\[\/FORM\]\s*$/;
@@ -59,9 +59,9 @@ export function withoutTurnTags(text: string, streaming = false): string {
 }
 
 /**
- * A reply read for the owner, without the agent's turn tag: its Maps cards (eliza's recognizer), its Maps share questions,
+ * A reply read for the owner, without the agent's turn tag: its Maps cards (eliza's recognizer), its named questions,
  * its forms and any tool call the model wrote out as text (`<tool_call>` or `<function=` to its closing tag) taken out of the
- * words, outside a code fence only and never across a fence, with each share question's answers kept; the prose left around a
+ * words, outside a code fence only and never across a fence, with each question's answers kept; the prose left around a
  * tool call is read again as one line, which loses only its own trailing blanks. Any other block reads as text. While the
  * reply is still `streaming`, a block that has not closed, and a last line that may still become one, are held back; in a
  * finished reply an unclosed block stays as text. @throws {never}
@@ -69,7 +69,7 @@ export function withoutTurnTags(text: string, streaming = false): string {
 export function replyBlocks(text: string, streaming = false): Blocks {
   const lines = withoutMapsCards(withoutTurnTags(text, streaming)).split(/\r?\n/);
   const kept: string[] = [];
-  const choices: ShareChoice[] = [];
+  const choices = new Map<string, ShareChoice | null>();
   let fenced = false;
   for (let at = 0; at < lines.length; at++) {
     const line = lines[at] ?? "";
@@ -123,9 +123,9 @@ export function replyBlocks(text: string, streaming = false): Blocks {
     }
     const closes = share !== null ? choiceClose : formOpen.test(line) ? formClose : cardClose;
     let end = at;
-    while (end < lines.length && !closes.test(lines[end] ?? "")) end++;
-    if (end >= lines.length) {
-      if (streaming) break;
+    while (end < lines.length && !fence.test(lines[end] ?? "") && !closes.test(lines[end] ?? "")) end++;
+    if (end >= lines.length || fence.test(lines[end] ?? "")) {
+      if (streaming && end >= lines.length) break;
       kept.push(line);
       continue;
     }
@@ -134,13 +134,23 @@ export function replyBlocks(text: string, streaming = false): Blocks {
       at = end;
       continue;
     }
-    const body = lines.slice(at + 1, end).map((entry) => option.exec(entry.trim()));
-    if (share !== null && body.length === 2 && body.every((found) => found !== null)) {
-      choices.push({ id: share[1] ?? "", options: body.map((found) => ({ value: (found?.[1] ?? "").trim(), label: (found?.[2] ?? "").trim() })) });
+    if (share !== null) {
+      const scope = share[1];
+      const rawId = share[2] ?? "";
+      const id = scope === "maps-share" ? rawId : (scope ?? "") + "/" + rawId;
+      const options = lines.slice(at + 1, end).map((entry) => {
+        const found = option.exec(entry.trim());
+        return { value: (found?.[1] ?? "").trim(), label: (found?.[2] ?? "").trim() };
+      });
+      const distinct = (field: "label" | "value") => new Set(options.map((one) => one[field].replace(/\s+/gu, " ").toLowerCase())).size === options.length;
+      const allowed = !choices.has(id) && options.length >= 2 && (scope !== "maps-share" || options.length === 2) && options.every((one) => one.value !== "" && one.label !== "")
+        && distinct("value") && distinct("label");
+      if (scope !== "maps-share" && options.length < 2) kept.push(...lines.slice(at, end + 1));
+      choices.set(id, allowed ? { id, options } : null);
     }
     at = end;
   }
-  return { words: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), choices };
+  return { words: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), choices: streaming ? [] : [...choices.values()].filter((one) => one !== null) };
 }
 
 /**

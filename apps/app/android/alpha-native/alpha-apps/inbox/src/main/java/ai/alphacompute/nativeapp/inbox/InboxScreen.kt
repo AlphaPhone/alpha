@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.StarBorder
@@ -169,14 +170,15 @@ internal fun InboxScreen(
     onRestore: (String) -> Unit,
     onUndoAction: () -> Unit,
     onClearPendingUndo: (Long) -> Unit,
-    onMarkUnread: (String) -> Unit,
+    onToggleRead: () -> Unit,
     onDownloadAttachment: (String, MailAttachment) -> Unit,
     onOpenCompose: () -> Unit,
     onOpenReply: (MailSummary, Boolean) -> Unit,
     onOpenForward: (MailSummary) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
-    onSendDraft: () -> Unit,
+    onSendDraft: (String?) -> Unit,
     onCloseCompose: () -> Unit,
+    onAnswerDiscard: (Boolean) -> Unit,
     onConfirmReplaceDraft: () -> Unit = {},
     onDismissPendingDraft: () -> Unit = {},
     onConnectGoogle: () -> Unit,
@@ -214,6 +216,7 @@ internal fun InboxScreen(
             InboxComposeView(
                 draft = uiState.composeDraft,
                 pendingReplacement = uiState.pendingComposeDraft,
+                unconfirmedSend = uiState.unconfirmedSend,
                 canReplace = uiState.composeSender == null || uiState.composeAccount != null,
                 fromEmail = uiState.composeAccount?.email,
                 senderChoices = uiState.senderChoices,
@@ -224,6 +227,7 @@ internal fun InboxScreen(
                 onUpdateDraft = onUpdateDraft,
                 onSend = onSendDraft,
                 onClose = onCloseCompose,
+                onDiscard = onAnswerDiscard.takeIf { uiState.discarding },
                 onConfirmReplaceDraft = onConfirmReplaceDraft,
                 onDismissPendingDraft = onDismissPendingDraft,
             )
@@ -242,7 +246,7 @@ internal fun InboxScreen(
                 onTrash = onTrash,
                 onRestore = onRestore,
                 onToggleStar = onToggleStar,
-                onMarkUnread = onMarkUnread,
+                onToggleRead = onToggleRead,
                 onDownloadAttachment = onDownloadAttachment,
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
@@ -733,10 +737,11 @@ private fun InboxSenderAvatar(
     val resolved = remember(from, displayName) {
         InboxSenderAvatarPalette.resolve(rawFrom = from, displayName = displayName)
     }
-    var loadedAvatar by remember(from, allowRemoteLogos) {
+    val revision = avatarLoader.contactRevision
+    var loadedAvatar by remember(avatarLoader, revision, from, allowRemoteLogos) {
         mutableStateOf(avatarLoader.peek(from, allowRemoteLogos))
     }
-    LaunchedEffect(from, allowRemoteLogos) {
+    LaunchedEffect(avatarLoader, revision, from, allowRemoteLogos) {
         loadedAvatar = avatarLoader.load(from, allowRemoteLogos)
     }
 
@@ -1014,6 +1019,18 @@ private fun MailThreadRow(
     }
 }
 
+// spec/app/inbox/marking.md, "Story: Mark mail read or unread"
+@Composable
+internal fun InboxReadToggle(uiState: InboxUiState, onToggle: () -> Unit) {
+    val target = uiState.readTarget ?: return
+    IconButton(onClick = onToggle, modifier = Modifier.size(48.dp), enabled = !uiState.isOperating) {
+        Icon(
+            imageVector = if (target.isUnread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
+            contentDescription = if (target.isUnread) "Mark read" else "Mark unread",
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InboxMessageViewer(
@@ -1029,7 +1046,7 @@ private fun InboxMessageViewer(
     onTrash: (String) -> Unit,
     onRestore: (String) -> Unit,
     onToggleStar: (String) -> Unit,
-    onMarkUnread: (String) -> Unit,
+    onToggleRead: () -> Unit,
     onDownloadAttachment: (String, MailAttachment) -> Unit,
     onShowImages: (String) -> Unit,
     onOpenLink: (String) -> Unit,
@@ -1083,9 +1100,7 @@ private fun InboxMessageViewer(
                                     tint = if (activeSummary.isStarred) AlphaTheme.colors.warn else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
-                            IconButton(onClick = { onMarkUnread(activeSummary.id) }) {
-                                Icon(Icons.Outlined.MarkEmailUnread, contentDescription = "Mark unread")
-                            }
+                            InboxReadToggle(uiState, onToggleRead)
                             if (!inTrash) {
                                 IconButton(onClick = { onTrash(activeSummary.id) }, enabled = !uiState.isOperating) {
                                     Icon(Icons.Outlined.Delete, contentDescription = "Trash")
@@ -1956,6 +1971,7 @@ private fun RemoteMessageImageItem(
 private fun InboxComposeView(
     draft: ComposeDraft,
     pendingReplacement: ComposeDraft?,
+    unconfirmedSend: String?,
     canReplace: Boolean,
     fromEmail: String?,
     senderChoices: List<GoogleMailAccount>,
@@ -1964,11 +1980,57 @@ private fun InboxComposeView(
     snackbarHostState: SnackbarHostState,
     onSelectSender: (String) -> Unit,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
-    onSend: () -> Unit,
+    onSend: (String?) -> Unit,
     onClose: () -> Unit,
+    onDiscard: ((Boolean) -> Unit)?,
     onConfirmReplaceDraft: () -> Unit,
     onDismissPendingDraft: () -> Unit,
 ) {
+    val savedInGmail = draft.draftId != null || draft.expectedDigest != null
+    val ready = onDiscard == null && canSend && !isSending && !savedInGmail && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank()
+    if (onDiscard != null && pendingReplacement == null && !isSending) {
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = { onDiscard(false) },
+            title = { Text("Discard this draft?") },
+            text = {
+                val detail = when {
+                    unconfirmedSend != null -> "This email may already have been sent. Discarding the draft won’t recall it."
+                    savedInGmail -> "Your copy in Gmail Drafts will stay there."
+                    else -> "This removes the draft from this phone."
+                }
+                Text(detail, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = { TextButton(onClick = { onDiscard(true) }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { onDiscard(false) }) { Text("Keep") } },
+        )
+    }
+    var reviewAgain by remember(unconfirmedSend, draft, fromEmail, pendingReplacement, ready) { mutableStateOf(false) }
+    if (reviewAgain && unconfirmedSend != null && ready && pendingReplacement == null) {
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = { reviewAgain = false },
+            title = { Text("Send this email again?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("The previous email may already have arrived. Sending again could deliver a duplicate.")
+                    Text("From $fromEmail")
+                    Text("To ${draft.toText}")
+                    if (draft.ccText.isNotBlank()) Text("Cc ${draft.ccText}")
+                    if (draft.bccText.isNotBlank()) Text("Bcc ${draft.bccText}")
+                    Text(draft.subject)
+                    draft.forwardAttachments?.attachments?.forEach { Text(it.name) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    reviewAgain = false
+                    onSend(unconfirmedSend)
+                }) { Text("Send again") }
+            },
+            dismissButton = { TextButton(onClick = { reviewAgain = false }) { Text("Cancel") } },
+        )
+    }
     if (pendingReplacement != null) {
         AlertDialog(
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
@@ -2020,8 +2082,8 @@ private fun InboxComposeView(
                     },
                     actions = {
                         FilledIconButton(
-                            onClick = onSend,
-                            enabled = canSend && !isSending && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank(),
+                            onClick = { if (unconfirmedSend == null) onSend(null) else reviewAgain = true },
+                            enabled = ready && pendingReplacement == null,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = AlphaBrandBlue,
                                 contentColor = Color.White,
@@ -2041,7 +2103,7 @@ private fun InboxComposeView(
                             } else {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send",
+                                    contentDescription = if (unconfirmedSend == null) "Send" else "Review sending again",
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -2060,6 +2122,13 @@ private fun InboxComposeView(
                 .imePadding()
                 .padding(bottom = if (imeVisible) 16.dp else INBOX_DOCK_CLEARANCE),
         ) {
+            if (unconfirmedSend != null || savedInGmail) {
+                Text(
+                    text = if (unconfirmedSend != null) UNCONFIRMED_SEND_NOTICE else SAVED_DRAFT_NOTICE,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             if (fromEmail.isNullOrBlank()) {
                 if (senderChoices.isNotEmpty()) {
                     Column(
@@ -2156,7 +2225,7 @@ private fun InboxComposeView(
             ) {
                 if (draft.bodyText.isEmpty()) {
                     Text(
-                        text = INBOX_BODY,
+                        text = "Write your message",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

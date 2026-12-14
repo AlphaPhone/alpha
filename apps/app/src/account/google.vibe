@@ -126,20 +126,31 @@ export effect function refreshGoogleAccounts(signIn: number): void!!(Google.Mach
   }
 }
 
-effect function readGoogleAccounts(check: number): Google.Event!!GooglePorts {
+effect function readGoogleAccounts(check: number, requestedBy: number | undefined): Google.Event!!GooglePorts {
   const shelf = try AccountShelf
   const machine = try Google.Machine
   const consent = try GoogleConsent
-  const owner = shelf.snapshot().identity
   const refused: Google.Event = { type: "listed", ticket: check, ok: false, links: [] }
-  if (owner === undefined || !Google.canListed(try machine.get(), check)) return refused
+  // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+  const session = try Session.Machine
+  if (requestedBy !== undefined && (try session.get()).store.status === "Loading") {
+    try Stream.runHead(Stream.filter(session.changes, (state) => state.store.status !== "Loading" || Session.currentSignIn(state) !== requestedBy))
+  }
+  const bound = try session.get()
+  const signIn = Session.currentSignIn(bound)
+  if (requestedBy !== undefined && requestedBy !== signIn) return refused
+  const owner = shelf.snapshot().identity
+  if (owner === undefined || signIn <= 0 || bound.account !== owner.id || bound.authority !== authorityOf(owner) ||
+      !Google.canListed(try machine.get(), check)) return refused
   let heldForLease = false
   const entries = ask(Cloud, HttpClientRequest.get("/api/v1/eliza/google/accounts"), GoogleAccountsList) catch (cause) => {
     if (cause instanceof Refused && cause.reason === leaseRefusalReason) heldForLease = true
     return undefined
   }
+  const after = try session.get()
   const current = shelf.snapshot().identity
-  if (current === undefined || authorityOf(current) !== authorityOf(owner) || !Google.canListed(try machine.get(), check)) return refused
+  if (current === undefined || Session.currentSignIn(after) !== signIn || after.authority !== bound.authority ||
+      authorityOf(current) !== bound.authority || !Google.canListed(try machine.get(), check)) return refused
   try consent.setLeaseNeeded(heldForLease)
   const mapped = entries === undefined ? undefined : mappedAccounts(entries)
   if (mapped === undefined) return refused
@@ -188,11 +199,12 @@ effect function disconnectGoogleAccount(ticket: number, account: number): void!!
   try finishGoogleDisconnect(ticket)
 }
 
-type GooglePorts = Cloud | AccountShelf | Google.Machine | GoogleConsent
+type GooglePorts = Cloud | AccountShelf | Google.Machine | GoogleConsent | Session.Machine
 
 function carryGoogle(fx: Google.Effect): Job<Google.Event, GooglePorts, []> {
   return match (fx) {
-    when { tag: "ReadAccounts", let check }: answer("read google accounts", readGoogleAccounts(check), { type: "listed", ticket: check, ok: false, links: [] });
+    when { tag: "ReadAccounts", let check }: answer("read google accounts", readGoogleAccounts(check, undefined), { type: "listed", ticket: check, ok: false, links: [] });
+    when { tag: "ReadAccountsForSignIn", let check, let signIn }: answer("read google accounts", readGoogleAccounts(check, signIn), { type: "listed", ticket: check, ok: false, links: [] });
     when { tag: "OpenConsent", let tab, let read, let modify, let send, let driveRead, let driveWrite }: run("open google consent", openGoogleConsent(tab, read, modify, send, driveRead, driveWrite));
     when { tag: "Disconnect", let ticket, let account }: run("disconnect google", disconnectGoogleAccount(ticket, account));
     when { tag: "PauseSync", let account }: run(`pause sync ${account}`, effect {

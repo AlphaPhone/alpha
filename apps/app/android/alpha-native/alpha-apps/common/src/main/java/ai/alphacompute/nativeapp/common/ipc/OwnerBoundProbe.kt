@@ -22,7 +22,11 @@ fun BinderBrokerProbe.forSession(session: ResidentSession): BinderBrokerProbe {
                 is AndroidBinderBrokerProbe -> source.requestInSession(session, scoped, timeoutMs)
                 else -> source.request(scoped, timeoutMs)
             }
-            return response?.takeIf { isConnected && it.callId == frame.callId }
+            if (response == null || !isConnected || response.callId != frame.callId) {
+                response?.reviewedRead?.complete(null)
+                return null
+            }
+            return response
         }
     }
 }

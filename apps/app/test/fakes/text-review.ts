@@ -1,7 +1,8 @@
 import type { DeviceOperation, JournalEntry } from "@elizaos/agent";
 import type { WorkflowDeviceBinding } from "@elizaos/plugin-workflow-client";
+import { Schema } from "effect";
 import { type Faked, plugin } from "./phone.ts";
-import { readJsonBody, type Route } from "./routes.ts";
+import { readJsonBody, type Answering, type Route } from "./routes.ts";
 
 const enrollmentId = "this-phones-enrollment";
 const key = "a".repeat(64);
@@ -25,6 +26,7 @@ export function textReview(agentId: string, id: string, operation: ReviewOperati
       payload: { installationId: agentId, enrollmentId, operation, requestMessageId },
     },
     cameraLibraryId: false,
+    acceptsWorkflowRegistration: false,
     extraCapabilities: [] as string[],
     attemptId,
     workflow: undefined as { binding: WorkflowDeviceBinding; offered(): boolean; answered?(): void } | undefined,
@@ -66,6 +68,28 @@ export function askedPage(review: TextReviewScene, message: string, capabilities
   return [{ action: "PROPOSE_DEVICE_ACTION", data: direct
     ? { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true }
     : { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+}
+
+/** Simulate native enrollment before handing a real resident turn to the screen-only worker. */
+export async function enrollCorePhone(agent: Answering) {
+  const base = "http://agent.phone/api/client-devices";
+  const offered = await agent(new Request(base + "/capabilities"));
+  const { agentId, deviceActions } = Schema.decodeUnknownSync(Schema.Struct({
+    agentId: Schema.NonEmptyString,
+    deviceActions: Schema.Struct({ capabilities: Schema.Array(Schema.String) }),
+  }))(await offered.json());
+  const ordinary = ["notes.organize.v1", "system.controls.v1"].filter((name) => deviceActions.capabilities.includes(name));
+  if (!offered.ok || !deviceActions.capabilities.includes("screen.control.v1") || ordinary.length === 0) {
+    throw new Error("Missing native phone capabilities");
+  }
+  const registered = await agent(new Request(base + "/register", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-eliza-device-id": agentId, "x-eliza-device-key": key,
+      "x-eliza-device-capabilities": ordinary.join(",") },
+    body: JSON.stringify({ label: "Alpha Phone", capabilities: [...ordinary, "screen.control.v1"] }),
+  }));
+  if (registered.status !== 200) throw new Error("Native phone enrollment failed");
+  await registered.text();
 }
 
 export const textReviewEnrollment: Faked = plugin<{
@@ -157,7 +181,7 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     if (request.method === "GET" && resource === "context") {
       return Response.json({ agentId, installationId: agentId, enrollmentId, subjectUserId });
     }
-    if (request.method === "POST" && resource === "register" && review.workflow !== undefined) {
+    if (request.method === "POST" && resource === "register" && (review.workflow !== undefined || review.acceptsWorkflowRegistration)) {
       return readJsonBody(request).then((body) => typeof body.workflowProtocol === "number" && [1, 2, 3, 5].includes(body.workflowProtocol)
         ? Response.json({ installationId: agentId, enrollmentId }) : reject(409));
     }

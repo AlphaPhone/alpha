@@ -33,6 +33,30 @@ public final class NotificationPrivacyFilterTest {
         }
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    @Test
+    public void paymentAmountsStayPrivateWhileDurationsRemainReadable() {
+        for (String body : new String[] {
+                "Spent $5", "Spent $54.20", "Charged $84.13", "Charge of $67.45",
+                "Transfer of $1,980", "Your balance is -$14.20", "Deposited 750",
+                "Deposit received: $75", "Balance: -$14.20", "Deposit of €34",
+                "Withdrawn $90", "Balance is £-35.00", "Spent €91.50",
+                "Charged\u200b₹ ९९०", "Transfer of ￥１２３４", "Balance is $80 today"}) {
+            var input = new NotificationPrivacyFilter.NotificationInput(
+                    "com.example.messages", "Message", "", body, "msg",
+                    NotificationPrivacyFilter.VISIBILITY_PUBLIC, false, true);
+            var decision = NotificationPrivacyFilter.evaluate(input);
+            check(!decision.allowed && decision.sensitivity == NotificationPrivacyFilter.Sensitivity.FINANCIAL,
+                    "The digest must not show a payment amount: " + body);
+            check(NotificationPrivacyFilter.isSensitiveText(body), "The same preview must stay private: " + body);
+        }
+        for (String body : new String[] {
+                "Spent 45 minutes writing", "Spent 1.5 hours at the park", "Balance: 45 minutes",
+                "Spent all day outside", "A transfer of ideas", "Charged the phone to 90%"}) {
+            check(!NotificationPrivacyFilter.isSensitiveText(body), "Ordinary update hidden: " + body);
+        }
+    }
+
     /** Verifies fail-closed privacy redaction across OTP, credentials, financial, lockscreen, and opt-out rules. */
     @Test
     public void testFailClosedPrivacyRedaction() {
@@ -198,6 +222,14 @@ public final class NotificationPrivacyFilterTest {
     public void testUnicodeObfuscationRealWorldOtpAndFailClosedVisibility() {
         String[] otpSamples = new String[] {
             "Verification code is 4 8 2 9 1 0",
+            "Your verification code is A1B2C3",
+            "Verification code\nEnter A1B2C3 to continue.",
+            "Security code: Please use the code A1B2C3.",
+            "Security code: ４xｙ-６ｇＴ",
+            "OTP: q8\u200bF3m2",
+            "Q2W3E4 is your sign-in code",
+            "Use A1b2C3 to sign in",
+            "Your one-time code is: x7pL",
             "Security code 48-29-10",
             "Ｖｅｒｉｆｉｃａｔｉｏｎ ｃｏｄｅ ｉｓ 𝟜𝟠𝟚𝟡𝟙𝟘",
             "G-482910 is your Google code",
@@ -231,6 +263,13 @@ public final class NotificationPrivacyFilterTest {
 
         String[] benignSamples = new String[] {
             "Your zip code is 94107",
+            "Your promo code is A1B2C3",
+            "Order A1B2C3 was sent. Verification code required at pickup.",
+            "Verification code required at pickup. Order A1B2C3 has shipped.",
+            "Your tracking code is A1B2C3",
+            "Your tracking code is 482910",
+            "One-time discount code: A1B2C3",
+            "Your verification code is ready",
             "Your US zip code is 94107",
             "Use promo code 2026 for 20% off",
             "Your referral code is 8842",

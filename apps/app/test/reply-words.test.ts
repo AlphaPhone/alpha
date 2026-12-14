@@ -15,6 +15,32 @@ describe("a reply's words as the owner reads and hears them", () => {
     expect(wordsOf({ mine: true, text: `Mine ${card}` })).toBe(`Mine ${card}`);
   });
 
+  // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+  it("offers only a unique Maps share question with two distinct labels and values", () => {
+    for (const rows of [
+      " =Share\nNo=Keep", "Yes=  \nNo=Keep", " Yes =Share\nyes=Keep", "Yes=Share place\nNo=Share   Place",
+      "Yes=Share=Place\nNo=Keep", "Yes=Share\nNo=Keep\nLater=Maybe",
+    ]) {
+      expect(replyBlocks(`[CHOICE:maps-share id=q]\n${rows}\n[/CHOICE]`).choices).toEqual([]);
+    }
+    const other = share.replace("maps-share-1", "different");
+    expect(replyBlocks(`${share}\n${other}\n${share}`).choices).toEqual(replyBlocks(other).choices);
+    expect(replyBlocks(`${share}\n${share.replace("Don't share", "Share location")}`).choices).toEqual([]);
+  });
+
+  // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+  it("distinguishes the Inbox thread and draft for one item and waits for the complete reply", () => {
+    const thread = "[CHOICE:inbox-thread-chat:42.a id=chat:42.a]\nreply=Reply\nlater=Later\narchive=Archive\n[/CHOICE]";
+    const draft = "[CHOICE:inbox-draft-chat:42.a id=chat:42.a]\nsend=Send\narchive=Archive\n[/CHOICE]";
+    const both = thread + "\n" + draft;
+    expect(replyBlocks(both, true).choices).toEqual([]);
+    expect(replyBlocks(both).choices.map(({ id, options }) => [id, options.length])).toEqual([
+      ["inbox-thread-chat:42.a/chat:42.a", 3], ["inbox-draft-chat:42.a/chat:42.a", 2],
+    ]);
+    expect(replyBlocks(thread.replace("later=Later", "bad")).choices).toEqual([]);
+    expect(replyBlocks(thread + "\n" + draft + "\n" + thread).choices).toEqual(replyBlocks(draft).choices);
+  });
+
   it("holds back a block still being written, keeps a code fence and a malformed card as written", () => {
     expect(replyBlocks('Looking now.\n[MAPSCARD]\n{"kind":"loc', true).words).toBe("Looking now.");
     expect(replyBlocks("A.\n[MAPS", true).words).toBe("A.");
@@ -22,6 +48,11 @@ describe("a reply's words as the owner reads and hears them", () => {
     expect(replyBlocks("[CHOICE:task id=t]\nok=OK\n[/CHOICE]").words).toBe("[CHOICE:task id=t]\nok=OK\n[/CHOICE]");
     expect(replyBlocks("```\n[FORM]x[/FORM]\n```").words).toBe("```\n[FORM]x[/FORM]\n```");
     expect(replyBlocks("[MAPSCARD]\nnot json\n[/MAPSCARD]").words).toBe("[MAPSCARD]\nnot json\n[/MAPSCARD]");
+    const bracketText = "[BROWSERCARD]\nhttps://example.org/\n[/BROWSERCARD]";
+    const interrupted = "[CHOICE id=q]\nA=Alpha\n```text\nB=Beta\n[/CHOICE]\n```";
+    for (const text of [bracketText, "```\n" + bracketText + "\n```", interrupted]) {
+      expect(replyBlocks(text)).toEqual({ words: text, choices: [] });
+    }
   });
 
   it("takes out a tool call written as text outside a fence, holds back an unclosed one only while streaming, and keeps fenced lines exactly", () => {

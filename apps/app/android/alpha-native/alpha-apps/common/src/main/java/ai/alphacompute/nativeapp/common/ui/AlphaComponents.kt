@@ -1,5 +1,10 @@
 package ai.alphacompute.nativeapp.common.ui
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.ResidentConnection
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.ipc.awaitConnectionAttempt
+import ai.alphacompute.nativeapp.common.ipc.retryWhileWaiting
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
@@ -45,23 +50,31 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -74,11 +87,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 
 val AlphaBrandBlue: Color = Color(0xFF0000FF)
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+@Composable
+fun Modifier.ownerTextField(label: String): Modifier {
+    val window = LocalWindowInfo.current
+    var focused by remember { mutableStateOf(false) }
+    return focusProperties { canFocus = focused || window.isWindowFocused }
+        .onFocusChanged { focused = it.isFocused }
+        .semantics { contentDescription = label }
+}
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 @Composable
@@ -106,7 +134,25 @@ fun rememberAppBarOwnerInsets(visit: Any): WindowInsets {
 // spec/app/account/session.md, "Story: Hold the account signed in"
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 @Composable
-fun AlphaCoreWaitingScreen(onRetry: () -> Unit) {
+fun AlphaCoreWaitingScreen(connection: ResidentConnection) {
+    val view = LocalView.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by connection.connectionState.collectAsStateWithLifecycle()
+    val bound = state.mode == TransportMode.BINDER_LIVE
+    val signInRequired by connection.signInRequired.collectAsStateWithLifecycle()
+    val signIn = bound && signInRequired && AlphaCrossAppIntents.isUnlocked(view.context)
+    var attempt by remember(connection) { mutableIntStateOf(0) }
+    var timedOut by remember(connection, attempt) { mutableStateOf(false) }
+    fun current() = lifecycle.currentState == Lifecycle.State.RESUMED && view.isShown && view.hasWindowFocus() &&
+        AlphaCrossAppIntents.isUnlocked(view.context) && connection.ownerSession.value == null
+
+    LaunchedEffect(connection, lifecycle, attempt) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            timedOut = false
+            connection.awaitConnectionAttempt(::current)
+            timedOut = true
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -118,14 +164,29 @@ fun AlphaCoreWaitingScreen(onRetry: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
             Text(
-                text = "Waiting for Alpha Core to connect",
+                text = when {
+                    signIn -> "Sign in to Alpha"
+                    bound && timedOut -> "Alpha isn’t ready"
+                    timedOut -> "Can’t reach Alpha"
+                    else -> "Connecting to Alpha…"
+                },
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
-            Button(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Retry")
+            if (bound && (signIn || timedOut)) {
+                Button(onClick = {
+                    if (current() && connection.connectionState.value.mode == TransportMode.BINDER_LIVE &&
+                        signIn == connection.signInRequired.value &&
+                        !AlphaCrossAppIntents.openAlphaSettings(view.context, account = signIn)
+                    ) {
+                        android.widget.Toast.makeText(view.context, "Alpha Settings unavailable", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Open Alpha Settings") }
             }
+            TextButton(onClick = {
+                if (current() && connection.retryWhileWaiting()) attempt++
+            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
         }
     }
 }
@@ -186,6 +247,28 @@ fun AlphaSearchTriggerPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun alphaSheetInsets(): WindowInsets {
+    val density = LocalDensity.current
+    val system = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+    val dock = dockInsetPx(system.getBottom(density), density.density, aboveAppBar = false)
+    return system.union(rememberOwnerIme(Unit)).union(WindowInsets(bottom = dock))
+}
+
+internal fun filterSegmentWidths(available: Int, required: List<Int>): IntArray {
+    val widths = required.toIntArray()
+    if (widths.sum() >= available) return widths
+    var left = available
+    var count = required.size
+    for (i in required.indices.sortedByDescending { required[it] }) {
+        widths[i] = maxOf(required[i], left / count)
+        left -= widths[i]
+        count--
+    }
+    return widths
+}
+
 @Composable
 fun <T> AlphaSegmentedFilterRail(
     items: List<T>,
@@ -202,56 +285,74 @@ fun <T> AlphaSegmentedFilterRail(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
     ) {
-        Row(
+        Layout(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .selectableGroup()
                 .padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            items.forEach { item ->
-                val isSelected = item == selected
-                val badge = badgeOf(item)
-                Surface(
-                    selected = isSelected,
-                    onClick = { onSelect(item) },
-                    modifier = itemModifier(item).semantics { role = Role.RadioButton },
-                    shape = CircleShape,
-                    color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
-                    tonalElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            content = {
+                items.forEach { item ->
+                    val isSelected = item == selected
+                    val badge = badgeOf(item)
+                    Surface(
+                        selected = isSelected,
+                        onClick = { onSelect(item) },
+                        modifier = itemModifier(item).semantics { role = Role.RadioButton },
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+                        tonalElevation = 0.dp,
                     ) {
-                        Text(
-                            text = labelOf(item),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.background
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
-                        if (badge > 0) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        ) {
                             Text(
-                                text = badge.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                text = labelOf(item),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                    MaterialTheme.colorScheme.background
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
                             )
+                            if (badge > 0) {
+                                Text(
+                                    text = badge.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
+                }
+            },
+        ) { tabs, constraints ->
+            val gap = 2.dp.roundToPx()
+            val gaps = gap * (tabs.size - 1).coerceAtLeast(0)
+            val minimum = 48.dp.roundToPx()
+            val widths = filterSegmentWidths(
+                (constraints.minWidth - gaps).coerceAtLeast(0),
+                tabs.map { maxOf(minimum, it.maxIntrinsicWidth(Constraints.Infinity)) },
+            )
+            val buttons = tabs.mapIndexed { index, tab ->
+                tab.measure(constraints.copy(minWidth = widths[index], maxWidth = widths[index]))
+            }
+            val height = maxOf(constraints.minHeight, buttons.maxOfOrNull { it.height } ?: 0)
+            layout(maxOf(constraints.minWidth, widths.sum() + gaps), height) {
+                var left = 0
+                for (button in buttons) {
+                    button.placeRelative(left, (height - button.height) / 2)
+                    left += button.width + gap
                 }
             }
         }

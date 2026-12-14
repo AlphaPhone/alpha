@@ -1,11 +1,12 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
 import { randomUUID } from "node:crypto";
-import { readTurnContext, turnNotes } from "@elizaos/agent-host";
+import { deviceTurnFor, readTurnContext, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
 import {
   evaluateOwnerExclusiveDisclosure, OWNER_EXCLUSIVE_DISCLOSURE_GATE, OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
-  trustedDeliveryAudienceIsBoundToRuntime,
+  serviceOf, trustedDeliveryAudienceIsBoundToRuntime,
 } from "@elizaos/core";
 import { Effect, Option } from "effect";
+import { currentHomeInstructions } from "./app-guide.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute,
   asRecord, readBoolean, readNumber, readRawString, readString,
@@ -843,17 +844,18 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
   }
 }
 
-function parseDiscoveredFunctionsFromResult(result: Record<string, unknown>): readonly DiscoveredAppFunction[] {
-  const rawList = Array.isArray(result.functions) ? result.functions : [];
-  const fallbackPkg = typeof result.packageName === "string" ? result.packageName.trim() : "";
+function parseDiscoveredFunctionsFromResult(
+  result: Record<string, unknown> | undefined,
+  packageName: string,
+): readonly DiscoveredAppFunction[] | undefined {
+  if (result === undefined || result.packageName !== packageName
+    || !Array.isArray(result.functions) || result.functions.length > 16) return undefined;
   const parsed: DiscoveredAppFunction[] = [];
-  for (const item of rawList.slice(0, 16)) {
+  for (const item of result.functions) {
     const rec = asRecord(item);
     const functionId = readString(rec, "functionId");
-    const packageName = readString(rec, "packageName") ?? fallbackPkg;
-    if (functionId === undefined || !FUNCTION_ID_PATTERN.test(functionId) || !isValidPackageName(packageName) || isBlockedTarget(packageName)) {
-      continue;
-    }
+    if (rec.enabled !== true || (rec.packageName !== undefined && rec.packageName !== packageName)
+      || functionId === undefined || !FUNCTION_ID_PATTERN.test(functionId)) return undefined;
     const displayName = readString(rec, "displayName");
     const description = readString(rec, "description");
     const rawParams = Array.isArray(rec.parameters) ? rec.parameters : [];
@@ -1461,6 +1463,7 @@ export class AlphaControlCoordinator {
       op: resolvedOp,
       createdAtMs: nowMs,
     };
+    if (op.type === "app_functions_discover") this.appFunctionsByPackage.delete(targetPackage);
     this.pending = pending;
     return {
       ok: true,
@@ -1533,6 +1536,25 @@ export class AlphaControlCoordinator {
     nowMs: number,
     { textVerified, pressAccepted, unconfirmed }: { readonly textVerified: boolean; readonly pressAccepted: boolean; readonly unconfirmed: boolean },
   ): { readonly ok: true; readonly receipt: ControlReceiptRecord; readonly effects: readonly CoordinatorEffect[] } {
+    if (completed.op.type === "app_function_execute" && outcome === "refused") {
+      const { functionId } = completed.op;
+      const actions = this.appFunctionsByPackage.get(completed.expectedPackage);
+      if (actions !== undefined) {
+        this.appFunctionsByPackage.set(completed.expectedPackage, actions.filter((action) => action.functionId !== functionId));
+      }
+    }
+    if (completed.op.type === "app_functions_discover") {
+      if (outcome === "done") {
+        const functions = parseDiscoveredFunctionsFromResult(result, completed.expectedPackage);
+        if (functions === undefined) {
+          outcome = "refused";
+          refusalCode = "APP_FUNCTIONS_FAILED";
+        } else {
+          this.registerDiscoveredFunctions(completed.expectedPackage, functions);
+        }
+      }
+      if (outcome !== "done") result = undefined;
+    }
     const record: ControlReceiptRecord = {
       opId: completed.opId,
       leaseId: completed.leaseId,
@@ -1559,15 +1581,6 @@ export class AlphaControlCoordinator {
     } else if (outcome === "done") {
       if (postSnapshotId !== undefined && postSnapshotId > this.lastReadbackSnapId) {
         this.lastReadbackSnapId = postSnapshotId;
-      }
-      if (completed.op.type === "app_functions_discover" && result !== undefined) {
-        const discovered = parseDiscoveredFunctionsFromResult(result);
-        const pkg = typeof result.packageName === "string" && isValidPackageName(result.packageName)
-          ? result.packageName
-          : completed.expectedPackage;
-        if (isValidPackageName(pkg)) {
-          this.registerDiscoveredFunctions(pkg, discovered);
-        }
       }
     } else if (unconfirmed) {
       this.needsReconcile = true;
@@ -1710,6 +1723,16 @@ function screenAfterStep({ foreground, lease }: ControlCoordinatorState): string
 const controlReadiness = "External app control requires an owner-approved Phone Use lease for the target app.";
 
 const accessibilityOff = "External app control: unavailable because Alpha's accessibility service is off; the owner can turn it on in Android Settings > Accessibility > Alpha.";
+
+const externalControlTopic = /\b(?:accessibility|phone use|external app|third[- ]party|other app|app control)\b/iu;
+
+function needsExternalControlNote(state: ControlCoordinatorState, message: Parameters<AgentAction["handler"]>[1]): boolean {
+  if (turnControlPackage(message) !== undefined) return true;
+  if (state.foreground.packageName !== "" && state.foreground.targetKind === "AllowedApp") return true;
+  if (state.lease.status === "LeaseActive") return true;
+  const text = typeof message.content.text === "string" ? message.content.text : "";
+  return externalControlTopic.test(text);
+}
 
 function turnControlPackage(message: Parameters<AgentAction["handler"]>[1]): string | undefined {
   if (readTurnContext(message).observation?.sensitive === true) return undefined;
@@ -1901,7 +1924,38 @@ export function controlActions(
       };
     },
   };
-  turnNotes.set(action, () => coordinator.snapshot(now()).tier === "TierNone" ? accessibilityOff : controlReadiness);
+  // spec/app/update/index.md, "Android's install permission is unsupported, required, starting or supported"
+  turnNotes.set(action, (runtime, message) => {
+    const state = coordinator.snapshot(now());
+    const readiness = needsExternalControlNote(state, message)
+      ? state.tier === "TierNone" ? accessibilityOff : controlReadiness
+      : undefined;
+    const turn = deviceTurnFor(runtime, message);
+    if (!turn || turn.message.content.source !== "device" || turn.message.roomId !== message.roomId ||
+        turn.message.entityId !== message.entityId) return readiness;
+    const { observation, screen, browserPage, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
+    if (observation?.sensitive === false && screen && (screen.view === "home" || screen.view === "launcher")
+        && screen.view === observation.view && turn.ownerText === turn.message.content.text && turn.ownerText === message.content.text
+        && !turn.message.content.task && !turn.message.content.inReplyTo && !turn.message.content.attachments?.length
+        && !browserPage && !reviewedEmail && !useSelectedVoiceNoteTranscript) {
+      const instructions = currentHomeInstructions(turn.ownerText, screen, serviceOf(runtime, viewHostServiceKey)?.declaredNames?.());
+      if (instructions) return "Home layout changes are manual. Give these steps with the exact control names. Do not open or press anything. " + instructions;
+    }
+    const selected = observation?.selectedObject;
+    if (observation?.sensitive !== false || observation.view !== "settings" || selected?.kind !== "settings" ||
+        selected.id !== "settings-general" || screen?.view !== "settings" || screen.layer !== undefined || screen.truncated ||
+        browserPage || reviewedEmail || useSelectedVoiceNoteTranscript) return readiness;
+    const rows = screen.text.split("\n").filter((line) => line.startsWith("Automatic updates "));
+    const buttons = screen.controls.filter((control) => control.role === "button");
+    if (!buttons.some(({ label }) => label === "Check for updates" || label === "Checking for updates")) return readiness;
+    const prefix = readiness ? readiness + "\n" : "";
+    const needsPermission = buttons.some(({ label }) => label === "Allow automatic updates");
+    if (needsPermission && !rows.length) return prefix + "Settings > General offers Allow automatic updates. Permission is required.";
+    if (needsPermission || rows.length !== 1) return readiness;
+    if (rows[0] === "Automatic updates Allowed") return prefix + "Settings > General reports Automatic updates: Allowed. Alpha can install its own updates while idle on Home. This row only reports permission.";
+    if (rows[0] === "Automatic updates Starting") return prefix + "Settings > General reports Automatic updates: Starting. Permission is not yet confirmed.";
+    return readiness;
+  });
   return [action];
 }
 

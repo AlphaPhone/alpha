@@ -84,6 +84,20 @@ pure def lawUnregisteredExtensionNeverAdmitted(onPhone: bool): bool =
 > naming my phone as I asked, and to be told honestly whether a request
 > that broke may still have reached it.
 
+Inbox, Slack, Telegram, Signal, Wallet and Workflows wait for a verified
+owner session before showing account data. If a connection is still
+pending after five seconds in the foreground, the unlocked app retries
+once. **Retry** replaces the connection and its status subscription without
+repeating any request. If Alpha responds without a usable session,
+**Open Alpha Settings** opens the signed Settings app for the owner to
+review setup. It never signs in or changes a setting.
+
+For these apps and Drive, signed Core can say **Sign in to Alpha** when
+the unlocked phone uses Cloud and its local store confirms a settled
+sign-out. The Settings button then opens Account. This hint grants no
+session or access and carries no account details. A new status or a
+lost connection replaces it. A timeout alone never implies sign-out.
+
 ### The agent hears the device headers a request names, on the phone as in a browser
 
 A request or a streamed turn names the phone to the agent with eliza's
@@ -515,11 +529,22 @@ keeps which account's notices may be up across restarts, so a start finds
 and takes down what an account no longer signed in left. A step that fails,
 taking notices down or showing them, is tried again at the next change of
 account and each time Alpha comes to the front. With no account signed in,
-nothing is shown.
+nothing is shown. If the same account returns before the phone has taken
+its earlier notices down, those notices must still come down. Until that
+finishes the phone rejects taps and posts no new notices for that visit.
 
 ```quint
 pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
   if (signedIn == shown) shown else if (retired) signedIn else 0
+
+pure def agentNoticeVisit(shown: int, signedIn: int, ended: bool, retired: bool): int =
+  if (ended and not(retired)) 0 else agentNoticesShownFor(shown, signedIn, retired)
+
+pure def lawReturningToTheSameAccountWaitsForRetirement(owner: int): bool =
+  agentNoticeVisit(owner, owner, true, false) == 0
+
+pure def lawRenewingALiveVisitKeepsItsNotices(owner: int): bool =
+  agentNoticeVisit(owner, owner, false, false) == owner
 
 pure def lawAgentNoticesShowOnlyTheAccountSignedIn(shown: int, signedIn: int, retired: bool): bool =
   agentNoticesShownFor(shown, signedIn, retired) == 0 or agentNoticesShownFor(shown, signedIn, retired) == signedIn

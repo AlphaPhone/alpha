@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
-import java.util.UUID
 
 internal sealed interface MailJson {
     data class Obj(val map: Map<String, MailJson>) : MailJson
@@ -198,7 +197,8 @@ object InboxJsonCodec {
             }
             else -> emptyList()
         }
-        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }.orEmpty()
+        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }
+            ?.filter { it.connected }.orEmpty()
     }
 
     fun parseConnectAuthUrl(json: String?): String? {
@@ -283,13 +283,21 @@ object InboxJsonCodec {
         )
     }
 
+    private val reviewDigest = Regex("[a-f0-9]{64}")
+
     fun parseOperationReceipt(json: String?): MailOperationReceipt? {
         val root = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        if (root.map["version"] != MailJson.Num("1") || root.bool("providerExactlyOnce") != false) return null
         val receipt = root.obj("receipt") ?: return null
         val requestId = receipt.str("requestId") ?: return null
         val kind = receipt.str("kind") ?: return null
         val state = receipt.str("state") ?: return null
-        val digest = receipt.str("reviewDigest").orEmpty()
+        val digest = receipt.str("reviewDigest")?.takeIf(reviewDigest::matches) ?: return null
+        when (state) {
+            "succeeded" -> if (receipt.obj("providerResult") == null) return null
+            "prepared", "dispatched", "rejected", "outcome-unknown" -> if (receipt.map["providerResult"] != MailJson.Null) return null
+            else -> return null
+        }
         return MailOperationReceipt(
             requestId = requestId,
             kind = kind,
@@ -314,9 +322,8 @@ object InboxJsonCodec {
         "google.gmail.send",
     )
 
-    fun encodeConnectInitiateBody(returnState: String = UUID.randomUUID().toString()): String {
-        val safeState = returnState.trim().ifEmpty { UUID.randomUUID().toString() }
-        val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$safeState"
+    fun encodeConnectInitiateBody(): String {
+        val redirectUrl = AlphaGoogleConnect.newReturnUrl()
         val capsJson = DEFAULT_GOOGLE_CAPABILITIES.joinToString(",") { "\"$it\"" }
         return """{"capabilities":[$capsJson],"redirectUrl":"${BinderJsonCodec.escape(redirectUrl)}"}"""
     }
@@ -331,12 +338,11 @@ object InboxJsonCodec {
 
     fun encodeRelabelDispatchBody(
         grantId: String,
-        requestId: String,
         reviewDigest: String,
         kind: String,
         messageId: String,
         expectedHistoryId: String,
-    ): String = """{"grantId":"${BinderJsonCodec.escape(grantId)}","requestId":"${BinderJsonCodec.escape(requestId)}","reviewDigest":"${BinderJsonCodec.escape(reviewDigest)}","proposal":{"kind":"${BinderJsonCodec.escape(kind)}","messageId":"${BinderJsonCodec.escape(messageId)}","expectedHistoryId":"${BinderJsonCodec.escape(expectedHistoryId)}"}}"""
+    ): String = """{"grantId":"${BinderJsonCodec.escape(grantId)}","reviewDigest":"${BinderJsonCodec.escape(reviewDigest)}","proposal":{"kind":"${BinderJsonCodec.escape(kind)}","messageId":"${BinderJsonCodec.escape(messageId)}","expectedHistoryId":"${BinderJsonCodec.escape(expectedHistoryId)}"}}"""
 
     fun encodeSendProposal(
         mode: ComposeMode,
@@ -376,11 +382,10 @@ object InboxJsonCodec {
 
     fun encodeOperationDispatchEnvelope(
         grantId: String,
-        requestId: String,
         reviewDigest: String,
         proposalJson: String,
     ): String =
-        """{"grantId":"${BinderJsonCodec.escape(grantId)}","requestId":"${BinderJsonCodec.escape(requestId)}","reviewDigest":"${BinderJsonCodec.escape(reviewDigest)}","proposal":$proposalJson}"""
+        """{"grantId":"${BinderJsonCodec.escape(grantId)}","reviewDigest":"${BinderJsonCodec.escape(reviewDigest)}","proposal":$proposalJson}"""
 
     fun encodeStringList(items: List<String>): String = "[${encodeStringArray(items)}]"
 
@@ -412,7 +417,9 @@ object InboxJsonCodec {
         return GoogleMailAccount(
             connectionId = connectionId,
             email = email,
-            connected = true,
+            connected = ("configured" !in obj.map || obj.bool("configured") == true) &&
+                ("provider" !in obj.map || obj.str("provider") == "google") &&
+                ("side" !in obj.map || obj.str("side") == "owner"),
             capabilities = obj.strList("grantedCapabilities"),
             linkedAt = obj.str("linkedAt"),
         )
@@ -440,6 +447,8 @@ object InboxJsonCodec {
             hasAttachments = obj.bool("hasAttachments") ?: false,
             historyId = historyId?.takeIf { it.isNotBlank() },
             draftId = obj.str("draftId")?.takeIf { it.isNotBlank() },
+            replyAddress = if ("replyTo" in obj.map) obj.str("replyTo")?.let(MailTextUtils::extractEmailAddress)
+                else MailTextUtils.extractEmailAddress(obj.str("from").orEmpty()),
         )
     }
 

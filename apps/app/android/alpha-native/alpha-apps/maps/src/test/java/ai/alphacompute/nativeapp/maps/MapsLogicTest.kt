@@ -25,6 +25,96 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MapsLogicTest {
+    // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun namingCoversTheMapAndRetiresEarlierActionsAndSavedRows() = runTest {
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?) = error("unexpected search")
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode) = error("unexpected route")
+        }
+        val store = MapsStore(remote)
+        store.dropPin(GeoPoint(36.0, -122.0), "Gate")
+        val entry = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        store.setActiveSheet(MapsSheet.NONE)
+        val chips = store.uiState.value
+        assertTrue(chips.offersSavedPlace(chips, entry))
+        assertFalse(chips.offersSavedPlace(chips, entry.copy()))
+        store.selectSavedPlace(entry)
+        val state = store.uiState.value
+        assertFalse(state.offersSavedPlace(chips, entry))
+        val card = requireNotNull(state.selectedPlace)
+        val visit = MapsVisits.Visit(null, "owner")
+        val editor = MapsNameEdit(visit, card, state.savedEntry(card))
+        assertTrue(editor.matches(visit, state))
+        assertFalse(editor.matches(MapsVisits.Visit(null, "owner"), state))
+        assertFalse(editor.matches(visit, state.copy(selectedPlace = card.copy())))
+        assertFalse(editor.matches(visit, state.copy(savedPlaces = listOf(entry.copy(name = "Changed")))))
+
+        val frames = MapsScreenFrames()
+        val controls = mutableMapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.CLOSE_PLACE to Any())
+        val dialog = MapsPlacement.Name.entries.associateWith { Any() }
+        fun draw(edit: MapsNameEdit?, owner: MapsVisits.Visit = visit) = frames.capture(
+            store.uiState.value, MapTileStyle.LIGHT, null, if (edit == null) controls else controls + dialog, owner, edit,
+        )
+        val assistant = Any()
+        var redraw = true
+        val actions = ScreenActions<Any, MapsScreenFrame> { before ->
+            store.mapsScreenSurface(before, frames) { expected, matches ->
+                val after = draw(if (redraw) frames.editor else before.editor)
+                true.takeIf { after != null && after.state === expected && matches(after) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(assistant, draw(frames.editor)))
+        suspend fun use(label: String, input: ScreenInput = ScreenInput.Press): Boolean? {
+            val id = offer().targets.single { it.label == label }.id
+            return actions.perform(assistant, draw(frames.editor), id, input)
+        }
+        val close = requireNotNull(actions.offer(assistant, draw(null))).targets.single().id
+        assertNull(draw(editor))
+        assertEquals(false, actions.perform(assistant, draw(editor), close, ScreenInput.Press))
+        assertNull(actions.offer(assistant, draw(editor)))
+        assertEquals(false, actions.perform(assistant, draw(null), close, ScreenInput.Press))
+        controls[MapsPlacement.Button.RENAME] = Any()
+        assertEquals(true, use("Rename"))
+        val opened = requireNotNull(frames.editor)
+        assertEquals(entry.name, opened.text)
+        assertNull(draw(null))
+        assertNull(draw(opened, MapsVisits.Visit(null, "owner")))
+        assertNull(frames.capture(state, MapTileStyle.LIGHT, null, controls + (MapsPlacement.Name.FIELD to Any()), visit, opened))
+        val naming = offer()
+        assertEquals("maps-place-name", naming.layer)
+        assertEquals(listOf("field" to "Place name", "button" to "Cancel"), naming.targets.map { it.role to it.label })
+        val typed = requireNotNull(frames.updateName(opened, "My draft"))
+        assertNull(draw(opened))
+        assertEquals(false, actions.perform(assistant, draw(typed), naming.targets.first().id, ScreenInput.Fill("Old request")))
+        assertEquals(false, actions.perform(assistant, draw(typed), naming.targets.last().id, ScreenInput.Press))
+        for (invalid in listOf("  ", "East\ngate", "x".repeat(MAX_PLACE_NAME + 1))) {
+            assertEquals(false, use("Place name", ScreenInput.Fill(invalid)))
+        }
+        assertTrue(frames.editor === typed)
+        redraw = false
+        assertNull(use("Place name", ScreenInput.Fill("North gate")))
+        redraw = true
+        assertEquals(true, use("Place name", ScreenInput.Fill("South gate")))
+        assertEquals("South gate", frames.editor?.text)
+        assertTrue(store.uiState.value === state)
+        assertEquals(true, use("Cancel"))
+        assertNull(frames.editor)
+        assertEquals("maps-place-detail", offer().layer)
+        assertEquals(entry, store.uiState.value.savedPlaces.single())
+        assertTrue(store.uiState.value.selectedPlace === card)
+        assertTrue(store.nameSelectedPlace(card, "West gate"))
+        assertFalse(editor.matches(visit, store.uiState.value))
+        store.setActiveSheet(MapsSheet.NONE)
+        val after = store.uiState.value
+        assertFalse(after.offersSavedPlace(chips, entry))
+        assertTrue(after.offersSavedPlace(after, after.savedPlaces.single()))
+    }
+
     @Test
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun lateSearchRouteAndLocationCannotReplaceNewerRequestsOrReopenDismissedSheets() = runTest {
@@ -85,6 +175,39 @@ class MapsLogicTest {
         assertEquals(MapsSheet.NONE, store.uiState.value.activeSheet)
     }
 
+
+    @Test
+    fun searchTilesCoverAPlaceOpenedTwoLevelsCloser() {
+        val point = GeoPoint(37.7955, -122.3937)
+        val search = MapsProjection.visibleTiles(point, 13.5, 1080f, 1260f, 672.0).map { it.coord }.toSet()
+        val detail = MapsProjection.visibleTiles(point, 15.0, 1080f, 1640f, 672.0)
+        assertTrue(detail.isNotEmpty())
+        for (tile in detail) {
+            val parent = requireNotNull(tile.coord.ancestor(1))
+            val preview = requireNotNull(tile.coord.ancestor(2))
+            assertEquals(parent.ancestor(1), preview)
+            assertTrue(preview in search)
+        }
+        assertNull(TileCoord(3, 2, 3).ancestor(2))
+        assertNull(TileCoord(2, 1, 1).ancestor(1))
+    }
+
+    @Test
+    fun placeSelectionAndLongPressShareTheUncoveredMapCenter() {
+        val place = GeoPoint(37.7955, -122.3937)
+        val height = 2424
+        val width = 1080f
+        val top = 236
+        for (bottom in listOf(780, 1360, 1580)) {
+            val viewport = (height - MapsProjection.coveredBottom(top, bottom)).toFloat()
+            val (x, y) = MapsProjection.latLngToScreenOffset(place, place, 14.0, width, viewport)
+            assertEquals((top + height - bottom) / 2f, y, 0.5f)
+            val pin = MapsProjection.screenOffsetToLatLng(x, y, place, 14.0, width, viewport)
+            assertEquals(place.latitude, pin.latitude, 0.000001)
+            assertEquals(place.longitude, pin.longitude, 0.000001)
+        }
+        assertEquals(0, MapsProjection.coveredBottom(top, 0))
+    }
 
     @Test
     fun webMercatorProjectionRoundTripsAndCalculatesVisibleTiles() {
@@ -167,6 +290,7 @@ class MapsLogicTest {
             "geo:91,0?q=coffee",
             "geo:0,0?q=37,181(Shop)",
             "google.navigation:q=91,10",
+            "google.navigation:q=0,0.01&mode=unknown",
         )) {
             assertNull(uri, MapsIntentParser.parseUri(uri))
         }
@@ -201,6 +325,8 @@ class MapsLogicTest {
               "routes": [
                 {
                   "mode": "drive",
+                  "from": {"latitude": 43.7300, "longitude": 7.4200},
+                  "to": {"latitude": 43.7312, "longitude": 7.4211},
                   "distanceMeters": 1900,
                   "durationSeconds": 240,
                   "geometry": [
@@ -247,6 +373,7 @@ class MapsLogicTest {
         """.trimIndent()
         val osrmJson = """
             {
+              "code": "Ok",
               "routes": [
                 {
                   "distance": 1250.0,
@@ -258,8 +385,8 @@ class MapsLogicTest {
                   "legs": [
                     {
                       "steps": [
-                        {"name": "Market St", "distance": 1250.0, "maneuver": {"type": "depart", "modifier": "right", "location": [-122.4194, 37.7749]}},
-                        {"name": "Mint St", "distance": 0.0, "maneuver": {"type": "arrive", "location": [-122.4077, 37.7825]}}
+                        {"name": "Market St", "mode": "walking", "distance": 1250.0, "maneuver": {"type": "depart", "modifier": "right", "location": [-122.4194, 37.7749]}},
+                        {"name": "Mint St", "mode": "walking", "distance": 0.0, "maneuver": {"type": "arrive", "location": [-122.4077, 37.7825]}}
                       ]
                     }
                   ]
@@ -317,6 +444,7 @@ class MapsLogicTest {
 
         val osrmRoute = requireNotNull(service.fetchRoute(GeoPoint(37.7749, -122.4194), GeoPoint(37.7825, -122.4077), TravelMode.WALK))
         assertEquals(MapsDataSource.OPENSTREETMAP, osrmRoute.source)
+        assertTrue(osrmRoute.supportsGuidance)
         assertEquals("Start on Market St", osrmRoute.steps.first().instruction)
     }
 
@@ -366,6 +494,12 @@ class MapsLogicTest {
         val found = store.submitSearch("Alpha HQ")
         assertEquals(1, found.size)
         store.selectPlace(found.single())
+        val favorite = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertTrue(store.isSelectedPlaceFavorite())
+        store.deleteSavedPlace(favorite.id)
+        assertFalse(store.isSelectedPlaceFavorite())
+        assertTrue(db.loadAll().isEmpty())
+        assertEquals("Place removed from saved.", store.uiState.value.statusMessage)
         store.saveSelectedPlace(SavedPlaceSlot.WORK)
         store.saveSelectedPlace(SavedPlaceSlot.FAVORITE)
         assertNotNull(store.uiState.value.workPlace)
@@ -431,7 +565,7 @@ class MapsLogicTest {
         }
         var frame = draw()
         val actions = ScreenActions<Any, MapsScreenFrame> { before ->
-            store.mapsScreenSurface(before) { expected, matches ->
+            store.mapsScreenSurface(before, frames) { expected, matches ->
                 val after = draw()
                 frame = after
                 true.takeIf { after != null && after.state === expected && matches(after) }
@@ -528,7 +662,7 @@ class MapsLogicTest {
         assertEquals("Golden Gate", store.uiState.value.selectedPlace?.name)
         assertEquals(true to null, replies.last())
 
-        val snapshot = MapsContextBuilder.fromState(store.uiState.value)
+        val snapshot = MapsContextBuilder().fromState(store.uiState.value)
         assertEquals("maps", snapshot.view)
         assertEquals("place-detail", snapshot.screen)
         assertFalse(snapshot.toString().contains("Golden Gate"))
@@ -575,7 +709,7 @@ class MapsLogicTest {
         assertFalse(store.uiState.value.isNavigating)
         val frames = MapsScreenFrames()
         val frame = requireNotNull(frames.capture(store.uiState.value, MapTileStyle.LIGHT, null, mapOf(MapsPlacement.Button.CLOSE_DIRECTIONS to Any())))
-        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it) { _, _ -> null } }
+        val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it, frames) { _, _ -> null } }
         assertTrue(actions.offer(Any(), frame)?.targets.orEmpty().none { it.label == "Start navigation" })
     }
 
@@ -1289,6 +1423,8 @@ class MapsLogicTest {
         assertRefused("search?q=coffee&latitude=%20&longitude")
         assertRefused("directions?name=Shop&lat=91&lng=0")
         assertRefused("navigate?address=Main&lat=37")
+        assertRefused("navigate?lat=0&lng=0.01&mode=unknown")
+        assertRefused("directions?lat=0&lng=0.01&mode=walk", """{"travelMode":"drive"}""")
         assertRefused("place?name=Shop&lat=NaN&lon=10")
         assertRefused("?q=coffee&latitude=30&longitude=181")
         assertRefused("search?q=coffee", """{"lat":"","lng":""}""")
@@ -1309,5 +1445,50 @@ class MapsLogicTest {
         assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)
         assertRefused("search?q=coffee&lat=abc&lng=def")
         assertEquals(listOf(austinIndoorFix), observedNear)
+    }
+
+    @Test
+    fun contextBindsOpaqueDestinationAndRevisionWithoutSharingDeviceOrigins() {
+        val builder = MapsContextBuilder()
+        val place = MapPlace(
+            id = "place-42",
+            providerId = "osm-nominatim",
+            name = "Blue Bottle",
+            address = "66 Mint St",
+            point = GeoPoint(37.7825, -122.4079),
+        )
+        val details = MapsUiState(selectedPlace = place, activeSheet = MapsSheet.PLACE_DETAIL)
+        val detailCtx = builder.fromState(details)
+        val selected = requireNotNull(detailCtx.selectedObject)
+        assertEquals("map-place", selected.kind)
+        assertTrue(selected.id.startsWith("maps_"))
+        assertEquals(4, java.util.UUID.fromString(selected.id.removePrefix("maps_")).version())
+        assertEquals("1", selected.revision)
+        val encoded = detailCtx.toBoundedSnapshotJson()
+        for (privateValue in listOf(place.name, place.address, place.id, place.providerId, "37.7825")) {
+            assertFalse(encoded.contains(privateValue))
+        }
+        assertEquals(selected, builder.fromState(details.copy(zoom = 15.0)).selectedObject)
+        val directions = details.copy(activeSheet = MapsSheet.DIRECTIONS)
+        assertEquals("map-place", builder.fromState(directions).selectedObject?.kind)
+        val route = RoutePlan(
+            TravelMode.DRIVE, 1200.0, 240.0, listOf(GeoPoint(37.78, -122.41), place.point),
+            emptyList(), "OpenStreetMap", MapsDataSource.OPENSTREETMAP,
+        )
+        val preview = directions.copy(activeRoute = route)
+        val chosen = requireNotNull(builder.fromState(preview).selectedObject)
+        assertEquals("map-route", chosen.kind)
+        assertEquals(selected.id, chosen.id)
+        assertTrue(chosen.revision != selected.revision)
+        val navigating = preview.copy(isNavigating = true, routeFromFix = true)
+        val destination = requireNotNull(builder.fromState(navigating).selectedObject)
+        assertEquals("map-place", destination.kind)
+        assertEquals(selected.id, destination.id)
+        assertTrue(destination.revision != chosen.revision)
+        val other = details.copy(selectedPlace = place.copy(id = "place-43"))
+        assertTrue(selected.id != requireNotNull(builder.fromState(other).selectedObject).id)
+        assertNull(builder.fromState(details.copy(activeSheet = MapsSheet.NONE)).selectedObject)
+        assertNull(builder.fromState(preview.copy(isLoadingRoute = true)).selectedObject)
+        assertTrue(selected.id != requireNotNull(MapsContextBuilder().fromState(details).selectedObject).id)
     }
 }

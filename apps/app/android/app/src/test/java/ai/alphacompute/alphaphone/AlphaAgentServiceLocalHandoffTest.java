@@ -17,15 +17,19 @@ import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
+import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
+import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.HealthPolicy;
 import ai.eliza.os.agent.inference.InferenceHost;
+import ai.eliza.os.agent.inference.InferencePolicy;
 import ai.eliza.voice.LocalInferenceHost;
 import ai.eliza.voice.VoiceAssets;
+import ai.eliza.plugins.securestore.nativeonly.JsonCredentialSlots;
 import ai.eliza.plugins.securestore.nativeonly.NativeSecureStore;
 import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
@@ -45,11 +49,15 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.os.UserManager;
+import androidx.work.Configuration;
+import androidx.work.testing.SynchronousExecutor;
+import androidx.work.testing.WorkManagerTestInitHelper;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -374,6 +382,88 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    private static final class CloudStarts extends ContextWrapper {
+        int starts;
+        boolean restricted;
+
+        CloudStarts(Context context) { super(context); }
+
+        @Override public Context getApplicationContext() { return this; }
+
+        @Override public android.content.ComponentName startForegroundService(Intent service) {
+            assertEquals(AgentService.ACTION_START, service.getAction());
+            assertEquals(AlphaAgentService.class.getName(), service.getComponent().getClassName());
+            starts++;
+            if (restricted) throw new IllegalStateException("Background start deferred");
+            return service.getComponent();
+        }
+    }
+
+    // spec/agent/index.md, "An unreadable credential store pauses startup and preserves the current account"
+    @Test
+    public void cloudRecoveryStartsOnceForTheForegroundOwnerAndHonorsAPersistedStop() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        try {
+            var unavailable = new AtomicBoolean(true);
+            var startup = new AlphaApplication.CredentialStartup(() -> {
+                if (unavailable.getAndSet(false)) throw new IllegalStateException("Journal unavailable");
+                return store;
+            }, reader -> assertEquals("alice", reader.current().account().userId()),
+                () -> AlphaApplication.resumeAfterCredentialRecovery(context, true));
+            startup.run();
+            assertEquals(0, context.starts);
+            startup.run();
+            startup.run();
+            assertEquals(1, context.starts);
+
+            AlphaApplication.resumeAfterCredentialRecovery(context, false);
+            setUserForeground(false);
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            setUserForeground(true);
+            RuntimeUpdatePause.configureStartAdmission(() -> false);
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            assertEquals(1, context.starts);
+
+            AlphaAgentService.stopForOwner(context);
+            AlphaAgentService.resetAutoStartStateForTest();
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(1, context.starts);
+
+            store.signOut();
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            assertEquals(1, context.starts);
+            signIn(store, "bob", "second");
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(2, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/agent/index.md, "An unreadable credential store pauses startup and preserves the current account"
+    @Test
+    public void aDeferredCloudWakeDoesNotRepeatOrFailTheCredentialNotification() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        try {
+            context.restricted = true;
+            AlphaAgentService.onCloudCredentialNotice(context, true);
+            assertEquals(1, context.starts);
+            assertEquals("alice", store.current().account().userId());
+            context.restricted = false;
+            AlphaAgentService.onCloudCredentialNotice(context, true);
+            assertEquals(2, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
     @Test
     public void corruptJournalAndMissingKeyNeverBecomeASignedOutDeviceBeforeRecovery() {
         Journal journal = new Journal();
@@ -506,6 +596,119 @@ public final class AlphaAgentServiceLocalHandoffTest {
         org.junit.Assert.assertArrayEquals(new byte[] { 11, 22, 33 }, Files.readAllBytes(history));
     }
 
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void offlinePrivacyChoiceRefusesReplaysAndDoesNotFollowAnotherOwner() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var owner = AlphaAgentCredentials.owner(app);
+        AlphaAgentService.stopForOwner(app);
+        var original = AlphaLocalPiiChoice.offline(app, false, null);
+        assertTrue(original != null && !original.getBoolean("pending"));
+        var request = new android.os.Bundle();
+        request.putString("token", original.getString("token"));
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        request.putBoolean("enabled", false);
+        var saved = AlphaLocalPiiChoice.offline(app, true, request);
+        assertTrue(saved != null && saved.getBoolean("pending") && !saved.getBoolean("enabled"));
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        request.putString("token", saved.getString("token"));
+        request.putBoolean("enabled", true);
+        setUserForeground(false);
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        setUserForeground(true);
+        var env = new java.util.HashMap<String, String>();
+        AlphaLocalPiiChoice.launch(app, env, owner.scope());
+        assertEquals("false", env.get(AlphaLocalPiiChoice.STARTUP));
+        store.signOut();
+        signIn(store, "bob", "second");
+        assertNull(AlphaLocalPiiChoice.offline(app, true, request));
+        AlphaLocalPiiChoice.launch(app, env, AlphaAgentCredentials.owner(app).scope());
+        assertFalse(env.containsKey(AlphaLocalPiiChoice.STARTUP));
+        store.signOut();
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void pendingPrivacyChangesSupersedeOlderReceiptsAndStaySelectedAfterRunnerChanges() {
+        var prefs = app.getSharedPreferences("alpha-local-pii", Context.MODE_PRIVATE);
+        String scope = "a".repeat(64);
+        var old = AlphaLocalPiiChoice.Choice.read(prefs, scope).save(prefs, scope, true, true);
+        var next = old.save(prefs, scope, false, true);
+        assertNull(old.save(prefs, scope, true, false));
+        assertEquals(next, AlphaLocalPiiChoice.Choice.read(prefs, scope));
+        var confirmed = next.save(prefs, scope, false, false);
+        assertFalse(confirmed.pending());
+        var env = new java.util.HashMap<String, String>();
+        AlphaLocalPiiChoice.launch(app, env, scope);
+        assertEquals("false", env.get(AlphaLocalPiiChoice.STARTUP));
+        AlphaLocalPiiChoice.launch(app, env, "b".repeat(64));
+        assertFalse(env.containsKey(AlphaLocalPiiChoice.STARTUP));
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void signInStartingWhileOpeningPrivacyStorageCannotPersistARejectedChoice() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            AlphaAgentService.stopForOwner(app);
+            var scope = AlphaAgentCredentials.owner(app).scope();
+            var prefs = app.getSharedPreferences("alpha-local-pii", Context.MODE_PRIVATE);
+            var before = AlphaLocalPiiChoice.Choice.read(prefs, scope);
+            var reviewed = AlphaLocalPiiChoice.offline(app, false, null);
+            var request = new android.os.Bundle();
+            request.putString("token", reviewed.getString("token"));
+            request.putBoolean("enabled", !before.enabled());
+            var changed = new AtomicBoolean();
+            var switching = new ContextWrapper(app) {
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                    if ("alpha-local-pii".equals(name) && changed.compareAndSet(false, true)) store.beginSignIn();
+                    return super.getSharedPreferences(name, mode);
+                }
+            };
+            assertNull(AlphaLocalPiiChoice.offline(switching, true, request));
+            assertTrue(changed.get());
+            assertEquals(before, AlphaLocalPiiChoice.Choice.read(prefs, scope));
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    public void supersededPrivacyWriteCannotDispatchBehindItsReplacementAndMatchingReadsCanBothConfirm() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            var credentials = new AlphaAgentCredentials(app);
+            var channel = AgentService.channel();
+            long epoch = channel.policy().firstOpenable(1L);
+            try (var seal = credentials.storageKey(credentials.current().account(), epoch)) {
+                assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("fake.sock")));
+                try {
+                    var session = AlphaAgentService.servingSession(app);
+                    var on = AlphaLocalPiiChoice.begin(app, session, "POST", "{\"enabled\":true}".getBytes());
+                    var off = AlphaLocalPiiChoice.begin(app, session, "POST", "{\"enabled\":false}".getBytes());
+                    var check = AlphaLocalPiiChoice.begin(app, session, "GET", null);
+                    synchronized (channel.policy()) {
+                        assertTrue(on.superseded());
+                        assertFalse(off.superseded());
+                    }
+                    byte[] disabled = "{\"enabled\":false,\"loaded\":false,\"available\":true}".getBytes();
+                    assertNull(on.reconcile(200, disabled));
+                    org.junit.Assert.assertArrayEquals(disabled, check.reconcile(200, disabled));
+                    assertFalse(off.superseded());
+                    org.junit.Assert.assertArrayEquals(disabled, off.reconcile(200, disabled));
+                } finally {
+                    channel.retire(epoch);
+                }
+            }
+        } finally {
+            store.signOut();
+        }
+    }
+
     @Test
     public void typedDriveConsentRejectsStaleCredentialsMalformedChoicesAndOtherAndroidUsers() throws Exception {
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
@@ -615,9 +818,15 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(runner.isActive());
         var retired = new AtomicBoolean();
         var checked = new AtomicBoolean();
-        var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true));
+        var timeChanges = new AtomicLong();
+        var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true), timeChanges::incrementAndGet);
         receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         assertTrue(checked.get());
+        receiver.onReceive(app, new Intent(Intent.ACTION_TIMEZONE_CHANGED));
+        receiver.onReceive(app, new Intent(Intent.ACTION_DATE_CHANGED));
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+        assertEquals(3, timeChanges.get());
+        assertFalse(retired.get());
         setUserForeground(false);
         receiver.onReceive(app, new Intent(Intent.ACTION_USER_BACKGROUND));
         assertTrue(retired.get());
@@ -710,6 +919,59 @@ public final class AlphaAgentServiceLocalHandoffTest {
         store.signOut();
     }
 
+    private long refuseLocalPayload(AlphaLocalAgentRunner runner) throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(runner.stopAndAwait(5_000L));
+        ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
+        long epoch = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+            ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        ReflectionHelpers.callInstanceMethod(runner, "failLocked",
+            ReflectionHelpers.ClassParameter.from(long.class, epoch),
+            ReflectionHelpers.ClassParameter.from(String.class, "payload"),
+            ReflectionHelpers.ClassParameter.from(String.class, "Payload digest mismatch"));
+        return epoch;
+    }
+
+    // spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void automaticWakesLeaveARejectedPayloadForAnExplicitRestart() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try {
+            for (int wake = 0; wake < 6; wake++) AlphaAgentService.ensureAgentStarted(app);
+            var status = AlphaAgentService.status(app);
+            assertEquals(epoch, status.getLong("epoch"));
+            assertEquals("failed", status.getString("state"));
+            assertEquals("payload", status.getString("failure"));
+            assertEquals(0, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+            AlphaAgentService.restartAgent(app);
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    // spec/app/account/index.md, "Story: Change what the agent runs on"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void aRejectedPayloadDoesNotHoldTheReplacementRuntime() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try {
+            RuntimeUpdatePause.configureStartAdmission(() -> false);
+            assertTrue(AlphaLocalAgentRunner.stopIfCreatedAndAwait(5_000L));
+            assertFalse(AlphaAgentService.ensureStartedIfEligible(app, "update-held"));
+            assertStoppedSnapshot(runner);
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            AlphaAgentService.ensureAgentStarted(app);
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void retryExhaustionDoesNotPreventTheNextOwnerFromStarting() throws Exception {
@@ -762,6 +1024,88 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LOCAL_MODEL));
             assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_VOICE_MODE));
         }
+    }
+
+    @Implements(value = JsonCredentialSlots.class, isInAndroidSdk = false)
+    public static final class DigestSlots {
+        private final Map<String, String> values = new LinkedHashMap<>();
+
+        boolean failActivationRetirement;
+
+        @Implementation protected String read(String key) { return values.get(key); }
+        @Implementation protected void write(String key, String value) { values.put(key, value); }
+        @Implementation protected void remove(String key) {
+            if (failActivationRetirement && key.equals("hosted-digests:v2:activation")) {
+                throw new IllegalStateException("Test storage unavailable");
+            }
+            values.remove(key);
+        }
+    }
+
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE, shadows = DigestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void immediateReturnAfterSignOutRetiresDigestActivationAndTapButKeepsPreference() throws Exception {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app,
+            new Configuration.Builder().setExecutor(new SynchronousExecutor()).build());
+        var credentials = new Journal().open(System::currentTimeMillis);
+        signIn(credentials, "alice", "first");
+        var delivery = HostedDigestDelivery.start(app, credentials);
+        HostedDigestStore store = ReflectionHelpers.getField(delivery, "store");
+        HostedDigestNotices notices = ReflectionHelpers.getField(delivery, "notices");
+        String digest = ResidentDigestChannel.scopeDigest("alice", "agent");
+        var scope = new ResidentDigestChannel.Scope("alice", "agent", digest);
+        var activation = new HostedDigestStore.Activation("d7babf55-dcee-4691-a1b3-07d87575b415", digest);
+        store.setEnabled(scope, true);
+        store.setActivation(activation);
+        notices.authorise(scope);
+        String key = "b".repeat(64);
+        String ledger = "hosted-notices:v1";
+        String pending = "hosted-notices:pending:v1";
+        var entry = new JSONObject().put("origin", ResidentDigestChannel.ORIGIN).put("ownerId", "alice")
+            .put("agentId", "agent").put("scope", digest).put("key", key).put("opaqueVersion", 2)
+            .put("createdAt", System.currentTimeMillis()).put("phase", "posted")
+            .put("dispatchId", "b76db9b0-57a3-44d3-8718-40a5ecb043e5");
+        store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
+        store.writeNotice(pending, new JSONObject().put("key", key).toString());
+        var current = credentials.current();
+        delivery.custodyChanged(new CredentialPolicy.Notice.Announce(current.version(), current.account()));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertEquals(activation, store.activation());
+        assertEquals(key, new JSONObject(store.readNotice(pending)).getString("key"));
+
+        var resume = new CountDownLatch(1);
+        var blocked = delivery.submit(() -> resume.await(5, TimeUnit.SECONDS));
+        try (var subscription = credentials.listen(delivery::custodyChanged)) {
+            credentials.signOut();
+            signIn(credentials, "alice", "first");
+            assertEquals(current.account(), credentials.current().account());
+        } finally {
+            resume.countDown();
+        }
+        assertTrue(blocked.get(5, TimeUnit.SECONDS));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertNull(store.activation());
+        assertTrue(store.enabled(scope));
+        assertEquals(0, new JSONObject(store.readNotice(pending)).length());
+        assertEquals("owner-withdrawn", new JSONObject(store.readNotice(ledger)).getJSONObject(key).getString("phase"));
+
+        notices.authorise(scope);
+        store.setActivation(activation);
+        store.writeNotice(pending, new JSONObject().put("key", key).toString());
+        JsonCredentialSlots raw = ReflectionHelpers.getField(store, "slots");
+        DigestSlots slots = org.robolectric.shadow.api.Shadow.extract(raw);
+        slots.failActivationRetirement = true;
+        delivery.custodyChanged(new CredentialPolicy.Notice.ExpiredNotice());
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertEquals(activation, store.activation());
+        assertEquals(0, new JSONObject(store.readNotice(pending)).length());
+        slots.failActivationRetirement = false;
+        var renewed = credentials.current();
+        delivery.custodyChanged(new CredentialPolicy.Notice.Announce(renewed.version(), renewed.account()));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertNull(store.activation());
+        assertTrue(store.enabled(scope));
     }
 
     @Test
@@ -871,13 +1215,9 @@ public final class AlphaAgentServiceLocalHandoffTest {
         return state;
     }
 
-    @Test
-    public void aBoundClientCannotCarryAQueuedTurnAcrossSignOutOwnerChangesOrRecovery() throws Exception {
-        var runner = AlphaLocalAgentRunner.shared(app);
-        assertTrue(runner.stopAndAwait(5_000L));
-        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+    private void installBrokerPackage(String name) {
         var installed = new PackageInfo();
-        installed.packageName = AlphaIpcContract.CORE_PACKAGE;
+        installed.packageName = name;
         installed.applicationInfo = new ApplicationInfo(app.getApplicationInfo());
         installed.applicationInfo.packageName = installed.packageName;
         installed.applicationInfo.uid = android.os.Binder.getCallingUid();
@@ -885,6 +1225,81 @@ public final class AlphaAgentServiceLocalHandoffTest {
         installed.signingInfo = new SigningInfo();
         Shadows.shadowOf(installed.signingInfo).setSignatures(installed.signatures);
         Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test
+    public void draftVisitSurvivesOnlyTheSameAgentAndVisitAndOnlyReachesTheTwoSignedComposers() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        String assistant = "ai.alphacompute.native.assistant";
+        String field = "assistantDraftVisit";
+        String agent = "11111111-1111-4111-8111-111111111111";
+        for (String name : new String[] { AlphaIpcContract.CORE_PACKAGE, assistant, AlphaIpcContract.OS_OVERLAY_PACKAGE }) {
+            installBrokerPackage(name);
+        }
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        int uid = android.os.Binder.getCallingUid();
+        packages.setPackagesForUid(uid, assistant);
+        var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
+        var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));
+        try {
+            credentials.signOut();
+            assertFalse(publishResident(runner, broker).has(field));
+            Path local = Files.createDirectories(AlphaAgentCredentials.owner(app).localStateDirectory(app)).resolve("agent-id");
+            Files.write(local, ("invalid").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            Files.write(local, (agent + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var first = new JSONObject(broker.getStatusJson());
+            String stamp = first.getString(field);
+            assertTrue(stamp.matches("[0-9a-f]{64}"));
+            assertFalse(first.toString().contains(agent));
+            assertFalse(AlphaAgentService.suiteStatus(app).has(field));
+            packages.setPackagesForUid(uid, AlphaIpcContract.CORE_PACKAGE);
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            packages.setPackagesForUid(uid, AlphaIpcContract.OS_OVERLAY_PACKAGE);
+            var pushed = new CompletableFuture<String>();
+            broker.subscribeEvents("visit", "status", "", new IAlphaEventCallback.Stub() {
+                @Override public void onEvent(String id, long seq, String json) { pushed.complete(json); }
+                @Override public void onEnd(String id, String kind, String code) {}
+            });
+            assertEquals(stamp, new JSONObject(pushed.get(3, TimeUnit.SECONDS)).getString(field));
+            broker.unsubscribeEvents("visit");
+            packages.setPackagesForUid(uid, assistant);
+            var recovered = publishResident(runner, broker);
+            assertNotEquals(first.getLong("epoch"), recovered.getLong("epoch"));
+            assertEquals(stamp, recovered.getString(field));
+            Files.write(local, ("22222222-2222-4222-8222-222222222222\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertNotEquals(stamp, publishResident(runner, broker).getString(field));
+            Files.write(local, (agent).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            signIn(credentials, "alice", "first");
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            Path account = Files.createDirectories(AlphaAgentCredentials.owner(app).localStateDirectory(app)).resolve("agent-id");
+            Files.write(account, (agent).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String signed = publishResident(runner, broker).getString(field);
+            assertNotEquals(stamp, signed);
+            assertEquals(signed, publishResident(runner, broker).getString(field));
+            credentials.signOut();
+            assertFalse(new JSONObject(broker.getStatusJson()).has(field));
+            assertNotEquals(stamp, publishResident(runner, broker).getString(field));
+            signIn(credentials, "alice", "first");
+            assertNotEquals(signed, publishResident(runner, broker).getString(field));
+        } finally {
+            service.onDestroy();
+            credentials.signOut();
+            var channel = AgentService.channel();
+            channel.retire(channel.policy().servingEpoch());
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    @Test
+    public void aBoundClientCannotCarryAQueuedTurnAcrossSignOutOwnerChangesOrRecovery() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.stopAndAwait(5_000L));
+        var credentials = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        installBrokerPackage(AlphaIpcContract.CORE_PACKAGE);
 
         var service = Robolectric.buildService(AlphaAgentBrokerService.class).get();
         var broker = IAlphaAgentBroker.Stub.asInterface(service.onBind(new Intent(AlphaIpcContract.ACTION_AGENT_BROKER)));
@@ -933,6 +1348,29 @@ public final class AlphaAgentServiceLocalHandoffTest {
             channel.retire(channel.policy().servingEpoch());
             assertTrue(runner.stopAndAwait(5_000L));
         }
+    }
+
+    @Test
+    public void calendarUpdatesExposeOnlyARevisionToTheOriginatingPackageAndSession() throws Exception {
+        var session = new AlphaAgentService.Session(17L, "a".repeat(64));
+        String assistant = "ai.alphacompute.native.assistant";
+        var status = new JSONObject();
+        AlphaAgentService.calendarReplyReady(assistant, session);
+        AlphaAgentService.describeCalendarChange(status, session, assistant);
+        long first = status.getLong("calendarCompletionRevision");
+        assertTrue(first > 0);
+        assertEquals(1, status.length());
+        AlphaAgentService.calendarReplyReady(assistant, session);
+        AlphaAgentService.describeCalendarChange(status, session, assistant);
+        assertEquals(first + 1, status.getLong("calendarCompletionRevision"));
+        AlphaAgentService.describeCalendarChange(status, session, "ai.alphacompute.os.overlay");
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, new AlphaAgentService.Session(17L, "b".repeat(64)), assistant);
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, new AlphaAgentService.Session(18L, session.ownerScope()), assistant);
+        assertEquals(0, status.length());
+        AlphaAgentService.describeCalendarChange(status, null, assistant);
+        assertEquals(0, status.length());
     }
 
     @Test
@@ -1115,6 +1553,25 @@ public final class AlphaAgentServiceLocalHandoffTest {
             ReflectionHelpers.ClassParameter.from(long.class, TimeUnit.MILLISECONDS.toNanos(uptimeMs)));
     }
 
+    private static HealthPolicy.Answered localHealth(String ready, String epoch) {
+        String reply = "{\"ready\":" + ready + ",\"runtime\":\"ok\",\"agentState\":\"running\",\"epoch\":" + epoch + "}";
+        return new HealthPolicy.Answered(200, AlphaLocalAgentRunner.healthBody(reply.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    public void onlyTheTypedLocalHealthReplyForThisLaunchCanConfirmReadiness() {
+        long epoch = 4_294_967_297L;
+        String current = Long.toString(epoch);
+        assertEquals(HealthPolicy.Probe.OK, HealthPolicy.classify(localHealth("true", "7"), 7L));
+        assertEquals(HealthPolicy.Probe.OK, HealthPolicy.classify(localHealth("true", current), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("true", current), epoch + 1L));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("false", current), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("\"true\"", current), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("true", "\"" + current + "\""), epoch));
+        assertEquals(HealthPolicy.Probe.DEAD, HealthPolicy.classify(localHealth("true", current + ".5"), epoch));
+    }
+
     @Test
     public void onlyStableHealthRestoresTheRetryBudgetAndThreeBusyProbesRetireTheChannel() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
@@ -1129,10 +1586,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
             ReflectionHelpers.ClassParameter.from(String.class, "local"));
         assertTrue(ready);
         try {
-            var ok = new HealthPolicy.Answered(200, new HealthPolicy.HealthBody(true, "ok", "running", epoch));
+            var ok = localHealth("true", Long.toString(epoch));
             var busy = new HealthPolicy.Unanswered(true, true);
             ReflectionHelpers.setField(runner, "restartAttempt", 4);
             observe(runner, epoch, ok, 1_000L);
+            assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
+            observe(runner, epoch, localHealth("true", epoch + ".5"), HealthPolicy.STABLE_RUN_MS);
             assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
             observe(runner, epoch, ok, HealthPolicy.STABLE_RUN_MS);
             assertEquals(0, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
@@ -1425,8 +1884,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
         static CountDownLatch starting;
         static CountDownLatch release;
         static volatile AtomicBoolean running;
+        static volatile File storage;
 
         @Implementation protected static InferenceHost start(Context context, String socket, VoiceAssets.Bundle bundle, File models) {
+            storage = models;
             InferenceHost host = new InferenceHost(socket, "", models, null, 0L);
             running = ReflectionHelpers.getField(host, "running");
             running.set(true);
@@ -1438,6 +1899,65 @@ public final class AlphaAgentServiceLocalHandoffTest {
             }
             return host;
         }
+    }
+
+    // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+    @Test
+    @Config(shadows = {TestVoiceAssets.class, DelayedSpeech.class}, instrumentedPackages = "ai.eliza.voice")
+    public void residentSpeechFollowsTheRunnerAndOwnerEvenWhenNoModelsAreInstalled() throws Exception {
+        DelayedSpeech.starting = new CountDownLatch(0);
+        DelayedSpeech.release = new CountDownLatch(0);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var first = AlphaAgentCredentials.owner(app);
+        var cloud = AlphaAgentService.ensureSpeechHost(app, first, false, () -> true);
+        assertTrue(cloud != null && cloud.startsWith("alpha-talk-"));
+        var files = app.getFilesDir().toPath();
+        Path state = new AgentDirectories(files, directory -> {}).state("alice", "first");
+        var cloudModels = state.resolve("local-inference/models");
+        assertEquals(cloudModels.toFile(), DelayedSpeech.storage);
+        assertFalse(Files.exists(cloudModels));
+        var cloudRunning = DelayedSpeech.running;
+
+        var voice = Map.of("ALPHA_VOICE_MODE", "cloud");
+        var local = AlphaAgentService.localProcessEnvironment(app, voice, first, () -> true).get("ALPHA_LOCAL_SPEECH_SOCKET");
+        assertTrue(local != null && !local.equals(cloud));
+        assertFalse(cloudRunning.get());
+        var localModels = files.resolve("local-state").resolve(first.localDirectory()).resolve("local-inference/models");
+        assertEquals(localModels.toFile(), DelayedSpeech.storage);
+        assertTrue(InferencePolicy.confined(DelayedSpeech.storage, Set.of(localModels.resolve("detector.gguf").toString())));
+        assertFalse(InferencePolicy.confined(DelayedSpeech.storage, Set.of(cloudModels.resolve("detector.gguf").toString())));
+        assertEquals(local, AlphaAgentService.ensureSpeechHost(app, first, true, () -> true));
+        var localRunning = DelayedSpeech.running;
+        store.signOut();
+        signIn(store, "alice", "first");
+        var returned = AlphaAgentCredentials.owner(app);
+        assertNotEquals(first.generation(), returned.generation());
+        var next = AlphaAgentService.ensureSpeechHost(app, returned, true, () -> true);
+        assertTrue(next != null && !next.equals(local));
+        assertFalse(localRunning.get());
+        assertNull(AlphaAgentService.ensureSpeechHost(app, first, true, () -> true));
+        assertEquals(next, AlphaAgentService.ensureSpeechHost(app, returned, true, () -> true));
+        store.signOut();
+    }
+
+    @Test
+    @Config(shadows = {TestVoiceAssets.class, DelayedSpeech.class}, instrumentedPackages = "ai.eliza.voice")
+    public void adoptedDeviceModelsCannotRedirectTheHostToAnotherOwner() throws Exception {
+        DelayedSpeech.starting = new CountDownLatch(0);
+        DelayedSpeech.release = new CountDownLatch(0);
+        var files = app.getFilesDir().toPath();
+        Path state = Files.createDirectories(files.resolve("local-state/device"));
+        var device = AlphaAgentCredentials.owner(app);
+        assertEquals("device", device.localDirectory());
+        assertTrue(AlphaAgentService.ensureSpeechHost(app, device, true, () -> true) != null);
+        assertEquals(state.resolve("local-inference/models").toFile(), DelayedSpeech.storage);
+        var previous = DelayedSpeech.running;
+        Path other = Files.createDirectories(files.resolve("local-state/another/local-inference"));
+        Files.createSymbolicLink(state.resolve("local-inference"), other);
+        assertNull(AlphaAgentService.ensureSpeechHost(app, device, true, () -> true));
+        assertFalse(previous.get());
+        assertFalse(AlphaAgentService.localSpeechHostReady());
     }
 
     @Test
@@ -1651,6 +2171,17 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void aPreferenceChangeCannotStartTheRunnerWhenAnUpdateIntervenes() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var admitted = new AtomicBoolean(true);
+        RuntimeUpdatePause.configureStartAdmission(() -> admitted.getAndSet(false));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
+        assertStoppedAfterLaunches(runner);
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void deferredUpdateReleasesPauseAndRestartsZeroCloudLocalAgent() throws Exception {
         assertDeferredUpdateResumesOnlyWithoutOwnerHold(false);
     }
@@ -1671,6 +2202,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
             installed.signingInfo = new SigningInfo();
             Shadows.shadowOf(installed.signingInfo).setSignatures(new Signature[] {new Signature(new byte[] {0x12, 0x34})});
             Shadows.shadowOf(app.getPackageManager()).installPackage(installed);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "local"));
             assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
             LauncherUpdateCoordinator coordinator = LauncherUpdateCoordinator.get(app);
             AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
@@ -1692,6 +2224,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertFalse("The update pause drains the local agent before commit", runner.isActive());
 
             if (ownerStop) AlphaAgentService.stopForOwner(app);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+            assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LLM_MODE));
+            assertEquals("local", AlphaAgentService.resolvedLlmMode(app));
+            assertFalse("Saving preferences must not restart the paused agent", runner.isActive());
+            assertEquals(preparation.id, LauncherUpdateCoordinator.UpdatePause.store().read().id);
+            assertThrows(IllegalStateException.class, RuntimeUpdatePause::beforeStart);
             installer.abandonSession(sessionId);
             ReflectionHelpers.callInstanceMethod(coordinator, "finishPreparation",
                 ReflectionHelpers.ClassParameter.from(LauncherUpdatePolicy.UpdateBarrier.Preparation.class, preparation),

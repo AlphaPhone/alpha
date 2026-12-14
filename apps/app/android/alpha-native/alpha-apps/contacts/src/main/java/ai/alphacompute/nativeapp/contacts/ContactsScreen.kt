@@ -23,6 +23,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,6 +45,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -97,6 +99,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -106,6 +109,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -493,8 +497,19 @@ private fun AlphaContactDisambiguationSheet(
 
 internal val CONTACTS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 
+private val DIRECTORY_TARGET = 48.dp
+private val DIRECTORY_INSET = 16.dp
+private val DIRECTORY_PHOTO = 44.dp
+private val DIRECTORY_PHOTO_GAP = 8.dp
+
+// spec/app/contacts/index.md, "Story: Browse my contacts"
+private fun directoryShowsPhotos(rowWidth: Dp, picker: Boolean): Boolean {
+    val actions = if (picker) 0.dp else DIRECTORY_TARGET * 2
+    return rowWidth - actions >= DIRECTORY_INSET + DIRECTORY_PHOTO + DIRECTORY_PHOTO_GAP + 96.dp
+}
+
 @Composable
-private fun ContactsDirectoryScreen(
+internal fun ContactsDirectoryScreen(
     uiState: ContactsUiState,
     placements: ContactsPlacements,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -639,12 +654,14 @@ private fun ContactsDirectoryScreen(
                     )
                 }
                 else -> {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        val indexWidth = if (letters.size > 1) DIRECTORY_TARGET else 0.dp
+                        val showPhotos = directoryShowsPhotos(maxWidth - indexWidth, uiState.isPickerMode)
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(
                                 start = 0.dp,
-                                end = if (letters.size > 1) 24.dp else 0.dp,
+                                end = indexWidth,
                                 bottom = 112.dp,
                             ),
                             modifier = Modifier.fillMaxSize()
@@ -681,10 +698,11 @@ private fun ContactsDirectoryScreen(
                                 itemsIndexed(sectionContacts, key = { _, contact -> contact.id }) { index, contact ->
                                     ContactDirectoryRow(
                                         contact = contact,
-                                        rowModifier = Modifier.trackContactPlacement(
+                                        modifier = Modifier.trackContactPlacement(
                                             placements, ContactsPlacement.Row(contact.id, firstPosition + index),
                                         ) { listState.showsItem(contact.id, firstItem + index) },
                                         isPickerMode = uiState.isPickerMode,
+                                        showPhoto = showPhotos,
                                         onClick = { onSelectContact(contact) },
                                         onCall = { contact.primaryPhone?.let(onCallNumber) },
                                         onMessage = { contact.primaryPhone?.let(onMessageNumber) },
@@ -703,7 +721,7 @@ private fun ContactsDirectoryScreen(
                                 },
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
-                                    .padding(end = 4.dp, top = 8.dp, bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
+                                    .padding(top = 8.dp, bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
                             )
                         }
                     }
@@ -769,30 +787,34 @@ private fun FavoritesQuickStrip(
 @Composable
 private fun ContactDirectoryRow(
     contact: ContactRecord,
-    rowModifier: Modifier,
+    modifier: Modifier,
     isPickerMode: Boolean,
+    showPhoto: Boolean,
     onClick: () -> Unit,
     onCall: () -> Unit,
     onMessage: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            modifier = rowModifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+            modifier = modifier
+                .weight(1f)
+                .clickable(onClickLabel = if (isPickerMode) "Pick contact" else "Open contact", onClick = onClick)
+                .heightIn(min = 64.dp)
+                .padding(start = DIRECTORY_INSET, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ContactPhotoAvatar(
-                name = contact.displayName,
-                size = 44.dp,
-                contactId = contact.numericContactId,
-                photoUri = contact.photoUri,
-                photoThumbnailUri = contact.photoThumbnailUri,
-                phoneNumber = contact.primaryPhone,
-            )
-            Spacer(modifier = Modifier.width(14.dp))
+            if (showPhoto) {
+                ContactPhotoAvatar(
+                    name = contact.displayName,
+                    size = DIRECTORY_PHOTO,
+                    contactId = contact.numericContactId,
+                    photoUri = contact.photoUri,
+                    photoThumbnailUri = contact.photoThumbnailUri,
+                    phoneNumber = contact.primaryPhone,
+                )
+                Spacer(modifier = Modifier.width(DIRECTORY_PHOTO_GAP))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -824,47 +846,34 @@ private fun ContactDirectoryRow(
                     )
                 }
             }
-            if (!isPickerMode && contact.primaryPhone != null) {
-                IconButton(
-                    onClick = onCall,
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Call,
-                        contentDescription = "Call ${contact.displayName}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onMessage,
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Message,
-                        contentDescription = "Message ${contact.displayName}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            } else if (!isPickerMode) {
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Icon(
-                        imageVector = if (contact.isFavorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                        contentDescription = "Toggle favorite",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 78.dp, end = 20.dp),
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        if (!isPickerMode && contact.primaryPhone != null) {
+            DirectoryAction(Icons.Outlined.Call, "Call ${contact.displayName}", onCall)
+            DirectoryAction(Icons.AutoMirrored.Outlined.Message, "Message ${contact.displayName}", onMessage)
+        } else if (!isPickerMode) {
+            DirectoryAction(
+                if (contact.isFavorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                if (contact.isFavorite) "Remove ${contact.displayName} from favorites" else "Add ${contact.displayName} to favorites",
+                onToggleFavorite,
+            )
+        }
+    }
+    val textStart = if (showPhoto) DIRECTORY_INSET + DIRECTORY_PHOTO + DIRECTORY_PHOTO_GAP else DIRECTORY_INSET
+    HorizontalDivider(
+        modifier = Modifier.padding(start = textStart, end = 20.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+    )
+}
+
+@Composable
+private fun DirectoryAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(DIRECTORY_TARGET)) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp),
         )
     }
 }
@@ -876,21 +885,20 @@ private fun AlphabetIndexRail(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+        modifier = modifier.width(DIRECTORY_TARGET).verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         for (letter in letters) {
             Box(
                 modifier = Modifier
-                    .size(width = 20.dp, height = 17.dp)
+                    .size(DIRECTORY_TARGET)
                     .clip(CircleShape)
-                    .clickable { onSelectLetter(letter) },
+                    .clickable(role = Role.Button, onClickLabel = "Jump to $letter") { onSelectLetter(letter) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = letter.toString(),
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1148,6 +1156,7 @@ private fun ContactDetailScreen(
                 DetailQuickActionTile(
                     icon = Icons.AutoMirrored.Outlined.Message,
                     label = "Message",
+                    iconDescription = contact.singlePhone?.let { "Send SMS to $it" },
                     enabled = contact.primaryPhone != null,
                     primary = false,
                     onClick = { contact.primaryPhone?.let(onMessageNumber) },
@@ -1185,17 +1194,19 @@ private fun ContactDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onCallNumber(phone.number) }
+                                .clickable(onClickLabel = "Call") { onCallNumber(phone.number) }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Call,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
+                            if (contact.singlePhone == null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Call,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = phone.number,
@@ -1208,13 +1219,15 @@ private fun ContactDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { onMessageNumber(phone.number) }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Message,
-                                    contentDescription = "Send SMS to ${phone.number}",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            if (contact.singlePhone == null) {
+                                IconButton(onClick = { onMessageNumber(phone.number) }) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Message,
+                                        contentDescription = "Send SMS to ${phone.number}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1234,17 +1247,19 @@ private fun ContactDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onEmailAddress(email.address) }
+                                .clickable(onClickLabel = "Email") { onEmailAddress(email.address) }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Email,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
+                            if (contact.singleEmail == null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Email,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = email.address,
@@ -1319,6 +1334,7 @@ private fun DetailQuickActionTile(
     primary: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconDescription: String? = null,
 ) {
     val bg = when {
         !enabled -> MaterialTheme.colorScheme.surfaceContainerLow
@@ -1335,16 +1351,16 @@ private fun DetailQuickActionTile(
         enabled = enabled,
         shape = RoundedCornerShape(18.dp),
         color = bg,
-        modifier = modifier.height(64.dp),
+        modifier = modifier.heightIn(min = 64.dp),
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = iconDescription,
                 tint = contentColor,
                 modifier = Modifier.size(20.dp),
             )
@@ -1675,6 +1691,8 @@ private fun ContactEditorScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .toggleable(value = draft.isFavorite, role = Role.Switch, onValueChange = { onToggleFavorite() })
+                            .heightIn(min = DIRECTORY_TARGET)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1692,7 +1710,7 @@ private fun ContactEditorScreen(
                         }
                         Switch(
                             checked = draft.isFavorite,
-                            onCheckedChange = { onToggleFavorite() },
+                            onCheckedChange = null,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = AlphaBrandBlue,
                                 checkedThumbColor = Color.White,

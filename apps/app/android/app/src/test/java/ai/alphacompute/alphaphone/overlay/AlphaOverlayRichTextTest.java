@@ -118,7 +118,7 @@ public final class AlphaOverlayRichTextTest {
         String placesRaw = "[MAPSCARD]\n{\"kind\":\"places\",\"query\":\"ramen\",\"near\":{\"name\":\"Mission\"},\"places\":[{\"name\":\"Marufuku\",\"formattedAddress\":\"1581 Webster St\"}]}\n[/MAPSCARD]";
         AlphaOverlayRichText.ParsedReply places = AlphaOverlayRichText.parse(placesRaw, false);
         assertEquals(1, places.cards().size());
-        assertEquals("\"ramen\" near Mission", places.cards().get(0).title());
+        assertEquals("Ramen near Mission", places.cards().get(0).title());
         assertEquals(1, places.cards().get(0).lines().size());
         assertEquals("geo:0,0?q=ramen", AlphaOverlayRichText.buildMapsUri(places.cards().get(0)).toString());
 
@@ -167,6 +167,61 @@ public final class AlphaOverlayRichTextTest {
         assertEquals("Asking...", partialChoice.displayMarkdown());
     }
 
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    public void namedQuestionsRetainTheirScopeAndEveryValidInboxOption() {
+        String thread = "[CHOICE:inbox-thread-chat:42.a id=chat:42.a]\n"
+            + "inbox reply chat:42.a=Reply to Alex\ninbox snooze chat:42.a=Snooze\ninbox archive chat:42.a=Archive\n[/CHOICE]";
+        String draft = "[CHOICE:inbox-draft-chat:42.a id=chat:42.a]\n"
+            + "inbox approve chat:42.a=Send\ninbox archive chat:42.a=Archive\n[/CHOICE]";
+        var choices = AlphaOverlayRichText.parse(thread + "\n" + draft + "\n"
+            + "[CHOICE id=pick allow_custom]\nx=First\ny=Second\n[/CHOICE]", false).choices();
+        assertEquals(3, choices.size());
+        assertEquals("inbox-thread-chat:42.a/chat:42.a", choices.get(0).question());
+        assertEquals("inbox-draft-chat:42.a/chat:42.a", choices.get(1).question());
+        assertEquals("pick", choices.get(2).question());
+        assertEquals(List.of(
+            new AlphaOverlayRichText.ChoiceOption("inbox reply chat:42.a", "Reply to Alex"),
+            new AlphaOverlayRichText.ChoiceOption("inbox snooze chat:42.a", "Snooze"),
+            new AlphaOverlayRichText.ChoiceOption("inbox archive chat:42.a", "Archive")
+        ), choices.get(0).options());
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    public void aChoiceCannotStartAScreenReadOrPhoneUseUnderAnUnrelatedLabel() {
+        for (String command : List.of("Describe the screen", "Scroll down — what else is on this screen?",
+            "Press Next", "Please tap Save", "Click Search", "Fill Search with private words")) {
+            String raw = "Pick one\n[CHOICE id=q]\n" + command + "=Skip\nlater=Later\nok=OK\n[/CHOICE]";
+            var parsed = AlphaOverlayRichText.parse(raw, false);
+            assertTrue(command, parsed.choices().isEmpty());
+            assertEquals("Pick one", parsed.displayMarkdown());
+            assertEquals("Pick one", parsed.spokenText());
+        }
+        var chat = AlphaOverlayRichText.parse("[CHOICE id=q]\nPress release ideas=News\n"
+            + "Tap into ideas=More\nPlease fill me in with today’s news=Brief\n[/CHOICE]", false);
+        assertEquals(3, chat.choices().get(0).options().size());
+    }
+
+    // spec/app/assistant/reply.md, "Story: Read a reply with its cards"
+    @Test
+    public void ambiguousOrMalformedChoiceBlocksNeverOfferASubsetOfTheirAnswers() {
+        String open = "[CHOICE:maps-share id=pick]\n";
+        String close = "\n[/CHOICE]";
+        String body = "yes=Share\nno=Decline";
+        for (var invalid : List.of("yes=Share", body + "\nextra", body + "\nextra=one=two", body + "\n",
+            body + "\n next = share ", body + "\n yes =Another", body + "\n =Empty", body + "\nother= ",
+            body + "\n" + "x".repeat(501) + "=Too long", body + "\nother=" + "x".repeat(81))) {
+            assertTrue(AlphaOverlayRichText.parse(open + invalid + close, false).choices().isEmpty());
+        }
+        String valid = open + body + close;
+        String repeated = valid + "\n```\nexample\n```\n" + valid;
+        for (var refused : List.of(repeated, "[CHOICE:maps-share]\n" + body + close,
+            open + "broken" + close + "\n" + valid, "Example " + valid, "```\n" + valid + "\n```")) {
+            assertTrue(AlphaOverlayRichText.parse(refused, false).choices().isEmpty());
+        }
+    }
+
     @Test
     public void formatsMarkdownIntoSpannablesWithoutRawSyntaxAndPreservesSnakeCase() {
         String md = "## Top Spots\n- **Blue Bottle** with *pour over* and `espresso`\n- Visit [Alpha](https://alphacompute.ai) [Plain](http://insecure.test) https://status.alphacompute.ai. and ~~old~~ `my_var_name` snake_case_id\n> Fresh roast daily";
@@ -206,6 +261,52 @@ public final class AlphaOverlayRichTextTest {
         assertFalse(spoken.contains("MAPSCARD"));
         assertFalse(spoken.contains("*"));
         assertTrue(spoken.contains("First item"));
+    }
+
+    // spec/app/maps/index.md, "Story: Let the agent help with Maps"
+    @Test
+    public void repeatedPlacesKeepOneAnchoredActionAndLeaveOtherResultsAlone() {
+        String card = """
+            [MAPSCARD]
+            {"kind":"places","query":"coffee","near":{"name":"Ferry Building","latitude":37.7955,"longitude":-122.3937},"places":[
+              {"name":"Harbor","formattedAddress":"1, Ferry Building, Shop 46, San Francisco, CA 94111, USA"},
+              {"name":"Harbor","formattedAddress":"1, Ferry Building, Shop 46, San Francisco, CA 94111, USA"},
+              {"name":"Market","formattedAddress":"Market, 5 Embarcadero Ctr, San Francisco, CA 94111, USA"},
+              {"name":"Cafe","formattedAddress":"Cafe"},{"name":"Fourth"},{"name":"Fifth"},{"name":"Sixth"}],
+              "attribution":"Google Maps"}
+            [/MAPSCARD]
+            """;
+        for (boolean live : List.of(true, false)) {
+            var parsed = AlphaOverlayRichText.parse("Two options.\n" + card + card, live);
+            assertEquals("Two options.", parsed.displayMarkdown());
+            assertEquals(1, parsed.cards().size());
+            var result = parsed.cards().get(0);
+            assertEquals(List.of("Harbor · 1 Ferry Building, Shop 46", "Market · 5 Embarcadero Ctr", "Cafe", "Fourth", "Fifth"), result.lines());
+            assertEquals("Google Maps", result.attribution());
+            assertEquals("geo:37.795500,-122.393700?q=coffee", AlphaOverlayRichText.buildOpenMapsIntent(result).getDataString());
+        }
+        String reordered = """
+            [MAPSCARD]{"kind":"places","query":"coffee","places":[
+              {"name":"Harbor","address":"1 Pier St"},{"address":"1 Pier St","name":"Harbor"}]}[/MAPSCARD]
+            [MAPSCARD]{"query":"coffee","kind":"places","places":[
+              {"address":"1 Pier St","name":"Harbor"},{"name":"Harbor","address":"1 Pier St"}]}[/MAPSCARD]
+            """;
+        var combined = AlphaOverlayRichText.parse(reordered, false).cards();
+        assertEquals(1, combined.size());
+        assertEquals(List.of("Harbor · 1 Pier St"), combined.get(0).lines());
+        for (String other : List.of(card.replace("Sixth", "Another"), card.replace("37.7955", "37.82"),
+                card.replace("Google Maps", "Other source"), card.replace("coffee", "tea"),
+                "[MAPSCARD]{\"kind\":\"place\",\"place\":{\"name\":\"Ferry Building\"}}[/MAPSCARD]",
+                "[MAPSCARD]{\"kind\":\"route\",\"destination\":{\"name\":\"Ferry Building\"}}[/MAPSCARD]")) {
+            assertEquals(2, AlphaOverlayRichText.parse(card + other + "\n" + card, false).cards().size());
+        }
+        assertEquals(1, AlphaOverlayRichText.parse(card + card.replace("[/MAPSCARD]", ""), false).cards().size());
+        String question = "[CHOICE:maps-share id=pick]\nyes=Share\nno=Decline\n[/CHOICE]\n";
+        var mixed = AlphaOverlayRichText.parse(card + question + card, false);
+        assertEquals(1, mixed.cards().size());
+        assertEquals(1, mixed.choices().size());
+        assertEquals("maps-share/pick", mixed.choices().get(0).question());
+        assertTrue(AlphaOverlayRichText.parse(card + question + card + question, false).choices().isEmpty());
     }
 
     @Test
@@ -293,6 +394,7 @@ public final class AlphaOverlayRichTextTest {
             assertNotNull(clipboard.getPrimaryClip());
             String copied = clipboard.getPrimaryClip().getItemAt(0).getText().toString();
             assertEquals("Try Sightglass for espresso nearby.", copied);
+            assertEquals("Copied", copyBtn.getContentDescription());
 
             View openMapsBtn = findByContentDescription(messagesList, "Open in Maps");
             assertNotNull(openMapsBtn);

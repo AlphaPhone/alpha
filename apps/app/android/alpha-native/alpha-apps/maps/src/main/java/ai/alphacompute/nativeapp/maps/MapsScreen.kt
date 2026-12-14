@@ -1,9 +1,11 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.ipc.PlacePresentation
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.showsItem
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.ui.rememberOwnerIme
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.foundation.BorderStroke
@@ -12,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,16 +31,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
@@ -62,7 +67,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -78,10 +85,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,8 +107,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +134,7 @@ private val FloatingDarkSurface = Color(0xFF141414)
 @Composable
 internal fun MapsScreen(
     uiState: MapsUiState,
+    announceStatus: Boolean,
     tileLoader: AndroidMapsTileLoader,
     placements: MapsPlacements,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -131,6 +151,7 @@ internal fun MapsScreen(
     onSelectPlace: (MapPlace) -> Unit,
     onSelectSavedPlace: (SavedPlaceEntry) -> Unit,
     onSaveSelectedPlace: (SavedPlaceSlot) -> Unit,
+    onNameSelectedPlace: () -> Unit,
     onDeleteSavedPlace: (String) -> Unit,
     onRequestDirections: (TravelMode) -> Unit,
     onStartNavigation: () -> Unit,
@@ -151,6 +172,11 @@ internal fun MapsScreen(
     val tileStyle = uiState.mapStyle ?: if (isDark) MapTileStyle.DARK else MapTileStyle.LIGHT
     SideEffect { onScreenRendered(tileStyle) }
     val density = LocalDensity.current
+    var topHeight by remember { mutableIntStateOf(0) }
+    var bottomHeight by remember { mutableIntStateOf(0) }
+    val bottomInset = if (uiState.activeSheet == MapsSheet.NONE) 0.dp else with(density) {
+        MapsProjection.coveredBottom(topHeight, bottomHeight).toDp()
+    }
     val renderTileSize = remember(density.density) {
         MapsProjection.BASE_TILE_SIZE * density.density.coerceIn(1f, 3f)
     }
@@ -160,7 +186,13 @@ internal fun MapsScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        MapsSlippyCanvas(
+        if (uiState.googleMapMissing || uiState.selectedPlace?.unverifiedReference == true) {
+            Text(
+                text = if (uiState.googleMapMissing) "The Google map is missing." else "Map unavailable for this place.",
+                color = colors.onBackground,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 100.dp),
+            )
+        } else MapsSlippyCanvas(
             uiState = uiState,
             tileStyle = tileStyle,
             tileLoader = tileLoader,
@@ -168,7 +200,8 @@ internal fun MapsScreen(
             onPanAndZoom = { dx, dy, zoomFactor -> onPanAndZoom(dx, dy, zoomFactor, renderTileSize) },
             onZoomIn = onZoomIn,
             onLongPressMap = onLongPressMap,
-            modifier = Modifier.fillMaxSize(),
+            // Resize the canvas itself so drawing and long presses agree about the visible center.
+            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset),
         )
 
         Box(
@@ -192,6 +225,7 @@ internal fun MapsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
+                .onSizeChanged { topHeight = it.height }
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .trackMapsPlacement(placements, MapsPlacement.Top),
@@ -229,6 +263,7 @@ internal fun MapsScreen(
             if (uiState.statusMessage != null) {
                 MapsStatusCard(
                     message = uiState.statusMessage,
+                    announce = announceStatus && LocalWindowInfo.current.isWindowFocused,
                     isLoading = uiState.isLocatingUser,
                     surfaceColor = floatingSurface,
                     onDismiss = onDismissStatus,
@@ -241,9 +276,9 @@ internal fun MapsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .onSizeChanged { bottomHeight = it.height }
                 .windowInsetsPadding(rememberOwnerIme(placements))
-                .padding(bottom = MAPS_ASK_ALPHA_DOCK_CLEARANCE)
+                .then(if (uiState.activeSheet == MapsSheet.NONE) Modifier.mapsDockPadding() else Modifier)
                 .trackMapsPlacement(placements, MapsPlacement.Bottom),
         ) {
             if (uiState.activeSheet == MapsSheet.NONE) {
@@ -262,7 +297,8 @@ internal fun MapsScreen(
                         shadowElevation = 2.dp,
                     ) {
                         Text(
-                            text = uiState.searchAttribution.ifBlank { tileStyle.attribution },
+                            text = if (uiState.searchResults.any { it.google }) tileStyle.attribution
+                                else uiState.searchAttribution.ifBlank { tileStyle.attribution },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
@@ -334,6 +370,7 @@ internal fun MapsScreen(
                     onSelectPlace = onSelectPlace,
                     onSelectSavedPlace = onSelectSavedPlace,
                     onSaveSelectedPlace = onSaveSelectedPlace,
+                    onNameSelectedPlace = onNameSelectedPlace,
                     onDeleteSavedPlace = onDeleteSavedPlace,
                     onRequestDirections = onRequestDirections,
                     onStartNavigation = onStartNavigation,
@@ -485,6 +522,7 @@ private fun MapsSlippyCanvas(
         }
 
         uiState.savedPlaces.forEach { saved ->
+            if (!saved.canDrawMarker) return@forEach
             val (sx, sy) = MapsProjection.latLngToScreenOffset(
                 point = saved.point,
                 center = uiState.cameraCenter,
@@ -501,6 +539,7 @@ private fun MapsSlippyCanvas(
         }
 
         uiState.searchResults.forEach { place ->
+            if (!place.canKeepOrShare) return@forEach
             val (sx, sy) = MapsProjection.latLngToScreenOffset(
                 point = place.point,
                 center = uiState.cameraCenter,
@@ -556,22 +595,26 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawParentTileFallb
     dstSize: IntSize,
     colorFilter: ColorFilter?,
 ): Boolean {
-    if (coord.z <= MapsProjection.MIN_ZOOM.toInt()) return false
-    val parentCoord = TileCoord(z = coord.z - 1, x = coord.x / 2, y = coord.y / 2)
-    val parentBitmap = tileLoader.peekBitmap(TileCacheKey(style, parentCoord)) ?: return false
-    val halfW = parentBitmap.width / 2
-    val halfH = parentBitmap.height / 2
-    val srcX = if (coord.x % 2 == 0) 0 else halfW
-    val srcY = if (coord.y % 2 == 0) 0 else halfH
-    drawImage(
-        image = parentBitmap.asImageBitmap(),
-        srcOffset = IntOffset(srcX, srcY),
-        srcSize = IntSize(halfW, halfH),
-        dstOffset = dstOffset,
-        dstSize = dstSize,
-        colorFilter = colorFilter,
-    )
-    return true
+    // A search opens at zoom 13.5 and selecting a result can jump straight to 15.
+    // Reuse the matching part of a cached tile without making another network request.
+    for (levels in 1..2) {
+        val ancestor = coord.ancestor(levels) ?: break
+        val bitmap = tileLoader.peekBitmap(TileCacheKey(style, ancestor)) ?: continue
+        val side = 1 shl levels
+        val width = bitmap.width / side
+        val height = bitmap.height / side
+        if (width == 0 || height == 0) continue
+        drawImage(
+            image = bitmap.asImageBitmap(),
+            srcOffset = IntOffset((coord.x % side) * width, (coord.y % side) * height),
+            srcSize = IntSize(width, height),
+            dstOffset = dstOffset,
+            dstSize = dstSize,
+            colorFilter = colorFilter,
+        )
+        return true
+    }
+    return false
 }
 
 @Composable
@@ -650,7 +693,7 @@ private fun FloatingSearchBar(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
+                    contentDescription = null,
                     tint = colors.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
@@ -663,7 +706,7 @@ private fun FloatingSearchBar(
                 if (query.isEmpty()) {
                     Text(
                         text = MAPS_SEARCH_LABEL,
-                        modifier = Modifier.onGloballyPositioned {
+                        modifier = Modifier.clearAndSetSemantics {}.onGloballyPositioned {
                             placement.hint = it
                             reportPlacement(mount, true)
                         },
@@ -690,10 +733,12 @@ private fun FloatingSearchBar(
                             onSubmit()
                         },
                     ),
-                    modifier = Modifier.fillMaxWidth().onGloballyPositioned {
-                        placement.field = it
-                        reportPlacement(mount, true)
-                    },
+                    modifier = Modifier.fillMaxWidth()
+                        .ownerTextField(MAPS_SEARCH_LABEL)
+                        .onGloballyPositioned {
+                            placement.field = it
+                            reportPlacement(mount, true)
+                        },
                 )
             }
 
@@ -724,15 +769,14 @@ private fun SavedPlacesChipRow(
     onSelectSavedPlace: (SavedPlaceEntry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        savedPlaces.forEach { entry ->
+        items(savedPlaces, key = { it.id }) { entry ->
             Surface(
                 onClick = { onSelectSavedPlace(entry) },
+                modifier = Modifier.widthIn(min = 48.dp, max = 240.dp).heightIn(min = 48.dp),
                 shape = CircleShape,
                 color = surfaceColor,
                 border = BorderStroke(1.dp, colors.outlineVariant),
@@ -763,8 +807,9 @@ private fun SavedPlacesChipRow(
 }
 
 @Composable
-private fun MapsStatusCard(
+internal fun MapsStatusCard(
     message: String,
+    announce: Boolean,
     isLoading: Boolean,
     surfaceColor: Color,
     onDismiss: () -> Unit,
@@ -794,11 +839,19 @@ private fun MapsStatusCard(
                     color = colors.onSurface,
                 )
             }
+            val publicStatus = when (message) {
+                MapsStore.FINDING_LOCATION_MESSAGE, MapsStore.WAITING_FOR_GPS_MESSAGE,
+                MapsStore.DEVICE_LOCATION_OFF_MESSAGE, MapsStore.LOCATION_PERMISSION_NEEDED_MESSAGE,
+                MapsStore.PRECISE_GUIDANCE_MESSAGE, MapsStore.PREVIEW_ONLY_MESSAGE -> true
+                else -> false
+            }
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics {
+                    if (announce && publicStatus) liveRegion = LiveRegionMode.Polite
+                },
             )
             if (onTryNetwork != null) {
                 TextButton(onClick = onTryNetwork) { Text("Network options") }
@@ -916,6 +969,8 @@ private fun ActiveNavigationBanner(
     }
 }
 
+private fun Modifier.mapsDockPadding() = navigationBarsPadding().padding(bottom = MAPS_ASK_ALPHA_DOCK_CLEARANCE)
+
 @Composable
 private fun MapsBottomSheetContainer(
     uiState: MapsUiState,
@@ -923,6 +978,7 @@ private fun MapsBottomSheetContainer(
     onSelectPlace: (MapPlace) -> Unit,
     onSelectSavedPlace: (SavedPlaceEntry) -> Unit,
     onSaveSelectedPlace: (SavedPlaceSlot) -> Unit,
+    onNameSelectedPlace: () -> Unit,
     onDeleteSavedPlace: (String) -> Unit,
     onRequestDirections: (TravelMode) -> Unit,
     onStartNavigation: () -> Unit,
@@ -936,150 +992,184 @@ private fun MapsBottomSheetContainer(
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+        shadowElevation = 6.dp,
     ) {
-        when (uiState.activeSheet) {
-            MapsSheet.SEARCH_RESULTS -> SearchResultsSheet(
-                placements = placements,
-                query = uiState.searchQuery,
-                results = uiState.searchResults,
-                attribution = uiState.searchAttribution,
-                onSelectPlace = onSelectPlace,
-                onClose = onCloseSheet,
-            )
-            MapsSheet.SAVED_PLACES -> SavedPlacesSheet(
-                placements = placements,
-                savedPlaces = uiState.savedPlaces,
-                onSelectSavedPlace = onSelectSavedPlace,
-                onDeleteSavedPlace = onDeleteSavedPlace,
-                onClose = onCloseSheet,
-            )
-            MapsSheet.PLACE_DETAIL -> {
-                val place = uiState.selectedPlace
-                if (place != null) {
-                    val existingSaved = uiState.savedPlaces.firstOrNull {
-                        it.id == place.id || it.point == place.point
+        Box(Modifier.fillMaxWidth().mapsDockPadding()) {
+            when (uiState.activeSheet) {
+                MapsSheet.SEARCH_RESULTS -> SearchResultsSheet(
+                    placements = placements,
+                    results = uiState.searchResults,
+                    attribution = uiState.searchAttribution,
+                    onSelectPlace = onSelectPlace,
+                    onClose = onCloseSheet,
+                )
+                MapsSheet.SAVED_PLACES -> SavedPlacesSheet(
+                    placements = placements,
+                    savedPlaces = uiState.savedPlaces,
+                    savedReadable = uiState.savedReadable,
+                    onSelectSavedPlace = onSelectSavedPlace,
+                    onDeleteSavedPlace = onDeleteSavedPlace,
+                    onClose = onCloseSheet,
+                )
+                MapsSheet.PLACE_DETAIL -> {
+                    val place = uiState.selectedPlace
+                    if (place != null) {
+                        val existingSaved = uiState.savedEntry(place)
+                        PlaceDetailSheet(
+                            place = place,
+                            placements = placements,
+                            isSaved = existingSaved != null,
+                            onName = onNameSelectedPlace.takeIf { uiState.mayName(place) },
+                            savedReadable = uiState.savedReadable,
+                            onDirections = { onRequestDirections(uiState.travelMode) },
+                            onToggleSave = {
+                                if (existingSaved != null) {
+                                    onDeleteSavedPlace(existingSaved.id)
+                                } else {
+                                    onSaveSelectedPlace(SavedPlaceSlot.FAVORITE)
+                                }
+                            },
+                            onShare = onShareSelectedPlace,
+                            onCallPhone = onCallPhone,
+                            onCopyPhone = onCopyPhone,
+                            onOpenWebsite = onOpenWebsite,
+                            onClose = onCloseSheet,
+                        )
                     }
-                    PlaceDetailSheet(
-                        place = place,
-                        placements = placements,
-                        isSaved = existingSaved != null,
-                        onDirections = { onRequestDirections(uiState.travelMode) },
-                        onToggleSave = {
-                            if (existingSaved != null) {
-                                onDeleteSavedPlace(existingSaved.id)
-                            } else {
-                                onSaveSelectedPlace(SavedPlaceSlot.FAVORITE)
-                            }
-                        },
-                        onShare = onShareSelectedPlace,
-                        onCallPhone = onCallPhone,
-                        onCopyPhone = onCopyPhone,
-                        onOpenWebsite = onOpenWebsite,
-                        onClose = onCloseSheet,
-                    )
                 }
+                MapsSheet.DIRECTIONS -> DirectionsSheet(
+                    placements = placements,
+                    destination = uiState.selectedPlace,
+                    travelMode = uiState.travelMode,
+                    isLoading = uiState.isLoadingRoute,
+                    route = uiState.activeRoute,
+                    routeFromFix = uiState.routeFromFix,
+                    isNavigating = uiState.isNavigating,
+                    activeStepIndex = uiState.activeStepIndex,
+                    onSelectMode = onRequestDirections,
+                    onStartNavigation = onStartNavigation,
+                    onStopNavigation = onStopNavigation,
+                    onClose = onClearDirections,
+                )
+                MapsSheet.NONE -> Unit
             }
-            MapsSheet.DIRECTIONS -> DirectionsSheet(
-                placements = placements,
-                destination = uiState.selectedPlace,
-                travelMode = uiState.travelMode,
-                isLoading = uiState.isLoadingRoute,
-                route = uiState.activeRoute,
-                routeFromFix = uiState.routeFromFix,
-                isNavigating = uiState.isNavigating,
-                activeStepIndex = uiState.activeStepIndex,
-                onSelectMode = onRequestDirections,
-                onStartNavigation = onStartNavigation,
-                onStopNavigation = onStopNavigation,
-                onClose = onClearDirections,
-            )
-            MapsSheet.NONE -> Unit
         }
     }
 }
 
 @Composable
+private fun PlaceListHeader(
+    title: String,
+    placements: MapsPlacements,
+    close: MapsPlacement.Button,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
+        )
+        IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close)) {
+            Icon(Icons.Rounded.Close, contentDescription = close.label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PlaceRow(
+    name: String,
+    address: String,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+    onRemove: (() -> Unit)? = null,
+    removeEnabled: Boolean = true,
+) {
+    val colors = MaterialTheme.colorScheme
+    val detail = remember(name, address) { PlacePresentation.shortAddress(name, address) }
+    Row(
+        modifier = modifier.fillMaxWidth().clickable(onClick = onOpen)
+            .heightIn(min = 64.dp)
+            .padding(start = 20.dp, end = if (onRemove == null) 20.dp else 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(40.dp).background(colors.surfaceContainerHigh, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (onRemove == null) Icons.Rounded.Place else Icons.Rounded.Star,
+                contentDescription = null,
+                tint = colors.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onRemove != null) {
+            IconButton(onClick = onRemove, enabled = removeEnabled) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete saved place $name", tint = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+// spec/app/maps/index.md, "Story: Search for a place"
+@Composable
 private fun SearchResultsSheet(
     placements: MapsPlacements,
-    query: String,
     results: List<MapPlace>,
     attribution: String,
     onSelectPlace: (MapPlace) -> Unit,
     onClose: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Results for \"$query\"", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                if (attribution.isNotBlank()) {
-                    Text(attribution, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                }
-            }
-            val close = MapsPlacement.Button.CLOSE_RESULTS
-            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
-            }
-        }
-        val list = rememberLazyListState()
+    val list = rememberLazyListState()
+    Column(Modifier.fillMaxWidth()) {
+        PlaceListHeader(
+            when (results.size) {
+                0 -> "No places"
+                1 -> "1 place"
+                else -> "${results.size} places"
+            },
+            placements, MapsPlacement.Button.CLOSE_RESULTS, onClose,
+        )
         LazyColumn(
             state = list,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 260.dp)
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 256.dp)
                 .trackMapsPlacement(placements, MapsPlacement.ResultsViewport),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(results, key = { _, place -> place.id }) { index, place ->
-                Surface(
-                    onClick = { onSelectPlace(place) },
+                PlaceRow(
+                    name = place.name,
+                    address = place.address,
+                    onOpen = { onSelectPlace(place) },
                     modifier = Modifier.trackMapsPlacement(
                         placements, MapsPlacement.Result(index + 1, place.id),
                     ) { list.showsItem(place.id, index) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceContainer,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = place.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (place.address.isNotBlank()) {
-                            Text(
-                                text = place.address,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
+                )
             }
+        }
+        if (attribution.isNotBlank()) {
+            Text(
+                attribution, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
         }
     }
 }
@@ -1088,87 +1178,78 @@ private fun SearchResultsSheet(
 private fun SavedPlacesSheet(
     placements: MapsPlacements,
     savedPlaces: List<SavedPlaceEntry>,
+    savedReadable: Boolean,
     onSelectSavedPlace: (SavedPlaceEntry) -> Unit,
     onDeleteSavedPlace: (String) -> Unit,
     onClose: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Saved Places", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            val close = MapsPlacement.Button.CLOSE_SAVED
-            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
-            }
-        }
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        PlaceListHeader("Saved places", placements, MapsPlacement.Button.CLOSE_SAVED, onClose)
         if (savedPlaces.isEmpty()) {
             Text(
-                text = "No saved places yet. Search or long-press the map to save a place.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 12.dp),
+                text = "No saved places", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
             )
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 260.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 256.dp)) {
                 items(savedPlaces, key = { it.id }) { entry ->
-                    Surface(
-                        onClick = { onSelectSavedPlace(entry) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceContainer,
-                        border = BorderStroke(1.dp, colors.outlineVariant),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Place,
-                                contentDescription = null,
-                                tint = colors.onSurface,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = entry.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = entry.address,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { onDeleteSavedPlace(entry.id) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete saved place", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
+                    PlaceRow(
+                        name = entry.name, address = entry.slot.label,
+                        onOpen = { onSelectSavedPlace(entry) },
+                        onRemove = { onDeleteSavedPlace(entry.id) },
+                        removeEnabled = savedReadable,
+                    )
                 }
             }
         }
     }
+}
+
+// spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card"
+@Composable
+internal fun PlaceNameDialog(
+    editor: MapsNameEdit,
+    placements: MapsPlacements,
+    dismiss: () -> Unit,
+    update: (String) -> Unit,
+    apply: () -> Unit,
+) {
+    val valid = validPlaceName(editor.text)
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Rename place") },
+        text = {
+            val window = LocalWindowInfo.current
+            val field = MapsPlacement.Name.FIELD
+            DisposableEffect(placements, editor) {
+                onDispose { placements.nameDrawn(editor, false) }
+            }
+            OutlinedTextField(
+                value = editor.text,
+                onValueChange = { if (window.isWindowFocused) update(it) },
+                singleLine = true,
+                label = { Text(field.label) },
+                isError = !valid,
+                supportingText = { Text("Use 1 to $MAX_PLACE_NAME characters on one line.") },
+                modifier = Modifier.ownerTextField(field.label).trackMapsPlacement(placements, field).drawWithContent {
+                    drawContent()
+                    placements.nameDrawn(editor, true)
+                },
+            )
+        },
+        dismissButton = {
+            val cancel = MapsPlacement.Name.CANCEL
+            TextButton(onClick = dismiss, modifier = Modifier.trackMapsPlacement(placements, cancel)) { Text(cancel.label) }
+        },
+        confirmButton = {
+            val window = LocalWindowInfo.current
+            TextButton(
+                enabled = window.isWindowFocused && valid,
+                onClick = { if (window.isWindowFocused && valid) apply() },
+            ) { Text("Apply") }
+        },
+    )
 }
 
 @Composable
@@ -1176,6 +1257,8 @@ private fun PlaceDetailSheet(
     place: MapPlace,
     placements: MapsPlacements,
     isSaved: Boolean,
+    onName: (() -> Unit)?,
+    savedReadable: Boolean,
     onDirections: () -> Unit,
     onToggleSave: () -> Unit,
     onShare: () -> Unit,
@@ -1185,8 +1268,9 @@ private fun PlaceDetailSheet(
     onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val address = remember(place.name, place.address) { PlacePresentation.fullAddress(place.name, place.address) }
     val hours = remember(place.openingHours) { MapsPlaceContactUtils.formatOpeningHours(place.openingHours) }
-    val dialablePhone = remember(place.phone) { MapsPlaceContactUtils.sanitizeDialablePhone(place.phone) }
+    val dialablePhone = remember(place.phone) { MapsPlaceContactUtils.placeNumber(place.phone) }
     val displayPhone = remember(place.phone) { place.phone?.trim()?.takeIf { it.isNotEmpty() } }
     val safeWebsite = remember(place.website) { MapsPlaceContactUtils.sanitizeWebsiteUrl(place.website) }
     val websiteHost = remember(safeWebsite) { safeWebsite?.let(MapsPlaceContactUtils::formatWebsiteHost) }
@@ -1194,7 +1278,8 @@ private fun PlaceDetailSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -1202,13 +1287,13 @@ private fun PlaceDetailSheet(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val formattedCoords = MapsProjection.formatCoordinates(place.point)
-                Text(place.name, style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
-                if (place.address.isNotBlank()) {
-                    Text(place.address, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                Text(place.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                if (address.isNotEmpty()) {
+                    Text(address, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
-                if (place.address.trim() != formattedCoords) {
+                if (address != formattedCoords && place.name.trim() != formattedCoords) {
                     Text(
                         text = formattedCoords,
                         style = MaterialTheme.typography.labelSmall,
@@ -1216,8 +1301,12 @@ private fun PlaceDetailSheet(
                     )
                 }
             }
+            if (onName != null) {
+                val rename = MapsPlacement.Button.RENAME
+                TextButton(onClick = onName, modifier = Modifier.trackMapsPlacement(placements, rename)) { Text(rename.label) }
+            }
             val close = MapsPlacement.Button.CLOSE_PLACE
-            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close).size(32.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.trackMapsPlacement(placements, close)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
             }
         }
@@ -1258,6 +1347,7 @@ private fun PlaceDetailSheet(
         ) {
             Button(
                 onClick = onDirections,
+                enabled = place.canRequestDirections,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = AlphaElectricBlue, contentColor = Color.White),
             ) {
@@ -1265,25 +1355,18 @@ private fun PlaceDetailSheet(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Directions")
             }
-            OutlinedButton(
-                onClick = onToggleSave,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Icon(
-                    imageVector = if (isSaved) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                    contentDescription = null,
-                    tint = colors.onSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (isSaved) "Saved" else "Save", color = colors.onSurface)
+            if (isSaved || place.canKeepOrShare) {
+                IconButton(onClick = onToggleSave, enabled = savedReadable, modifier = Modifier.background(colors.surfaceContainerHigh, CircleShape)) {
+                    Icon(
+                        imageVector = if (isSaved) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = if (isSaved) "Remove from saved places" else "Save place",
+                        tint = colors.onSurface,
+                    )
+                }
             }
-            IconButton(onClick = onShare) {
-                Icon(Icons.Rounded.Share, contentDescription = "Share place", tint = colors.onSurface)
-            }
-            if (safeWebsite != null) {
-                IconButton(onClick = { onOpenWebsite(safeWebsite) }) {
-                    Icon(Icons.Rounded.Language, contentDescription = "Open website", tint = colors.onSurface)
+            if (place.canKeepOrShare) {
+                IconButton(onClick = onShare, modifier = Modifier.background(colors.surfaceContainerHigh, CircleShape)) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share place", tint = colors.onSurface)
                 }
             }
         }
@@ -1313,16 +1396,18 @@ private fun PlaceDetailSheet(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    onClick = { onCallPhone(dialablePhone) },
+                    onClick = { onCallPhone(dialablePhone.digits) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Call", fontWeight = FontWeight.SemiBold)
+                    Text(if (dialablePhone.mainOnly) "Call main number" else "Call", fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(
-                    onClick = { onCopyPhone(displayPhone) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text("Copy", fontWeight = FontWeight.SemiBold)
+                if (place.canKeepOrShare) {
+                    TextButton(
+                        onClick = { onCopyPhone(displayPhone) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("Copy", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -1331,8 +1416,8 @@ private fun PlaceDetailSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenWebsite(safeWebsite) }
-                    .padding(vertical = 2.dp),
+                    .clickable(onClickLabel = "Open website") { onOpenWebsite(safeWebsite) }
+                    .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1350,19 +1435,13 @@ private fun PlaceDetailSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = { onOpenWebsite(safeWebsite) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text("Website", fontWeight = FontWeight.SemiBold)
-                }
             }
         }
     }
 }
 
 @Composable
-private fun DirectionsSheet(
+internal fun DirectionsSheet(
     placements: MapsPlacements,
     destination: MapPlace?,
     travelMode: TravelMode,
@@ -1416,7 +1495,7 @@ private fun DirectionsSheet(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TravelMode.entries.forEach { mode ->
@@ -1428,8 +1507,10 @@ private fun DirectionsSheet(
                     TravelMode.TRANSIT -> Icons.Rounded.DirectionsTransit
                 }
                 Surface(
+                    selected = selected,
                     onClick = { onSelectMode(mode) },
-                    modifier = Modifier.weight(1f),
+                    enabled = !isNavigating,
+                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
                     shape = CircleShape,
                     color = if (selected) AlphaElectricBlue else colors.surfaceContainer,
                     border = BorderStroke(1.dp, if (selected) AlphaElectricBlue else colors.outlineVariant),
@@ -1441,7 +1522,7 @@ private fun DirectionsSheet(
                     ) {
                         Icon(
                             imageVector = icon,
-                            contentDescription = mode.label,
+                            contentDescription = null,
                             tint = if (selected) Color.White else colors.onSurface,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1472,8 +1553,8 @@ private fun DirectionsSheet(
                     text = when {
                         route.source == MapsDataSource.DIRECT_GEODESIC ->
                             "No route available. The line shows distance only."
-                        !routeFromFix -> "Preview from the selected starting point. Use your current location for guidance."
-                        else -> "Route preview only. Turn guidance is unavailable."
+                        !route.supportsGuidance -> "Route preview only. Turn guidance is unavailable."
+                        else -> "Preview from the selected starting point. Use your current location for guidance."
                     },
                     color = colors.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1504,6 +1585,7 @@ private fun DirectionsSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics(mergeDescendants = true) { if (isNavigating) selected = active }
                             .background(
                                 color = if (active) colors.surfaceContainerHigh else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp),

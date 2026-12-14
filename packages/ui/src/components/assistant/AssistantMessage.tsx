@@ -165,22 +165,25 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuo
             onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
             onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <AudioLines aria-hidden />, text: "Read aloud", label: readAloudActive ? "Stop reading" : undefined, className: "text-primary" },
             onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
-          ].filter((item) => item !== undefined).map((item, index) => (
-            <button
-              key={item.key}
-              type="button"
-              role="menuitem"
-              autoFocus={open === "keys" && index === 0}
-              aria-label={item.label}
-              className={cn(actionItem, item.className)}
-              onPointerDown={keepMenuFocus}
-              onMouseDown={keepMenuFocus}
-              onClick={item.key === "read" ? (event) => {
+          ].filter((item) => item !== undefined).map((item, index) => {
+            const props = {
+              type: "button",
+              role: "menuitem",
+              autoFocus: open === "keys" && index === 0,
+              "aria-label": item.label,
+              className: cn(actionItem, item.className),
+              onPointerDown: keepMenuFocus,
+              onMouseDown: keepMenuFocus,
+              onClick: item.key === "read" ? (event) => {
                 event.currentTarget.focus({ preventScroll: true });
                 item.act();
-              } : (event) => pick(event, item.act)}
-            >{item.icon}{item.text}</button>
-          ))}
+              } : (event) => pick(event, item.act),
+            } satisfies ComponentProps<"button">;
+            if (item.key !== "read") return <button key={item.key} {...props}>{item.icon}{item.text}</button>;
+            return readAloudActive
+              ? <button key={item.key} {...props} data-story='spec/app/voice/output.md, "Story: Listen to a message, a note or a page"' data-quint="stop">{item.icon}{item.text}</button>
+              : <button key={item.key} {...props} data-story='spec/app/voice/output.md, "Story: Listen to a message, a note or a page"' data-quint="read">{item.icon}{item.text}</button>;
+          })}
           {forkable && <button type="button" role="menuitem" aria-label="More message actions" autoFocus={open === "back"} className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={() => setOpen("more")}><Ellipsis aria-hidden /></button>}
         </>
       )}

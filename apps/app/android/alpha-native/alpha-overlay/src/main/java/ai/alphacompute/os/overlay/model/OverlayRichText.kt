@@ -1,8 +1,9 @@
 package ai.alphacompute.os.overlay.model
 
+import ai.alphacompute.ipc.PlacePresentation
+import ai.alphacompute.nativeapp.common.ipc.ReplyChoice
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -12,6 +13,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -34,22 +36,12 @@ data class OverlayCardSpec(
         get() = tagName.equals("MAPSCARD", ignoreCase = true)
 }
 
-data class OverlayChoiceOption(
-    val value: String,
-    val label: String,
-)
-
-data class OverlayShareChoice(
-    val id: String,
-    val options: List<OverlayChoiceOption>,
-)
-
 data class ParsedOverlayReply(
     val displayMarkdown: String,
     val plainText: String,
     val spokenText: String,
     val cards: List<OverlayCardSpec>,
-    val choices: List<OverlayShareChoice> = emptyList(),
+    val choices: List<ReplyChoice> = emptyList(),
 )
 
 object OverlayRichTextParser {
@@ -65,9 +57,7 @@ object OverlayRichTextParser {
     private val PARTIAL_TOOL_TAIL = Regex("(?i)<(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|f(?:u(?:n(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?)?$")
     private val FORM_BLOCK = Regex("(?is)\\[\\s*FORM\\s*\\].*?\\[\\s*/\\s*FORM\\s*\\]")
     private val FORM_OPEN = Regex("(?i)\\[\\s*FORM\\s*\\]")
-    private val CHOICE_BLOCK = Regex("(?is)\\[\\s*CHOICE(?::([A-Za-z0-9_-]+))?(?:\\s+id=([A-Za-z0-9_-]{1,128}))?\\s*\\](.*?)\\[\\s*/\\s*CHOICE\\s*\\]")
     private val CHOICE_OPEN = Regex("(?i)\\[\\s*CHOICE(?::[^\\]\\n]*)?\\s*\\]")
-    private val CHOICE_OPTION_LINE = Regex("^([^=\\n]{1,500})=([^=\\n]{1,80})$")
     private val CARD_OPEN = Regex("\\[\\s*([A-Za-z][A-Za-z0-9_]*CARD)\\s*\\]")
     private val PARTIAL_CARD_TAIL = Regex("\\[\\s*[A-Za-z0-9_:\\-= ]{0,48}$")
     private val HEADING_LINE = Regex("^ {0,3}#{1,6}(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$")
@@ -84,7 +74,8 @@ object OverlayRichTextParser {
             return ParsedOverlayReply("", "", "", emptyList(), emptyList())
         }
         val cards = mutableListOf<OverlayCardSpec>()
-        val choices = mutableListOf<OverlayShareChoice>()
+        val placeResults = mutableSetOf<Map<String, Any?>>()
+        val choices = mutableListOf<ReplyChoice>()
         val proseOut = StringBuilder(rawText.length)
         val rawLines = rawText.split("\n")
         val outsideChunk = StringBuilder()
@@ -96,7 +87,7 @@ object OverlayRichTextParser {
             if (openFenceMarker == null) {
                 if (fence != null) {
                     if (outsideChunk.isNotEmpty()) {
-                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.lastIndex, proseOut, cards, choices)
+                        appendProcessedProse(outsideChunk.toString(), streaming && i == rawLines.lastIndex, proseOut, cards, choices, placeResults)
                         outsideChunk.clear()
                     }
                     openFenceMarker = fence
@@ -118,7 +109,7 @@ object OverlayRichTextParser {
         }
 
         if (outsideChunk.isNotEmpty()) {
-            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices)
+            appendProcessedProse(outsideChunk.toString(), streaming, proseOut, cards, choices, placeResults)
         }
 
         val displayMarkdown = normalizeBlankLines(proseOut.toString())
@@ -132,7 +123,7 @@ object OverlayRichTextParser {
             plainText = plainText,
             spokenText = spokenText,
             cards = cards.toList(),
-            choices = choices.toList(),
+            choices = if (streaming) emptyList() else ReplyChoice.offered(choices),
         )
     }
 
@@ -167,7 +158,7 @@ object OverlayRichTextParser {
 
     fun launchCardAction(context: Context, card: OverlayCardSpec): Boolean {
         if (card.isMapsCard || card.mapsQuery.isNotBlank() || (card.latitude != null && card.longitude != null)) {
-            val uri = Uri.parse(buildMapsUriString(card))
+            val uri = buildMapsUriString(card).toUri()
             val targeted = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage(NATIVE_MAPS_PACKAGE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -187,7 +178,7 @@ object OverlayRichTextParser {
         }
         val uriText = card.webUri.trim()
         if (uriText.startsWith("https://", ignoreCase = true)) {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uriText)).apply {
+            val webIntent = Intent(Intent.ACTION_VIEW, uriText.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             return runCatching {
@@ -450,11 +441,12 @@ object OverlayRichTextParser {
         streaming: Boolean,
         proseOut: StringBuilder,
         cards: MutableList<OverlayCardSpec>,
-        choices: MutableList<OverlayShareChoice>,
+        choices: MutableList<ReplyChoice>,
+        placeResults: MutableSet<Map<String, Any?>>,
     ) {
         var cleaned = stripTurnTags(chunk, streaming)
         cleaned = stripToolCallsAndMetaBlocks(cleaned, streaming, choices)
-        cleaned = extractStructuredCards(cleaned, streaming, cards)
+        cleaned = extractStructuredCards(cleaned, streaming, cards, placeResults)
         if (cleaned.isNotEmpty()) {
             if (proseOut.isNotEmpty() && proseOut.last() != '\n' && cleaned.first() != '\n') {
                 proseOut.append('\n')
@@ -489,30 +481,11 @@ object OverlayRichTextParser {
     private fun stripToolCallsAndMetaBlocks(
         text: String,
         streaming: Boolean,
-        outChoices: MutableList<OverlayShareChoice>,
+        outChoices: MutableList<ReplyChoice>,
     ): String {
         var out = TOOL_CALL_BLOCK.replace(text, "")
         out = FORM_BLOCK.replace(out, "")
-        val afterChoices = StringBuilder(out.length)
-        var cursor = 0
-        for (match in CHOICE_BLOCK.findAll(out)) {
-            afterChoices.append(out, cursor, match.range.first)
-            val choiceId = match.groupValues.getOrNull(2)?.trim().orEmpty()
-            val body = match.groupValues.getOrNull(3).orEmpty()
-            val opts = body.split("\n").mapNotNull { rawLine ->
-                val trimmed = rawLine.trim()
-                val opt = CHOICE_OPTION_LINE.matchEntire(trimmed) ?: return@mapNotNull null
-                val value = opt.groupValues[1].trim()
-                val label = opt.groupValues[2].trim()
-                if (value.isNotEmpty() && label.isNotEmpty()) OverlayChoiceOption(value, label) else null
-            }
-            if (opts.size >= 2) {
-                outChoices += OverlayShareChoice(choiceId, opts)
-            }
-            cursor = match.range.last + 1
-        }
-        afterChoices.append(out, cursor, out.length)
-        out = afterChoices.toString()
+        out = ReplyChoice.extract(out, outChoices)
         if (streaming) {
             TOOL_CALL_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }
             FORM_OPEN.find(out)?.let { out = out.substring(0, it.range.first) }
@@ -526,6 +499,7 @@ object OverlayRichTextParser {
         text: String,
         streaming: Boolean,
         outCards: MutableList<OverlayCardSpec>,
+        placeResults: MutableSet<Map<String, Any?>>,
     ): String {
         val kept = StringBuilder(text.length)
         var cursor = 0
@@ -545,7 +519,7 @@ object OverlayRichTextParser {
                 kept.append(text, cursor, openStart)
                 if (streaming) return kept.toString()
                 val remainder = text.substring(openEnd).trim()
-                val recovered = parseCardPayload(tagName, remainder)
+                val recovered = parseCardPayload(tagName, remainder, placeResults)
                 if (recovered != null) {
                     outCards += recovered
                 } else if (!remainder.startsWith("{")) {
@@ -555,7 +529,7 @@ object OverlayRichTextParser {
             }
             kept.append(text, cursor, openStart)
             val payload = text.substring(openEnd, closeMatch.range.first).trim()
-            val card = parseCardPayload(tagName, payload)
+            val card = parseCardPayload(tagName, payload, placeResults)
             if (card != null) {
                 outCards += card
             } else if (payload.isNotEmpty() && !payload.startsWith("{")) {
@@ -585,19 +559,20 @@ object OverlayRichTextParser {
         return (ticks % 2) == 1
     }
 
-    private fun parseCardPayload(tagName: String, payload: String): OverlayCardSpec? {
+    private fun parseCardPayload(tagName: String, payload: String, placeResults: MutableSet<Map<String, Any?>>): OverlayCardSpec? {
         val trimmed = payload.trim()
         if (!trimmed.startsWith("{")) return null
         val obj = OverlayJsonParser.parseObject(trimmed) ?: return null
         return if (tagName.equals("MAPSCARD", ignoreCase = true)) {
-            parseMapsCardObject(obj)
+            val kind = obj.optString("kind").lowercase(Locale.ROOT)
+            if ((kind == "place" || kind == "places") && !placeResults.add(obj)) return null
+            parseMapsCardObject(obj, kind)
         } else {
             parseGenericCardObject(tagName, obj)
         }
     }
 
-    private fun parseMapsCardObject(obj: Map<String, Any?>): OverlayCardSpec {
-        val kind = obj.optString("kind").lowercase(Locale.ROOT)
+    private fun parseMapsCardObject(obj: Map<String, Any?>, kind: String): OverlayCardSpec {
         val attribution = obj.optString("attribution")
         return when (kind) {
             "place" -> {
@@ -624,23 +599,14 @@ object OverlayRichTextParser {
                 val query = obj.optString("query")
                 val near = obj.optObject("near")
                 val nearName = near?.optString("name").orEmpty()
-                val title = when {
-                    query.isNotEmpty() && nearName.isNotEmpty() -> "\"$query\" near $nearName"
-                    query.isNotEmpty() -> "Places for \"$query\""
-                    else -> "Nearby places"
-                }
-                val lines = obj.optArray("places").take(5).mapNotNull { item ->
-                    val map = item as? Map<*, *> ?: return@mapNotNull null
+                val title = PlacePresentation.searchTitle(query, nearName)
+                val lines = obj.optArray("places").asSequence().distinct().mapNotNull { item ->
                     @Suppress("UNCHECKED_CAST")
-                    val typed = map as Map<String, Any?>
-                    val pName = typed.optString("name")
-                    val pAddr = typed.optString("formattedAddress", "address")
-                    when {
-                        pName.isNotEmpty() && pAddr.isNotEmpty() -> "$pName \u2022 $pAddr"
-                        pName.isNotEmpty() -> pName
-                        else -> null
-                    }
-                }
+                    val place = item as? Map<String, Any?> ?: return@mapNotNull null
+                    val name = place.optString("name").ifBlank { return@mapNotNull null }
+                    val address = PlacePresentation.shortAddress(name, place.optString("formattedAddress", "address"))
+                    if (address.isBlank()) name else "$name · $address"
+                }.take(5).toList()
                 OverlayCardSpec(
                     tagName = "MAPSCARD",
                     kind = "places",

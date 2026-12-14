@@ -36,7 +36,24 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  private InterimRequests interim;
 
  static final class InterimRequests {
+  private static final long INTERVAL_MS = 750L;
   private long next = Long.MAX_VALUE;
+
+  @FunctionalInterface interface Send {
+   JSONObject post(JSONObject body) throws Exception;
+  }
+
+  JSONObject post(JSONObject body, java.util.function.LongSupplier clock, Send send) throws Exception {
+   boolean preview = due(body, clock.getAsLong());
+   if (preview) body.put("soFar", true);
+   JSONObject answer = send.post(body);
+   if (preview) {
+    long returned = clock.getAsLong();
+    if (returned >= next) next = returned + INTERVAL_MS;
+   }
+   return answer;
+  }
+
   boolean due(JSONObject batch, long now) {
    var edges = batch.optJSONArray("vad");
    if (batch.optBoolean("close")) {
@@ -47,12 +64,12 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
     var edge = edges.optJSONObject(i);
     if (edge == null) continue;
     String type = edge.optString("type");
-    if ("speech-start".equals(type)) next = now + 750;
+    if ("speech-start".equals(type)) next = now + INTERVAL_MS;
     if ("speech-end".equals(type)) next = Long.MAX_VALUE;
    }
    var frames = batch.optJSONArray("frames");
    if (now < next || frames == null || frames.length() == 0) return false;
-   next = now + 750;
+   next = now + INTERVAL_MS;
    return true;
   }
  }
@@ -125,7 +142,11 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  @Override public JSONObject post(JSONObject body) throws Exception {
-  if (interim != null && interim.due(body, android.os.SystemClock.elapsedRealtime())) body.put("soFar", true);
+  return interim == null ? postToResident(body)
+   : interim.post(body, android.os.SystemClock::elapsedRealtime, this::postToResident);
+ }
+
+ private JSONObject postToResident(JSONObject body) throws Exception {
   AgentChannel.Response answer = request("POST", LIVE_ASR, body.toString().getBytes(StandardCharsets.UTF_8), body.optBoolean("close"));
   return new JSONObject().put("status", answer.status()).put("body", new String(answer.body(), StandardCharsets.UTF_8));
  }

@@ -1,12 +1,13 @@
 // spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Keep codes to their sign-in"
-import { type Account as CloudProfile, CloudError, normalizeSubscriptionCode, pathOf, redeemResultFromResponse, routesByName, idempotencyKey } from "@elizaos/cloud"
+import { type Account as CloudProfile, CloudError, networkError, normalizeSubscriptionCode, pathOf, redeemResultFromResponse, routesByName, idempotencyKey } from "@elizaos/cloud"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { bindPlanChanges, changeIsOpen } from "./change.vibe"
 import type { Machine as Changes } from "../../gen/app__account__change.effect.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import * as Model from "../../gen/app__account__codes.effect.vibe"
 import { type Account, Cloud } from "../platform/index.vibe"
-import { attemptedUsing } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, run } from "../runtime/index.vibe"
+import { attemptedUsing, persistentLocalValue } from "../platform/index.vibe"
+import { type Job, answer, contained, migratedStore, reacting, run, storeKey } from "../runtime/index.vibe"
 import { type Attempts } from "../runtime/index.vibe"
 import { accountIsInFront, AccountWrites, type Buyer, buyerOf, readAccount, sameBuyer, signInOf } from "./profile.vibe"
 import { purchaseVisibility } from "./billing.vibe"
@@ -17,24 +18,104 @@ module receipts {
     const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([owner, code]))))
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
   }
-}
-import { codeReceipt } from receipts
 
-interface Submission { readonly buyer: Buyer; readonly receipt: string; readonly code: string }
+  // spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code"
+  export async function referralReceipt(owner: string, raw: string, unknown: readonly string[]): Promise<string> {
+    const trimmed = raw.trim()
+    const value = trimmed.toUpperCase()
+    const canonical = await codeReceipt(owner, value)
+    if (unknown.length === 0 || unknown.includes(canonical)) return canonical
+    for (const old of new Set([trimmed, trimmed.toLowerCase()])) {
+      if (old === value) continue
+      const previous = await codeReceipt(owner, old)
+      if (unknown.includes(previous)) return previous
+    }
+    return canonical
+  }
+}
+import { codeReceipt, referralReceipt } from receipts
+export { codeReceipt, referralReceipt }
+
+export const giftValue = (input: string): string => normalizeSubscriptionCode(input) ?? input.trim().toUpperCase()
+
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+effect function receiptRecord(raw: string | undefined) {
+  if (raw === undefined) return undefined
+  const value = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(raw) catch () => undefined
+  const state = Model.parseState(value)
+  if (state === undefined) return raw
+  const legacy = (code: string) => code !== "" && !/^[0-9a-f]{64}$/.test(code)
+  if (!legacy(state.redeemCode) && !legacy(state.applyCode) && !state.unknown.some(legacy)) return raw
+  const receipt = (code: string, gift: boolean) => legacy(code)
+    ? tryPromise(() => codeReceipt(state.authority, gift ? giftValue(code) : code.trim().toUpperCase())) : succeed(code)
+  return effect {
+    const redeemCode = try receipt(state.redeemCode, true)
+    const applyCode = try receipt(state.applyCode, false)
+    const unknown = new Set<string>()
+    for (const code of state.unknown) {
+      unknown.add(try receipt(code, false))
+      if (legacy(code)) unknown.add(try receipt(code, true))
+    }
+    return JSON.stringify({ ...state, redeemCode, applyCode, unknown: [...unknown] })
+  } catch () => raw
+}
+
+export function storedCodes(key: string, start = Model.initial) {
+  return Layer.unwrap(effect {
+    const store = try KeyValueStore.KeyValueStore
+    const raw = store.get(key) catch () => undefined
+    const migrated = try receiptRecord(raw)
+    if (migrated !== undefined && raw !== migrated && (store.get(key) catch () => undefined) === raw) {
+      try ignore(store.set(key, migrated))
+    }
+    return Layer.provide(Model.stored(key, start), migratedStore(key, receiptRecord))
+  })
+}
+
+// spec/app/account/codes.md, "One code is under way at a time, none while any outcome is unknown, and a code whose outcome was unknown is never sent again"
+export const codesVersion = 1
+const savedKey = storeKey(Model.Machine.key, codesVersion)
+
+export effect function reservationSaved(owner: string, gift: boolean, attempt: number, receipt: string): boolean!! {
+  const raw = persistentLocalValue(savedKey)
+  if (!owner || !receipt || raw === undefined) return false
+  const value = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(raw) catch () => undefined
+  const saved = Model.parseState(value)
+  if (saved === undefined || saved.authority !== owner) return false
+  return gift ? Model.canRedeemed(saved, attempt) && saved.redeemCode === receipt
+    : Model.canReferralApplied(saved, attempt) && saved.applyCode === receipt
+}
+
+export function codeStorageIssue(state: Model.Codes): string | undefined {
+  if (state.notice !== "NotRedeemed" && state.notice !== "ReferralRefused") return undefined
+  if (persistentLocalValue(savedKey) === JSON.stringify(state)) return undefined
+  return "Couldn’t save the code request. Allow local storage or free up space before trying again."
+}
+
+interface CodeVisit {
+  readonly id: number
+  readonly buyer: Buyer
+  readonly referral?: { readonly ticket: number; readonly code: string }
+}
+
+interface Submission { readonly visit: number; readonly buyer: Buyer; readonly receipt: string; readonly code: string }
 
 service SubmissionSlot {
   select(submission: Submission): boolean!!
   take(receipt: string): (Submission | undefined)!!
-  referral(authority: string): (string | undefined)!!
-  storeReferral(authority: string, code: string | undefined): void!!
+  open(buyer: Buyer): number!!
+  current(): (CodeVisit | undefined)!!
+  retire(): void!!
+  storeReferral(id: number, ticket: number, code: string): boolean!!
 }
 
 const submissionSlot = Layer.sync(SubmissionSlot, () => {
   let held: Submission | undefined
-  let referral: { readonly authority: string; readonly code: string | undefined } | undefined
+  let serial = 0
+  let visit: CodeVisit | undefined
   return {
     select: (submission: Submission) => sync(() => {
-      if (held !== undefined) return false
+      if (held !== undefined || visit?.id !== submission.visit) return false
       held = submission
       return true
     }),
@@ -44,8 +125,18 @@ const submissionSlot = Layer.sync(SubmissionSlot, () => {
       held = undefined
       return found
     }),
-    referral: (authority: string) => sync(() => referral?.authority === authority ? referral.code : undefined),
-    storeReferral: (authority: string, code: string | undefined) => sync(() => { referral = { authority, code } }),
+    open: (buyer: Buyer) => sync(() => {
+      serial += 1
+      visit = { id: serial, buyer }
+      return serial
+    }),
+    current: () => sync(() => visit),
+    retire: () => sync(() => { visit = undefined }),
+    storeReferral: (id: number, ticket: number, code: string) => sync(() => {
+      if (visit === undefined || visit.id !== id) return false
+      visit = { ...visit, referral: { ticket, code } }
+      return true
+    }),
   }
 })
 
@@ -58,36 +149,56 @@ effect function verifiedBuyer(cloud: Account): (Buyer | undefined)!! {
 }
 
 /** Bind the saved outcome to the live native sign-in before showing it. */
-export effect function bindCodes(owner: CloudProfile): boolean!!Model.Machine {
+effect function bindCodes(owner: CloudProfile): (number | undefined)!!(Model.Machine | SubmissionSlot | View) {
   const buyer = try buyerOf(owner)
-  if (buyer === undefined) return false
+  if (buyer === undefined || !(try accountIsInFront)) return undefined
   const machine = try Model.Machine
   if (Model.canBind(try machine.get(), buyer.credentialId)) {
     try contained(machine.send({ type: "bind", authority: buyer.credentialId }), "binding account codes")
   }
-  return (try machine.get()).authority === buyer.credentialId
+  if ((try machine.get()).authority !== buyer.credentialId) return undefined
+  return try (try SubmissionSlot).open(buyer)
+}
+
+export effect function retireCodes() {
+  try (try AccountWrites).admission.withPermits(1)(effect {
+    try (try SubmissionSlot).retire()
+    const machine = try Model.Machine
+    if (Model.canRetireReferral(try machine.get())) try contained(machine.send({ type: "retireReferral" }), "retiring referral")
+  })
+}
+
+effect function currentVisit(id: number): (CodeVisit | undefined)!!(SubmissionSlot | View) {
+  const visit = try (try SubmissionSlot).current()
+  if (visit === undefined || visit.id !== id || visit.buyer.expiresAt <= (try Clock.currentTimeMillis)) return undefined
+  return (try accountIsInFront) ? visit : undefined
 }
 
 /** Current receipt visibility for both places Account can send a payment-related request. */
 export effect function accountAccess(owner: CloudProfile) {
   try bindPlanChanges(owner)
-  return { purchase: try purchaseVisibility(owner), codesAvailable: try bindCodes(owner) }
+  return { purchase: try purchaseVisibility(owner), codeVisit: try bindCodes(owner) }
 }
 
 /** Start the code operation that the owner requested in Account. */
-export effect function submitCode(raw: string, kind: "redeem" | "applyReferral" = "redeem"): boolean!!(Needs | AccountWrites | Changes) {
-  const code = kind === "redeem" ? normalizeSubscriptionCode(raw) : raw.trim()
-  if (code === null || code === "" || code.length > 100 || !(try accountIsInFront)) return false
-  const cloud = try Cloud
-  const buyer = try verifiedBuyer(cloud)
-  if (buyer === undefined || !(try accountIsInFront)) return false
-  const receipt = tryPromise(() => codeReceipt(buyer.credentialId, code)) catch () => ""
-  if (receipt === "") return false
+export effect function submitCode(visit: number, raw: string, kind: "redeem" | "applyReferral" = "redeem"): boolean!!(Needs | AccountWrites | Changes) {
+  const code = kind === "redeem" ? normalizeSubscriptionCode(raw) : raw.trim().toUpperCase()
+  if (code === null || code === "" || code.length > 100) return false
+  const page = try currentVisit(visit)
+  if (page === undefined) return false
+  const buyer = page.buyer
+  if (!sameBuyer(buyer, try verifiedBuyer(try Cloud))) return false
   const machine = try Model.Machine
+  const opened = try machine.get()
+  if (opened.authority !== buyer.credentialId) return false
+  const receipt = tryPromise(() => kind === "redeem" ? codeReceipt(buyer.credentialId, code)
+    : referralReceipt(buyer.credentialId, raw, opened.unknown)) catch () => ""
+  if (receipt === "") return false
   return try (try AccountWrites).admission.withPermits(1)(effect {
     if (try changeIsOpen()) return false
     const current = try machine.get()
-    if (current.authority !== buyer.credentialId || !(try accountIsInFront)) return false
+    if (current.authority !== buyer.credentialId || current.apply.id !== opened.apply.id || current.redeem.id !== opened.redeem.id
+        || (try currentVisit(visit)) === undefined) return false
     const billing = try (try Billing.Machine).get()
     const elsewhere = billing.pending || billing.unsettled || billing.visit.open || billing.visit.orphan || billing.confirm.outcome === "Sent"
     const signIn = signInOf(buyer)
@@ -96,7 +207,7 @@ export effect function submitCode(raw: string, kind: "redeem" | "applyReferral" 
       : Model.canApplyReferral(current, receipt, signIn, "ByOwner", elsewhere)
     if (!allowed) return false
     const slot = try SubmissionSlot
-    if (!(try slot.select({ buyer, receipt, code }))) return false
+    if (!(try slot.select({ visit, buyer, receipt, code }))) return false
     const admitted = try contained(machine.send(event), "submitting the code")
     if (!admitted) try ignore(slot.take(receipt))
     return admitted
@@ -106,10 +217,11 @@ export effect function submitCode(raw: string, kind: "redeem" | "applyReferral" 
 effect function redeemed(attempt: number, receipt: string): Model.Event!!(Needs | Attempts) {
   const submission = try (try SubmissionSlot).take(receipt)
   const denied: Model.Event = { type: "redeemed", attempt, ok: false, known: true }
-  if (submission === undefined || !(try accountIsInFront)) return denied
+  if (submission === undefined || (try currentVisit(submission.visit)) === undefined) return denied
   const cloud = try Cloud
   const buyer = submission.buyer
-  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || !(try accountIsInFront)) return denied
+  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || (try currentVisit(submission.visit)) === undefined) return denied
+  if (!(try reservationSaved(buyer.credentialId, true, attempt, receipt))) return denied
   const sent = try attemptedUsing((request) => cloud.callFor(request, buyer.credentialId), (key) =>
     HttpClientRequest.post(pathOf(routesByName.redeem)) |> HttpClientRequest.setHeader(%, idempotencyKey, key)
       |> HttpClientRequest.bodyJsonUnsafe(%, { code: submission.code }), attempt)
@@ -120,34 +232,48 @@ effect function redeemed(attempt: number, receipt: string): Model.Event!!(Needs 
 }
 
 /** Show the latest referral only after an explicit read in that Account visit. */
-export effect function readReferral(): void!!(Model.Machine | View) {
-  if (try accountIsInFront) try ignore(contained((try Model.Machine).send({ type: "readReferral", signIn: 1 }), "reading a referral"))
+export effect function readReferral(visit: number) {
+  try (try AccountWrites).admission.withPermits(1)(effect {
+    const page = try currentVisit(visit)
+    if (page === undefined) return
+    const machine = try Model.Machine
+    const state = try machine.get()
+    const signIn = signInOf(page.buyer)
+    if (state.authority !== page.buyer.credentialId || !Model.canReadReferral(state, signIn)) return
+    try contained(machine.send({ type: "readReferral", signIn }), "reading a referral")
+  })
 }
 
-export effect function referralCode(owner: string): (string | undefined)!!SubmissionSlot {
-  return try (try SubmissionSlot).referral(owner)
+export effect function visibleCodes(visit: number, state: Model.Codes) {
+  const page = try currentVisit(visit)
+  if (page === undefined || page.buyer.credentialId !== state.authority) return undefined
+  const shown = page.referral
+  const code = shown !== undefined && Model.mayShareReferral(state, page.buyer.credentialId, shown.ticket, "ByOwner", true)
+    ? shown.code : undefined
+  return { code }
 }
 
 effect function readReferralAt(ticket: number): Model.Event!!Needs {
   const failure: Model.Event = { type: "referralRead", ticket, ok: false }
   const machine = try Model.Machine
   const opened = try machine.get()
-  if (!(try accountIsInFront) || !Model.canReferralRead(opened, ticket)) return failure
+  const slot = try SubmissionSlot
+  const page = try slot.current()
+  if (page === undefined || page.buyer.credentialId !== opened.authority || !Model.canReferralRead(opened, ticket)) return failure
   const cloud = try Cloud
-  const buyer = try verifiedBuyer(cloud)
-  if (buyer === undefined || buyer.credentialId !== opened.authority) return failure
+  const buyer = page.buyer
+  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || (try currentVisit(page.id)) === undefined) return failure
   const client = cloud.clientFor(buyer.credentialId)
   if (client === undefined) return failure
-  const found = tryPromise((signal) => client.referral({ signal })) catch () => undefined
+  const found = timeout(tryPromise((signal) => client.referral({ signal })), "10 seconds") catch () => undefined
+  if (found?.is_active !== true || found.code.trim() === "" || (try currentVisit(page.id)) === undefined) return failure
+  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || (try currentVisit(page.id)) === undefined) return failure
   const live = try machine.get()
-  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || live.authority !== opened.authority || !Model.canReferralRead(live, ticket)
-    || !(try accountIsInFront)) return failure
-  const code = found?.is_active ? found.code : undefined
-  try (try SubmissionSlot).storeReferral(buyer.credentialId, code)
-  return { ...failure, ok: code !== undefined && code !== "" }
+  if (live.authority !== opened.authority || !Model.canReferralRead(live, ticket)) return failure
+  return { ...failure, ok: try slot.storeReferral(page.id, ticket, found.code) }
 }
 
-function referralFailure(cause: unknown): Model.Applied {
+export function referralFailure(cause: unknown): Model.Applied {
   if (!(cause instanceof CloudError)) return "CodeUnknown"
   const refused = cause.failure
   if (refused.tag === "CloudRefused") {
@@ -161,14 +287,14 @@ function referralFailure(cause: unknown): Model.Applied {
 effect function applyReferralAt(attempt: number, receipt: string): Model.Event!!Needs {
   const denied: Model.Event = { type: "referralApplied", attempt, result: "CodeRefused" }
   const submission = try (try SubmissionSlot).take(receipt)
-  if (submission === undefined || !(try accountIsInFront)) return denied
+  if (submission === undefined || (try currentVisit(submission.visit)) === undefined) return denied
   const cloud = try Cloud
   const buyer = submission.buyer
-  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || !(try accountIsInFront)) return denied
+  if (!sameBuyer(buyer, try verifiedBuyer(cloud)) || (try currentVisit(submission.visit)) === undefined) return denied
   const client = cloud.clientFor(buyer.credentialId)
-  if (client === undefined) return denied
+  if (client === undefined || !(try reservationSaved(buyer.credentialId, false, attempt, receipt))) return denied
   const result = effect {
-    try tryPromise({ try: (signal) => client.applyReferral(submission.code, { signal }), catch: (cause) => cause })
+    try timeout(tryPromise({ try: (signal) => client.applyReferral(submission.code, { signal }), catch: (cause) => cause instanceof CloudError ? cause : networkError(cause) }), "10 seconds")
     return "CodeTaken" as const
   } catch (cause) => referralFailure(cause)
   return { ...denied, result: sameBuyer(buyer, try verifiedBuyer(cloud)) ? result : "CodeUnknown" }
@@ -184,10 +310,10 @@ export effect function checkCodePlan() {
   if (buyer === undefined || buyer.credentialId !== current.authority) return
   const client = cloud.clientFor(buyer.credentialId)
   if (client === undefined) return
-  const snapshot = tryPromise((signal) => client.snapshot({ signal })) catch () => undefined
-  const live = try machine.get()
-  if (snapshot !== undefined && snapshot.account.status === "active" && live.authority === current.authority
-    && sameBuyer(buyer, try verifiedBuyer(cloud))) try contained(machine.send({ type: "planAnswered" }), "checking the redeemed plan")
+  const snapshot = timeout(tryPromise((signal) => client.snapshot({ signal })), "10 seconds") catch () => undefined
+  if (snapshot?.account.status !== "active" || !sameBuyer(buyer, try verifiedBuyer(cloud))) return
+  try contained(machine.send({ type: "planAnswered" }, (live) => live.authority === current.authority
+    && live.apply.id === current.apply.id && live.redeem.id === current.redeem.id), "checking the redeemed plan")
 }
 
 function effects(refresh: () => void) {
@@ -200,5 +326,5 @@ function effects(refresh: () => void) {
 }
 
 export function codes(refresh: () => void) {
-  return Layer.provideMerge(reacting(Model, { keep: 1, open: [{ type: "restart" }], carry: effects(refresh) }), submissionSlot)
+  return Layer.provideMerge(reacting({ ...Model, stored: storedCodes }, { keep: codesVersion, open: [{ type: "restart" }], carry: effects(refresh) }), submissionSlot)
 }

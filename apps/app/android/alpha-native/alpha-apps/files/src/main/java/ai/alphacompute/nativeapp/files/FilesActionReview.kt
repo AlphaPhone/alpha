@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenTarget
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import android.content.Context
 import android.os.Binder
 import android.os.SystemClock
 import androidx.lifecycle.lifecycleScope
@@ -64,7 +65,7 @@ internal sealed interface FilesRequestedAction {
     }
 }
 
-internal data class FilesEntryIdentity(
+data class FilesEntryIdentity(
     val device: Long,
     val inode: Long,
     val size: Long,
@@ -74,14 +75,35 @@ internal data class FilesEntryIdentity(
     val changedNs: Long,
 )
 
-internal class FilesReviewedEntry(val path: String, val entry: FileEntry, private val identity: FilesEntryIdentity) {
+internal class FilesReviewedEntry private constructor(
+    val path: String,
+    val entry: FileEntry,
+    private val identity: FilesEntryIdentity,
+    val listed: FileEntry,
+) {
+    constructor(path: String, entry: FileEntry, identity: FilesEntryIdentity) : this(path, entry, identity, entry)
+
     fun matches(other: FilesReviewedEntry?): Boolean = other != null && path == other.path &&
-        entry == other.entry && identity == other.identity
+        entry == other.entry && identity == other.identity && listed == other.listed
+
+    // spec/app/files/index.md, "A reviewed exact path opens its file or folder; a shown position is bound to the same path at review"
+    fun forMediaRow(row: FileEntry, current: (FileEntry) -> Boolean): FilesReviewedEntry? {
+        if (!row.isMediaStore || row.uriString == null || row.id != "ms:${row.uriString}" ||
+            row.isDirectory || row.trashOrigin != null || row.trashRevision != null ||
+            entry.isMediaStore || entry.uriString != null || entry.isDirectory || entry.id != "file:$path" ||
+            (row.kind != FileKind.PDF && row.kind != FileKind.IMAGE) || row.kind != entry.kind ||
+            row.path != path || entry.path != path || row.name != entry.name ||
+            row.sizeBytes != entry.sizeBytes || row.sizeBytes != identity.size ||
+            row.lastModifiedMs != identity.modified * 1000L || entry.lastModifiedMs / 1000L != identity.modified ||
+            row.previewIdentity != identity || entry.previewIdentity != identity || !current(row)
+        ) return null
+        return FilesReviewedEntry(path, entry, identity, row)
+    }
 }
 
 private fun FilesScreenFrame.idleForAction(): Boolean = visible.isNotEmpty() && with(state) {
     hasAllFilesAccess && !isHomeScreen && section != FilesSection.TRASH && !isLoading && !hasOwnerDialog &&
-        !isOpenDocumentMode && previewState == null && selectedInfoEntry == null && menu == null && statusMessage == null
+        !isOpenDocumentMode && selection == null && previewState == null && selectedInfoEntry == null && menu == null && statusMessage == null
 }
 
 /** An opaque challenge stays inside the signed Binder pair. Re-rendering the same public counts cannot revive it. */
@@ -113,9 +135,9 @@ internal class FilesActionReview private constructor(
 ) {
     private var submitted = false
 
-    suspend fun stillPresent(): Boolean {
+    suspend fun stillPresent(context: Context): Boolean {
         val original = pinned ?: return true
-        return original.matches(AndroidFilesRepository.reviewEntry(original.path))
+        return original.matches(AndroidFilesRepository.reviewForOpen(context, original.path, original.listed))
     }
 
     fun matches(id: String, session: ResidentSession?, current: FilesScreenFrame?, now: Long): Boolean =
@@ -152,8 +174,9 @@ internal class FilesActionReview private constructor(
                         resolveFilesPath(state.rootPath, parent) == pinned.path -> pinned.entry
                     else -> null
                 } ?: return null
-                if (pinned != null && pinned.entry != entry) return null
-                return FilesActionReview(ticket, owner, frame, null, entry, now, pinned)
+                if (pinned != null && pinned.listed != entry) return null
+                if (entry.isMediaStore && (pinned == null || pinned.entry.isMediaStore)) return null
+                return FilesActionReview(ticket, owner, frame, null, pinned?.entry ?: entry, now, pinned)
             }
             if (shown != 0 || state.section != FilesSection.BROWSE || state.showsFilter || parent == null ||
                 name.trim() != name || FilesOrganizer.validateFileName(name) != null || name.any { it.isISOControl() }
@@ -220,12 +243,13 @@ internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSou
         filter: FilesRequestedAction.Filter?,
     ): String? {
         pending = null
+        val listed = if (shown > 0) frame.state.visibleEntries.getOrNull(shown - 1) else null
         val path = if (name != null || filter != null) null else when {
-            shown > 0 && parent == null -> frame.state.visibleEntries.getOrNull(shown - 1)?.path ?: return null
+            shown > 0 && parent == null -> listed?.path ?: return null
             shown == 0 && !parent.isNullOrEmpty() -> resolveFilesPath(frame.state.rootPath, parent) ?: return null
             else -> return null
         }
-        val pin = if (path == null) null else AndroidFilesRepository.reviewEntry(path) ?: return null
+        val pin = if (path == null) null else AndroidFilesRepository.reviewForOpen(this, path, listed) ?: return null
         if (frame !== filesFrame() || owner !== filesOwner()) return null
         pending = FilesActionReview.prepare(id, owner, frame, parent, name, shown, SystemClock.elapsedRealtime(), pin, filter)
         return "ready".takeIf { pending != null }
@@ -235,7 +259,7 @@ internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSou
         respond(ownerScope, epoch, deadlineMs, ticket, reply) { owner, _, id ->
             val request = pending ?: return@respond null
             "ready".takeIf {
-                request.ticket == id && request.stillPresent() && request === pending && owner === filesOwner() &&
+                request.ticket == id && request.stillPresent(this) && request === pending && owner === filesOwner() &&
                     request.matches(id, owner, filesFrame(), SystemClock.elapsedRealtime())
             }
         }
@@ -243,7 +267,7 @@ internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSou
     override fun commit(ownerScope: String?, epoch: Long, deadlineMs: Long, ticket: String?, reply: IAlphaActionCallback?) =
         respond(ownerScope, epoch, deadlineMs, ticket, reply) { owner, _, id ->
             val request = pending ?: return@respond null
-            if (request.ticket != id || !request.stillPresent() || request !== pending || owner !== filesOwner() ||
+            if (request.ticket != id || !request.stillPresent(this) || request !== pending || owner !== filesOwner() ||
                 !request.consume(id, owner, filesFrame(), SystemClock.elapsedRealtime())
             ) return@respond null
             retire()

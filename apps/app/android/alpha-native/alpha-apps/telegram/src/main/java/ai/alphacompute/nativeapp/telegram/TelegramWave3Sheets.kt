@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.chatkit.decodeBoundedImageBitmap
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,6 +59,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -205,6 +207,8 @@ internal fun TelegramPeerProfileSheet(
     ).distinct().joinToString(" | ")
 
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -470,6 +474,8 @@ internal fun TelegramEditProfileSheet(
         (uiState.stagedProfilePhoto != null || existingAvatar != null || !owner?.photoVersion.isNullOrBlank())
 
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -619,6 +625,8 @@ internal fun TelegramForwardSheet(
     }
 
     ModalBottomSheet(
+        contentWindowInsets = { alphaSheetInsets() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {

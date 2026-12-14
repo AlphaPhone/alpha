@@ -354,7 +354,10 @@
         "/api/v1/subscriptions/",
         "/api/v1/subscription/",
         "/api/v1/billing/",
-        "/api/v1/eliza/google/"
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/connect/initiate",
+        "/api/v1/eliza/google/disconnect"
       ],
       "allowedSecureStoreSlots": [],
       "imageOnly": false
@@ -448,7 +451,8 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/alpha/local-llm"
+        "/api/alpha/local-llm",
+        "/api/alpha/privacy/local-pii"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",
@@ -456,7 +460,10 @@
         "/api/v1/subscriptions/",
         "/api/v1/subscription/",
         "/api/v1/billing/",
-        "/api/v1/eliza/google/"
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/connect/initiate",
+        "/api/v1/eliza/google/disconnect"
       ],
       "allowedSecureStoreSlots": [],
       "imageOnly": false
@@ -562,7 +569,9 @@
         "/api/health",
         "/api/status",
         "/api/auth/me",
-        "/api/lifeops/calendar"
+        "/api/lifeops/calendar",
+        "/api/alpha/calendar/reminder-days",
+        "/api/alpha/calendar/reopen-reminder"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",

@@ -145,6 +145,18 @@ unconfirmed, a new one is still syncing. A paused saved destination is
 resumed; with none, the one authorized primary calendar is selected, or
 the owner is asked to choose in Google Calendar.
 
+A calendar must belong to the owner and allow writing. When the provider
+identifies a grant, that same grant and email address must allow writing.
+An older provider that omits the grant must name exactly one connected
+account by email. The same rules apply to the picker, review and selection.
+A saved destination without a grant must identify a single calendar.
+A selection that is no longer authorized cannot choose a different primary
+calendar on the owner's behalf. A new setup with no choice may select
+the only writable primary or resume the saved calendar. Once chosen by
+the owner or established by review, the same calendar, grant and account
+must still be writable when the change is sent. Losing that review or
+finding a different saved calendar requires a new setup.
+
 ```quint
 pure def canReviewed(s: Link, ticket: int, revision: int, destination: bool, listed: bool, authorized: bool, paused: bool, pending: int, onePrimary: bool): bool =
   s.phase == Reviewing and ticket == s.ticket and revision >= 0 and pending >= 0
@@ -194,6 +206,10 @@ pure def stepAWriteIsSentOnlyInsideTheFence(before: Link, after: Link, out: List
 ```
 
 ### Synced needs a clean read back of the linked events; held or many conflicts are named
+
+After reading the linked events, Alpha confirms the reviewed revision
+and calendar still match and the control is unpaused with no dispatch
+pending. Otherwise the read is unconfirmed.
 
 ```quint
 pure def canLinksListed(s: Link, ticket: int, links: LinksRead): bool = s.phase == Listing and ticket == s.ticket
@@ -262,6 +278,13 @@ pure def lawAFailedReadIsNeverNotConnected(calendarRead: bool, calendarWrite: bo
 ```
 
 ### A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers
+
+Changing owners also clears cached Google accounts and sync destinations.
+A reply from the previous visit cannot refill either list, even after a
+return to the same account. The phone rechecks the current request before
+it sends a setup change or a pause. A tap applies only to the owner
+and list the screen showed. Signed-out and isolated visits offer no setup
+or pause, and cannot change the stored selection.
 
 ```quint
 pure def rowOf(s: Link): GoogleRow =

@@ -214,7 +214,15 @@ internal fun WorkflowsStore.workflowsScreenSurface(
             }
         }
         WorkflowLayer.EDITOR -> {
+            val draft = state.editorDraft?.takeIf { it.editingTriggerId == null } ?: return null
+            suspend fun edit(label: String, edited: ScheduledWorkflowDraft) =
+                frames.confirm(frame, this, label) {
+                    updateEditorDraft { if (it === draft) edited else it }
+                    uiState.value.takeIf { it.editorDraft === edited }
+                }
+
             button("Close editor", ::closeEditor)
+            button("Cancel", ::closeEditor)
             if ("Review workflow" in frame.visible && state.agentLive && !state.isLoading &&
                 !state.isLoadingDetail && state.busyItemIds.isEmpty()
             ) {
@@ -222,17 +230,22 @@ internal fun WorkflowsStore.workflowsScreenSurface(
                     reviewRoutine(state, RoutineAction.SAVE)
                 })
             }
-            val draft = state.editorDraft?.takeIf { it.editingTriggerId == null } ?: return null
+            for (preset in SchedulePreset.entries) {
+                if (preset.label !in frame.visible) continue
+                if (preset == draft.preset) {
+                    controls.add(ScreenControl.SelectedOption(preset.label))
+                } else {
+                    controls.add(ScreenControl.Button(preset.label) { edit(preset.label, preset.select(draft)) })
+                }
+            }
             for (field in WorkflowEditorField.entries) {
                 if (field.label !in frame.visible || !field.available(draft)) continue
                 controls.add(ScreenControl.Field(field.label, field.multiline) { value ->
                     val edited = field.edit(draft, value)
                     if (field == WorkflowEditorField.DATE && !edited.validDate) return@Field false
                     if (field == WorkflowEditorField.TIME && (edited.time == null || value != value.trim())) return@Field false
-                    frames.confirm(frame, this, field.label) {
-                        updateEditorDraft { if (it === draft) edited else it }
-                        uiState.value.takeIf { it.editorDraft === edited && field.text(edited) == value }
-                    }
+                    if (field.text(edited) != value) return@Field false
+                    edit(field.label, edited)
                 })
             }
         }

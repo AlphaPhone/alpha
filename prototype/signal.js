@@ -124,6 +124,7 @@ function createInitialSignalState() {
     proposals: P.nativeSuite ? [] : [
       {
         id: "sp-1",
+        conversationId: "conv-1",
         revision: 1,
         kind: "send",
         chatId: "sig-maya",
@@ -801,14 +802,11 @@ function signalClearSearch(available, value) {
     attrs: ui.native(available && "Clear search") });
 }
 
-function renderChatsList(S) {
+function listedSignalChats(S) {
   const sig = S.signal;
-  const controls = nativeSignalScreen(S);
-  const reqCount = P.nativeSuite && S.scenario === "empty" ? 0 : sig.chats.filter((c) => c.requestState === "pending").length;
-  const unreadTotal = sig.chats.filter((c) => !c.archived && c.requestState === "accepted").reduce((sum, c) => sum + c.unread, 0);
   const q = sig.searchQuery.trim().toLowerCase();
 
-  const filtered = (S.scenario === "empty" ? [] : sig.chats).filter((c) => {
+  return (S.scenario === "empty" ? [] : sig.chats).filter((c) => {
     if (sig.filter === "requests") return c.requestState === "pending";
     if (sig.filter === "archived") return c.archived && c.requestState !== "pending";
     if (c.requestState === "pending" || c.archived) return false;
@@ -822,6 +820,14 @@ function renderChatsList(S) {
       c.messages.some((m) => messageSnippet(m).toLowerCase().includes(q))
     );
   }).sort((a, b) => Number(b.pinned) - Number(a.pinned));
+}
+
+function renderChatsList(S) {
+  const sig = S.signal;
+  const controls = nativeSignalScreen(S);
+  const reqCount = P.nativeSuite && S.scenario === "empty" ? 0 : sig.chats.filter((c) => c.requestState === "pending").length;
+  const unreadTotal = sig.chats.filter((c) => !c.archived && c.requestState === "accepted").reduce((sum, c) => sum + c.unread, 0);
+  const filtered = listedSignalChats(S);
 
   const pendingProposal = S.scenario === "empty" ? null : sig.proposals.find((p) => p.status === "pending");
   const filterTabs = [
@@ -884,7 +890,7 @@ ${P.nativeSuite ? "" : `      <button type="button" class="icon-btn" data-act="s
           <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-filter" data-filter="${sig.filter === "archived" ? "all" : "archived"}" data-proto-id="signal-menu-archive">${icon("archive", "ico-sm")} ${sig.filter === "archived" ? "All chats" : "Archived"}</button>` : ""}
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="new-group" data-proto-id="signal-menu-new-group">${icon("users", "ico-sm")} New group</button>
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="linked-devices" data-proto-id="signal-menu-linked-devices">${icon("laptop", "ico-sm")} Linked devices</button>
-        <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-mark-all-read" data-proto-id="signal-menu-mark-read">${icon("checkCheck", "ico-sm")} Mark all read</button>
+        <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-mark-listed-read" data-proto-id="signal-menu-mark-read">${icon("checkCheck", "ico-sm")} Mark listed chats read</button>
         <button type="button" class="sig-overflow-item" role="menuitem" data-act="sig-open-sheet" data-sheet="settings" data-proto-id="signal-menu-settings">${icon("settings", "ico-sm")} Settings</button>
       </div>` : ""}
     </header>
@@ -1844,7 +1850,7 @@ function renderHomeSignalCard(S) {
 
 function renderAssistantSignalSlot(S) {
   if (S.scenario === "empty" || S.scenario === "signed-out" || S.signal.stage !== "authenticated" || S.view === "Signal") return "";
-  const pending = S.signal.proposals.find((p) => p.status === "pending");
+  const pending = S.signal.proposals.find((p) => p.status === "pending" && p.conversationId === S.assistant.conversationId);
   if (!pending) return "";
   return `<div style="margin-top:0.5rem" data-proto-id="assistant-signal-draft">${renderProposalCard(pending, { compact: true, protoId: `asst-signal-proposal-${pending.id}` })}</div>`;
 }
@@ -2341,11 +2347,20 @@ P.registerDomain("signal", {
       S.signal.overflowOpen = false;
     },
     "sig-toggle-overflow": (S) => { S.signal.overflowOpen = !S.signal.overflowOpen; },
-    "sig-mark-all-read": (S, _el, ctx) => {
-      S.signal.chats.forEach((c) => { if (c.requestState === "accepted") { c.unread = 0; c.unreadBanner = 0; } });
+    "sig-mark-listed-read": (S, _el, ctx) => {
+      let failed = false;
+      for (const chat of listedSignalChats(S)) {
+        if (chat.requestState !== "accepted" || chat.unread === 0) continue;
+        if (!chat.messages.length || S.scenario === "offline") {
+          failed = true;
+          continue;
+        }
+        chat.unread = 0;
+        chat.unreadBanner = 0;
+      }
       S.signal.overflowOpen = false;
       syncSignalBadge(S);
-      ctx.showToast("All chats marked read");
+      ctx.showToast(failed ? "Couldn't mark some listed chats as read." : "Listed chats marked read");
     },
     "sig-open-chat": (S, el) => {
       const targetChat = S.signal.chats.find((c) => c.id === el.dataset.id);
@@ -3257,6 +3272,7 @@ P.registerDomain("signal", {
       const pid = `sp-${Date.now()}`;
       S.signal.proposals.unshift({
         id: pid,
+        conversationId: S.assistant.conversationId,
         revision: 1,
         kind: "send",
         chatId: "sig-maya",

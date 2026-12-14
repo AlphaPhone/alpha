@@ -1422,7 +1422,13 @@ class SlackStore(
         val attempted = attemptedPeerLookups
         val unresolvedPeers = snapshot.conversations
             .asSequence()
-            .mapNotNull { SlackTextFormatter.unresolvedPeerId(it) }
+            .mapNotNull { conversation ->
+                SlackTextFormatter.unresolvedPeerId(conversation) ?: conversation.peer?.takeIf { peer ->
+                    conversation.kind == "direct" && SlackTextFormatter.isLookupableSlackMemberId(peer) &&
+                        SlackAvatarResolver.safeAvatarUrl(conversation.peerImage) == null &&
+                        SlackTextFormatter.knownSystemUserName(peer) == null && peer != snapshot.activeAccount?.userId
+                }
+            }
             .distinct()
             .filter { peerId -> peerId !in snapshot.directory && peerId !in attempted }
             .take(MAX_PEER_LOOKUPS_PER_REFRESH)

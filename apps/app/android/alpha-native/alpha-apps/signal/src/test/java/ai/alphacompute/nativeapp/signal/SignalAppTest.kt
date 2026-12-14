@@ -30,6 +30,98 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SignalAppTest {
+    @Test
+    fun unmessagedChatsKeepThePhoneInboxOrderWhilePinsAndNewerMessagesStayFirst() {
+        val first = SignalChat(id = "first", type = "direct", title = "Zulu")
+        val second = first.copy(id = "second", title = "Alpha", lastMessageAt = 0L)
+        val recent = first.copy(id = "recent", lastMessageAt = 20L)
+        val pinned = first.copy(id = "pin", pinned = true)
+        val rows = listOf(first, recent, pinned, second)
+        assertEquals(listOf("pin", "recent", "first", "second"), SignalStore.sortChats(rows).map { it.id })
+        assertEquals(listOf("second", "first"), SignalStore.sortChats(listOf(second, first)).map { it.id })
+    }
+
+    @Test
+    fun unnamedPeopleUseOnlyAnExactUnambiguousContactAndKeepTheOriginalRoutingIdentity() {
+        val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val phone = "+14155550101"
+        val unknown = SignalChat("aci:$id", "direct", id, aci = id)
+        assertEquals("Signal contact", unknown.safeLabel())
+        assertNull(unknown.nameLookupNumber())
+        val numbered = unknown.copy(number = phone)
+        assertEquals(phone, numbered.safeLabel())
+        assertEquals(phone, numbered.nameLookupNumber())
+        assertEquals(phone, numbered.copy(title = "ACI:$id").safeLabel())
+        assertEquals("aci:$id", numbered.id)
+        assertEquals(id, numbered.title)
+        assertEquals("Mina", numbered.copy(title = "Mina").safeLabel())
+        assertNull(numbered.copy(title = "Mina").nameLookupNumber())
+        assertNull(numbered.copy(number = "5550101").nameLookupNumber())
+        assertNull(numbered.copy(type = "group").nameLookupNumber())
+        assertNull(numbered.copy(type = "note-to-self").nameLookupNumber())
+        assertEquals("Note to Self", numbered.copy(type = "note-to-self").safeLabel())
+        val row = SignalNameCandidate(11L, phone, "Mina")
+        assertEquals("Mina", exactSignalName(phone, listOf(row, row)))
+        assertNull(exactSignalName(phone, listOf(row, row.copy(contactId = 12L))))
+        assertNull(exactSignalName(phone, listOf(row, row.copy(name = "Someone else"))))
+        assertNull(exactSignalName(phone, listOf(row.copy(number = "+44155550101"))))
+        assertNull(exactSignalName(phone, listOf(row.copy(name = id))))
+        assertNull(exactSignalName(phone, emptyList()))
+    }
+
+    @Test
+    fun anonymousPatternsAreLocalStableAndNeverReplaceAnActualNameOrNumber() {
+        val owner = "bbbbbbbb-2222-4333-8444-cccccccccccc"
+        val first = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val second = "dddddddd-1111-4222-8333-eeeeeeeeeeee"
+        val chat = SignalChat("aci:$first", "direct", first, aci = first)
+        val marker = requireNotNull(chat.signalPattern(owner))
+        assertEquals(marker, chat.copy(aci = "aci:$first", pinned = true).signalPattern("aci:$owner"))
+        assertFalse(marker == chat.copy(id = "aci:$second", title = second, aci = second).signalPattern(owner))
+        assertFalse(marker == chat.signalPattern(second))
+        assertFalse(marker.description.contains(first))
+        assertEquals("Signal contact", chat.safeLabel())
+        assertNull(chat.signalPattern(null))
+        assertNull(chat.copy(title = "River").signalPattern(owner))
+        assertNull(chat.copy(type = "group").signalPattern(owner))
+        assertNull(chat.copy(type = "note-to-self").signalPattern(owner))
+        val phone = "+14155550101"
+        val numbered = SignalChat(phone, "direct", phone)
+        assertEquals(phone, numbered.contactNumber())
+        assertNull(numbered.signalPattern(owner))
+        assertNull(numbered.copy(number = "+14155550102").contactNumber())
+        val unique = SignalNameCandidate(42, phone, null)
+        assertEquals(42L, exactSignalContactId(phone, listOf(unique)))
+        assertNull(exactSignalContactId(phone, listOf(unique, unique.copy(contactId = 43))))
+        assertNull(exactSignalContactId(phone, listOf(unique.copy(number = "5550101"))))
+    }
+
+    @Test
+    fun chatImagesStayOutOfDiagnosticsAndUnnamedGroupsKeepTheirInternalRoute() = runTest {
+        val image = "/9j/AAAA"
+        val fake = FakeSignalProbe()
+        fake.intercept = { frame ->
+            if (frame.path.substringBefore('?') == "/api/signal/account/chats") BrokerResponseFrame(
+                frame.callId, 200,
+                """{"chats":[{"chat":"group:fixture","title":"group:fixture","kind":"GroupV2","nativeContactThumbnail":"$image"},
+                    {"chat":"group:team","title":"Book club","kind":"GroupV2","nativeContactThumbnail":"invalid"}]}""",
+            ) else null
+        }
+        val client = BinderResidentAgentClient(fake, "signal")
+        client.connect()
+        val result = SignalApiClient(client).listChats()
+        check(result is SignalApiResult.Ok)
+        val chats = result.value.chats
+        assertEquals("group:fixture", chats.first().id)
+        assertEquals("Signal Group", chats.first().title)
+        assertEquals(image, chats.first().thumbnail?.encoded)
+        assertFalse(chats.toString().contains(image))
+        assertEquals("Book club", chats.last().title)
+        assertNull(chats.last().thumbnail)
+        assertNull(SignalThumbnail.fromList("/9j/" + "A".repeat(4096)))
+        client.disconnect()
+    }
+
     private val digits60 = "272118869461206461925804777114775942157899894487988143090366"
     private val scannable = "CAISIgogdvBHyjr9sTpq6uGmCcW20y7xDJ4gpGvL1qMFTlq+R7IaIgogFKYOs2vlJVXEtpbLzd72ElJGPRDrq6bsn/AeQ0j6wQA="
 
@@ -402,6 +494,224 @@ class SignalAppTest {
         assertFalse(store.verifySafetyNumber(chat))
         assertEquals(2, posts)
         assertEquals("Verified", store.uiState.value.safetyNumberSheet?.state)
+    }
+
+    private fun listedRow(
+        id: String,
+        preview: String = id,
+        message: String = "8",
+        request: String = "Accepted",
+        unread: Int = 1,
+        blocked: Boolean = false,
+    ): String = """{"chat":"$id","title":"$id","requestState":"$request","unread":$unread,"blocked":$blocked,
+        "lastMessage":{"chat":"$preview","id":$message,"text":"Preview","timestamp":100}}"""
+
+    private class ListedSignal(var rows: String) {
+        val calls = mutableListOf<Pair<String, Long>>()
+        var revision = 1
+        var history: String? = null
+        var receipt: suspend (String, Long) -> String = { chat, id -> """{"chat":"$chat","unread":0,"readUpTo":$id}""" }
+        val store: SignalStore
+
+        init {
+            val probe = FakeSignalProbe().apply { state = "connected" }
+            probe.intercept = { frame ->
+                when (frame.path.substringBefore('?')) {
+                    "/api/signal/account/status" -> BrokerResponseFrame(
+                        frame.callId, 200,
+                        """{"auth":{"stage":"Authenticated","deviceId":2,"credentialRev":$revision},"profile":{"aci":"aci:owner"}}""",
+                    )
+                    "/api/signal/account/chats" -> BrokerResponseFrame(frame.callId, 200, """{"chats":[$rows]}""")
+                    "/api/signal/account/history" -> history?.let { BrokerResponseFrame(frame.callId, 200, it) }
+                    "/api/signal/account/read" -> {
+                        val body = requireNotNull(JsonParser.parseObjectOrNull(frame.bodyJson))
+                        val chat = requireNotNull(body.stringOrNull("chat"))
+                        val id = requireNotNull(body.longOrNull("upTo"))
+                        calls.add(chat to id)
+                        BrokerResponseFrame(frame.callId, 200, receipt(chat, id))
+                    }
+                    else -> null
+                }
+            }
+            val client = BinderResidentAgentClient(probe, "signal-listed")
+            client.connect()
+            store = SignalStore(SignalApiClient(client))
+        }
+
+        fun menu(): SignalUiState {
+            store.setOverlay(SignalOverlay.LIST_OPTIONS)
+            return store.uiState.value
+        }
+    }
+
+    @Test
+    fun groupSenderUsesOnlyTheCurrentNativeDirectNameAndKeepsTheOriginalAuthor() = runTest {
+        val id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+        val group = """{"chat":"group:fixture","title":"Book club","kind":"GroupV2"}"""
+        val peer = """{"chat":"aci:$id","title":"Mina","kind":"DirectChat","nativeUniqueDirectName":true}"""
+        val fixture = ListedSignal("$group,$peer")
+        fixture.history = """{"chat":"group:fixture","messages":[
+            {"id":7,"text":"Hello","senderId":"$id","senderName":"ACI:$id","timestamp":7}
+        ]}"""
+        val store = fixture.store
+        store.refreshStatusAndData()
+        store.openChat("group:fixture")
+        val shown = store.uiState.value
+        val message = shown.messages.single()
+        assertEquals("Mina", shown.groupSenderLabel(message))
+        assertEquals("ACI:$id", message.senderName)
+        assertEquals(id, message.senderId)
+        assertEquals("Signal contact", shown.groupSenderLabel(message.copy(senderId = "pni:$id")))
+        assertEquals("Signal contact", shown.groupSenderLabel(message.copy(senderId = "bbbbbbbb-1111-4222-8333-bbbbbbbbbbbb")))
+        assertEquals("Ada", shown.groupSenderLabel(message.copy(senderName = "Ada")))
+        assertEquals("+14155550101", shown.groupSenderLabel(message.copy(senderName = "+14155550101")))
+        assertEquals("Signal contact", shown.copy(listCurrent = false).groupSenderLabel(message))
+        val direct = shown.chats.single { !it.isGroup }
+        val plain = shown.copy(chats = shown.chats.map { it.copy(nativeUniqueDirectName = false) })
+        assertEquals("Signal contact", plain.groupSenderLabel(message))
+        val conflict = shown.copy(chats = shown.chats + direct.copy(id = id))
+        assertEquals("Signal contact", conflict.groupSenderLabel(message))
+        fixture.rows = group
+        store.refreshChats()
+        assertTrue(store.uiState.value.chatsById.containsKey("aci:$id"))
+        assertEquals("Signal contact", store.uiState.value.groupSenderLabel(message))
+        fixture.rows = "$group,$peer"
+        store.refreshChats()
+        assertEquals("Mina", store.uiState.value.groupSenderLabel(message))
+        fixture.revision++
+        store.refreshStatusAndData()
+        assertEquals("Signal contact", store.uiState.value.groupSenderLabel(message))
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun listedReadsUseOnlyMatchingPositivePreviewIdsInTheDisplayedSearchAndKeepLaterArrivals() = runTest {
+        val fixture = ListedSignal(
+            listOf(
+                listedRow("shown", unread = 2),
+                listedRow("shown-missing", preview = ""),
+                listedRow("shown-different", preview = "other"),
+                listedRow("shown-invalid", message = "8.5"),
+                listedRow("shown-empty", message = "0"),
+                listedRow("shown-request", request = "PendingRequest"),
+                listedRow("shown-blocked", blocked = true),
+                listedRow("shown-read", unread = 0),
+                listedRow("hidden"),
+            ).joinToString(","),
+        )
+        val store = fixture.store
+        fixture.receipt = { chat, _ -> """{"chat":"$chat","unread":1,"readUpTo":100}""" }
+        store.refreshStatusAndData()
+        store.updateSearchQuery("shown")
+        val menu = fixture.menu()
+        assertTrue(menu.canMarkListed)
+        assertFalse(menu.canOfferScreen())
+        assertFalse(store.markListedRead(menu))
+        assertEquals(listOf("shown" to 8L), fixture.calls)
+        val result = store.uiState.value
+        assertEquals(1, result.chatsById.getValue("shown").unreadCount)
+        assertEquals(1, result.chatsById.getValue("hidden").unreadCount)
+        assertEquals(SIGNAL_LISTED_FAILED, result.errorBanner)
+        assertNull(result.overlay)
+        assertNull(result.markingListed)
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun onlyConfirmedListedReadsLeaveTheUnreadFilterAndFailedRefreshesCannotReuseIt() = runTest {
+        val fixture = ListedSignal(listedRow("chat"))
+        val store = fixture.store
+        store.refreshStatusAndData()
+        val stale = fixture.menu()
+        store.setFilter(SignalChatFilter.UNREAD)
+        assertFalse(store.markListedRead(stale))
+        assertTrue(fixture.calls.isEmpty())
+        fixture.receipt = { _, _ -> """{"chat":"chat","unread":0,"readUpTo":9}""" }
+        assertFalse(store.markListedRead(fixture.menu()))
+        assertEquals(1, store.uiState.value.chats.single().unreadCount)
+        fixture.receipt = { _, _ -> """{"chat":"chat","unread":0,"readUpTo":8}""" }
+        assertTrue(store.markListedRead(fixture.menu()))
+        assertTrue(store.uiState.value.chats.isEmpty())
+        assertEquals(0, store.uiState.value.chatsById.getValue("chat").unreadCount)
+        assertEquals(SIGNAL_LISTED_DONE, store.uiState.value.statusMessage)
+        assertTrue(store.setFilter(SignalChatFilter.ALL))
+        fixture.rows = "null"
+        assertFalse(store.setFilter(SignalChatFilter.GROUPS))
+        store.dismissBanner()
+        assertFalse(store.markListedRead(fixture.menu()))
+        assertEquals(2, fixture.calls.size)
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun changingIdentityPageOrForegroundRetiresPendingAndQueuedMarks() = runTest {
+        for (change in listOf("account", "pause", "filter", "preview")) {
+            val fixture = ListedSignal(listedRow("first") + "," + listedRow("next"))
+            val store = fixture.store
+            val release = CompletableDeferred<Unit>()
+            fixture.receipt = { chat, id ->
+                release.await()
+                """{"chat":"$chat","unread":0,"readUpTo":$id}"""
+            }
+            store.refreshStatusAndData()
+            val origin = fixture.menu()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { store.markListedRead(origin) }
+            assertEquals(1, fixture.calls.size)
+            assertFalse(store.uiState.value.canOfferScreen())
+            assertFalse(store.markListedRead(origin))
+            when (change) {
+                "account" -> fixture.revision++
+                "pause" -> {
+                    store.setResumed(false)
+                    store.setResumed(true)
+                }
+                "filter" -> {
+                    store.setFilter(SignalChatFilter.UNREAD)
+                    store.setFilter(SignalChatFilter.ALL)
+                }
+                "preview" -> fixture.rows = listedRow("first", message = "9") + "," + listedRow("next")
+            }
+            store.refreshStatusAndData()
+            release.complete(Unit)
+            assertFalse(pending.await())
+            assertEquals(1, fixture.calls.size)
+            assertEquals(1, store.uiState.value.chatsById.getValue("first").unreadCount)
+            assertNull(store.uiState.value.markingListed)
+            assertNull(store.uiState.value.statusMessage)
+            if (change != "preview") assertNull(store.uiState.value.errorBanner)
+        }
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun historyUsesTheNewestDisplayedMessageAndRefusesAnOlderReceipt() = runTest {
+        val fixture = ListedSignal(listedRow("aci:maya"))
+        fixture.history = """{"chat":"aci:maya","messages":[
+            {"id":102,"timestamp":200,"text":"Newer"},
+            {"id":900,"timestamp":100,"text":"Older"}
+        ]}"""
+        fixture.receipt = { chat, _ -> """{"chat":"$chat","unread":0,"readUpTo":900}""" }
+        fixture.store.refreshStatusAndData()
+        fixture.store.openChat("aci:maya")
+        assertEquals(listOf("aci:maya" to 102L), fixture.calls)
+        assertEquals(1, fixture.store.uiState.value.activeChat?.unreadCount)
+    }
+
+    // spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread"
+    @Test
+    fun aListedReadTimeoutStopsTheQueueAndOpeningARequestNeverAcknowledgesIt() = runTest {
+        val fixture = ListedSignal(listedRow("first") + "," + listedRow("next") + "," + listedRow("aci:maya", request = "PendingRequest"))
+        val store = fixture.store
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        assertEquals("aci:maya", store.uiState.value.loadedHistoryChatId)
+        assertTrue(fixture.calls.isEmpty())
+        store.closeChat()
+        fixture.receipt = { _, _ -> kotlinx.coroutines.awaitCancellation() }
+        assertFalse(store.markListedRead(fixture.menu()))
+        assertEquals(1, fixture.calls.size)
+        assertNull(store.uiState.value.markingListed)
+        assertEquals(SIGNAL_LISTED_FAILED, store.uiState.value.errorBanner)
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -1892,6 +2202,8 @@ class SignalAppTest {
             ),
         )
         assertTrue(SignalStore.isSensitiveThread("aci:maya", listOf(otpAttachmentMsg)))
+        val mixed = otpAttachmentMsg.copy(attachments = emptyList(), text = "Sign-in code A1B2C3")
+        assertTrue(SignalStore.isSensitiveThread("aci:maya", listOf(mixed)))
 
         val chunk = SignalStore.MAX_CACHED_ATTACHMENT_BYTES.toInt() / 3
         val capped = (1..4).fold(store.uiState.value.attachmentPayloads) { cached, n ->

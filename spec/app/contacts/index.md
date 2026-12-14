@@ -120,6 +120,12 @@ Contacts are grouped from A to Z by the first letter without accents, with
 other names together at the end. Names use local alphabetical order
 within each section. Section headings appear from 20 contacts.
 
+In the separate Android app, the name opens the contact. Each shortcut
+has its own touch target of at least 48 dp, separate from the name and
+the letter index. Call and Message open the dialler or a draft with the
+number filled in. Picking a contact hides these shortcuts. On narrow
+screens the list can omit photos to leave room for names.
+
 ### Contacts reads the list each time it comes to the front
 
 ```quint
@@ -507,6 +513,16 @@ email type. The choice changes only that group and confirms when the same
 draft shows it selected. On an existing contact the owner chooses the
 type where available. The owner saves the contact and resolves any choice
 between multiple people.
+
+In Contacts, including the launcher and standalone app, Ask Alpha waits
+for the owner's review before pressing **Cancel** on a new, proposed or
+edited contact, even with Ask before Alpha acts off. The launcher can
+close an untouched, empty agent proposal directly. The launcher's review
+asks **Discard contact changes?** without copying the draft values into
+the card. It applies only to the draft shown. Editing a field, even if the owner restores its
+old value, or leaving the form invalidates that review. Declining keeps
+the draft. Approving closes it without changing the address book. The
+owner can still tap **Cancel** directly.
 
 ### A new contact starts from a blank form, and a change from the contact as the phone holds it now
 

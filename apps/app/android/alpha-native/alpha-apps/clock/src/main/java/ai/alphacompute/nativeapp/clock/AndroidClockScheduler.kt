@@ -1,7 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AlertAddress
-import ai.alphacompute.nativeapp.common.ipc.dispatchAlert
+import ai.alphacompute.nativeapp.common.ipc.dispatchAlertWithAgent
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -19,8 +19,15 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import java.time.ZoneId
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 object ClockAlertContract {
     const val ACTION_ALARM_FIRE = "ai.alphacompute.native.clock.ACTION_ALARM_FIRE"
@@ -43,6 +50,20 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
     fun wireId(id: String) = AlertAddress(ownerScope, id).wireId
     private val appContext = context.applicationContext
     private val alarmManager = appContext.getSystemService(AlarmManager::class.java)
+
+    // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+    private val zoneChange get() = appContext.getSharedPreferences("clock_zone_change", Context.MODE_PRIVATE)
+
+    internal fun noteZoneChange(zone: ZoneId, now: Long) {
+        if (zoneChangedAt(zone) == null) {
+            zoneChange.edit { putString("zone", zone.id).putLong("since", now) }
+        }
+    }
+
+    override fun zoneChangedAt(zone: ZoneId): Long? {
+        val recorded = zoneChange.all
+        return if (recorded["zone"] == zone.id) recorded["since"] as? Long else null
+    }
 
     override fun canScheduleExactAlarms(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -68,16 +89,22 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
             return
         }
 
-        val showIntent = PendingIntent.getActivity(
+        scheduleExactOrFallback(manager, alarm.nextTriggerEpochMs, alarmShortcut(alarm.id), pending)
+    }
+
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    internal fun alarmShortcut(alarmId: String): PendingIntent? {
+        val id = wireId(alarmId)
+        return PendingIntent.getActivity(
             appContext,
-            requestCodeFor("show:${wireId(alarm.id)}"),
+            requestCodeFor("show:$id"),
             Intent(appContext, ClockActivity::class.java).apply {
-                putExtra(ClockAlertContract.EXTRA_ALERT_ID, wireId(alarm.id))
+                data = Uri.fromParts("alpha-clock", id, "show")
+                putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        scheduleExactOrFallback(manager, alarm.nextTriggerEpochMs, showIntent, pending)
     }
 
     override fun cancelAlarm(alarmId: String) {
@@ -94,9 +121,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
                 existing.cancel()
             }
         }
-        cancelNotification(appContext, wireId(alarmId))
-        ClockAlarmForegroundService.stopRinging(appContext, wireId(alarmId))
-        ClockRingerController.stopAlertInProcess(wireId(alarmId), appContext)
+        stopAlert(wireId(alarmId), RingingAlert.Kind.ALARM)
     }
 
     override fun scheduleTimer(timer: TimerRecord) {
@@ -131,9 +156,14 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
                 existing.cancel()
             }
         }
-        cancelNotification(appContext, wireId(timerId))
-        ClockAlarmForegroundService.stopRinging(appContext, wireId(timerId))
-        ClockRingerController.stopAlertInProcess(wireId(timerId), appContext)
+        stopAlert(wireId(timerId), RingingAlert.Kind.TIMER)
+    }
+
+    private fun stopAlert(id: String, kind: RingingAlert.Kind) {
+        val notificationId = prepareNotificationId(appContext, id, kind)
+        appContext.getSystemService(NotificationManager::class.java)?.cancel(fallbackTag(id, kind), notificationId)
+        ClockAlarmForegroundService.stopRinging(appContext, id, kind)
+        ClockRingerController.stopAlertInProcess(id, appContext, kind)
     }
 
     private fun scheduleExactOrFallback(
@@ -168,7 +198,7 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
     ): PendingIntent? {
         val intent = Intent(appContext, ClockAlarmReceiver::class.java).apply {
             this.action = action
-            data = Uri.parse("alpha-clock://$action/$id")
+            data = "alpha-clock://$action/$id".toUri()
             putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             putExtra(ClockAlertContract.EXTRA_ALERT_TITLE, title)
             putExtra(ClockAlertContract.EXTRA_ALERT_VIBRATE, vibrate)
@@ -187,9 +217,25 @@ class AndroidClockAlertScheduler(context: Context, private val ownerScope: Strin
 
         fun notificationIdFor(id: String): Int = (abs(id.hashCode()) % 100_000) + 1000
 
-        fun cancelNotification(context: Context, id: String) {
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            nm.cancel(notificationIdFor(id))
+        // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+        internal fun fallbackTag(id: String, kind: RingingAlert.Kind) = "clock:$kind:$id"
+
+        internal fun prepareNotificationId(context: Context, id: String, kind: RingingAlert.Kind): Int {
+            val legacyId = notificationIdFor(id)
+            val alarm = kind == RingingAlert.Kind.ALARM
+            val currentId = if (alarm) legacyId else (abs(id.hashCode().toLong()) % 100_000L).toInt() + 101_000
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return currentId
+            runCatching {
+                val actions = if (alarm) 2 else 1
+                for (row in nm.activeNotifications) {
+                    if (row.tag != null || (row.id != legacyId && row.id != currentId)) continue
+                    val legacy = row.notification
+                    if (legacy.category == Notification.CATEGORY_ALARM && legacy.actions?.size == actions &&
+                        legacy.flags and Notification.FLAG_FOREGROUND_SERVICE == 0
+                    ) nm.cancel(row.id)
+                }
+            }
+            return currentId
         }
 
         fun ensureChannels(context: Context) {
@@ -247,7 +293,7 @@ private class AndroidClockRingerBackend(context: Context) : ClockRingerBackend {
 
     override fun startSound(ringtoneUri: String?) {
         if (ringtoneUri == "silent") return
-        val uri = ringtoneUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val uri = ringtoneUri?.let { runCatching { it.toUri() }.getOrNull() }
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             ?: return
@@ -307,7 +353,7 @@ class ClockRingerController(
 ) {
     constructor(context: Context) : this(AndroidClockRingerBackend(context))
 
-    private var activeAlertId: String? = null
+    private var activeAlert: ClockAlertIdentity? = null
     private var activeVibrating: Boolean = false
 
     init {
@@ -315,33 +361,38 @@ class ClockRingerController(
     }
 
     val currentAlertId: String?
-        @Synchronized get() = activeAlertId
+        @Synchronized get() = activeAlert?.wireId
 
     val isVibrating: Boolean
         @Synchronized get() = activeVibrating
 
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
     @Synchronized
-    fun syncRinging(alert: RingingAlert?) {
+    fun syncRinging(alert: RingingAlert?): Boolean {
         if (alert == null) {
             stop()
-            return
+            return false
         }
-        if (activeAlertId == alert.id) return
+        val identity = ClockAlertIdentity(alert.id, alert.kind, alert.occurrenceMs)
+        if (identity == activeAlert || identity == muted.value) return false
+        muted.value = null
         stop()
-        activeAlertId = alert.id
+        activeAlert = identity
         backend.startSound(alert.ringtoneUri)
         if (alert.vibrate) {
             activeVibrating = true
             backend.startVibration(ALARM_VIBRATION_PATTERN, 0, ClockVibrationUsage.ALARM)
         }
+        return true
     }
 
     @Synchronized
     fun stop() {
-        activeAlertId = null
-        activeVibrating = false
+        if (activeAlert == null) return
+        activeAlert = null
         backend.stopSound()
-        backend.stopVibration()
+        if (activeVibrating) backend.stopVibration()
+        activeVibrating = false
     }
 
     fun release() {
@@ -353,6 +404,19 @@ class ClockRingerController(
         val ALARM_VIBRATION_PATTERN: LongArray = longArrayOf(0L, 450L, 350L, 450L, 700L)
         private val registryLock = Any()
         private val activeControllers = LinkedHashSet<ClockRingerController>()
+
+        private val muted = MutableStateFlow<ClockAlertIdentity?>(null)
+        internal val mutedAlert = muted.asStateFlow()
+
+        internal fun mute(identity: ClockAlertIdentity) {
+            muted.value = identity
+            val snapshot = synchronized(registryLock) { activeControllers.toList() }
+            for (controller in snapshot) {
+                synchronized(controller) {
+                    if (controller.activeAlert == identity) controller.stop()
+                }
+            }
+        }
 
         private fun registerController(controller: ClockRingerController) {
             synchronized(registryLock) {
@@ -366,14 +430,15 @@ class ClockRingerController(
             }
         }
 
-        fun stopAlertInProcess(alertId: String, context: Context? = null) {
+        fun stopAlertInProcess(alertId: String, context: Context? = null, kind: RingingAlert.Kind? = null) {
+            fun matches(alert: ClockAlertIdentity) = alert.wireId == alertId && (kind == null || alert.kind == kind)
+            muted.update { it?.takeUnless(::matches) }
             val snapshot = synchronized(registryLock) { activeControllers.toList() }
             var otherActive = false
             for (controller in snapshot) {
-                when (controller.currentAlertId) {
-                    alertId -> controller.stop()
-                    null -> Unit
-                    else -> otherActive = true
+                synchronized(controller) {
+                    val active = controller.activeAlert ?: return@synchronized
+                    if (matches(active)) controller.stop() else otherActive = true
                 }
             }
             if (!otherActive && context != null) {
@@ -382,6 +447,7 @@ class ClockRingerController(
         }
 
         fun stopAllInProcess(context: Context? = null) {
+            muted.value = null
             val snapshot = synchronized(registryLock) { activeControllers.toList() }
             for (controller in snapshot) {
                 controller.stop()
@@ -411,33 +477,30 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
-        dispatchAlert(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), action) { owner, id ->
+        val change = if (action == Intent.ACTION_TIMEZONE_CHANGED) ZoneId.systemDefault() to System.currentTimeMillis() else null
+        dispatchAlertWithAgent(context, intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID), action) { owner, id, _ ->
+            if (change != null && owner == null) AndroidClockAlertScheduler(context).noteZoneChange(change.first, change.second)
             handle(context.applicationContext, intent, action, owner, id)
         }
     }
 
-    private fun handle(context: Context, intent: Intent, action: String, owner: String?, itemId: String?) {
+    private suspend fun handle(context: Context, intent: Intent, action: String, owner: String?, itemId: String?) {
         val db = AlphaClockDatabase(context, owner)
         val persistence = SqliteClockPersistence(db)
         val scheduler = AndroidClockAlertScheduler(context, owner)
         try {
             if (itemId == null) {
-                rescheduleAll(
-                    persistence,
-                    scheduler,
-                    clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED,
-                    reboot = action == Intent.ACTION_BOOT_COMPLETED,
-                    restoreRingingTimers = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED,
-                )
+                rescheduleAll(persistence, scheduler, action)
                 return
             }
             val id = itemId
             when (action) {
                 ClockAlertContract.ACTION_ALARM_FIRE -> {
-                    val alarm = persistence.loadAlarms().firstOrNull { it.id == id } ?: return
                     val now = System.currentTimeMillis()
+                    val zone = ZoneId.systemDefault()
+                    val alarm = alarmForDelivery(persistence, scheduler, id, now, zone) ?: return
                     if (alarm.timedOutAt(now)) {
-                        val settled = alarm.finishOccurrence(now, ZoneId.systemDefault(), missed = true)
+                        val settled = alarm.finishOccurrence(now, zone, missed = true)
                         persistence.upsertAlarm(settled)
                         scheduler.cancelAlarm(id)
                         if (settled.enabled) scheduler.scheduleAlarm(settled)
@@ -486,13 +549,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 -> {
                     val kind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND) ?: return
                     val occurrence = intent.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L)
-                    val store = ClockStore(persistence, scheduler, advanceTimersOnOpen = false)
                     val snooze = action == ClockAlertContract.ACTION_NOTIFICATION_SNOOZE
-                    if (!applyControl(store, id, kind, occurrence, snooze)) return
-                    val address = scheduler.wireId(id)
-                    ClockAlarmForegroundService.stopRinging(context, address)
-                    ClockRingerController.stopAlertInProcess(address, context)
-                    AndroidClockAlertScheduler.cancelNotification(context, address)
+                    if (runCatching { db.writableDatabase }.isFailure) return
+                    withContext(Dispatchers.Main.immediate) {
+                        commitControl(persistence, scheduler, id, kind, occurrence, snooze)
+                    }
                 }
             }
         } finally {
@@ -500,27 +561,28 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun rescheduleAll(
+    // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+    internal fun rescheduleAll(
         persistence: ClockPersistence,
         scheduler: ClockAlertScheduler,
-        clockChanged: Boolean,
-        reboot: Boolean,
-        restoreRingingTimers: Boolean,
+        action: String,
+        now: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
     ) {
-        val now = System.currentTimeMillis()
-        val zone = ZoneId.systemDefault()
-        for (alarm in persistence.loadAlarms()) {
+        val clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED
+        val restoreRinging = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED
+        for (alarm in persistence.loadAlarmsInZone(now, zone, scheduler)) {
             if (!alarm.enabled) continue
             val snooze = if (clockChanged) persistence.loadMeta(snoozeKey(alarm.id))?.toLongOrNull() else null
-            val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze, reboot)
+            val updated = restoreAlarm(alarm, now, zone, clockChanged, snooze, restoreRinging)
             if (updated != alarm) persistence.upsertAlarm(updated)
             if (!updated.enabled || (alarm.isRinging && !updated.isRinging)) scheduler.cancelAlarm(updated.id)
             if (updated.enabled) scheduler.scheduleAlarm(updated)
         }
         for (timer in persistence.loadTimers()) {
-            val current = if (restoreRingingTimers && timer.status == TimerStatus.RINGING) timer.at(now) else timer
+            val current = if (restoreRinging && timer.status == TimerStatus.RINGING) timer.at(now) else timer
             if (current != timer) persistence.upsertTimer(current)
-            if (shouldScheduleTimer(current, restoreRingingTimers)) scheduler.scheduleTimer(current)
+            if (shouldScheduleTimer(current, restoreRinging)) scheduler.scheduleTimer(current)
         }
     }
 
@@ -534,6 +596,13 @@ class ClockAlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        // spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
+        internal fun alarmForDelivery(
+            persistence: ClockPersistence, scheduler: ClockAlertScheduler, id: String, now: Long, zone: ZoneId,
+        ): AlarmRecord? = persistence.loadAlarmsInZone(now, zone, scheduler) { moved ->
+            if (moved.id != id || moved.nextTriggerEpochMs > now) scheduler.scheduleAlarm(moved)
+        }.firstOrNull { it.id == id }
+
         internal fun shouldFireAlarm(alarm: AlarmRecord?, now: Long): Boolean =
             alarm != null && alarm.enabled && !alarm.isRinging && alarm.nextTriggerEpochMs in 1L..now &&
                 !alarm.timedOutAt(now)
@@ -550,10 +619,30 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             return timer.status == TimerStatus.RUNNING && timer.endEpochMs in 1L..now
         }
 
-        internal fun applyControl(store: ClockStore, id: String, kind: String, occurrence: Long, snooze: Boolean): Boolean {
+        internal fun commitControl(
+            persistence: SqliteClockPersistence, scheduler: ClockAlertScheduler,
+            id: String, kind: String, occurrence: Long, snooze: Boolean,
+        ): Boolean {
+            val target = RingingAlert.Kind.entries.firstOrNull { it.name == kind } ?: return false
+            val store = persistence.commitNotification(id, target) {
+                applyControl(it, id, kind, occurrence, snooze, publish = false)
+            } ?: return false
+            store.publishNotificationEdit()
+            if (target == RingingAlert.Kind.TIMER) {
+                scheduler.cancelTimer(id)
+            } else {
+                scheduler.cancelAlarm(id)
+                store.uiState.value.alarms.singleOrNull { it.id == id && it.enabled }?.let(scheduler::scheduleAlarm)
+            }
+            return true
+        }
+
+        internal fun applyControl(
+            store: ClockStore, id: String, kind: String, occurrence: Long, snooze: Boolean, publish: Boolean = true,
+        ): Boolean {
             if (occurrence <= 0L) return false
             val state = store.uiState.value
-            return when (kind) {
+            val accepted = when (kind) {
                 RingingAlert.Kind.TIMER.name -> !snooze && state.timers.any {
                     it.id == id && it.status == TimerStatus.RINGING && it.endEpochMs == occurrence
                 } && store.dismissTimer(id)
@@ -562,6 +651,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 } && if (snooze) store.snoozeAlarm(id) else store.dismissAlarm(id)
                 else -> false
             }
+            if (accepted) {
+                store.noteNotificationEdit()
+                if (publish) store.publishNotificationEdit()
+            }
+            return accepted
         }
 
         internal fun restoreAlarm(
@@ -570,11 +664,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
             zone: ZoneId,
             clockChanged: Boolean,
             snooze: Long?,
-            reboot: Boolean = false,
+            restoreRinging: Boolean = false,
         ): AlarmRecord {
             if (!alarm.enabled) return alarm
             if (alarm.timedOutAt(now)) return alarm.finishOccurrence(now, zone, missed = true)
-            if (alarm.isRinging && !reboot) return alarm
+            if (alarm.isRinging && !restoreRinging) return alarm
             if (alarm.nextTriggerEpochMs in 1L..now) return alarm.copy(isRinging = false)
             if (alarm.isRinging) return alarm.finishOccurrence(now, zone, missed = true)
             if (alarm.nextTriggerEpochMs > now && (!clockChanged || alarm.nextTriggerEpochMs == snooze)) return alarm

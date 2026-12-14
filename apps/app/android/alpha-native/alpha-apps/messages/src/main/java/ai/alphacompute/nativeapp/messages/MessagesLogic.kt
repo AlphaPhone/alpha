@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import ai.alphacompute.notifications.NotificationPrivacyFilter
+import ai.alphacompute.notifications.NotificationPrivacyFilter.Sensitivity
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -59,6 +60,12 @@ data class MessageThread(
 ) {
     val latestBody: String
         get() = messages.lastOrNull()?.body.orEmpty()
+
+    internal val privateContent: Boolean by lazy { MessagesOrganizer.hasPrivateContent(this, includeFinancial = true) }
+
+    internal val canLoadHistory: Boolean by lazy {
+        canOpenReadConversation() && messages.none { it.unread }
+    }
 }
 
 data class NewChatDraft(
@@ -93,7 +100,10 @@ class MessageAttachmentVisit internal constructor(val threadId: String)
 class ReadConversationVisit internal constructor(
     val thread: MessageThread,
     val query: String,
-)
+) {
+    internal fun accepts(current: MessageThread) =
+        thread == current || current.includesEarlierHistoryOf(thread)
+}
 
 data class MessagesUiState(
     val threads: List<MessageThread> = emptyList(),
@@ -104,7 +114,6 @@ data class MessagesUiState(
     val composerText: String = "",
     val newChatDraft: NewChatDraft? = null,
     val attachmentVisit: MessageAttachmentVisit? = null,
-    val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
     val isDraftingReply: Boolean = false,
     internal val draftRevision: Long = 0L,
@@ -117,6 +126,7 @@ data class MessagesUiState(
     val unreadTotal: Int? = null,
     val noticeAnchor: MessageNotice? = null,
     val noticeMissing: Boolean = false,
+    internal val pageRevision: Long = 0L,
 ) {
     internal val handlesBack: Boolean
         get() = attachmentVisit == null && newChatDraft == null && (activeThreadId != null || searchQuery.isNotEmpty())
@@ -266,25 +276,25 @@ object MessagesOrganizer {
     /**
      * Fail-closed 2FA / OTP detector applied before any unread notification summary formatting.
      */
-    fun looksLikeSensitiveOtp(thread: MessageThread): Boolean {
-        if (thread.isVerificationOtp || containsCredential(thread.senderName) ||
-            thread.notificationDigestHint?.let { containsCredential(it) } == true
+    fun looksLikeSensitiveOtp(thread: MessageThread): Boolean = hasPrivateContent(thread, includeFinancial = false)
+
+    internal fun hasPrivateContent(thread: MessageThread, includeFinancial: Boolean): Boolean {
+        if (thread.isVerificationOtp || containsPrivateText(thread.senderName, includeFinancial = includeFinancial) ||
+            thread.notificationDigestHint?.let { containsPrivateText(it, includeFinancial = includeFinancial) } == true
         ) return true
         val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
-        return thread.messages.takeLast(MessagesReplyDraftCodec.MAX_TURNS).any {
-            containsCredential(it.body, shortCode)
+        return thread.messages.any {
+            containsPrivateText(it.body, shortCode, includeFinancial)
         }
     }
 
-    internal fun containsCredential(text: String, shortCode: Boolean = false): Boolean {
-        if (otpCodeRegex.containsMatchIn(text) && (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })) {
-            return true
+    internal fun containsPrivateText(text: String, shortCode: Boolean = false, includeFinancial: Boolean = true): Boolean =
+        when (NotificationPrivacyFilter.classifyText(text)) {
+            Sensitivity.FINANCIAL -> includeFinancial
+            Sensitivity.CLEAR -> otpCodeRegex.containsMatchIn(text) &&
+                (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })
+            else -> true
         }
-        return when (NotificationPrivacyFilter.classifyText(text)) {
-            NotificationPrivacyFilter.Sensitivity.OTP_CODE, NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> true
-            else -> false
-        }
-    }
 
     fun redactSensitiveTokens(text: String): String =
         if (NotificationPrivacyFilter.isSensitiveText(text)) "Private message" else otpCodeRegex.replace(text, "••••••")
@@ -301,6 +311,7 @@ object MessagesOrganizer {
         val safeFragments = ordinaryThreads
             .take(2)
             .map { thread ->
+                if (thread.privateContent) return@map "Private message"
                 val firstName = redactSensitiveTokens(thread.senderName).substringBefore(" ")
                 val rawSnippet = thread.notificationDigestHint ?: thread.latestBody
                 "$firstName: ${redactSensitiveTokens(rawSnippet).take(36)}"
@@ -347,6 +358,7 @@ class MessagesStore(
      * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
      */
     fun refreshFromSystemTelephony() {
+        providerRevision++
         val perms = smsProvider.permissionsSnapshot()
         val page = if (perms.readSms) smsProvider.readPage(pageLimit, _uiState.value.activeThreadId, null) else null
         applySnapshot(perms, page)
@@ -381,24 +393,69 @@ class MessagesStore(
         }
     }
 
-    internal fun loadEarlier() {
-        if (pageLimit < Int.MAX_VALUE - MESSAGE_PAGE_SIZE) pageLimit += MESSAGE_PAGE_SIZE
-        providerRevision++
+    internal fun canReadPage(state: MessagesUiState): Boolean =
+        state.dataSource == MessagesDataSource.SYSTEM_TELEPHONY && state.permissions.readSms &&
+            smsProvider.permissionsSnapshot() == state.permissions
+
+    internal fun canLoadEarlier(state: MessagesUiState, pane: EarlierPage): Boolean {
+        if (state.newChatDraft != null || state.attachmentVisit != null || !canReadPage(state) ||
+            pageLimit >= Int.MAX_VALUE - MESSAGE_PAGE_SIZE) return false
+        return when (pane) {
+            EarlierPage.CONVERSATIONS -> state.activeThreadId == null && state.moreThreads
+            EarlierPage.MESSAGES -> state.earlierMessages && state.noticeAnchor == null && state.activeThread?.let {
+                it.canLoadHistory && state.readConversationVisit?.accepts(it) != false
+            } == true
+        }
     }
+
+    // spec/app/messages/index.md, "A conversation can show a failed message, messages Alpha cannot show, earlier messages, and new ones being read"
+    internal suspend fun loadEarlier(
+        before: MessagesUiState,
+        requested: EarlierPage? = null,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        current: () -> Boolean,
+    ): MessagesUiState? {
+        if (_uiState.value !== before || !current() || pageLimit >= Int.MAX_VALUE - MESSAGE_PAGE_SIZE) return null
+        if (requested != null && !canLoadEarlier(before, requested)) return null
+        val limit = pageLimit + MESSAGE_PAGE_SIZE
+        val loaded = readPage(dispatcher, limit, null) { page ->
+            if (_uiState.value !== before || !current()) return@readPage false
+            if (requested == null) return@readPage true
+            if (page == null || !canReadPage(before)) return@readPage false
+            when (requested) {
+                EarlierPage.CONVERSATIONS -> page.includesEarlierConversations(before.threads)
+                EarlierPage.MESSAGES -> before.activeThread?.let { thread ->
+                    page.threads.singleOrNull { it.id == thread.id }?.includesEarlierHistoryOf(thread)
+                } == true
+            }
+        }
+        if (!loaded || _uiState.value.dataSource != MessagesDataSource.SYSTEM_TELEPHONY) return null
+        pageLimit = limit
+        return _uiState.value
+    }
+
+    internal fun confirmsPage(state: MessagesUiState): Boolean =
+        providerRevision == state.pageRevision && canReadPage(state)
 
     internal suspend fun refreshOffMainThread(
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         target: MessageNotice? = null,
+    ): Boolean = readPage(dispatcher, pageLimit, target) { true }
+
+    private suspend fun readPage(
+        dispatcher: CoroutineDispatcher,
+        limit: Int,
+        target: MessageNotice?,
+        accepts: (MessagePage?) -> Boolean,
     ): Boolean {
         val revision = ++providerRevision
         val before = _uiState.value
-        val limit = pageLimit
         val perms = smsProvider.permissionsSnapshot()
         val page = if (perms.readSms) withContext(dispatcher) {
             smsProvider.readPage(limit, before.activeThreadId, target ?: before.noticeAnchor)
         } else null
         if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision ||
-            before.conversationVisit != _uiState.value.conversationVisit
+            before.conversationVisit != _uiState.value.conversationVisit || !accepts(page)
         ) {
             discardRevokedRows()
             return false
@@ -449,6 +506,7 @@ class MessagesStore(
                     threads = mergedThreads,
                     activeThreadId = nextActiveId,
                     dataSource = MessagesDataSource.SYSTEM_TELEPHONY,
+                    pageRevision = providerRevision,
                     moreThreads = page.more, earlierMessages = page.earlier, unreadTotal = page.unreadTotal,
                     noticeMissing = false,
                     readConversationVisit = state.readConversationVisit?.takeIf { it.thread.id == nextActiveId },
@@ -497,9 +555,10 @@ class MessagesStore(
         ))
     }
 
+    // spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"
     internal suspend fun acknowledgeShown(
         before: MessagesUiState, visible: Set<String>,
-        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        dispatcher: CoroutineDispatcher = providerWrites,
         current: () -> Boolean = { true },
     ) {
         val thread = before.activeThread ?: return
@@ -704,10 +763,6 @@ class MessagesStore(
             )
         }
         return result is MessagesReplyDraftOutcome.Drafted
-    }
-
-    fun dismissDigest() {
-        _uiState.update { it.copy(digestDismissed = true) }
     }
 
     fun setNewChatDialogOpen(open: Boolean) {
@@ -916,7 +971,25 @@ class MessagesStore(
 }
 
 internal fun MessageThread.canOpenReadConversation(): Boolean =
-    id.startsWith("sys-thread-") && unreadCount == 0 && !MessagesOrganizer.looksLikeSensitiveOtp(this)
+    id.startsWith("sys-thread-") && unreadCount == 0 && !this.privateContent
+
+private fun MessagePage.includesEarlierConversations(before: List<MessageThread>): Boolean {
+    val next = threads.associateBy { it.id }
+    var expanded = next.size > before.size
+    for (thread in before) {
+        val current = next[thread.id] ?: return false
+        if (current.phoneNumber != thread.phoneNumber || current.transport != thread.transport ||
+            current.messages.takeLast(thread.messages.size) != thread.messages) return false
+        if (current.messages.size > thread.messages.size) expanded = true
+    }
+    return expanded
+}
+
+private fun MessageThread.includesEarlierHistoryOf(before: MessageThread): Boolean {
+    if (id != before.id || phoneNumber != before.phoneNumber || transport != before.transport ||
+        messages.size <= before.messages.size || !canLoadHistory) return false
+    return messages.takeLast(before.messages.size) == before.messages
+}
 
 object MessagesContextBuilder {
     private fun looksLikePhoneNumber(value: String): Boolean =
@@ -925,14 +998,14 @@ object MessagesContextBuilder {
     fun fromState(state: MessagesUiState): ForegroundContextSnapshot {
         val thread = state.activeThread
         return if (thread != null) {
-            val isOtp = MessagesOrganizer.looksLikeSensitiveOtp(thread)
+            val redacted = thread.privateContent
             if (state.readConversationVisit != null) {
                 return ForegroundContextSnapshot(
                     view = "messages",
                     route = "/messages/thread",
                     screen = "thread",
                     summary = "Conversation",
-                    sensitive = isOtp,
+                    sensitive = redacted,
                 )
             }
             val safeSender = thread.senderName
@@ -941,19 +1014,19 @@ object MessagesContextBuilder {
                 ?: "Conversation"
             ForegroundContextSnapshot(
                 view = "messages",
-                route = if (isOtp) "/messages/thread/redacted" else "/messages/thread/${thread.id}",
+                route = if (redacted) "/messages/thread/redacted" else "/messages/thread/${thread.id}",
                 screen = "thread",
-                focusedEntityId = if (isOtp) null else thread.id,
-                summary = if (isOtp) {
-                    "Verification thread (redacted)"
-                } else {
-                    safeSender
+                focusedEntityId = if (redacted) null else thread.id,
+                summary = when {
+                    !redacted -> safeSender
+                    MessagesOrganizer.looksLikeSensitiveOtp(thread) -> "Verification thread (redacted)"
+                    else -> "Private conversation"
                 },
-                sensitive = isOtp,
+                sensitive = redacted,
                 metadata = mapOf(
                     "transport" to thread.transport.label,
                     "messageCount" to thread.messages.size.toString(),
-                    "redacted" to isOtp.toString(),
+                    "redacted" to redacted.toString(),
                 ),
             )
         } else {

@@ -16,6 +16,11 @@ it('Fills the description and reads public choices without exposing private fiel
   const selected = (label: string) => ({ role: "option", label, value: "selected" });
   const screens = [
     {
+      view: "reminders", layer: "reminders-list", question: "Which day is on for the quick reminder?", answer: "Tomorrow is on.",
+      shown: [toggle("Today", "off"), toggle("Tomorrow", "on")],
+      redacted: [{ role: "field", label: "New reminder...", value: "Private reminder" }, toggle("Later", "on")],
+    },
+    {
       view: "workflows", layer: "workflows-clock-alarms", question: "Which days repeat in this Clock draft?", answer: "Monday is selected.",
       shown: [toggle("Repeat on Mon", "on"), toggle("Repeat on Tue", "off")],
       redacted: [{ role: "field", label: "Alarm time", value: "08:25" }, { role: "field", label: "Alarm label", value: "Private Clock text" },
@@ -88,7 +93,7 @@ it('Fills the description and reads public choices without exposing private fiel
       const sent: unknown = JSON.parse(request?.asked ?? "{}");
       expect(sent).toMatchObject({ metadata: { screen: { view, layer, revision } } });
       expect(sent).toHaveProperty("metadata.screen.controls", [...shown, ...redacted.map(({ role, label }) => ({ role, label }))]);
-      expect(request?.asked).not.toMatch(/08:25|Private Clock text|Private contact name/u);
+      expect(request?.asked).not.toMatch(/08:25|Private Clock text|Private contact name|Private reminder/u);
       expect(request?.asked).not.toContain(lease);
     }
     expect(draft).toBe(value);

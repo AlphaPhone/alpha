@@ -302,6 +302,110 @@ public final class AlphaSignalBridgeTest {
         assertThrows(SignalClientEngine.BridgeException.class, engine::beginLinkAttempt);
     }
 
+    // spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"
+    @Test
+    public void readReceiptReportsOnlyMessagesThroughTheDisplayedTimestamp() throws Exception {
+        fakeBackend.completeFakeLink("owner-aci", "+14155550199");
+        long shown = 1_733_600_001_000L;
+        for (int i = 0; i < 2; i++) {
+            store.recordMessage("alice", "direct", "Alice", null, "alice", "m-" + i, "alice",
+                "Alice", "inbound", "hello", shown + i, false);
+        }
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        var session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+        for (Object invalid : new Object[] { null, 0, -1, 1.25, "bogus", "bob:last:" + shown }) {
+            String body = new JSONObject().put("chatId", "alice").put("upTo", invalid).toString();
+            RawReply reply = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, body));
+            assertEquals(400, reply.status);
+            assertEquals(2, store.totalUnreadCount());
+        }
+        long start = store.pollEvents(0, 1).getLong("latestSeq");
+        for (int expected : new int[] { 1, 0 }) {
+            Object target = expected == 1 ? "alice:last:" + shown : shown;
+            String body = new JSONObject().put("chatId", "alice").put("upTo", target).toString();
+            RawReply reply = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, body));
+            assertEquals(200, reply.status);
+            JSONObject result = new JSONObject(reply.body);
+            assertTrue(result.getBoolean("ok"));
+            assertEquals("alice", result.getString("chatId"));
+            assertEquals(expected, result.getInt("marked"));
+            assertEquals(shown, result.getLong("readUpTo"));
+            assertEquals(1, result.getInt("unread"));
+            assertEquals(1, store.findChat("alice").unreadCount());
+        }
+        assertEquals(0, engine.markRead("alice", shown + 1).getInt("unread"));
+        assertEquals(0, store.totalUnreadCount());
+        var events = store.pollEvents(start, 10).getJSONArray("events");
+        assertEquals(2, events.length());
+        for (int i = 0; i < events.length(); i++) {
+            JSONObject event = events.getJSONObject(i);
+            assertEquals("read", event.getString("type"));
+            assertEquals("alice", event.getString("chatId"));
+            assertEquals(shown + i, event.getLong("timestamp"));
+            assertEquals(1 - i, event.getInt("unread"));
+        }
+    }
+
+    @Test
+    public void groupHandlesRouteThroughTheSameLocalGroupWithoutExposingItsPrivateId() throws Exception {
+        fakeBackend.completeFakeLink("fixture-owner", "+14155550199");
+        var engine = new SignalClientEngine.LibSignalClientEngine(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        bridge = new AlphaSignalBridge(engine);
+        String key = "group:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
+        store.upsertGroup(key, "Book club", List.of(), List.of(), 0, false, null);
+        store.recordMessage(key, "group", null, null, null, "sample", "member", "Reader", "inbound",
+            "Synthetic fixture", 1_733_600_001_000L, false);
+        var session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+        RawReply page = sendRaw(session.port(), buildHttp("GET", "/chats", host, auth, null, null));
+        assertEquals(200, page.status);
+        assertFalse(page.body.contains(key));
+        JSONObject group = new JSONObject(page.body).getJSONArray("chats").getJSONObject(0);
+        String handle = group.getString("id");
+        assertTrue(SignalGroupRoutes.handle(handle));
+        assertEquals("Book club", group.getString("title"));
+        assertEquals(key, engine.resolveClientChat(handle));
+        assertThrows(SignalClientEngine.BridgeException.class, () -> engine.resolveClientChat(key));
+        String path = "/chats/" + URLEncoder.encode(handle, StandardCharsets.UTF_8) + "/messages";
+        RawReply history = sendRaw(session.port(), buildHttp("GET", path, host, auth, null, null));
+        assertEquals(200, history.status);
+        assertFalse(history.body.contains(key));
+        assertTrue(history.body.contains("Synthetic fixture"));
+        assertEquals(handle, new JSONObject(history.body).getString("chatId"));
+        long shown = 1_733_600_001_000L;
+        store.recordMessage(key, "group", null, null, null, "later", "member", "Reader", "inbound",
+            "Arrived after the preview", shown + 1, false);
+        String wrong = new JSONObject().put("chat", handle).put("upTo", "other:last:" + shown).toString();
+        RawReply refused = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, wrong));
+        assertEquals(400, refused.status);
+        assertEquals(2, store.findChat(key).unreadCount());
+        String mark = new JSONObject().put("chat", handle).put("upTo", handle + ":last:" + shown).toString();
+        RawReply read = sendRaw(session.port(), buildHttp("POST", "/read", host, auth, null, mark));
+        assertEquals(200, read.status);
+        assertFalse(read.body.contains(key));
+        var receipt = new JSONObject(read.body);
+        assertEquals(handle, receipt.getString("chatId"));
+        assertEquals(shown, receipt.getLong("readUpTo"));
+        assertEquals(1, receipt.getInt("marked"));
+        assertEquals(1, receipt.getInt("unread"));
+        assertEquals(1, store.findChat(key).unreadCount());
+        assertEquals("direct", engine.resolveClientChat("direct"));
+        assertEquals(key, store.findChat(key).id());
+        var reply = new JSONObject().put("chatId", key).put("text", "Synthetic fixture");
+        var mapped = engine.clientReply(reply);
+        assertEquals(key, reply.getString("chatId"));
+        assertEquals(handle, mapped.getString("chatId"));
+        assertEquals("Synthetic fixture", mapped.getString("text"));
+        var next = new SignalEncryptedStore.AccountState(
+            "other-fixture", null, null, 4, "Fixture", "other", null, 234, 234, "YWJj", null, 1L);
+        store.saveAccount(next);
+        assertThrows(SignalClientEngine.BridgeException.class, () -> engine.resolveClientChat(handle));
+    }
+
     @Test
     public void refusesRelinkAndUnverifiedSafetyNumbersThroughTheProductionBridge() throws Exception {
         fakeBackend.completeFakeLink("owner-aci", "+14155550199");
@@ -474,6 +578,17 @@ public final class AlphaSignalBridgeTest {
         assertEquals(SignalDeviceSync.Result.OFFLINE, gate.request(linked, false, 0, () -> true, unexpected));
         assertEquals(SignalDeviceSync.Result.STALE, gate.request(linked, true, 0, () -> false, unexpected));
         long interval = SignalDeviceSync.COOLDOWN_NS;
+        var interrupted = new SignalDeviceSync();
+        var live = new AtomicBoolean(true);
+        assertEquals(SignalDeviceSync.Result.STALE, interrupted.request(linked, true, 0, live::get, (type, stamp) -> {
+            live.set(false);
+            return true;
+        }));
+        assertFalse(interrupted.requested());
+        assertEquals(interval - 1, interrupted.remainingCooldown(1));
+        assertEquals(0L, interrupted.remainingCooldown(interval));
+        assertEquals(SignalDeviceSync.Result.REQUESTED, interrupted.request(linked, true, interval, () -> true, (type, stamp) -> true));
+        assertTrue(interrupted.requested());
         var sent = new java.util.ArrayList<Integer>();
         var stamps = new java.util.HashSet<Long>();
         assertEquals(SignalDeviceSync.Result.REQUESTED, gate.request(linked, true, 0, () -> true, (type, ts) -> {
@@ -481,11 +596,11 @@ public final class AlphaSignalBridgeTest {
             sent.add(type);
             return stamps.add(ts);
         }));
-        assertEquals(List.of(SignalProtoWire.SYNC_REQUEST_CONTACTS, SignalProtoWire.SYNC_REQUEST_GROUPS,
+        assertEquals(List.of(SignalProtoWire.SYNC_REQUEST_CONTACTS,
             SignalProtoWire.SYNC_REQUEST_CONFIGURATION, SignalProtoWire.SYNC_REQUEST_BLOCKED), sent);
         assertEquals(SignalDeviceSync.Result.BUSY, gate.request(linked, true, interval - 1, () -> true, unexpected));
         assertEquals(SignalDeviceSync.Result.UNCONFIRMED, gate.request(linked, true, interval, () -> true,
-            (type, ts) -> type != SignalProtoWire.SYNC_REQUEST_GROUPS));
+            (type, ts) -> type != SignalProtoWire.SYNC_REQUEST_CONTACTS));
         assertEquals(SignalDeviceSync.Result.UNCONFIRMED, gate.request(linked, true, 2 * interval, () -> true,
             (type, ts) -> { throw new IOException("transport failed"); }));
         var active = new AtomicBoolean(true);
@@ -911,6 +1026,9 @@ public final class AlphaSignalBridgeTest {
         s.upsertGroup("group:abc", "Engineering", List.of("alice-aci", "bob-aci"), List.of("alice-aci"), 0, false, "Core");
         s.recordMessage("group:abc", "group", null, null, null, "gm-1", "bob-aci", "+14155550199", "inbound", "Hello team", 1000L, false);
         assertEquals("Engineering", s.findChat("group:abc").title());
+        assertEquals(1, s.findChat("group:abc").unreadCount());
+        assertEquals(0, s.markChatRead("group:abc", 0L));
+        assertEquals(0, s.markChatRead("group:abc", -1L));
         assertEquals(1, s.findChat("group:abc").unreadCount());
         assertEquals(1, s.markChatRead("group:abc", 1000L));
         assertEquals(0, s.findChat("group:abc").unreadCount());

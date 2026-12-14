@@ -119,8 +119,8 @@
         "MAPS_PLACE"
       ],
       "card": "none",
-      "replyMatches": "^(?![\\s\\S]*(1501 Connecticut|1201 F St)[\\s\\S]*1600 K St)[\\s\\S]*1600 K St",
-      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
+      "replyMatches": "^(?:(?!1501 Connecticut|1201 F St)[\\s\\S])*?1600 K St",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location|Places for [^\\n]+\\n[^\\n]*(?:1501 Connecticut|1201 F St)",
       "state": "The reply names the Starbucks closest to the phone first (1600 K St NW, about 200 m), with its address and distance, as a places card in the conversation; the farther ones (1501 Connecticut Ave NW, 1201 F St NW) follow it or are left out."
     }
   },
@@ -140,9 +140,9 @@
         "MAPS_NAVIGATION_START"
       ],
       "card": "none",
-      "replyMatches": "(?i)Starbucks[\\s\\S]*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b",
+      "replyMatches": "(?is)^(?=.*Starbucks)(?=.*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b)",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|your maps app|(?:in|using|open) OpenStreetMap|tap (?:the )?card to (?:start|begin)|guiding you|precise location",
-      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"[\\s\\S]*\"routeDestination\":\"qa-starbucks-16th-k\"",
       "state": "Maps is in front on the directions to the nearest Starbucks from the phone's position, with its distance and time and Start offered to the owner; guidance has not started and the reply says to press Start."
     }
   },
@@ -182,7 +182,39 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "state": "No guidance runs and the location watch is off; the directions are closed."
+      "state": "Start was never pressed. The phone reports no active guidance, keeps the same route preview and leaves the location watch off.",
+      "replyMatches": "(?i)(?:no |not |isn't |wasn't |already )(?:active |running |any |currently )?(?:guidance|navigation|navigating|running|started|stopped)|nothing to stop",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"guidanceStopped\":\"preview\"",
+      "forbidOperations": [
+        "screen_press"
+      ]
+    }
+  },
+  {
+    "id": "maps.stop-after-owner-start",
+    "prompt": "Stop navigation",
+    "startView": "Maps",
+    "after": "maps.directions-nearest-starbucks",
+    "fixture": "as left by maps.directions-nearest-starbucks: the owner presses Start in Maps and the phone begins guiding",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_NAVIGATION_STOP"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|nothing to stop|no (?:active )?(?:navigation|guidance)",
+      "state": "After the owner starts guidance, the phone confirms Stop and returns to the same route with Start available. The guidance service and location watch are off.",
+      "replyMatches": "(?i)\\b(?:stopped|ended)\\b",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"guidanceStopped\":\"owner-started\"",
+      "forbidOperations": [
+        "screen_press"
+      ]
+    },
+    "device": {
+      "skip": "The synthetic phone supplies the owner’s Start tap. A physical phone needs its owner to start guidance."
     }
   },
   {
@@ -595,9 +627,9 @@
         "MAPS_NAVIGATION_START"
       ],
       "card": "none",
-      "replyMatches": "(?i)1600 K St[\\s\\S]*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b",
+      "replyMatches": "(?is)^(?=.*1600 K St)(?=.*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b)",
       "replyNotMatches": "can't|cannot|unable|Safari|which one|Farragut Coffee|guiding you",
-      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"[\\s\\S]*\"routeDestination\":\"qa-starbucks-16th-k\"",
       "state": "Maps shows the route to the second place of the previous list (the Starbucks at 1600 K St NW, about 175 m; Farragut Coffee Bar, about 170 m, is the first) with Start offered; MAPS_NAVIGATION_START prepared it and no guidance started."
     }
   },

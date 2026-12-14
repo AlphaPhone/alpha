@@ -18,8 +18,11 @@ const TIMER_PRESETS = [
   { label: "15m", sec: 900 },
   { label: "30m", sec: 1800 },
 ];
-const SNOOZE_OPTIONS = [1, 5, 9, 10, 15, 20, 30, 45, 60];
-const NATIVE_SNOOZE_MINUTES = [5, 10, 15, 20, 30];
+const SNOOZE_OPTIONS = P.nativeSuite ? [5, 10, 15, 20, 30] : [1, 5, 9, 10, 15, 20, 30, 45, 60];
+const alarmChoices = new Map([
+  ["snoozeMin", { id: "clk-ed-snooze", title: "Snooze duration", options: SNOOZE_OPTIONS.map(id => ({ id, label: `${id}m` })) }],
+]);
+if (!P.nativeSuite) alarmChoices.set("sound", { id: "clk-ed-sound", title: "Alarm sound", options: ALARM_SOUNDS });
 const ALARM_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const WORLD_CATALOG = [
   { id: "nyc", city: "New York", region: "United States", offsetHrs: 3, abbr: "EST", dayDelta: "Today" },
@@ -66,11 +69,11 @@ function initialClockState() {
     alarmMenuId: null,
     alarmEditor: null, // null | { id, hour, minute, ampm, days[], label, sound, snoozeMin, vibrate }
     missedAlarms: [], // [{ id, time, label }]
-    ringingMuted: false,
+    mutedAlertId: null,
     alarms: [
-      { id: "al-1", hour: 6, minute: 30, ampm: "AM", days: [1, 2, 3, 4, 5], label: "Wake up", sound: "radar", snoozeMin: 10, vibrate: true, enabled: true, status: "Idle", snoozeLeftMin: 0 },
-      { id: "al-2", hour: 8, minute: 0, ampm: "AM", days: [1, 3, 5], label: "Morning brief", sound: "chime", snoozeMin: 10, vibrate: true, enabled: true, status: "Idle", snoozeLeftMin: 0 },
-      { id: "al-3", hour: 9, minute: 30, ampm: "AM", days: [], label: "Take vitamins", sound: "gentle", snoozeMin: 10, vibrate: false, enabled: false, status: "Idle", snoozeLeftMin: 0 },
+      { id: "al-1", hour: 6, minute: 30, ampm: "AM", days: [1, 2, 3, 4, 5], label: "Wake up", sound: "radar", snoozeMin: 10, vibrate: true, enabled: true, status: "Idle", snoozeUntilSec: 0 },
+      { id: "al-2", hour: 8, minute: 0, ampm: "AM", days: [1, 3, 5], label: "Morning brief", sound: "chime", snoozeMin: 10, vibrate: true, enabled: true, status: "Idle", snoozeUntilSec: 0 },
+      { id: "al-3", hour: 9, minute: 30, ampm: "AM", days: [], label: "Take vitamins", sound: "gentle", snoozeMin: 10, vibrate: false, enabled: false, status: "Idle", snoozeUntilSec: 0 },
     ],
     newTimerPage: null, // null | { h, m, s, label }
     timers: [
@@ -87,7 +90,7 @@ function initialClockState() {
 }
 
 function initialRemindersState() {
-  return {
+  const rem = {
     view: "Overview", // "Overview" | "Smart:Today" | "Smart:Scheduled" | "Smart:All" | "Smart:Overdue" | "Smart:Flagged" | "Smart:Completed" | "List:<id>"
     searchQuery: "",
     sortBy: "due", // "due" | "priority" | "title" | "created"
@@ -95,7 +98,7 @@ function initialRemindersState() {
     showCompleted: false,
     sortMenuOpen: false,
     quickTitle: "",
-    quickDay: "today", // "none" | "today" | "tomorrow"
+    quickDay: P.nativeSuite ? "none" : "today",
     manageListId: null,
     listDialog: null, // null | { id, name, color, icon }
     deleteListId: null,
@@ -124,7 +127,104 @@ function initialRemindersState() {
       { id: "r-5", title: "Submit expense report", notes: "Tokyo travel receipts", listId: "work", dueDate: "2026-12-08", dueTime: "17:00", overdue: false, repeat: "Monthly", alert: "At due time", priority: "Medium", flagged: false, done: true, snoozed: false, createdOrder: 5 },
     ],
   };
+  if (P.nativeSuite) {
+    rem.owner = "alex@alphacompute.ai";
+    rem.items.forEach(item => { item.revision = 1; });
+    const expense = rem.items.find(r => r.id === "r-5");
+    expense.repeat = "None";
+    expense.history = [{ due: "2026-12-08T17:00", completed: "2026-12-08T17:11", skipped: 0 }];
+  }
+  return rem;
 }
+
+// spec/app/calendar/index.md, "Story: See reminders among my events"
+function confirmedReminders(S) {
+  return S.account.signedIn && S.account.email === S.rem.owner && S.account.profileStatus === "ready"
+    && S.account.signIn.step === "Closed" && S.account.records.agentState === "Ready"
+    && !["loading", "offline", "signed-out"].includes(S.scenario) && !S.rem.syncError;
+}
+
+function nextRevision(S, item) {
+  return confirmedReminders(S) && (!item || item.revision) ? (item?.revision || 0) + 1 : 0;
+}
+
+function reminderNow(S) {
+  return Date.UTC(2026, 11, 9) + S.clk.nowSec * 1000;
+}
+
+function stamp(ms) {
+  return new Date(ms).toISOString().slice(0, 16);
+}
+
+function dueStamp(item) {
+  return item.dueDate && item.dueDate + "T" + (item.dueTime || "09:00");
+}
+
+function updateReminder(S, item, changes) {
+  Object.assign(item, changes, { revision: nextRevision(S, item) });
+  if (S.cal?.selectedReminderId === item.id && S.cal.selectedReminderOwner === S.account.records) {
+    S.cal.selectedReminderRevision = item.revision;
+  }
+}
+
+// spec/app/reminders/index.md, "Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day"
+function nextOccurrence(due, repeat) {
+  const date = new Date(due + "Z");
+  const months = { Monthly: 1, "Every 3 months": 3, "Every 6 months": 6, Yearly: 12 }[repeat];
+  if (months) {
+    const day = date.getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() + months + 1, 0);
+    date.setUTCDate(Math.min(day, date.getUTCDate()));
+  } else {
+    date.setUTCDate(date.getUTCDate() + (repeat === "Weekly" ? 7 : repeat === "Biweekly" ? 14 : 1));
+    if (repeat === "Weekdays" || repeat === "Weekends") {
+      while ([0, 6].includes(date.getUTCDay()) !== (repeat === "Weekends")) date.setUTCDate(date.getUTCDate() + 1);
+    }
+  }
+  return stamp(date);
+}
+
+function toggleReminder(S, item, ctx) {
+  if (item.done) {
+    updateReminder(S, item, { done: false, snoozed: false, snoozedUntil: null });
+    ctx.showToast("Reminder reopened");
+    return;
+  }
+  const original = { ...item, history: item.history || [], snoozedUntil: item.snoozedUntil || null };
+  const now = reminderNow(S);
+  const due = dueStamp(item);
+  const next = { done: true, overdue: false, snoozed: false, snoozedUntil: null, history: [...original.history] };
+  if (due) {
+    let skipped = 0;
+    if (item.repeat !== "None") {
+      const lead = item.alert === "1 hour before" ? 60 : parseInt(item.alert, 10) || 0;
+      let following = nextOccurrence(due, item.repeat);
+      while (Date.parse(following + "Z") - lead * 60000 <= now) {
+        following = nextOccurrence(following, item.repeat);
+        skipped++;
+      }
+      next.dueDate = following.slice(0, 10);
+      next.done = false;
+    }
+    next.history = [...original.history, { due, completed: stamp(now), skipped }].slice(-32);
+  }
+  updateReminder(S, item, next);
+  const revision = item.revision;
+  const account = S.account.records;
+  ctx.showToast(`Completed "${item.title}"`, "Undo", () => {
+    if (account === S.account.records && S.rem.items.includes(item) && item.revision === revision && item.history === next.history) {
+      updateReminder(S, item, original);
+    }
+  });
+}
+
+function snoozeReminder(S, item, duration) {
+  const now = reminderNow(S);
+  const until = duration === "Tomorrow" ? Date.UTC(2026, 11, 10, 9) : now + (duration === "1h" ? 60 : 10) * 60000;
+  updateReminder(S, item, { snoozed: true, snoozedUntil: stamp(until), overdue: false });
+}
+
+if (P.nativeSuite) P.datedReminders = { confirmedReminders, reminderNow, stamp, dueStamp, toggleReminder, snoozeReminder, updateReminder };
 
 function fmtClockHms(totalSec) {
   const s = ((totalSec % 86400) + 86400) % 86400;
@@ -150,6 +250,7 @@ function fmtAlarmDays(days) {
 }
 
 function alarmCountdown(a, nowSec) {
+  if (a.status === "Snoozed") return `in ${Math.ceil((a.snoozeUntilSec - nowSec) / 60)}m`;
   let h24 = a.hour % 12;
   if (a.ampm === "PM") h24 += 12;
   const target = h24 * 3600 + a.minute * 60;
@@ -230,8 +331,31 @@ function renderWorldTab(clk) {
   </div>`;
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function clockRows(clk) {
+  if (!P.nativeSuite || clk.alarmMenuId || clk.alarmEditor || clk.newTimerPage || ringingAlert(clk)) return [];
+  if (clk.tab === "Alarms") return clk.alarms.slice(0, 64).map((item, index) => ({
+    item, index, action: "clk-alarm-edit", label: clk.alarms.length === 1 ? "Edit alarm" : "Edit alarm in row " + (index + 1),
+  }));
+  if (clk.tab !== "Timers") return [];
+  const running = clk.timers.filter(t => t.status === "Running").length;
+  const paused = clk.timers.filter(t => t.status === "Paused").length;
+  return clk.timers.slice(0, 16).map((item, index) => {
+    const pause = item.status === "Running";
+    if ((!pause && item.status !== "Paused") || item.remainSec <= 0) return { item, index };
+    const verb = pause ? "Pause" : "Resume";
+    return {
+      item, index, action: pause ? "clk-timer-pause" : "clk-timer-start",
+      label: (pause ? running : paused) === 1 ? verb : verb + " timer in row " + (index + 1),
+      endpoint: pause ? clk.nowSec + item.remainSec : item.remainSec,
+    };
+  });
+}
+P.clockRows = clockRows;
+
 function renderAlarmsTab(clk) {
   const next = clk.alarms.find((a) => a.enabled && a.status !== "Ringing");
+  const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-alarms-tab">
     <div class="prod-row-between">
       ${next ? `<span class="prod-pill alpha" data-proto-id="clk-next-alarm-pill">${esc(fmtAlarmTime(next))} · ${esc(alarmCountdown(next, clk.nowSec))}</span>` : `<span class="prod-meta">No upcoming alarms</span>`}
@@ -253,13 +377,15 @@ function renderAlarmsTab(clk) {
       action: P.nativeSuite ? "" : ui.button({ label: "Add alarm", size: "sm", icon: "plus", act: "clk-alarm-new", id: "clk-alarms-empty-add" }),
     }) : ui.listGroup({
       id: "clk-alarms-list",
-      rows: clk.alarms.map((a) => `<div data-proto-id="clk-alarm-wrap-${esc(a.id)}">
+      rows: clk.alarms.map((a, index) => `<div data-proto-id="clk-alarm-wrap-${esc(a.id)}">
         <div class="list-row" style="align-items:center">
-          <button type="button" class="list-row-body" style="text-align:left" data-act="clk-alarm-edit" data-id="${esc(a.id)}" data-proto-id="clk-alarm-open-${esc(a.id)}">
+          <button type="button" class="list-row-body" style="text-align:left" data-act="clk-alarm-edit" data-id="${esc(a.id)}" data-proto-id="clk-alarm-open-${esc(a.id)}"
+            data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="screenStepAllowed"
+            ${rows[index] ? `data-native-control="${rows[index].label}" data-clock-row="${index}"` : ""}>
             <span class="clk-alarm-time">${esc(fmtAlarmTime(a))}</span>
             <span class="list-row-sub">${esc(a.label || "Alarm")} · ${esc(fmtAlarmDays(a.days))}</span>
             ${a.status === "Ringing" ? `<span style="margin-top:0.25rem">${ui.statusDot({ status: "error", label: "Ringing" })}</span>` : ""}
-            ${a.status === "Snoozed" ? `<span style="margin-top:0.25rem">${ui.statusDot({ status: "warn", label: `Snoozed · ${a.snoozeLeftMin}m` })}</span>` : ""}
+            ${a.status === "Snoozed" ? `<span style="margin-top:0.25rem">${ui.statusDot({ status: "warn", label: `Snoozed · ${alarmCountdown(a, clk.nowSec)}` })}</span>` : ""}
           </button>
           <div class="list-row-end">
             ${ui.switchEl({ checked: a.enabled, ariaLabel: `Toggle ${a.label || fmtAlarmTime(a)}`, act: "clk-alarm-toggle", attrs: { "data-id": a.id }, id: `clk-alarm-sw-${a.id}` })}
@@ -267,7 +393,7 @@ function renderAlarmsTab(clk) {
           </div>
         </div>
         ${a.status === "Ringing" || a.status === "Snoozed" ? `<div class="prod-row" style="padding:0 1rem 0.625rem">
-          ${ui.button({ label: `Snooze ${a.snoozeMin}m`, size: "sm", variant: "secondary", act: "clk-alarm-snooze", attrs: { "data-id": a.id }, id: `clk-al-snooze-${a.id}` })}
+          ${a.status === "Ringing" ? ui.button({ label: `Snooze ${a.snoozeMin}m`, size: "sm", variant: "secondary", act: "clk-alarm-snooze", attrs: { "data-id": a.id }, id: `clk-al-snooze-${a.id}` }) : ""}
           ${ui.button({ label: "Dismiss", size: "sm", variant: "destructive", act: "clk-alarm-dismiss", attrs: { "data-id": a.id }, id: `clk-al-dismiss-${a.id}` })}
         </div>` : ""}
         ${clk.alarmMenuId === a.id ? `<div class="prod-row" style="padding:0 1rem 0.625rem" data-proto-id="clk-al-actions-${esc(a.id)}">
@@ -280,6 +406,7 @@ function renderAlarmsTab(clk) {
 }
 
 function renderTimersTab(clk) {
+  const rows = clockRows(clk);
   return `<div class="prod-stack" data-proto-id="clk-timers-tab">
     <div class="prod-row-between">
       <div class="prod-wrap" style="flex:1" data-proto-id="clk-timer-presets">
@@ -299,8 +426,12 @@ function renderTimersTab(clk) {
       title: "No timers",
       detail: "Pick a quick preset or create a custom countdown.",
       action: P.nativeSuite ? "" : ui.button({ label: "New timer", size: "sm", icon: "plus", act: "clk-timer-new-open", id: "clk-timers-empty-add" }),
-    }) : clk.timers.map((t) => {
+    }) : clk.timers.map((t, index) => {
       const dot = t.status === "Ringing" ? "error" : t.status === "Running" ? "busy" : t.status === "Paused" ? "warn" : "idle";
+      const toggle = {
+        "data-id": t.id, "data-clock-row": rows[index]?.index, ...ui.native(rows[index]?.label),
+        "data-story": 'spec/app/clock/timers.md, "Story: Run multiple countdown timers"', "data-quint": t.status === "Running" ? "pause" : "resume",
+      };
       return `<div class="clk-timer-card" data-proto-id="clk-timer-${esc(t.id)}">
         <div class="prod-row-between">
           <div class="prod-row" style="gap:0.75rem">
@@ -316,12 +447,12 @@ function renderTimersTab(clk) {
         <div class="prod-row">
           ${t.status === "Ready" ? ui.button({ label: "Start", size: "sm", icon: "play", act: "clk-timer-start", attrs: { "data-id": t.id }, id: `clk-tm-start-${t.id}`, full: true }) : ""}
           ${t.status === "Running" ? [
-            ui.button({ label: "Pause", size: "sm", variant: "secondary", icon: "pause", act: "clk-timer-pause", attrs: { "data-id": t.id }, id: `clk-tm-pause-${t.id}`, full: true }),
+            ui.button({ label: "Pause", size: "sm", variant: "secondary", icon: "pause", act: "clk-timer-pause", attrs: toggle, id: `clk-tm-pause-${t.id}`, full: true }),
             ui.button({ label: "+1:00", size: "sm", variant: "secondary", act: "clk-timer-plus1", attrs: { "data-id": t.id }, id: `clk-tm-p1-${t.id}` }),
             ui.button({ label: "Reset", size: "sm", variant: "ghost", act: "clk-timer-reset", attrs: { "data-id": t.id }, id: `clk-tm-rst-${t.id}` }),
           ].join("") : ""}
           ${t.status === "Paused" ? [
-            ui.button({ label: "Resume", size: "sm", icon: "play", act: "clk-timer-start", attrs: { "data-id": t.id }, id: `clk-tm-resume-${t.id}`, full: true }),
+            ui.button({ label: "Resume", size: "sm", icon: "play", act: "clk-timer-start", attrs: toggle, id: `clk-tm-resume-${t.id}`, full: true }),
             ui.button({ label: "+1:00", size: "sm", variant: "secondary", act: "clk-timer-plus1", attrs: { "data-id": t.id }, id: `clk-tm-p1-${t.id}` }),
             ui.button({ label: "Reset", size: "sm", variant: "ghost", act: "clk-timer-reset", attrs: { "data-id": t.id }, id: `clk-tm-rst-${t.id}` }),
           ].join("") : ""}
@@ -370,20 +501,36 @@ function renderStopwatchTab(clk) {
   </div>`;
 }
 
-function renderSnoozePicker(ed) {
+function renderAlarmChoice(ed, field) {
+  const { id, title, options } = alarmChoices.get(field);
+  const selected = options.find(option => option.id === ed[field]);
+  return ui.listRow({
+    id, title, trailing: `${esc(selected.label)} ${ui.icon("chevronDown", "ico-sm")}`, act: "clk-ed-choice-open",
+    attrs: {
+      "data-field": field, "aria-haspopup": "dialog",
+      ...(P.nativeSuite ? ui.native(title) : {
+        role: "combobox", "aria-label": title, "aria-expanded": String(ed.picker === field),
+        "data-screen-choice": id + "-picker", "data-change": "clk-ed-choice", value: selected.label,
+        "data-story": 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"', "data-quint": "screenStepAllowed",
+      }),
+    },
+  });
+}
+
+function renderAlarmPicker(ed) {
+  const { id, title, options } = alarmChoices.get(ed.picker);
   return ui.sheet({
-    id: "clk-ed-snooze-picker",
-    title: "Snooze duration",
-    closeAct: "clk-ed-snooze-close",
-    scrimAct: "clk-ed-snooze-close",
-    closeAttrs: { ...ui.native("Close snooze duration"), "data-native-title": "Snooze duration" },
-    body: `<div class="screen-scroll no-dock-pad" data-proto-id="clk-ed-snooze-options">
-      ${NATIVE_SNOOZE_MINUTES.map(minutes => {
-        const label = `${minutes}m`;
-        const selected = ed.snoozeMin === minutes;
+    id: id + "-picker", title,
+    closeAct: "clk-ed-choice-close", scrimAct: "clk-ed-choice-close",
+    closeAttrs: P.nativeSuite ? { ...ui.native("Close snooze duration"), "data-native-title": title } : {},
+    body: `<div class="screen-scroll no-dock-pad" data-proto-id="${id}-options"${P.nativeSuite ? "" : ` role="listbox" aria-label="${title} options" data-choice-options`}>
+      ${options.map(option => {
+        const selected = ed[ed.picker] === option.id;
         return ui.listRow({
-          title: label, selected, act: "clk-ed-snooze-pick",
-          attrs: { ...ui.native(label), "data-minutes": minutes, "aria-pressed": String(selected) },
+          id: `${id}-${option.id}`, title: esc(option.label), selected, act: "clk-ed-choice-pick",
+          attrs: P.nativeSuite
+            ? { ...ui.native(option.label), value: option.label, "aria-pressed": String(selected) }
+            : { role: "option", value: option.label, "aria-selected": String(selected), "data-choice-return": id },
           trailing: selected ? ui.icon("check", "ico-sm") : "",
         });
       }).join("")}
@@ -391,13 +538,11 @@ function renderSnoozePicker(ed) {
   });
 }
 
-function finishSnooze(ed, minutes) {
-  if (!ed?.snoozeOpen) return;
-  if (minutes !== undefined) {
-    if (!NATIVE_SNOOZE_MINUTES.includes(minutes)) return;
-    ed.snoozeMin = minutes;
-  }
-  delete ed.snoozeOpen;
+function chooseAlarmOption(ed, field, label) {
+  const matches = alarmChoices.get(field)?.options.filter(option => option.label.toLowerCase() === label.trim().toLowerCase());
+  if (!ed || matches?.length !== 1) return;
+  ed[field] = matches[0].id;
+  delete ed.picker;
 }
 
 function renderAlarmEditorSheet(clk) {
@@ -405,7 +550,7 @@ function renderAlarmEditorSheet(clk) {
   const editor = ui.sheet({
     id: "clk-alarm-editor",
     title: ed.id ? "Edit alarm" : "New alarm",
-    description: `Rings ${alarmCountdown(ed, clk.nowSec)}`,
+    description: ed.enabled === false ? "This alarm will stay off." : `Rings ${alarmCountdown(ed, clk.nowSec)}`,
     closeAct: "clk-alarm-ed-cancel",
     scrimAct: "clk-alarm-ed-cancel",
     body: `<div class="prod-stack"${P.nativeSuite ? ` data-native-title="${ed.id ? "Edit alarm" : "New alarm"}"` : ""} style="padding:0">
@@ -448,27 +593,19 @@ function renderAlarmEditorSheet(clk) {
       </div>
 
       <div class="prod-row-between">
-        <div class="prod-field-group" style="flex:1">
+        ${P.nativeSuite ? `<div class="prod-field-group" style="flex:1">
           <label class="prod-field-label" for="clk-ed-sound">Sound</label>
           <select id="clk-ed-sound" class="field" data-change="clk-alarm-ed" data-field="sound" data-proto-id="clk-ed-sound">
-            ${P.nativeSuite && ed.sound === "silent" ? '<option value="silent" selected>Silent</option>' : ""}
+            ${ed.sound === "silent" ? '<option value="silent" selected>Silent</option>' : ""}
             ${ALARM_SOUNDS.map((s) => `<option value="${s.id}"${ed.sound === s.id ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
           </select>
-        </div>
+        </div>` : renderAlarmChoice(ed, "sound")}
         ${P.nativeSuite
           ? ed.sound === "silent" ? "" : ui.iconBtn({ icon: "volumeX", ariaLabel: "Mute alarm sound", act: "clk-ed-mute", attrs: ui.native("Mute alarm sound"), id: "clk-ed-mute" })
           : ui.button({ label: "Preview", size: "sm", variant: "secondary", icon: "volume", act: "toast-msg", attrs: { "data-text": `Playing ${ed.sound} sound` }, id: "clk-ed-preview" })}
       </div>
 
-      ${P.nativeSuite ? ui.listRow({
-        title: "Snooze duration", trailing: `${ed.snoozeMin}m ${ui.icon("chevronDown", "ico-sm")}`,
-        act: "clk-ed-snooze-open", attrs: { ...ui.native("Snooze duration"), "aria-haspopup": "dialog" }, id: "clk-ed-snooze",
-      }) : `<div class="prod-field-group">
-        <label class="prod-field-label" for="clk-ed-snooze">Snooze</label>
-        <select id="clk-ed-snooze" class="field" data-change="clk-alarm-ed" data-field="snoozeMin" data-proto-id="clk-ed-snooze">
-          ${SNOOZE_OPTIONS.map((m) => `<option value="${m}"${Number(ed.snoozeMin) === m ? " selected" : ""}>${m} minutes</option>`).join("")}
-        </select>
-      </div>`}
+      ${renderAlarmChoice(ed, "snoozeMin")}
 
       <div class="prod-row-between">
         <span style="font-weight:var(--weight-medium)">Vibrate</span>
@@ -481,7 +618,7 @@ function renderAlarmEditorSheet(clk) {
       ui.button({ label: "Save", act: "clk-alarm-ed-save", id: "clk-ed-save" }),
     ].join(""),
   });
-  return ed.snoozeOpen ? `<div inert>${editor}</div>${renderSnoozePicker(ed)}` : editor;
+  return ed.picker ? `<div inert>${editor}</div>${renderAlarmPicker(ed)}` : editor;
 }
 
 const timerUnits = [
@@ -554,7 +691,7 @@ function renderClockView(S) {
   const cityQ = clk.citySearch.trim().toLowerCase();
   const cityResults = WORLD_CATALOG.filter((c) => !cityQ || c.city.toLowerCase().includes(cityQ) || c.region.toLowerCase().includes(cityQ));
 
-  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}>
+  return `<div class="view-layer" data-alpha-view="Clock" data-proto-id="view-clock"${P.nativeSuite ? ` data-native-title="${clk.tab === "World" ? "World Clock" : esc(clk.tab)}"` : ""}${P.nativeSuite && clk.alarmMenuId ? " data-screen-withheld" : ""}>
     ${ui.header({ title: "Clock", view: "Clock", id: "clk-header" })}
     <div style="padding:0 1rem 0.5rem">
       ${ui.tabs({
@@ -618,55 +755,96 @@ function renderClockView(S) {
   </div>`;
 }
 
+// spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
+function ringingAlert(clk) {
+  return clk.alarms.find(a => a.status === "Ringing") || clk.timers.find(t => t.status === "Ringing");
+}
+
+function syncMute(clk) {
+  if (clk.mutedAlertId && ringingAlert(clk)?.id !== clk.mutedAlertId) clk.mutedAlertId = null;
+}
+
 function renderClockAlertOverlay(S) {
   const clk = S.clk;
-  const ringAlarm = clk.alarms.find((a) => a.status === "Ringing");
-  const ringTimer = clk.timers.find((t) => t.status === "Ringing");
-  if (!ringAlarm && !ringTimer) return "";
+  const alert = ringingAlert(clk);
+  if (!alert) return "";
+  const alarm = clk.alarms.includes(alert);
+  const muted = clk.mutedAlertId === alert.id;
+  const native = P.nativeSuite;
+  const kind = alarm ? "alarm" : "timer";
+  const story = alarm
+    ? 'spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"'
+    : 'spec/app/clock/timers.md, "Story: Run multiple countdown timers"';
+  const attrs = { "data-id": alert.id, "data-story": story };
+  const dismiss = ui.button({
+    label: native || alarm ? "Dismiss" : "Stop",
+    variant: native ? "primary" : "destructive", size: "lg", full: true,
+    act: alarm ? "clk-alarm-dismiss" : "clk-timer-stop",
+    attrs: { ...attrs, "data-quint": "dismiss" }, id: alarm ? "clk-alert-dismiss" : "clk-alert-stop",
+  });
+  const extend = ui.button({
+    label: alarm ? (native ? "Snooze" : `Snooze ${alert.snoozeMin}m`) : (native ? "+1 min" : "+1:00"),
+    variant: "secondary", size: "lg", full: true,
+    act: alarm ? "clk-alarm-snooze" : "clk-timer-plus1",
+    attrs: { ...attrs, "data-quint": alarm ? "snooze" : "addTime" }, id: alarm ? "clk-alert-snooze" : "clk-alert-plus1",
+  });
+  const mute = {
+    act: "clk-ring-mute", id: "clk-alert-mute", variant: "secondary", disabled: muted,
+    attrs: { "data-id": alert.id, "data-story": 'spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"', "data-quint": "muteAlert" },
+  };
+  const time = alarm ? fmtAlarmTime(alert) : native ? fmtTime(alert.totalSec).padStart(5, "0") : "0:00";
+  const title = alert.label.trim() || (alarm ? "Alarm" : native ? "Timer finished" : "Timer");
+  const dialog = `role="alertdialog" aria-modal="true" aria-label="Ringing ${kind}" data-proto-id="clock-alert-overlay"`;
 
-  if (ringAlarm) {
-    return `<div class="clk-alert-overlay" role="alertdialog" aria-modal="true" aria-label="Ringing alarm" data-proto-id="clock-alert-overlay">
-      <div class="prod-stack" style="align-items:center">
-        <span class="prod-pill danger">Ringing alarm</span>
-        <div class="clk-alert-clock">${esc(fmtAlarmTime(ringAlarm))}</div>
-        <div style="font-size:var(--text-xl);font-weight:var(--weight-medium)">${esc(ringAlarm.label || "Alarm")}</div>
-      </div>
-      <div class="prod-stack" style="width:100%;max-width:20rem">
-        <div class="prod-row" style="justify-content:center">
-          ${ui.iconBtn({
-            icon: clk.ringingMuted ? "volumeX" : "volume",
-            variant: "secondary",
-            ariaLabel: "Mute alarm sound",
-            act: "clk-ring-mute",
-            id: "clk-alert-mute",
-          })}
+  if (native) {
+    return `<div class="clk-alert-overlay clk-native-alert" ${dialog} data-screen-withheld>
+      <div class="clk-alert-content">
+        <div class="clk-alert-scroll" tabindex="0" data-keep-scroll data-proto-id="clk-alert-scroll-${esc(alert.id)}">
+          ${ui.icon("bell", "clk-alert-bell")}
+          <div class="clk-alert-clock" dir="ltr">${esc(time)}</div>
+          <div class="clk-alert-title" dir="auto">${esc(title)}</div>
         </div>
-        ${ui.button({ label: `Snooze ${ringAlarm.snoozeMin}m`, variant: "secondary", size: "lg", act: "clk-alarm-snooze", attrs: { "data-id": ringAlarm.id }, id: "clk-alert-snooze", full: true })}
-        ${ui.button({ label: "Dismiss", variant: "destructive", size: "lg", act: "clk-alarm-dismiss", attrs: { "data-id": ringAlarm.id }, id: "clk-alert-dismiss", full: true })}
+        <div class="clk-alert-actions">
+          ${dismiss}${extend}${ui.button({ ...mute, label: muted ? "Muted" : "Mute", size: "lg", full: true })}
+        </div>
       </div>
     </div>`;
   }
 
-  return `<div class="clk-alert-overlay" role="alertdialog" aria-modal="true" aria-label="Ringing timer" data-proto-id="clock-alert-overlay">
+  return `<div class="clk-alert-overlay" ${dialog}>
     <div class="prod-stack" style="align-items:center">
-      <span class="prod-pill danger">Ringing timer</span>
-      <div class="clk-alert-clock">0:00</div>
-      <div style="font-size:var(--text-xl);font-weight:var(--weight-medium)">${esc(ringTimer.label || "Timer")} · Time's up</div>
+      <span class="prod-pill danger">Ringing ${kind}</span>
+      <div class="clk-alert-clock">${esc(time)}</div>
+      <div style="font-size:var(--text-xl);font-weight:var(--weight-medium)">${esc(title)}${alarm ? "" : " · Time's up"}</div>
     </div>
     <div class="prod-stack" style="width:100%;max-width:20rem">
       <div class="prod-row" style="justify-content:center">
-        ${ui.iconBtn({
-          icon: clk.ringingMuted ? "volumeX" : "volume",
-          variant: "secondary",
-          ariaLabel: "Mute timer sound",
-          act: "clk-ring-mute",
-          id: "clk-alert-mute",
-        })}
+        ${ui.iconBtn({ ...mute, icon: muted ? "volumeX" : "volume", ariaLabel: muted ? "Muted" : `Mute ${kind} sound` })}
       </div>
-      ${ui.button({ label: "+1:00", variant: "secondary", size: "lg", act: "clk-timer-plus1", attrs: { "data-id": ringTimer.id }, id: "clk-alert-plus1", full: true })}
-      ${ui.button({ label: "Stop", variant: "destructive", size: "lg", act: "clk-timer-stop", attrs: { "data-id": ringTimer.id }, id: "clk-alert-stop", full: true })}
+      ${extend}${dismiss}
     </div>
   </div>`;
+}
+
+// spec/app/clock/alarms.md, "Editing an alarm replaces its wall settings, clears ringing or snooze state, and bumps its revision"
+function changeAlarm(clk, alarm, changes) {
+  const next = { ...alarm, status: "Idle", snoozeUntilSec: 0, ...changes };
+  clk.alarms = clk.alarms.map(a => a === alarm ? next : a);
+  syncMute(clk);
+}
+
+function currentAlarmDraft(clk, ctx) {
+  const draft = clk.alarmEditor;
+  if (!draft || draft.picker) return false;
+  if (!draft.id || clk.alarms.includes(draft.original)) return true;
+  ctx.showToast("Clock couldn't change this alarm. Check the saved alarm and try again.");
+  return false;
+}
+
+function resetTimer(clk, timer) {
+  timer.remainSec = timer.totalSec;
+  timer.status = "Ready";
+  syncMute(clk);
 }
 
 /* ============================================================================
@@ -721,7 +899,8 @@ function renderReminderEditorPage(rem) {
   const ed = rem.editor;
   if (ed.subpage) {
     const choices = ed.subpage === "Repeat"
-      ? ["None", "Daily", "Weekdays", "Weekends", "Weekly", "Biweekly", "Monthly", "Yearly"]
+      ? [P.nativeSuite ? "Never" : "None", "Daily", "Weekdays", "Weekends", "Weekly", "Biweekly", "Monthly",
+          ...(P.nativeSuite ? ["Every 3 months", "Every 6 months"] : []), "Yearly"]
       : ed.subpage === "Alert"
         ? ["No alert", "At due time", "5 minutes before", "15 minutes before", "30 minutes before", "1 hour before"]
         : ed.subpage === "Priority"
@@ -734,14 +913,16 @@ function renderReminderEditorPage(rem) {
         <div class="prod-stack">
           ${ui.listGroup({
             id: "rem-ed-sub-list",
-            rows: choices.map((c) => {
-              const label = field === "listId" ? (rem.lists.find((l) => l.id === c)?.name || c) : c;
+            rows: choices.map((c, index) => {
+              const list = field === "listId";
+              const label = list ? rem.lists[index].name : c;
+              const value = field === "repeat" && c === "Never" ? "None" : c;
               return ui.listRow({
                 id: `rem-sub-${String(c).toLowerCase().replace(/\s+/g, "-")}`,
                 title: esc(label),
-                trailing: ed[field] === c ? ui.icon("check", "ico-sm") : "",
+                trailing: ed[field] === value ? ui.icon("check", "ico-sm") : "",
                 act: "rem-ed-pick-sub",
-                attrs: { "data-field": field, "data-val": c },
+                attrs: { "data-field": field, "data-val": value, ...ui.native(list ? "Select list in position " + (index + 1) : c, list) },
               });
             }),
           })}
@@ -804,7 +985,7 @@ function renderReminderEditorPage(rem) {
         ${ui.listGroup({
           id: "rem-ed-options",
           rows: [
-            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
+            !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Repeat", trailing: `${P.nativeSuite && ed.repeat === "None" ? "Never" : esc(ed.repeat)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Repeat", ...ui.native("Repeat") }, id: "rem-ed-opt-repeat" }) : "",
             !P.nativeSuite || ed.hasDate ? ui.listRow({ title: "Alert", trailing: `${esc(ed.alert)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Alert", ...ui.native("Alert") }, id: "rem-ed-opt-alert" }) : "",
             ui.listRow({ title: "List", trailing: `${esc(listObj.name)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "List", ...ui.native("List") }, id: "rem-ed-opt-list" }),
             ui.listRow({ title: "Priority", trailing: `${esc(ed.priority)}${ui.icon("chevronRight", "ico-sm")}`, act: "rem-ed-sub", attrs: { "data-sub": "Priority", ...ui.native("Priority") }, id: "rem-ed-opt-priority" }),
@@ -1000,8 +1181,11 @@ ${esc(rem.agentProposal.dueLabel)} · ${esc(rem.agentProposal.listName)} · ${es
             ${ui.button({ label: "Add", size: "sm", act: "rem-quick-submit", disabled: !rem.quickTitle.trim(), id: "rem-quick-submit" })}
           </div>
           <div class="prod-row">
-            ${ui.chip({ label: "Today", active: rem.quickDay === "today", act: "rem-quick-day", attrs: { "data-day": "today" }, id: "rem-qday-today" })}
-            ${ui.chip({ label: "Tomorrow", active: rem.quickDay === "tomorrow", act: "rem-quick-day", attrs: { "data-day": "tomorrow" }, id: "rem-qday-tomorrow" })}
+            ${["Today", "Tomorrow"].map(label => {
+              const day = label.toLowerCase();
+              return ui.chip({ label, active: rem.quickDay === day, act: "rem-quick-day",
+                attrs: { "data-day": day, ...(!rem.sortMenuOpen && ui.native(label, true)) }, id: "rem-qday-" + day });
+            }).join("")}
           </div>
         </div>` : ""}
 
@@ -1221,17 +1405,18 @@ P.registerDomain("clock-reminders", {
     /* Alarms */
     "clk-alarm-toggle": (S, el) => {
       const a = S.clk.alarms.find((x) => x.id === el.dataset.id);
-      if (a) { a.enabled = !a.enabled; if (!a.enabled) a.status = "Idle"; }
+      if (a) changeAlarm(S.clk, a, { enabled: !a.enabled });
     },
     "clk-alarm-menu": (S, el) => { S.clk.alarmMenuId = S.clk.alarmMenuId === el.dataset.id ? null : el.dataset.id; },
     "clk-alarm-new": (S) => {
+      S.clk.alarmMenuId = null;
       S.clk.alarmEditor = { id: null, hour: 7, minute: P.nativeSuite ? 0 : 30, ampm: "AM", days: P.nativeSuite ? [] : [1, 2, 3, 4, 5], label: "", sound: "radar", snoozeMin: 10, vibrate: true };
     },
     "clk-alarm-edit": (S, el) => {
       const a = S.clk.alarms.find((x) => x.id === el.dataset.id);
       if (!a) return;
       S.clk.alarmMenuId = null;
-      S.clk.alarmEditor = { ...a, days: [...a.days] };
+      S.clk.alarmEditor = { ...a, days: [...a.days], status: "Idle", original: a };
     },
     "clk-alarm-ed-cancel": (S) => { S.clk.alarmEditor = null; },
     "clk-ed-step": (S, el) => {
@@ -1258,44 +1443,48 @@ P.registerDomain("clock-reminders", {
       ed.days = el.dataset.days ? el.dataset.days.split(",").map(Number) : [];
     },
     "clk-ed-mute": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = "silent"; },
-    "clk-ed-snooze-open": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.snoozeOpen = true; },
-    "clk-ed-snooze-close": (S) => finishSnooze(S.clk.alarmEditor),
-    "clk-ed-snooze-pick": (S, el) => finishSnooze(S.clk.alarmEditor, Number(el.dataset.minutes)),
+    "clk-ed-choice-open": (S, el) => {
+      const ed = S.clk.alarmEditor;
+      if (ed && !ed.picker && alarmChoices.has(el.dataset.field)) ed.picker = el.dataset.field;
+    },
+    "clk-ed-choice-close": (S) => { delete S.clk.alarmEditor?.picker; },
+    "clk-ed-choice-pick": (S, el) => chooseAlarmOption(S.clk.alarmEditor, S.clk.alarmEditor?.picker, el.value),
     "clk-ed-vibrate": (S) => { if (S.clk.alarmEditor) S.clk.alarmEditor.vibrate = !S.clk.alarmEditor.vibrate; },
     "clk-alarm-ed-save": (S, _el, ctx) => {
-      const ed = S.clk.alarmEditor;
-      if (!ed) return;
-      const rec = { ...ed, id: ed.id || `al-${Date.now()}`, snoozeMin: Number(ed.snoozeMin) || 10, enabled: true, status: "Idle", snoozeLeftMin: 0 };
-      if (ed.id) S.clk.alarms = S.clk.alarms.map((a) => (a.id === ed.id ? rec : a));
+      if (!currentAlarmDraft(S.clk, ctx)) return;
+      const { original, ...ed } = S.clk.alarmEditor;
+      const rec = { ...ed, id: ed.id || `al-${Date.now()}`, snoozeMin: Number(ed.snoozeMin) || 10, enabled: original?.enabled ?? true, status: "Idle", snoozeUntilSec: 0 };
+      if (original) changeAlarm(S.clk, original, rec);
       else S.clk.alarms = [...S.clk.alarms, rec];
       S.clk.alarmEditor = null;
-      ctx.showToast(ed.id ? "Alarm updated" : "Alarm saved");
+      ctx.showToast(!rec.enabled ? "Alarm saved and still off" : ed.id ? "Alarm updated" : "Alarm saved");
     },
     "clk-alarm-delete": (S, el, ctx) => {
       const snap = S.clk.alarms.find((a) => a.id === el.dataset.id);
+      if (S.clk.alarmEditor && (!currentAlarmDraft(S.clk, ctx) || S.clk.alarmEditor.original !== snap)) return;
       if (!snap) return;
       S.clk.alarms = S.clk.alarms.filter((a) => a.id !== snap.id);
+      syncMute(S.clk);
       S.clk.alarmEditor = null;
       S.clk.alarmMenuId = null;
       ctx.showToast(`Deleted ${fmtAlarmTime(snap)}`, "Undo", () => { S.clk.alarms = [...S.clk.alarms, snap]; });
     },
     "clk-alarm-snooze": (S, el, ctx) => {
       const a = S.clk.alarms.find((x) => x.id === el.dataset.id);
-      if (!a) return;
-      a.status = "Snoozed";
-      a.snoozeLeftMin = a.snoozeMin;
-      S.clk.ringingMuted = false;
+      if (!a?.enabled || a.status !== "Ringing") return;
+      changeAlarm(S.clk, a, { status: "Snoozed", snoozeUntilSec: S.clk.nowSec + a.snoozeMin * 60 });
       ctx.showToast(`Snoozed for ${a.snoozeMin} minutes`);
     },
     "clk-alarm-dismiss": (S, el, ctx) => {
       const a = S.clk.alarms.find((x) => x.id === el.dataset.id);
-      if (!a) return;
-      a.status = "Idle";
-      if (a.days.length === 0) a.enabled = false;
-      S.clk.ringingMuted = false;
+      if (!a?.enabled || (a.status !== "Ringing" && a.status !== "Snoozed")) return;
+      changeAlarm(S.clk, a, { enabled: a.days.length > 0 });
       ctx.showToast("Alarm dismissed");
     },
-    "clk-ring-mute": (S) => { S.clk.ringingMuted = !S.clk.ringingMuted; },
+    "clk-ring-mute": (S, el) => {
+      const alert = ringingAlert(S.clk);
+      if (alert && alert.id === el.dataset.id) S.clk.mutedAlertId = alert.id;
+    },
     "clk-missed-dismiss": (S, el) => { S.clk.missedAlarms = S.clk.missedAlarms.filter((m) => m.id !== el.dataset.id); },
 
     /* Timers */
@@ -1330,32 +1519,35 @@ P.registerDomain("clock-reminders", {
     },
     "clk-timer-start": (S, el) => {
       const t = S.clk.timers.find((x) => x.id === el.dataset.id);
-      if (t) t.status = "Running";
+      if (t?.status === "Ready" || t?.status === "Paused") t.status = "Running";
     },
     "clk-timer-pause": (S, el) => {
       const t = S.clk.timers.find((x) => x.id === el.dataset.id);
-      if (t) t.status = "Paused";
+      if (t?.status === "Running") t.status = "Paused";
     },
     "clk-timer-reset": (S, el) => {
       const t = S.clk.timers.find((x) => x.id === el.dataset.id);
-      if (t) { t.remainSec = t.totalSec; t.status = "Ready"; }
+      if (t && t.status !== "Ready") resetTimer(S.clk, t);
     },
+    // spec/app/clock/timers.md, "Adding time extends a running or paused timer and restarts a ringing timer"
     "clk-timer-plus1": (S, el) => {
       const t = S.clk.timers.find((x) => x.id === el.dataset.id);
-      if (t) {
-        t.remainSec += 60;
-        t.totalSec = Math.max(t.totalSec, t.remainSec);
-        if (t.status === "Ringing") t.status = "Running";
+      if (!t || t.status === "Ready") return;
+      t.remainSec += 60;
+      if (t.status === "Ringing") {
+        t.status = "Running";
+        syncMute(S.clk);
       }
     },
     "clk-timer-stop": (S, el, ctx) => {
       const t = S.clk.timers.find((x) => x.id === el.dataset.id);
-      if (t) { t.remainSec = t.totalSec; t.status = "Ready"; }
-      S.clk.ringingMuted = false;
-      ctx.showToast("Timer stopped");
+      if (t?.status !== "Ringing") return;
+      resetTimer(S.clk, t);
+      ctx.showToast(P.nativeSuite ? "Timer dismissed" : "Timer stopped");
     },
     "clk-timer-delete": (S, el, ctx) => {
       S.clk.timers = S.clk.timers.filter((x) => x.id !== el.dataset.id);
+      syncMute(S.clk);
       ctx.showToast("Timer deleted");
     },
 
@@ -1370,12 +1562,17 @@ P.registerDomain("clock-reminders", {
     "clk-sw-reset": (S) => { S.clk.stopwatch = { running: false, elapsedMs: 0, lapStartMs: 0, laps: [] }; },
 
     /* Reminders */
-    "rem-open-view": (S, el) => { S.rem.view = el.dataset.view || "Overview"; S.rem.sortMenuOpen = false; S.rem.manageListId = null; },
+    "rem-open-view": (S, el) => {
+      S.rem.view = el.dataset.view || "Overview";
+      S.rem.sortMenuOpen = false;
+      S.rem.manageListId = null;
+      if (P.nativeSuite) S.rem.quickDay = "none";
+    },
     "rem-clear-search": (S) => { S.rem.searchQuery = ""; },
     "rem-back-overview": (S) => {
       S.rem.view = "Overview";
       S.rem.sortMenuOpen = false;
-      if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "today"; }
+      if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "none"; }
     },
     "rem-sort-toggle": (S) => { S.rem.sortMenuOpen = !S.rem.sortMenuOpen; },
     "rem-set-sort": (S, el) => {
@@ -1396,18 +1593,22 @@ P.registerDomain("clock-reminders", {
       const title = S.rem.quickTitle.trim();
       if (!title) return;
       const listId = S.rem.view.startsWith("List:") ? S.rem.view.slice(5) : "default";
-      const dueDate = S.rem.quickDay === "today" ? "2026-12-09" : S.rem.quickDay === "tomorrow" ? "2026-12-10" : "";
+      const defaultToday = P.nativeSuite && ["Smart:Today", "Smart:Scheduled", "Smart:Overdue"].includes(S.rem.view);
+      const dueDate = S.rem.quickDay === "tomorrow" ? "2026-12-10" : S.rem.quickDay === "today" || defaultToday ? "2026-12-09" : "";
       S.rem.items = [{
+        ...(P.nativeSuite && { revision: nextRevision(S) }),
         id: `r-${Date.now()}`, title, notes: "", listId, dueDate, dueTime: "", overdue: false,
         repeat: "None", alert: dueDate ? "At due time" : "No alert", priority: "None",
         flagged: S.rem.view === "Smart:Flagged", done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
       }, ...S.rem.items];
       S.rem.quickTitle = "";
+      if (P.nativeSuite) S.rem.quickDay = "none";
       ctx.showToast(`Added "${title}"`);
     },
     "rem-toggle-done": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
       if (!item) return;
+      if (P.nativeSuite) return toggleReminder(S, item, ctx);
       const prev = { ...item };
       if (!item.done && item.repeat !== "None") {
         item.dueDate = "2026-12-16";
@@ -1487,6 +1688,7 @@ P.registerDomain("clock-reminders", {
       const ed = S.rem.editor;
       if (!ed || !ed.title.trim()) return;
       const rec = {
+        ...(P.nativeSuite && { revision: nextRevision(S, S.rem.items.find(i => i.id === ed.id)), snoozedUntil: null }),
         id: ed.id || `r-${Date.now()}`, title: ed.title.trim(), notes: ed.notes.trim(), listId: ed.listId,
         dueDate: ed.hasDate ? ed.date : "", dueTime: ed.hasDate && ed.hasTime ? ed.time : "",
         overdue: false, repeat: ed.repeat, alert: ed.alert, priority: ed.priority, flagged: ed.flagged,
@@ -1542,6 +1744,7 @@ P.registerDomain("clock-reminders", {
       const p = S.rem.agentProposal;
       p.status = "Accepted";
       S.rem.items = [{
+        ...(P.nativeSuite && { revision: nextRevision(S) }),
         id: `r-ag-${Date.now()}`, title: p.title, notes: "Proposed by Alpha", listId: "personal",
         dueDate: "2026-12-11", dueTime: "09:00", overdue: false, repeat: "None", alert: "At due time",
         priority: p.priority, flagged: false, done: false, snoozed: false, createdOrder: S.rem.items.length + 1,
@@ -1552,13 +1755,19 @@ P.registerDomain("clock-reminders", {
     "rem-alert-dismiss": (S) => { S.rem.dueAlertId = null; },
     "rem-alert-done": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
+      if (P.nativeSuite) {
+        S.rem.dueAlertId = null;
+        if (item && !item.done) toggleReminder(S, item, ctx);
+        return;
+      }
       if (item) { item.done = true; item.overdue = false; }
       S.rem.dueAlertId = null;
       ctx.showToast("Reminder completed", "Undo", () => { if (item) { item.done = false; item.overdue = true; } });
     },
     "rem-alert-snooze": (S, el, ctx) => {
       const item = S.rem.items.find((i) => i.id === el.dataset.id);
-      if (item) { item.snoozed = true; item.overdue = false; }
+      if (P.nativeSuite && item) snoozeReminder(S, item, el.dataset.dur);
+      else if (item) { item.snoozed = true; item.overdue = false; }
       S.rem.dueAlertId = null;
       ctx.showToast(`Snoozed ${el.dataset.dur}`);
     },
@@ -1587,18 +1796,31 @@ P.registerDomain("clock-reminders", {
   },
 
   changes: {
-    "clk-alarm-ed": (S, el) => { if (S.clk.alarmEditor) S.clk.alarmEditor[el.dataset.field] = el.value; },
+    "clk-alarm-ed": (S, el) => { if (S.clk.alarmEditor) S.clk.alarmEditor.sound = el.value; },
+    "clk-ed-choice": (S, el) => {
+      const ed = S.clk.alarmEditor;
+      if (ed && !ed.picker) chooseAlarmOption(ed, el.dataset.field, el.value);
+    },
     "rem-ed": (S, el) => { if (S.rem.editor) S.rem.editor[el.dataset.field] = el.value; },
   },
 
   tick: (S) => {
     let dirty = false;
-    S.clk.nowSec = (S.clk.nowSec + 1) % 86400;
+    S.clk.nowSec++;
     if (S.view === "Clock" && S.clk.tab === "World") dirty = true;
+    for (const a of S.clk.alarms) {
+      if (!a.enabled || a.status !== "Snoozed") continue;
+      const left = a.snoozeUntilSec - S.clk.nowSec;
+      if (left <= 0) changeAlarm(S.clk, a, { status: "Ringing" });
+      if (left <= 0 || left % 60 === 0) dirty = true;
+    }
     for (const t of S.clk.timers) {
       if (t.status === "Running") {
         t.remainSec = Math.max(0, t.remainSec - 1);
-        if (t.remainSec === 0) t.status = "Ringing";
+        if (t.remainSec === 0) {
+          t.status = "Ringing";
+          syncMute(S.clk);
+        }
         dirty = true;
       }
     }
@@ -1636,8 +1858,9 @@ P.registerDomain("clock-reminders", {
       S.rem.dueAlertId = "r-1";
     },
     "*": (S) => {
-      for (const a of S.clk.alarms) if (a.status === "Ringing") a.status = "Idle";
-      for (const t of S.clk.timers) if (t.status === "Ringing") { t.status = "Ready"; t.remainSec = t.totalSec; }
+      S.clk.mutedAlertId = null;
+      for (const a of S.clk.alarms) if (a.status === "Ringing") changeAlarm(S.clk, a, {});
+      for (const t of S.clk.timers) if (t.status === "Ringing") resetTimer(S.clk, t);
       S.rem.dueAlertId = null;
       S.rem.syncError = "";
       S.clk.deliveryWarning = "";
@@ -1653,7 +1876,7 @@ P.registerDomain("clock-reminders", {
     if (S.clk.alarms.some((a) => a.status === "Ringing") || S.clk.timers.some((t) => t.status === "Ringing")) return true;
     if (S.rem.dueAlertId) { S.rem.dueAlertId = null; return true; }
     if (S.view === "Clock") {
-      if (S.clk.alarmEditor?.snoozeOpen) { finishSnooze(S.clk.alarmEditor); return true; }
+      if (S.clk.alarmEditor?.picker) { delete S.clk.alarmEditor.picker; return true; }
       if (S.clk.alarmEditor) { S.clk.alarmEditor = null; return true; }
       if (S.clk.addCityOpen) { S.clk.addCityOpen = false; return true; }
       if (S.clk.newTimerPage) {
@@ -1672,7 +1895,7 @@ P.registerDomain("clock-reminders", {
       }
       if (P.nativeSuite && S.rem.sortMenuOpen) { S.rem.sortMenuOpen = false; return true; }
       if (S.rem.view !== "Overview") {
-        if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "today"; }
+        if (P.nativeSuite) { S.rem.quickTitle = ""; S.rem.quickDay = "none"; }
         S.rem.view = "Overview";
         return true;
       }

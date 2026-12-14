@@ -119,6 +119,26 @@ data class SignalLinkStart(
     val expiresAt: Long,
 )
 
+internal fun signalTitle(id: String, title: String?): String {
+    val text = title?.trim().orEmpty()
+    if (id.startsWith("group:") || id.startsWith("grp:")) {
+        if (text.isEmpty() || text == id || text == id.substringAfter(':')) return "Signal Group"
+    }
+    return text.ifEmpty { id }
+}
+
+/** UI-only thumbnail. Never include the encoded value in chat diagnostics. */
+class SignalThumbnail private constructor(internal val encoded: String) {
+    override fun toString() = "[local picture]"
+    override fun equals(other: Any?) = other is SignalThumbnail && encoded == other.encoded
+    override fun hashCode() = encoded.hashCode()
+
+    companion object {
+        internal fun fromList(value: String?): SignalThumbnail? =
+            value?.takeIf { it.length in 8..4096 && it.startsWith("/9j/") }?.let(::SignalThumbnail)
+    }
+}
+
 data class SignalChat(
     val id: String,
     val type: String,
@@ -141,7 +161,12 @@ data class SignalChat(
     val memberCount: Int = 0,
     val members: List<String> = emptyList(),
     val typing: Boolean = false,
+    val listedMessageId: Long? = null,
+    val thumbnail: SignalThumbnail? = null,
+    internal val nativeUniqueDirectName: Boolean = false,
 ) {
+    val accepted: Boolean get() = !blocked && requestState == "Accepted"
+
     val isGroup: Boolean
         get() = type.equals("group", ignoreCase = true) || type.equals("GroupV2", ignoreCase = true)
 
@@ -152,7 +177,7 @@ data class SignalChat(
         get() = requestState.equals("PendingRequest", ignoreCase = true) || requestState.equals("pending", ignoreCase = true)
 
     val canWrite: Boolean
-        get() = !blocked && requestState == "Accepted" && !isSafetyChanged && isMember && (!adminOnly || isAdmin)
+        get() = accepted && !isSafetyChanged && isMember && (!adminOnly || isAdmin)
 
     val isSafetyChanged: Boolean
         get() = safetyState.equals("Changed", ignoreCase = true)

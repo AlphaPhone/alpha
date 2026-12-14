@@ -68,6 +68,7 @@ export default vibestackConfig({
     ".eliza/",
     "apps/app/android/*",
     "!apps/app/android/suite/",
+    "apps/app/android/suite/**/build/",
     "apps/app/aosp/",
     "!vibestack/gen/",
     "**/dist-suite/",

@@ -400,6 +400,7 @@ if (import.meta.main) {
     evaluating?.kill("SIGKILL");
     process.exit();
   });
+  const home = process.cwd();
   process.on("message", async ({ cwd, args }: Job) => {
     let status: number;
     try {
@@ -408,6 +409,8 @@ if (import.meta.main) {
     } catch (error) {
       console.error(error instanceof Error ? error.stack : String(error));
       status = 1;
+    } finally {
+      process.chdir(home);
     }
     say({ status });
   });

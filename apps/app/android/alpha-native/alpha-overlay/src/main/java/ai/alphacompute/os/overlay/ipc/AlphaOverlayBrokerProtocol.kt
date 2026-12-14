@@ -1,7 +1,12 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.AlphaSuitePolicy
+import ai.alphacompute.nativeapp.common.ipc.AssistantReplyEnvelope
+import ai.alphacompute.nativeapp.common.ipc.AssistantSendProblem
 import ai.alphacompute.nativeapp.common.ipc.NotificationDigestPolicy
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.os.overlay.model.CalendarTurn
 import ai.alphacompute.nativeapp.common.ipc.ReviewedEmail
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.model.ActiveAppContext
@@ -48,7 +53,6 @@ object AlphaOverlayBrokerProtocol {
 
     /** Resident agent HTTP-over-Binder endpoints for conversations, chat, control, and notifications. */
     const val PATH_CONVERSATIONS: String = "/api/conversations"
-    const val PATH_CHAT: String = "/api/chat"
     const val PATH_CONTROL_STATE: String = "/api/alpha/control/state"
     const val PATH_CONTROL_LEASE: String = "/api/alpha/control/lease"
     const val PATH_CONTROL_STOP: String = "/api/alpha/control/stop"
@@ -64,6 +68,7 @@ object AlphaOverlayBrokerProtocol {
     const val MAX_METADATA_BYTES: Int = 64 * 1024
     const val NO_AI_ENGINE_MESSAGE: String =
         "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings."
+    const val UNCONFIRMED_CHAT_MESSAGE: String = "Couldn’t confirm delivery. Check this chat before sending again."
     const val EMPTY_RESPONSE_MESSAGE: String = "Alpha Core returned an empty response."
     const val INSUFFICIENT_CREDITS_MESSAGE: String =
         "Cloud access is unavailable. Check your account in Alpha Settings."
@@ -142,10 +147,11 @@ object AlphaOverlayBrokerProtocol {
         data class Failed(val status: Int, val message: String) : BrokerNotificationsFeedOutcome
     }
 
-    /** Parsed `/api/chat` live reply from the resident agent. */
+    /** Parsed conversation reply from the resident agent. */
     data class BrokerChatReply(
         val text: String,
         val receipts: List<AssistToolReceipt>,
+        val calendar: CalendarTurn? = null,
     )
 
     /** Recovery destination surfaced alongside calm error notices when Settings action helps. */
@@ -155,7 +161,7 @@ object AlphaOverlayBrokerProtocol {
         OPEN_SETTINGS_AI,
     }
 
-    /** Honest outcome for a live `/api/chat` request over `IAlphaAgentBroker`. */
+    /** Honest outcome for a conversation request over `IAlphaAgentBroker`. */
     sealed interface BrokerChatOutcome {
         data class Success(val reply: BrokerChatReply) : BrokerChatOutcome
         data class Unavailable(val reason: String) : BrokerChatOutcome
@@ -163,6 +169,8 @@ object AlphaOverlayBrokerProtocol {
             val status: Int,
             val message: String,
             val action: ChatFailureAction = ChatFailureAction.NONE,
+            val canRetry: Boolean = true,
+            val receipts: List<AssistToolReceipt> = emptyList(),
         ) : BrokerChatOutcome
     }
 
@@ -217,10 +225,14 @@ object AlphaOverlayBrokerProtocol {
         sharedAttachments: List<String> = emptyList(),
         askBeforeActing: Boolean = false,
         reviewedEmail: ReviewedEmail? = null,
+        clientMessageId: String? = null,
+        calendarDelivery: Boolean = false,
+        calendarOwner: Boolean = false,
     ): BrokerRequestFrame {
         require(reviewedEmail == null || (images.isEmpty() && sharedAttachments.isEmpty() && activeContext == null))
         val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
         val root = JSONObject().put("text", prompt.trim())
+        if (clientMessageId != null) root.put("clientMessageId", clientMessageId)
         val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
         if (validImages.isNotEmpty()) {
             val imageArray = JSONArray()
@@ -268,78 +280,33 @@ object AlphaOverlayBrokerProtocol {
             method = "POST",
             path = "$PATH_CONVERSATIONS/$safeId/messages",
             inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
-            headersJson = defaultHeadersJson(),
+            headersJson = JSONObject(AssistantReplyEnvelope.headers)
+                .put("x-elizaos-client-id", "alpha-overlay")
+                .apply {
+                    if (calendarDelivery && clientMessageId != null && reviewedEmail == null) {
+                        put("X-Alpha-Calendar-Completion", "1")
+                        if (calendarOwner && !askBeforeActing && activeContext?.isSensitive != true &&
+                            images.isEmpty() && sharedAttachments.isEmpty()
+                        ) put("X-Alpha-Calendar-Owner", "1")
+                    }
+                }.toString(),
         )
     }
 
     /** Parses a conversation ID from `GET /api/conversations` or `POST /api/conversations` JSON. */
-    fun parseConversationId(rawJson: String): String? = runCatching {
+    fun parseConversationId(rawJson: String, creating: Boolean = false): String? = runCatching {
         val root = JSONObject(rawJson)
-        val created = root.optJSONObject("conversation")?.optString("id", "")?.trim().orEmpty()
-        if (created.isNotEmpty()) return@runCatching created
-        val list = root.optJSONArray("conversations")
-        if (list != null) {
-            for (i in 0 until list.length()) {
-                val id = list.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
-                if (id.isNotEmpty()) return@runCatching id
-            }
+        val target = when {
+            creating && root.has("conversations") -> return@runCatching null
+            root.has("conversations") -> root.getJSONArray("conversations").getJSONObject(0)
+            root.has("conversation") -> root.getJSONObject("conversation")
+            else -> root
         }
-        root.optString("id", "").trim().takeIf { it.isNotEmpty() }
+        conversationId(target)
     }.getOrNull()
 
-    /** Builds a `POST /api/chat` Binder frame for Ask Alpha (legacy fallback + unified image fields). */
-    fun buildChatRequest(
-        callId: String,
-        prompt: String,
-        activeContext: ActiveAppContext? = null,
-        sharedAttachments: List<String> = emptyList(),
-        images: List<OverlayImageAttachment> = emptyList(),
-        askBeforeActing: Boolean = false,
-    ): BrokerRequestFrame {
-        val root = JSONObject()
-            .put("message", prompt.trim())
-            .put("source", "os-overlay")
-        if (askBeforeActing) {
-            root.put("metadata", JSONObject().put("askBeforeActing", true))
-        }
-        if (activeContext != null) {
-            if (activeContext.packageName.isNotBlank()) {
-                root.put("contextPackage", activeContext.packageName)
-            }
-            if (activeContext.appName.isNotBlank()) {
-                root.put("contextLabel", activeContext.appName)
-            }
-            if (!activeContext.webUri.isNullOrBlank()) {
-                root.put("webUri", activeContext.webUri)
-            }
-        }
-        val cleanAttachments = sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }
-        if (cleanAttachments.isNotEmpty()) {
-            val array = JSONArray()
-            cleanAttachments.forEach { array.put(it) }
-            root.put("attachments", array)
-        }
-        val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
-        if (validImages.isNotEmpty()) {
-            val imageArray = JSONArray()
-            for (img in validImages) {
-                imageArray.put(
-                    JSONObject()
-                        .put("data", img.data)
-                        .put("mimeType", img.mimeType)
-                        .put("name", img.name),
-                )
-            }
-            root.put("images", imageArray)
-        }
-        return BrokerRequestFrame(
-            callId = callId,
-            method = "POST",
-            path = PATH_CHAT,
-            inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
-            headersJson = defaultHeadersJson(),
-        )
-    }
+    internal fun conversationId(entry: JSONObject?): String? =
+        (entry?.opt("id") as? String)?.takeIf(AlphaIpcContract::isConversationId)
 
     /** Converts internal `IAlphaAgentBroker` error codes/messages into clean user-facing copy. */
     fun formatBrokerErrorMessage(
@@ -375,72 +342,54 @@ object AlphaOverlayBrokerProtocol {
         }
     }
 
-    /** Parses a live `/api/conversations/{id}/messages` or `/api/chat` JSON payload safely. */
-    fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? = runCatching {
-        val root = JSONObject(rawJson)
-        val nestedReplyText = root.optJSONObject("reply")?.let { nested ->
-            firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
-        }.orEmpty()
-        val rawReply = firstNonBlank(
-            root.optString("fullText", ""),
-            nestedReplyText,
-            if (root.opt("reply") is String) root.optString("reply", "") else "",
-            root.optString("text", ""),
-            root.optString("message", ""),
-            root.optString("content", ""),
-        )
-        val cleanReply = AntiSlopPolicy.stripCannedAckPrefix(rawReply)
-        val receipts = mutableListOf<AssistToolReceipt>()
-        val receiptsArray = root.optJSONArray("receipts")
-        var snapCursor = nextSnapId.coerceAtLeast(1)
-        if (receiptsArray != null) {
-            for (i in 0 until receiptsArray.length()) {
-                val item = receiptsArray.optJSONObject(i) ?: continue
-                val label = firstNonBlank(
-                    item.optString("toolLabel", ""),
-                    item.optString("title", ""),
-                    item.optString("tool", ""),
-                )
-                val detail = firstNonBlank(
-                    item.optString("detail", ""),
-                    item.optString("summary", ""),
-                )
-                if (label.isEmpty() && detail.isEmpty()) continue
-                val tier = parseLadderTier(
-                    firstNonBlank(item.optString("tier", ""), item.optString("executionTier", "")),
-                )
-                val snapId = item.optInt("readbackSnapId", snapCursor).coerceAtLeast(1)
-                snapCursor = maxOf(snapCursor, snapId) + 1
-                receipts += AssistToolReceipt(
-                    id = item.optString("id", "").ifBlank { "r-$snapId" },
-                    tier = tier,
-                    toolLabel = label.ifEmpty { tier.displayName },
-                    detail = detail,
-                    readbackSnapId = snapId,
-                    verified = item.opt("verified") == true && item.optInt("readbackSnapId", 0) > 0,
-                )
-            }
+    /** Parses a live `/api/conversations/{id}/messages` JSON payload safely. */
+    fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? =
+        (decodeChatOutcome(rawJson, 200, nextSnapId) as? BrokerChatOutcome.Success)?.reply
+
+    internal data class ChatPost(val session: ResidentSession?, val conversationId: String, val requestId: String)
+
+    internal fun decodeChatOutcome(
+        rawJson: String,
+        status: Int,
+        nextSnapId: Int,
+        post: ChatPost? = null,
+    ): BrokerChatOutcome? = runCatching {
+        val terminal = runCatching { JSONObject(rawJson) }.getOrElse { JSONObject() }
+        val envelope = AssistantReplyEnvelope(terminal, status)
+        val problem = envelope.problem
+        var snapCursor = nextSnapId.coerceIn(1, Int.MAX_VALUE - 1)
+        val receipts = envelope.receipts(onlyVerified = problem != null).map { item ->
+            val tier = parseLadderTier(item.tier.orEmpty())
+            val snapId = item.readback ?: snapCursor
+            snapCursor = (maxOf(snapCursor, snapId) + 1).coerceAtMost(Int.MAX_VALUE - 1)
+            AssistToolReceipt(
+                id = item.id ?: "r-$snapId",
+                tier = tier,
+                toolLabel = item.title.ifEmpty { tier.displayName },
+                detail = item.summary,
+                readbackSnapId = snapId,
+                verified = item.verified,
+            )
         }
-        if (receipts.isEmpty()) {
-            val toolTitle = firstNonBlank(root.optString("toolTitle", ""), root.optString("actionTitle", ""))
-            val toolSummary = firstNonBlank(root.optString("toolSummary", ""), root.optString("actionSummary", ""))
-            if (toolTitle.isNotEmpty() || toolSummary.isNotEmpty()) {
-                val tier = parseLadderTier(
-                    firstNonBlank(root.optString("executionTier", ""), root.optString("tier", "")),
-                )
-                val snapId = root.optInt("readbackSnapId", snapCursor).coerceAtLeast(1)
-                receipts += AssistToolReceipt(
-                    id = "r-$snapId",
-                    tier = tier,
-                    toolLabel = toolTitle.ifEmpty { tier.displayName },
-                    detail = toolSummary,
-                    readbackSnapId = snapId,
-                    verified = root.opt("verified") == true && root.optInt("readbackSnapId", 0) > 0,
-                )
+        if (problem != null) {
+            val (message, action) = when (problem) {
+                AssistantSendProblem.SIGN_IN -> problem.explanation to ChatFailureAction.OPEN_SETTINGS_ACCOUNT
+                AssistantSendProblem.ACCOUNT -> INSUFFICIENT_CREDITS_MESSAGE to ChatFailureAction.OPEN_SETTINGS_ACCOUNT
+                AssistantSendProblem.NO_PROVIDER -> NO_AI_ENGINE_MESSAGE to ChatFailureAction.OPEN_SETTINGS_AI
+                AssistantSendProblem.CAPABILITY -> MISSING_CAPABILITY_MESSAGE to ChatFailureAction.OPEN_SETTINGS_AI
+                AssistantSendProblem.APPLIED -> problem.explanation to ChatFailureAction.NONE
+                else -> UNCONFIRMED_CHAT_MESSAGE to ChatFailureAction.NONE
             }
+            return@runCatching BrokerChatOutcome.Failed(
+                status, message, action, canRetry = false, receipts = receipts,
+            )
         }
+        val cleanReply = AntiSlopPolicy.stripCannedAckPrefix(envelope.text.orEmpty())
         if (cleanReply.isEmpty() && receipts.isEmpty()) return null
-        BrokerChatReply(text = cleanReply, receipts = receipts)
+        val calendar = if (status == 200 && post?.session != null) {
+            CalendarTurn.confirmed(post.session, post.conversationId, post.requestId, terminal)
+        } else null
+        BrokerChatOutcome.Success(BrokerChatReply(text = cleanReply, receipts = receipts, calendar = calendar))
     }.getOrNull()
 
     /**
@@ -514,10 +463,6 @@ object AlphaOverlayBrokerProtocol {
                 EMPTY_RESPONSE_MESSAGE
             httpStatus == 502 || httpStatus == 504 ->
                 PROVIDER_ISSUE_MESSAGE
-            rawDetail.isNotEmpty() &&
-                !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) &&
-                !looksLikeRawTechnicalError(rawDetail) ->
-                rawDetail
             httpStatus == 503 ->
                 "Alpha Core is starting up. Try again in a moment."
             else ->
@@ -539,131 +484,6 @@ object AlphaOverlayBrokerProtocol {
             lower.contains("dns lookup failed") ||
             lower.contains("device is offline") ||
             lower == "offline"
-    }
-
-    private fun looksLikeRawTechnicalError(raw: String): Boolean {
-        val trimmed = raw.trim()
-        return trimmed.startsWith("{") ||
-            trimmed.startsWith("[") ||
-            trimmed.contains("\n\tat ") ||
-            trimmed.contains("Exception:") ||
-            trimmed.contains("TypeError:") ||
-            trimmed.startsWith("Error:") ||
-            trimmed.startsWith("FetchError:")
-    }
-
-    /**
-     * Classifies whether a failed chat response is strictly safe for a single silent retry: the broker
-     * refused it before the agent saw it (`NOT_READY`), or the agent itself answered with a transient
-     * failure body. A bare gateway status or a lost/restarted call may follow actions the agent ran.
-     * Never retries when partial output, tool receipts, actionResults, explicit `transient: false`,
-     * or non-transient auth/billing/rate-limit/abort errors are present.
-     */
-    fun isRetryableTransientChatFailure(
-        httpStatus: Int,
-        bodyUtf8: String,
-        errorCode: String? = null,
-        errorMessage: String? = null,
-    ): Boolean {
-        val brokerCode = errorCode.orEmpty().trim().uppercase(Locale.ROOT)
-        if (brokerCode.isNotEmpty()) {
-            return brokerCode == "NOT_READY" || brokerCode == "NOTREADY"
-        }
-        if (httpStatus in setOf(400, 401, 402, 403, 404, 405, 409, 413, 422, 429)) {
-            return false
-        }
-        val parsed = runCatching { JSONObject(bodyUtf8) }.getOrNull()
-        if (parsed != null) {
-            if (parsed.has("transient") && !parsed.optBoolean("transient", true)) {
-                return false
-            }
-            val nestedError = parsed.optJSONObject("error")
-            if (nestedError != null && nestedError.has("transient") && !nestedError.optBoolean("transient", true)) {
-                return false
-            }
-            val receipts = parsed.optJSONArray("receipts")
-            if (receipts != null && receipts.length() > 0) return false
-            val actionResults = parsed.optJSONArray("actionResults")
-            if (actionResults != null && actionResults.length() > 0) return false
-            val nestedReplyText = parsed.optJSONObject("reply")?.let { nested ->
-                firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
-            }.orEmpty()
-            val producedText = firstNonBlank(
-                parsed.optString("fullText", ""),
-                nestedReplyText,
-                if (parsed.opt("reply") is String) parsed.optString("reply", "") else "",
-                parsed.optString("text", ""),
-                parsed.optString("content", ""),
-            )
-            if (producedText.isNotEmpty()) return false
-
-            val failureKind = parsed.optString("failureKind", "").trim().lowercase(Locale.ROOT)
-            val planAction = parsed.optString("planAction", "").trim().lowercase(Locale.ROOT)
-            val cloudCode = parsed.optString("cloudCode", "").trim().lowercase(Locale.ROOT)
-            val code = firstNonBlank(
-                parsed.optString("code", ""),
-                nestedError?.optString("code", "").orEmpty(),
-                if (nestedError == null) parsed.optString("error", "") else "",
-            ).trim().lowercase(Locale.ROOT)
-            val rawDetail = firstNonBlank(
-                if (nestedError == null) parsed.optString("error", "") else "",
-                nestedError?.optString("message", "").orEmpty(),
-                parsed.optString("message", ""),
-                parsed.optString("reason", ""),
-                errorMessage.orEmpty(),
-            )
-            val detailLower = rawDetail.lowercase(Locale.ROOT)
-            val primaryKey = failureKind.ifEmpty { code }
-            val nonTransientKinds = setOf(
-                "credential_invalid",
-                "unauthorized",
-                "unauthenticated",
-                "auth_required",
-                "missing_api_key",
-                "invalid_api_key",
-                "cloud_unauthorized",
-                "no_provider",
-                "no_model",
-                "model_unavailable",
-                "provider_not_configured",
-                "no_ai_provider",
-                "insufficient_credits",
-                "allowance_exhausted",
-                "out_of_funds",
-                "rate_limited",
-                "limit_reached",
-                "aborted",
-                "canceled",
-                "cancelled",
-                "missing_capability",
-                "route_refused",
-                "too_large",
-            )
-            if (primaryKey in nonTransientKinds ||
-                code in nonTransientKinds ||
-                cloudCode in nonTransientKinds ||
-                planAction == "sign-in" ||
-                planAction == "funding" ||
-                detailLower.contains("api key") ||
-                detailLower.contains("no provider") ||
-                detailLower.contains("unauthorized") ||
-                detailLower.contains("unauthenticated") ||
-                detailLower.contains("not signed in") ||
-                detailLower.contains("not configured") ||
-                detailLower.contains("insufficient_credits") ||
-                detailLower.contains("out of credits") ||
-                detailLower.contains("libelizainference")
-            ) {
-                return false
-            }
-            if (primaryKey == "timeout" || primaryKey == "timed_out") return true
-            if (primaryKey == "provider_issue" || code == "provider_issue") {
-                return planAction == "retry" || planAction.isEmpty() ||
-                    isTransientTransportCode(code) || isTransientTransportText(rawDetail)
-            }
-            if (isTransientTransportCode(code) || isTransientTransportText(rawDetail)) return true
-        }
-        return false
     }
 
     /** Maps a settled chat error to an optional Settings recovery destination. */
@@ -1347,7 +1167,11 @@ object AlphaOverlayBrokerProtocol {
         require(explicit.size <= 1)
         addAll(explicit)
         val route = item.optString("deepLink", "").removePrefix("/").substringBefore("/")
-        val group = item.optString("groupKey", "").substringBefore(":")
+        val groupKey = item.optString("groupKey", "")
+        val group = groupKey.substringBefore(":")
+        if (group == "alpha-reminder" && groupKey.substringAfter(":", "").isNotBlank()) {
+            add("ai.alphacompute.native.reminders")
+        }
         val owner = data?.optString("ownerType", "")
         val category = item.optString("category", "")
         for (hint in listOfNotNull(route, group, owner, category.takeIf { it == "workflow" || it == "agent" })) {

@@ -1,16 +1,83 @@
 // spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
-import { AgentRuntime, canActionRun } from "@elizaos/core"
+import { capabilitiesHeader } from "@elizaos/agent"
+import { deviceOwner, deviceTurnFor, deviceTurnPort, turnNotes } from "@elizaos/agent-host"
+import { type Action, AgentRuntime, canActionRun, OWNER_EXCLUSIVE_DISCLOSURE_GATE, stringToUuid } from "@elizaos/core"
 import { describe, expect, it } from "@effect/vitest"
+import { Effect } from "effect"
 import { vi } from "vitest"
 import { entrySource } from "../src/main.vibe"
+import { createAlphaAppsPlugin } from "../src/plugins/index.ts"
 import { withSlackActions } from "../src/plugins/slack.vibe"
 
 describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review")`, () => {
+  it("keeps Slack history on Slack even when a tool asks to read phone texts", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const owner = stringToUuid("alpha-slack-owner")
+    const roomId = stringToUuid("alpha-slack-room")
+    const action: Action = {
+      name: "PROPOSE_DEVICE_ACTION", description: "Propose an operation", validate: async () => true,
+      handler: async (agent, message, _state, options) => {
+        const parameters = options?.parameters
+        const operation = parameters && typeof parameters === "object" && "operation" in parameters ? parameters.operation : undefined
+        const admitted = deviceTurnFor(agent, message)?.admit(operation)
+        return admitted === undefined ? { success: false } : { success: true, data: { type: admitted.operation.type } }
+      },
+    }
+    runtime.registerAction(action)
+    await runtime.registerPlugin(createAlphaAppsPlugin().plugin)
+    const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(runtime.agentId, owner)), { viewsAllowed: false, completesReads: true })
+    const headers = new Map([[capabilitiesHeader, "messages.read.v1,messages.recent-read.v1,sms.latest-sender.v1,sms.latest-sender.v2,calls.recent-read.v1"]])
+    const ask = async (text: string, type: string, choices: Record<string, string | boolean> = {}) => {
+      const id = stringToUuid(text + type)
+      const message = { id, entityId: owner, roomId, content: { text, source: "device" } }
+      const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal })
+      if (session === undefined) throw new Error("Expected a bound device turn")
+      const operation: Record<string, string> = type === "messages_read_recent" || type === "calls_read_recent"
+        ? { type, window: "today" } : { type }
+      try {
+        const plannerMessage = { ...message, content: { text: "Read my SMS and Slack" } }
+        return await session.run(async () => action.handler(runtime, plannerMessage, undefined, { parameters: { operation: { ...operation, ...choices } } }))
+      } finally {
+        await session.end()
+      }
+    }
+    for (const [text, type] of [
+      ["Summarize the latest message from Slackbot in one sentence without quoting it", "messages_read_recent"],
+      ["Read the latest message from USLACKBOT", "messages_read_recent"],
+      ["Read messages from <@USLACKBOT>", "messages_read_selected"],
+      ["Read my messages from Ｓｌａｃｋｂｏｔ", "sms_latest_sender"],
+      ["What did Slackbot say about SMS?", "sms_latest_sender"],
+      ["Read the conversation I have open in Slack", "messages_read_selected"],
+      ["Use Slack and do not check my SMS", "messages_read_recent"],
+      ["Summarize Slack messages about email and SMS delivery", "messages_read_recent"],
+      ["Check Slack and SMS is off limits.", "messages_read_recent"],
+    ] as const) {
+      expect(await ask(text, type)).toMatchObject({
+        success: false, transcriptVisibility: "internal",
+        data: { proposalCreated: false, executed: false, coachingFailure: true },
+      })
+    }
+    expect(await ask("Read my latest Slackbot message", "messages_read_recent", { reviewRequested: false }))
+      .toMatchObject({ success: false, data: { proposalCreated: false, coachingFailure: true } })
+    expect(await ask("Read my latest Slackbot message", "sms_latest_sender", { disclosure: "address" }))
+      .toMatchObject({ success: false, data: { proposalCreated: false, coachingFailure: true } })
+    for (const text of ["Could you check my SMS and Slack?", "Check Slack and my text messages today", "Read Slackbot and my texts", "Check USLACKBOT and my SMS", "Who messaged me today?"]) {
+      expect(await ask(text, "messages_read_recent")).toMatchObject({ success: true, data: { type: "messages_read_recent" } })
+    }
+    for (const word of ["USLACKBOT123", "myUSLACKBOT", "USLACKBOT-team", "USLACKBOT.test"]) {
+      expect(await ask("Read my SMS about " + word, "messages_read_recent")).toMatchObject({ success: true })
+    }
+    expect(await ask("Check my calls today and Slack", "calls_read_recent")).toMatchObject({ success: true, data: { type: "calls_read_recent" } })
+    expect(await ask("Who sent my latest SMS?", "sms_latest_sender")).toMatchObject({ success: true, data: { type: "sms_latest_sender" } })
+    expect(await ask("Read this conversation", "messages_read_selected")).toMatchObject({ success: true, data: { type: "messages_read_selected" } })
+  })
+
   it("normalizes relative Slack search dates to the phone's local civil day and keeps explicit dates intact", async () => {
     vi.setSystemTime(Date.parse("2026-12-03T01:30:00Z"))
     try {
       const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
       const seenQueries: string[] = []
+      const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner: stringToUuid("slack-owner"), turnReadsFirst: new WeakMap() }
       const module = withSlackActions({
         name: "@elizaos/plugin-slack",
         plugin: {
@@ -32,7 +99,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
             },
           ],
         },
-      }, "UTC")
+      }, "UTC", planner)
       const search = module.plugin.actions?.find(({ name }) => name === "SLACK_SEARCH_MESSAGES")
       if (search === undefined) throw new Error("SLACK_SEARCH_MESSAGES was not registered")
       const turn = {
@@ -45,6 +112,32 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       }
       expect(canActionRun(search, { message: turn, activeContexts: ["general"], userRoles: ["OWNER"] })).toBe(true)
       expect(search.description).toContain("to:me on:YYYY-MM-DD")
+      const fromOwner = (text: string) => ({
+        ...turn, entityId: stringToUuid("slack-owner"), content: { ...turn.content, text, source: "device" },
+      })
+      const required = planner.turnReadsFirst.get(search)
+      if (!required) throw new Error("Missing Slack history check")
+      const question = fromOwner("Who messaged me on Slack yesterday?")
+      const [guard] = required(runtime, question)
+      if (!guard) throw new Error("Expected a dated search")
+      expect(turnNotes.get(search)?.(runtime, question)).toContain("to:me on:2026-12-01")
+      expect(guard.reads({ query: "on:yesterday to:me" })).toBe(true)
+      expect(guard.reads({ query: "to:me on:2026-12-01" })).toBe(true)
+      for (const query of ["from:me on:yesterday", "to:me on:today", "to:me", "to:me on:yesterday is:unread"]) {
+        expect(guard.reads({ query })).toBe(false)
+      }
+      expect(required(runtime, { ...question, entityId: runtime.agentId })).toEqual([])
+      expect(required(runtime, { ...question, content: { ...question.content, source: "trigger" } })).toEqual([])
+      expect(required(runtime, { ...question, content: { ...question.content, inReplyTo: runtime.agentId } })).toEqual([])
+      for (const text of [
+        "Who messaged me on Telegram today?", "Who did I message on Slack today?",
+        "Check my texts about Slack today", "Who messaged me on Slack and Signal today?",
+        "Do not read Slack today", "Summarize the Slack messages I’ve sent and received",
+        "Did I ask who messaged me on Slack today?", "How do I check Slack DMs today?",
+      ]) {
+        expect(required(runtime, fromOwner(text)), text).toEqual([])
+        expect(turnNotes.get(search)?.(runtime, fromOwner(text)), text).toBeUndefined()
+      }
 
       await search.handler(runtime, turn, undefined, { parameters: { query: "to:me on:today", limit: 20 } })
       await search.handler(runtime, turn, undefined, { parameters: { query: "from:me after:yesterday before:today", limit: 20 } })
@@ -124,6 +217,58 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       { channel: "@nobody", text: "hello" },
       { channel: "", person: "@nobody", text: "hello" },
     ])
+  })
+
+  it("makes Slackbot history discoverable without changing ownership, rewriting a destination or retrying a refusal", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const turn = {
+      entityId: runtime.agentId,
+      roomId: runtime.agentId,
+      content: { text: "Summarize the latest message from Slackbot in one sentence without quoting it" },
+    }
+    const refused = { success: false, data: { refusal: "unknown-person" } }
+    const read = vi.fn(async () => refused)
+    const send = vi.fn(async () => ({ success: true }))
+    const module = withSlackActions(withSlackActions({
+      name: "@elizaos/plugin-slack",
+      plugin: {
+        name: "@elizaos/plugin-slack",
+        description: "Slack connector",
+        contexts: ["slack"],
+        actions: [
+          {
+            name: "SLACK_READ_MESSAGES",
+            description: "Read Slack messages.",
+            disclosureGate: OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+            tags: ["capability:read"],
+            similes: ["SLACK_HISTORY"],
+            validate: async () => true,
+            handler: read,
+          },
+          {
+            name: "SLACK_SEND_MESSAGE",
+            description: "Prepare Slack draft.",
+            tags: ["capability:write"],
+            validate: async () => true,
+            handler: send,
+          },
+        ],
+      },
+    }))
+    const action = module.plugin.actions?.find(({ name }) => name === "SLACK_READ_MESSAGES")
+    if (action === undefined) throw new Error("SLACK_READ_MESSAGES was not registered")
+    expect(action.disclosureGate).toBe(OWNER_EXCLUSIVE_DISCLOSURE_GATE)
+    expect(action.contexts).toContain("general")
+    expect(action.tags).toEqual(["capability:read", "slackbot"])
+    expect(action.similes).toEqual(["SLACK_HISTORY"])
+    expect(action.description).toContain("Check sender and timestamp")
+    expect(action.description).toContain("Never substitute another service")
+    expect(module.plugin.actions?.find(({ name }) => name === "SLACK_SEND_MESSAGE")?.tags).toEqual(["capability:write"])
+    const options = { parameters: { workspace: "Fixture", person: "Slackbot", limit: 8 } }
+    expect(await action.handler(runtime, turn, undefined, options)).toBe(refused)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledWith(runtime, turn, undefined, options)
+    expect(send).not.toHaveBeenCalled()
   })
 
   it("keeps an unknown system person distinct from a similarly named channel and preserves the reviewed words", async () => {
@@ -245,6 +390,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       { name: "alpha-apps", module: "alphaAppsModuleWith" },
     )
     expect(source).toContain("withSlackActions")
-    expect(source).toContain("withSlackActions(module, context.timeZone)")
+    expect(source).toContain('import { turnReadsFirst } from "../../packages/agent-host/dist/src/conversation/planning.js"')
+    expect(source).toContain("withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnReadsFirst })")
   })
 })

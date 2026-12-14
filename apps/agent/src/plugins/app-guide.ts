@@ -1,4 +1,5 @@
 // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
+import type { ScreenDescription } from "@elizaos/agent";
 import type { AgentRuntimeLike } from "./types.ts";
 
 export interface AlphaAppGuideSection {
@@ -9,11 +10,42 @@ export interface AlphaAppGuideSection {
   readonly content: string;
 }
 
-export function homeTileInstructions(request = ""): string {
+export const launcherPanels: ReadonlyMap<string, string> = new Map([["launcher-home-menu", "Home menu"], ["launcher-apps", "Apps list"]]);
+
+export function homeEditTarget(request: string): string | undefined {
+  const target = /^(?:put|add|move|remove) (?:my |the )?([\p{L}\p{N} ]{1,100}) (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request)?.[1];
+  return target && !/\b(?:and|then|instead|unless|without)\b/iu.test(target) ? target.toLowerCase() : undefined;
+}
+
+export function currentHomeInstructions(
+  request: string, screen: ScreenDescription, declared: readonly string[] = [],
+): string | undefined {
+  const target = homeEditTarget(request);
+  if (!target || screen.truncated) return undefined;
+  const launcher = screen.view === "launcher" && (screen.layer === "launcher-home-menu" || screen.layer === "launcher-apps")
+    && launcherPanels.get(screen.layer) === screen.text ? screen.layer : undefined;
+  if (!launcher && (screen.view !== "home" || screen.layer !== undefined)) return undefined;
+  const tile = /\bhome screen[.!]?$/iu.test(request) || /\btiles?\b/u.test(target)
+    || screen.controls.some(({ role, label }) => role === "button" && label.toLowerCase() === target)
+    || declared.includes(target);
+  return tile ? homeTileInstructions(request, launcher) : undefined;
+}
+
+export function homeTileInstructions(request = "", launcher?: "launcher-home-menu" | "launcher-apps" | "launcher"): string {
   const edit = /^(put|add|move|remove) (?:the )?([\p{L}\p{N} ]+?)(?: tile)?(?: to (?:the )?(first|last) (?:spot|place|position))? (?:on|to|from) (?:my |the )?home(?: screen)?[.!]?$/iu.exec(request);
   const verb = edit?.[1]?.toLowerCase();
   const tile = edit && ALPHA_APP_GUIDE_SECTIONS.find((section) => section.title.toLowerCase() === edit[2]?.toLowerCase())?.title;
   const spot = edit?.[3]?.toLowerCase();
+  if (launcher) {
+    const open = launcher === "launcher-home-menu" ? "Tap Apps list. " : launcher === "launcher" ? "Swipe up from Home for the Apps list. " : "";
+    const add = open + "Long press " + (tile ?? "an app") + " and drag it to an empty spot on Home.";
+    const move = "On Home, long press " + (tile ?? "the app icon") + " and drag it to the " + (spot ?? "desired") + " spot.";
+    const remove = "On Home, long press " + (tile ?? "the app icon") + " and drag it to Remove. The app stays installed.";
+    if (verb === "put" || verb === "add") return add;
+    if (verb === "move") return move;
+    if (verb === "remove") return remove;
+    return [add, move, remove].join(" ");
+  }
   const add = tile && (verb === "put" || verb === "add") ? "choose " + tile : "add an app";
   const move = tile && verb === "move" ? "the " + tile + " tile onto the " + (spot ?? "desired") + " spot" : "a tile onto another to move it";
   const remove = tile && verb === "remove" ? "Remove " + tile + " to take it off Home" : "its Remove button to take it off Home";
@@ -27,8 +59,13 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "DECIDE_PENDING_REVIEW",
   "DEVICE_CONTROL",
   "INBOX_COMPOSE_EMAIL",
+  "INBOX_READ",
   "MAPS_PLACE",
+  "MAPS_SELECT",
+  "MAPS_WHERE_AM_I",
   "NOTES_CREATE",
+  "NOTES_GET",
+  "NOTES_LIST",
   "PROPOSE_DEVICE_ACTION",
   "REMINDERS_MANAGE",
   "VIEWS",
@@ -77,37 +114,12 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "notes_folder_create",
   "browser_navigate",
   "browser_search",
-  "browser_tab_close"
-] as const;
-
-export const ALPHA_DEFERRED_PROVIDER_NAMES = [
-  "ACTIVE_WORKFLOWS",
-  "ALPHA_REMINDERS_SUMMARY",
-  "AVAILABLE_CODING_TOOLS",
-  "CALENDAR_CONTEXT",
-  "CLOCK_CONTEXT",
-  "CURRENT_TODOS",
-  "DRIVE_ACCESS",
-  "DRIVE_RECENT_CONTEXT",
-  "INBOX_ACCESS",
-  "MAPS_PHONE_POSITION",
-  "MEMORY_GRAPH_CONTEXT",
-  "PENDING_REVIEWS",
-  "PERSONAL_ASSISTANT_CLOCK",
-  "PERSONAL_ASSISTANT_GOALS",
-  "PERSONAL_ASSISTANT_REMINDERS",
-  "PERSONAL_ASSISTANT_ROUTINES",
-  "SAVED_NOTES",
-  "SHELL_HISTORY",
-  "SIGNAL_ACCOUNT",
-  "SLACK_ACCESS",
-  "TELEGRAM_ACCOUNT",
-  "WALLET_CONTEXT",
-  "alpha_device_control",
-  "computerCapabilities",
-  "computerState",
-  "scene",
-  "workflow_status",
+  "browser_tab_new",
+  "browser_tab_switch",
+  "browser_tab_close",
+  "browser_tabs_show",
+  "browser_history",
+  "browser_find"
 ] as const;
 
 export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
@@ -582,7 +594,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "long press",
       "add to home"
     ],
-    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
+    "content": `Alpha cannot add, move or remove Home tiles. Explain without opening any app or view. On Android Launcher3 the owner uses the Apps list. ${homeTileInstructions("", "launcher")} Classic Alpha Home has an Add to Home button. ${homeTileInstructions()} In Apps, long press an app for Add to Home.`
   }
 ];
 
@@ -638,7 +650,6 @@ export interface AlphaPlannerProfile {
   readonly coreTools?: readonly string[];
   readonly directDeviceOps?: readonly string[];
   readonly appGuideSections?: readonly AlphaAppGuideSection[];
-  readonly deferredProviders?: readonly string[];
   readonly liveContextScopes?: readonly AlphaLiveContextScope[];
 }
 
@@ -676,7 +687,6 @@ export function registerAlphaHybridConfig(
     coreTools: selectAlphaCoreTools(runtime),
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
-    deferredProviders: ALPHA_DEFERRED_PROVIDER_NAMES,
     liveContextScopes: options.liveContextScopes,
   });
   void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {

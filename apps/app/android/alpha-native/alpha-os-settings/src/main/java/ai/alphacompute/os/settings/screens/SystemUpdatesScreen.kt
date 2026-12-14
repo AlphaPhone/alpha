@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -65,9 +66,10 @@ fun SystemUpdatesScreen(
     onRequestReboot: () -> Unit,
     onDismissReboot: () -> Unit,
     onConfirmReboot: () -> Unit,
+    refreshModifier: Modifier = Modifier,
 ) {
     val isChecking = state.checkStatus == UpdateCheckStatus.CHECKING
-    val anyBusy = state.loading || isChecking || state.installing || state.coordinatorState.pending
+    val anyBusy = state.busy
 
     if (state.rebootDialogVisible) {
         AlertDialog(
@@ -93,13 +95,14 @@ fun SystemUpdatesScreen(
 
     val heroTitle = when {
         state.coordinatorState.pending -> "Update in progress"
-        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No compatible update offered"
-        state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update available"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No compatible Core update offered"
+        state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Alpha Core update available"
         state.rebootRecommended -> "Restart to finish update"
-        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible update offered"
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Alpha is up to date"
-        !state.brokerConnected -> "Alpha offline"
-        else -> "System updates"
+        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No Core update offered"
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Alpha Core is up to date"
+        !state.brokerConnected -> "Alpha Core offline"
+        state.checkStatus == UpdateCheckStatus.FAILED -> "Couldn’t check for updates"
+        else -> "Alpha Core updates"
     }
 
     val heroPillLabel = when {
@@ -111,6 +114,7 @@ fun SystemUpdatesScreen(
         state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No offer"
         state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Up to date"
         !state.brokerConnected -> "Offline"
+        state.checkStatus == UpdateCheckStatus.FAILED -> "Failed"
         else -> "Idle"
     }
 
@@ -118,8 +122,8 @@ fun SystemUpdatesScreen(
         state.coordinatorState.pending || isChecking -> StatusTone.Active
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> StatusTone.Active
         state.rebootRecommended -> StatusTone.Warn
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE || state.checkStatus == UpdateCheckStatus.WITHDRAWN -> StatusTone.Ok
-        !state.brokerConnected -> StatusTone.Warn
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> StatusTone.Ok
+        !state.brokerConnected || state.checkStatus == UpdateCheckStatus.FAILED -> StatusTone.Warn
         else -> StatusTone.Neutral
     }
 
@@ -127,10 +131,10 @@ fun SystemUpdatesScreen(
         title = "System updates",
         onNavigateBack = onBack,
         actions = {
-            IconButton(onClick = onRefresh, enabled = !anyBusy) {
+            IconButton(onClick = onRefresh, enabled = !anyBusy, modifier = refreshModifier) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh update status",
+                    contentDescription = NativeSettingsScreen.REFRESH_UPDATE_STATUS,
                 )
             }
         },
@@ -168,10 +172,8 @@ fun SystemUpdatesScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                val versionDisplay = state.coreDiagnostics.appVersion
-                                    .ifBlank { state.localBuild.settingsVersionName }
                                 Text(
-                                    text = "Alpha OS - Version $versionDisplay",
+                                    text = state.effectiveVersionLabel,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -287,12 +289,11 @@ fun SystemUpdatesScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        text = "${offer.formattedSize} - Verified signature",
+                                        text = offer.formattedSize,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                StatusPill(label = "Signed", tone = StatusTone.Ok)
                             }
                             if (offer.notes.isNotBlank()) {
                                 Text(
@@ -325,20 +326,15 @@ fun SystemUpdatesScreen(
         }
 
         item(key = "software_header") {
-            SettingsSectionHeader(title = "Installed software & channel")
+            SettingsSectionHeader(title = "Installed software")
         }
 
         item(key = "software_group") {
             SettingsCardGroup {
                 item {
-                    val coreSummary = if (state.coreDiagnostics.appVersion.isNotBlank()) {
-                        "Version ${state.coreDiagnostics.appVersion} - Alpha OS"
-                    } else {
-                        "Open Alpha to read signed build info"
-                    }
                     SettingsActionRow(
-                        title = "Alpha system",
-                        summary = coreSummary,
+                        title = "Alpha Core",
+                        summary = state.effectiveVersionLabel,
                         leadingIcon = Icons.Rounded.Verified,
                         trailingContent = {
                             StatusPill(
@@ -348,26 +344,14 @@ fun SystemUpdatesScreen(
                         },
                     )
                 }
-                item {
-                    val coordSummary = when {
-                        state.coordinatorState.pending ->
-                            "Update in progress (${state.coordinatorState.phase.ifBlank { "preparing" }})"
-                        state.coordinatorState.outcome.isNotBlank() ->
-                            "Last update status: ${state.coordinatorState.outcome}"
-                        else ->
-                            "Automatic verified updates ready"
+                state.installationSummary?.let { summary ->
+                    item {
+                        SettingsActionRow(
+                            title = "Alpha Core installation",
+                            summary = summary,
+                            leadingIcon = Icons.Rounded.InstallMobile,
+                        )
                     }
-                    SettingsActionRow(
-                        title = "Background updater",
-                        summary = coordSummary,
-                        leadingIcon = Icons.Rounded.InstallMobile,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (state.coordinatorState.pending) "Active" else "Idle",
-                                tone = if (state.coordinatorState.pending) StatusTone.Active else StatusTone.Ok,
-                            )
-                        },
-                    )
                 }
                 item {
                     val patch = state.coreDiagnostics.securityPatch.ifBlank { state.localBuild.securityPatch }
@@ -404,7 +388,7 @@ fun SystemUpdatesScreen(
                         summary = if (state.installPermissionRequired) {
                             "Required so Alpha can install verified updates"
                         } else {
-                            "Manage automatic update install permission"
+                            "Manage permission to install Alpha Core updates"
                         },
                         leadingIcon = Icons.Rounded.Shield,
                         showChevron = true,
@@ -417,14 +401,10 @@ fun SystemUpdatesScreen(
                         },
                     )
                 }
-                item {
+                if (state.showAndroidUpdater) item {
                     SettingsActionRow(
                         title = "Android System Update",
-                        summary = if (state.coreDiagnostics.systemUpdaterAvailable) {
-                            "Check for Android OS and security updates"
-                        } else {
-                            "Open Android device update & build settings"
-                        },
+                        summary = "Check for Android OS and security updates",
                         leadingIcon = Icons.Rounded.SystemUpdate,
                         showChevron = true,
                         enabled = !anyBusy,
@@ -456,7 +436,7 @@ fun SystemUpdatesScreen(
         item(key = "updates_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Every update is downloaded over HTTPS and verified against pinned signing certificates before installation.",
+                text = "Alpha Core checks the downloaded app’s signature before installation.",
             )
         }
 

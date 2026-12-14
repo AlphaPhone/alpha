@@ -2,10 +2,10 @@ package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaActionCallback
 import ai.alphacompute.ipc.IAlphaBrowserPageReply
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
@@ -19,6 +19,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.app.AlertDialog
+import android.app.Application
 import android.app.DownloadManager
 import android.content.Intent
 import android.database.ContentObserver
@@ -33,22 +34,37 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.net.toUri
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal class BrowserTask(application: Application) : AndroidViewModel(application) {
+    val transport = AlphaAgentTransportFactory.create(application)
+    var pending: BrowserRecreation? = null
+
+    override fun onCleared() {
+        transport.disconnect()
+    }
+}
 
 class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
-    private lateinit var transport: AlphaAgentTransport
+    private val task by viewModels<BrowserTask>()
+    private val transport get() = task.transport
     private lateinit var overlayBridge: AndroidBrowserOverlayBridge
     private var contextPublisher: AlphaContextPublisher? = null
     private var pageSource: PageSource? = null
@@ -67,7 +83,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private var screenOff: AutoCloseable? = null
     private var privateReview: AlertDialog? = null
     private var reviewDialog: AlertDialog? = null
-    private var displayedState: BrowserUiState? = null
+    private val displayedState = MutableStateFlow<BrowserUiState?>(null)
     private val tabCards = ScreenPlacements(Unit) { currentScreen() }
     private val screenFrames = BrowserScreenFrames(
         visibleTabs = {
@@ -82,7 +98,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         enableAlphaEdgeToEdge()
         lifecycleScope.launch(Dispatchers.IO) { LegacyBrowserIcons.clear(applicationContext.cacheDir) }
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
         overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
         database = AlphaBrowserDatabase(applicationContext)
         store = BrowserStore(
@@ -110,6 +125,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         )
         webViewPool = BrowserWebViewPool(
             context = this,
+            releaseBackgroundPage = store::releaseBackgroundPage,
             onPageStarted = store::onWebPageStarted,
             onProgressChanged = store::onWebProgressChanged,
             onTitleChanged = store::onWebTitleChanged,
@@ -134,10 +150,12 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         )
 
         lifecycleScope.launch {
-            transport.ownerSession.collect { store.revokeStaleSearches() }
+            transport.ownerSession.collect { store.ownerChanged() }
         }
         excerptReview = BrowserExcerptReview(webViewPool::readForReview)
-        handleIncomingIntent(intent)
+        val pending = task.pending
+        task.pending = null
+        store.enter(savedInstanceState != null || lastNonConfigurationInstance != null, pending) { handleIncomingIntent(intent) }
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -146,7 +164,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
                 val tabIds = uiState.tabs.map { it.id }.toSet()
                 LaunchedEffect(tabIds) {
-                    webViewPool.pruneClosedTabs(tabIds)
+                    webViewPool.pruneClosedTabs(tabIds, uiState.tabs.any { it.isPrivate })
                 }
 
                 BackHandler(
@@ -163,6 +181,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     }
                 }
 
+                val tabId = uiState.activeTabId
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
@@ -173,9 +192,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         screenFrames.homePlaced(tab, pill, visible)
                         currentScreen()
                     },
-                    onOmniboxChange = store::updateOmniboxText,
-                    onOmniboxFocusChange = store::setEditingOmnibox,
-                    onSubmitOmnibox = { store.submitOmnibox() },
+                    onOmniboxChange = { if (isActivityResumed) store.editAddress(tabId, it) },
+                    onOmniboxFocusChange = { if (store.uiState.value.activeTabId == tabId) store.setEditingOmnibox(it) },
+                    onSubmitOmnibox = { if (isActivityResumed) store.submitAddress(tabId, it) },
                     onBack = store::goBack,
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
@@ -191,7 +210,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onNewTab = { store.openNewTab(it) },
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
-                    onOpenUrl = { url -> store.navigateActiveTab(url) },
+                    onOpenUrl = { url ->
+                        if (isActivityResumed && store.uiState.value.activeTabId == tabId) store.navigateActiveTab(url)
+                    },
                     onRetryLibrary = { state ->
                         if (topVisit.active) lifecycleScope.launch { store.retryLibrary(state) }
                     },
@@ -224,7 +245,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         (uiState.activeSheet == BrowserSheet.TABS && uiState.privateTabs.isNotEmpty())
                     val flag = WindowManager.LayoutParams.FLAG_SECURE
                     window.setFlags(if (secure) flag else 0, flag)
-                    displayedState = uiState
+                    displayedState.value = uiState
                     currentScreen()
                 }
             }
@@ -234,16 +255,84 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private class PageSource(activity: BrowserActivity) : IAlphaBrowserPageSource.Stub() {
         private val browser = WeakReference(activity)
 
+        private var tabs: BrowserTabVisit? = null
+
+        private fun trustedHost(): BrowserActivity? = browser.get()?.takeIf {
+            AlphaCrossAppIntents.hasTrustedCore(it) &&
+                AlphaCameraCaptureHandoff.signedOnlyPackage(it, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
+        }
+
+        private fun onTabs(
+            deadline: Long,
+            ticket: String?,
+            reply: IAlphaActionCallback?,
+            result: String,
+            change: (BrowserActivity, String) -> Boolean,
+        ) {
+            val host = trustedHost() ?: return
+            if (reply == null || ticket == null || ticket.length != 36) return
+            host.lifecycleScope.launch {
+                val owner = host.transport.ownerSession.value
+                fun current() = owner != null && owner === host.transport.ownerSession.value &&
+                    host.pageSource === this@PageSource && host.topVisit.active && host.isActivityResumed &&
+                    !host.isFinishing && !host.isDestroyed && host.pendingAsk?.isActive != true &&
+                    host.privateReview == null && host.reviewDialog == null && reply.asBinder().isBinderAlive &&
+                    AlphaCrossAppIntents.isUnlocked(host) && deadline - SystemClock.elapsedRealtime() in 1L..1_500L
+                val before = host.store.uiState.value.activeTabId
+                val ok = current() && change(host, ticket)
+                if (ok && result != "ready") {
+                    tabs = null
+                    val expected = host.store.uiState.value
+                    val drawn = if (result == "browser_tab_switch" && before != expected.activeTabId) {
+                        expected.activeTab?.let { tab ->
+                            host.webViewPool.retainedPage(tab)?.let { page ->
+                                host.screenFrames.awaitSelection(expected, tab, page)
+                            }
+                        } == true
+                    } else withTimeoutOrNull(750L) { host.displayedState.first { it === expected } } != null
+                    if (!drawn || host.store.uiState.value !== expected || !current()) {
+                        runCatching { reply.onResult(ticket, false, null, "Unconfirmed") }
+                        return@launch
+                    }
+                }
+                runCatching {
+                    if (ok) reply.onResult(ticket, true, result, null)
+                    else reply.onResult(ticket, false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                }
+            }
+        }
+
+        override fun bindTabs(
+            ownerScope: String?, epoch: Long, deadlineMs: Long, ticket: String?, tab: String?, revision: String?,
+            reply: IAlphaActionCallback?,
+        ) = onTabs(deadlineMs, ticket, reply, "ready") { host, id ->
+            tabs = null
+            val owner = host.transport.ownerSession.value ?: return@onTabs false
+            if (owner.ownerScope != ownerScope || owner.epoch != epoch || tab == null || revision == null) return@onTabs false
+            tabs = BrowserTabVisit.bind(id, owner, tab, revision, host.currentScreen())
+            tabs != null
+        }
+
+        override fun changeTab(
+            deadlineMs: Long, ticket: String?, operation: String?, target: String?, privateTab: Boolean, commit: Boolean,
+            reply: IAlphaActionCallback?,
+        ) = onTabs(deadlineMs, ticket, reply, if (commit) operation.orEmpty() else "ready") { host, id ->
+            operation != null && tabs?.change(
+                host.store, host.currentScreen(), host.transport.ownerSession.value,
+                id, operation, target, privateTab, commit,
+            ) { tab ->
+                host.pageSharing.permitsSelection(tab) &&
+                    (operation != "browser_tab_switch" || host.webViewPool.retainedPage(tab) != null)
+            } == true
+        }
+
         override fun readPage(
             ownerScope: String?, epoch: Long, tabId: String?, revision: String?, url: String?,
             reply: IAlphaBrowserPageReply?,
         ) {
             val deadline = BrowserReadDeadline(SystemClock::elapsedRealtime)
-            val host = browser.get() ?: return
-            if (reply == null || ownerScope == null || tabId == null || revision == null || url == null ||
-                !AlphaCrossAppIntents.hasTrustedCore(host) ||
-                !AlphaCameraCaptureHandoff.signedOnlyPackage(host, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
-            ) return
+            val host = trustedHost() ?: return
+            if (reply == null || ownerScope == null || tabId == null || revision == null || url == null) return
             host.lifecycleScope.launch {
                 fun foreground() = deadline.remaining() > 0L && reply.asBinder().isBinderAlive &&
                     host.pageSource === this@PageSource && host.topVisit.active && host.pendingAsk?.isActive != true &&
@@ -263,7 +352,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         store.cancelLibraryRead()
         dismissBrowserReview()
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, existingWindow = true)
     }
 
     override fun onStart() {
@@ -333,23 +422,31 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onStop() {
         overlayBridge.disconnect()
-        transport.disconnect()
+        if (!isChangingConfigurations) transport.disconnect()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ::webViewPool.isInitialized) {
+            webViewPool.trimMemory(store.uiState.value.activeTabId)
+        }
     }
 
     override fun onDestroy() {
         topVisit.pause()
+        if (isChangingConfigurations) task.pending = store.forRecreation()
         webViewPool.destroyAll()
         database.close()
         super.onDestroy()
     }
 
     override fun currentScreen(): BrowserScreenFrame? {
-        if (displayedState !== store.uiState.value) {
+        if (displayedState.value !== store.uiState.value) {
             screenRendered(null)
             return null
         }
-        val state = displayedState?.takeIf {
+        val state = displayedState.value?.takeIf {
             topVisit.active && reviewDialog == null && it.activeTab?.let { tab ->
                 tab.isBlank || pageSharing.permits(tab)
             } == true
@@ -569,12 +666,12 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         const val ROUTE_PASSWORDS = "passwords"
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, existingWindow: Boolean = false) {
         pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             if (verified.parseTarget()?.isBrowserSearch() != true) {
-                BrowserAgentOpenHandler.apply(store, verified)
+                BrowserAgentOpenHandler.apply(store, verified, existingWindow = existingWindow)
                 return
             }
             pendingSearch = lifecycleScope.launch {
@@ -599,19 +696,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         ) ?: return
         val targetUrl = parsed.url ?: return
         if (BrowserUrlEngine.isAlphaAppLinkCallback(targetUrl) &&
-            BrowserWebViewPool.launchSafeExternalScheme(this, Uri.parse(targetUrl))
+            BrowserWebViewPool.launchSafeExternalScheme(this, targetUrl.toUri())
         ) {
             return
         }
-        if (parsed.openInNewTab) {
-            val active = store.uiState.value.activeTab
-            if (active != null && active.isBlank && !active.isPrivate) {
-                store.navigateActiveTab(targetUrl)
-            } else {
-                store.openUrlInNewTab(targetUrl, isPrivate = false)
-            }
-        } else {
-            store.navigateActiveTab(targetUrl)
-        }
+        store.openIncomingUrl(targetUrl, allowCurrentPage = !parsed.openInNewTab)
     }
 }

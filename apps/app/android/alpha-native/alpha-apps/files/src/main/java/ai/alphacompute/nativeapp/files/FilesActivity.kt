@@ -29,12 +29,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -44,6 +44,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -57,31 +59,43 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
+internal class FilesTask : ViewModel() {
+    var place: FilesUiState? = null
+}
+
 class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var transport: AlphaAgentTransport
     private val actions = FilesActionSource(this)
     private var requestedAction: Job? = null
+    private var shareJob: Job? = null
+    @Volatile private var pendingTrash: FilesTrashReview? = null
+    private var operationBusy by mutableStateOf(false)
+    private var trashReview by mutableStateOf<FilesTrashReview?>(null)
     private lateinit var thumbnailLoader: FilesThumbnailLoader
-    private val store = FilesStore { previewBitmap = null }
+    private val task by viewModels<FilesTask>()
+    private lateinit var store: FilesStore
 
     private val visit = MutableStateFlow<FilesVisit?>(null)
     private var displayedState: FilesUiState? = null
     private var displayedBitmap: Bitmap? = null
+    private var drawnBitmap: Bitmap? = null
     private val placements = ScreenPlacements(FilesControlGroup.MAIN) { currentScreen() }
     private val mounted = MutableStateFlow<FilesScreenFrame?>(null)
     private var listingJob: Deferred<FilesUiState?>? = null
     private var previewJob: Deferred<FilesUiState?>? = null
+    private var pendingDocument: ParsedFilesIntent.ViewDocument? = null
     private val handlers = FilesScreenHandlers(
         selectSection = { section ->
             store.selectSection(section)
             refreshActiveListing()
         },
-        openAll = {
-            store.navigateToDirectory(store.uiState.value.rootPath)
+        openDirectory = { path ->
+            store.navigateToDirectory(path)
             refreshActiveListing()
         },
         openFolder = ::handleEntryClick,
+        reviewDelete = ::reviewDelete,
         browseStorage = { from ->
             isActivityResumed && visit.value != null && AlphaCrossAppIntents.isUnlocked(this) &&
                 storageGranted() && store.browseStorage(from)
@@ -99,6 +113,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             refreshHomeOverview()
             refreshActiveListing()
         },
+        readPreviewSource = { frame, path ->
+            AndroidFilesRepository.requestedEntry(path)?.takeIf { filesFrame() === frame }
+        },
         openPreview = ::openBuiltInPreview,
         closePreview = ::closePreview,
         stepPage = ::stepPdfPage,
@@ -108,14 +125,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 store.openNewFolderFromHome()
                 refreshActiveListing()
             } else {
-                store.setNewFolderDialogOpen(true)
+                store.openNewFolderDialog()
             }
         },
     )
 
     private var previewBitmap by mutableStateOf<Bitmap?>(null)
     private var isActivityResumed by mutableStateOf(false)
-    private var pendingDeleteEntryId: String? = null
     private var overviewJob: Job? = null
 
     private val mediaPermissionLauncher = registerForActivityResult(
@@ -141,15 +157,35 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         }
     }
 
-    private val deleteConsentLauncher = registerForActivityResult(
+    private val trashConsent = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val id = pendingDeleteEntryId
-        pendingDeleteEntryId = null
-        if (result.resultCode == Activity.RESULT_OK && id != null) {
-            store.removeEntry(id)
-            refreshHomeOverview()
-            refreshActiveListing()
+        val review = pendingTrash ?: return@registerForActivityResult
+        if (result.resultCode != Activity.RESULT_OK || !review.matches(store.uiState.value)) {
+            pendingTrash = null
+            store.dismissTrash(review.shown)
+            return@registerForActivityResult
+        }
+        operationBusy = true
+        lifecycleScope.launch {
+            try {
+                val active = withTimeoutOrNull(3_000L) { visit.first { it != null } }
+                fun authorized() = active != null && active === visit.value && pendingTrash === review &&
+                    review.action == review.shown.trashAction && review.matches(store.uiState.value) &&
+                    isActivityResumed && storageGranted() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity)
+                if (!authorized()) {
+                    store.dismissTrash(review.shown)
+                    return@launch
+                }
+                val verified = if (review.action == FilesTrashAction.TRASH) {
+                    FilesTrashActions.verified(applicationContext, review)
+                } else FilesTrashActions.finishConsent(applicationContext, review, ::authorized)
+                if (authorized()) finishTrash(review, verified)
+                else store.dismissTrash(review.shown)
+            } finally {
+                if (pendingTrash === review) pendingTrash = null
+                operationBusy = false
+            }
         }
     }
 
@@ -176,11 +212,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             "files", AndroidBinderContextRegistryChannel(applicationContext), clientTokenProvider = { actions },
         )
         thumbnailLoader = FilesThumbnailLoader(applicationContext)
-        store.setRootPath(AndroidFilesRepository.externalRootPath())
+        val root = FilesOrganizer.normalizePath(AndroidFilesRepository.externalRootPath())
+        val place = task.place?.takeIf { it.rootPath == root && AlphaCrossAppIntents.isUnlocked(this) }
+        task.place = null
+        store = FilesStore(place ?: FilesUiState(rootPath = root, currentDirectoryPath = root)) {
+            previewBitmap = null
+            drawnBitmap = null
+        }
         syncPermissions()
-        handleIncomingIntent(intent)
-        refreshHomeOverview()
-        refreshActiveListing()
+        if (place == null) handleIncomingIntent(intent)
 
         setContent {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -191,19 +231,39 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 val top by visit.collectAsState()
                 LaunchedEffect(isActivityResumed, top, contextSnapshot) {
                     if (isActivityResumed && top != null && top === visit.value) {
-                        contextPublisher.publish(contextSnapshot)
+                        reportScreenContext(contextPublisher, contextSnapshot)
                     }
                 }
 
+                LaunchedEffect(uiState, top, isActivityResumed) {
+                    trashReview = null
+                    if (!uiState.reviewingTrash || top == null || !isActivityResumed || pendingTrash != null) return@LaunchedEffect
+                    val review = FilesTrashActions.prepare(applicationContext, uiState, uiState.trashAction) {
+                        store.uiState.value === uiState && top === visit.value && isActivityResumed &&
+                            storageGranted() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity)
+                    }
+                    if (store.uiState.value !== uiState || top !== visit.value) return@LaunchedEffect
+                    if (review == null || (uiState.deleteTarget != null && review.journal.isNotEmpty() &&
+                        review.journal.singleOrNull() != binReview)) {
+                        val message = when (uiState.trashAction) {
+                            FilesTrashAction.RESTORE -> "Can't restore this item. Check its original folder."
+                            FilesTrashAction.ERASE -> "This item is no longer available in Trash"
+                            FilesTrashAction.TRASH -> "Can't move this selection to Trash"
+                        }
+                        store.dismissTrash(uiState, message)
+                    } else trashReview = review
+                }
+
                 BackHandler(
-                    enabled = uiState.previewState != null ||
+                    enabled = uiState.resolvingDocument || uiState.selection != null || uiState.previewState != null ||
                         uiState.selectedInfoEntry != null ||
                         uiState.canNavigateUp ||
                         (!uiState.isHomeScreen && !uiState.isOpenDocumentMode),
                 ) {
                     when {
                         uiState.selectedInfoEntry != null -> store.closeInfo()
-                        uiState.previewState != null -> closePreview()
+                        uiState.resolvingDocument || uiState.previewState != null -> closePreview()
+                        uiState.selection != null -> store.cancelSelection()
                         uiState.canNavigateUp -> {
                             if (store.navigateUp()) refreshActiveListing()
                         }
@@ -221,12 +281,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         previewBitmap = bitmap,
                         thumbnailLoader = thumbnailLoader,
                         onSelectSection = handlers.selectSection,
-                        onOpenAllFiles = handlers.openAll,
+                        onOpenAllFiles = { handlers.openDirectory(uiState.rootPath) },
                         onBrowseStorage = { handlers.browseStorage(it) },
-                        onNavigateBreadcrumb = { path ->
-                            store.navigateToDirectory(path)
-                            refreshActiveListing()
-                        },
+                        onNavigateBreadcrumb = handlers.openDirectory,
                         onNavigateUp = handlers.navigateBack,
                         onOpenFilter = store::openFilter,
                         onCloseFilter = store::closeFilter,
@@ -235,25 +292,75 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onSelectSort = store::selectSort,
                         onToggleLayout = store::toggleLayoutMode,
                         onRefresh = handlers.refresh,
-                        onClickEntry = { entry -> handleEntryClick(entry) },
-                        onOpenInfo = store::openInfo,
+                        onClickEntry = { entry ->
+                            if (uiState === store.uiState.value && uiState.selection == null) handleEntryClick(entry)
+                        },
+                        onBeginSelection = { if (uiState === store.uiState.value) store.beginSelection() },
+                        onCancelSelection = { if (uiState === store.uiState.value) store.cancelSelection() },
+                        onSelectAll = { if (uiState === store.uiState.value) store.selectAll() },
+                        onToggleSelection = { entry ->
+                            if (uiState === store.uiState.value && isActivityResumed) store.toggleSelection(entry)
+                        },
+                        onShareSelection = { shareFiles(uiState) },
+                        onSelectionAction = { beginOperation(uiState, it) },
+                        selectionBusy = operationBusy,
+                        trashReady = trashReview?.let { it.action == uiState.trashAction && it.matches(uiState) } == true,
+                        onCancelOperation = {
+                            if (!operationBusy) {
+                                trashReview = null
+                                store.closeSelectionOperation(uiState)
+                            }
+                        },
+                        onConfirmOperation = { confirmOperation(uiState, it) },
+                        onCreateDestination = { parent, name ->
+                            val active = visit.value
+                            if (active == null || uiState !== store.uiState.value || !storageGranted()) null
+                            else AndroidFilesRepository.createFolder(parent.path, name) {
+                                parent.current() && visit.value === active && uiState === store.uiState.value &&
+                                    AlphaCrossAppIntents.isUnlocked(this) && storageGranted()
+                            }.getOrNull()?.path
+                        },
+                        onOpenInfo = { entry ->
+                            if (uiState === store.uiState.value && isActivityResumed) store.openInfo(entry)
+                        },
                         onCloseInfo = store::closeInfo,
                         onPreviewEntry = { entry -> openBuiltInPreview(entry) },
+                        onPreviewDrawn = { image ->
+                            if (image === previewBitmap && image !== drawnBitmap) {
+                                drawnBitmap = image
+                                currentScreen()
+                            }
+                        },
                         onClosePreview = { closePreview() },
                         onStepPdfPage = { delta -> stepPdfPage(delta) },
                         onCopyPreviewText = { text -> copyToClipboard(text) },
                         onOpenExternal = { entry -> openWithSystemViewer(entry) },
-                        onShare = { entry -> shareEntry(entry) },
+                        onShare = { entry -> shareFiles(uiState, entry) },
                         onRequestRename = store::openRenameDialog,
-                        onConfirmRename = { entry, newName -> performRename(entry, newName) },
-                        onDismissRename = store::closeRenameDialog,
-                        onRequestDelete = store::openDeleteDialog,
-                        onConfirmDelete = { entry -> performDelete(entry) },
-                        onDismissDelete = store::closeDeleteDialog,
+                        onRequestDelete = { entry ->
+                            if (store.uiState.value === uiState && isActivityResumed && !operationBusy) {
+                                if (uiState.section == FilesSection.TRASH) {
+                                    if (uiState.selectedInfoEntry === entry && FilesTrashActions.canManage(entry)) store.openDeleteDialog(entry)
+                                } else lifecycleScope.launch { reviewDelete(entry) }
+                            }
+                        },
+                        onMarkTrash = { marks -> store.markTrash(uiState, marks) },
+                        onReviewErase = { open -> store.reviewErase(uiState, open) },
+                        onFinishTrash = { listing, marks, erase ->
+                            if (store.uiState.value === uiState) finishTrash(listing, marks, erase)
+                        },
+
+                        onRequestRestore = { entry ->
+                            if (store.uiState.value === uiState && isActivityResumed && !operationBusy) store.openRestoreDialog(entry)
+                        },
+                        onConfirmDelete = { entry ->
+                            if (uiState.deleteTarget === entry && uiState.reviewingTrash) confirmOperation(uiState, null)
+                        },
+                        onDismissDelete = { if (!operationBusy && store.uiState.value === uiState) dismissDelete() },
                         onOpenNewFolder = handlers.newFolder,
-                        onFolderNameChange = store::updateFolderName,
-                        onConfirmNewFolder = { name -> performCreateFolder(name) },
-                        onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
+                        onDraftNameChange = store::updateDraftName,
+                        onConfirmName = ::confirmName,
+                        onDismissName = { store.dismissNameDraft(it) },
                         onScanDocument = { launchDocumentScanner() },
                         onOpenSafPicker = { launchSafPicker() },
                         onRequestAllFilesAccess = { launchAllFilesAccessSettings() },
@@ -273,6 +380,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (pendingDocument != null) closePreview()
         requestedAction?.cancel()
         actions.retire()
         if (visit.value != null) visit.value = FilesVisit()
@@ -291,12 +399,23 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         super.onResume()
         syncPermissions()
         isActivityResumed = true
+        resolvePendingDocument()
+        if (store.uiState.value.retainSelectionOnResume && AlphaCrossAppIntents.isUnlocked(this)) return
         refreshHomeOverview()
         refreshActiveListing()
     }
 
     override fun onPause() {
+        shareJob?.cancel()
         isActivityResumed = false
+        if (store.uiState.value.resolvingDocument) store.closePreview()
+        if (pendingTrash == null) {
+            binReview = null
+            store.dismissTrash(store.uiState.value)
+        }
+        if (store.uiState.value.reviewingErase) store.reviewErase(store.uiState.value, false)
+        if (store.uiState.value.undoTrashId != null) store.setStatusMessage(null)
+        listingJob?.cancel()
         requestedAction?.cancel()
         actions.retire()
         visit.value = null
@@ -306,6 +425,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     override fun onStop() {
+        if (pendingTrash == null || !AlphaCrossAppIntents.isUnlocked(this)) {
+            pendingTrash = null
+            store.leaveSelection()
+        }
+        trashReview = null
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
@@ -314,6 +438,11 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     override fun onDestroy() {
         requestedAction?.cancel()
         actions.retire()
+        if (isChangingConfigurations && !isFinishing && intent.action != Intent.ACTION_VIEW &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        ) {
+            task.place = store.uiState.value.browsingPlace()
+        }
         store.closePreview()
         thumbnailLoader.clear()
         contextPublisher.close()
@@ -334,15 +463,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         val active = visit.value
         val frame = displayedState?.takeIf {
             isActivityResumed && active != null && it === store.uiState.value && it.hasAllFilesAccess &&
-                !it.isOpenDocumentMode && displayedBitmap === previewBitmap
+                !it.isOpenDocumentMode && !it.resolvingDocument && displayedBitmap === previewBitmap
         }?.let { state ->
             val group = state.controlGroup
             val rowBottom = rowViewportBottom()
             val visible = placements.visible(group) { label, bounds ->
-                group !== FilesControlGroup.MAIN || !label.startsWith(FOLDER_PREFIX) || bounds.bottom <= rowBottom
+                group !== FilesControlGroup.MAIN || FilesRow.position(label) == null || bounds.bottom <= rowBottom
             }
             val ready = when (state.previewState) {
-                is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null
+                is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null && drawnBitmap === displayedBitmap
                 is QuickPreviewState.Text -> true
                 else -> false
             }
@@ -368,7 +497,16 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             frame.state === store.uiState.value && deadline > SystemClock.elapsedRealtime() && storageGranted() &&
             AlphaCrossAppIntents.isUnlocked(this)
         if (!current()) return null
-        request.entry?.let { return if (openRequestedEntry(it)) "open" else null }
+        request.entry?.let { entry ->
+            if (!openRequestedEntry(entry)) return null
+            if (entry.previewIdentity != null) {
+                val drawn = filesFrame() ?: return null
+                if (drawn.visit !== frame.visit || !drawn.previewReady || drawn.state.previewState?.entry !== entry ||
+                    !request.stillPresent(this) || filesFrame() !== drawn
+                ) return null
+            }
+            return "open".takeIf { owner === filesOwner() && deadline > SystemClock.elapsedRealtime() }
+        }
         request.filter?.let { filter ->
             if (filter.directory != null && AndroidFilesRepository.requestedEntry(filter.directory)?.isDirectory != true) return null
             if (!current()) return null
@@ -406,6 +544,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private suspend fun openRequestedEntry(entry: FileEntry): Boolean {
+        if (entry.trashOrigin != null) return false
         val active = visit.value ?: return false
         when {
             entry.isDirectory -> {
@@ -451,7 +590,8 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     fun current() = owner === filesOwner() && active === visit.value && isActivityResumed &&
                         verified.matchesSession(owner) && AlphaCrossAppIntents.isUnlocked(this@FilesActivity) && storageGranted()
                     val state = store.uiState.value
-                    if (!current() || state.hasOwnerDialog || state.isOpenDocumentMode || state.menu != null ||
+                    if (!current() || state.resolvingDocument || state.selection != null || state.hasOwnerDialog ||
+                        state.isOpenDocumentMode || state.menu != null ||
                         state.previewState != null || state.selectedInfoEntry != null || (!state.atHome && state.section == FilesSection.TRASH)
                     ) {
                         return@withTimeoutOrNull false
@@ -513,7 +653,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 store.setOpenDocumentMode(true)
             }
             is ParsedFilesIntent.ViewDocument -> {
-                val uri = runCatching { Uri.parse(parsed.uriString) }.getOrNull() ?: return
+                val uri = runCatching { parsed.uriString.toUri() }.getOrNull() ?: return
                 openUriInFiles(uri, parsed.mimeType)
             }
             null -> Unit
@@ -529,8 +669,20 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun openUriInFiles(uri: Uri, fallbackMimeType: String?) {
-        lifecycleScope.launch {
-            val entry = AndroidFilesRepository.resolveUriToEntry(applicationContext, uri, fallbackMimeType)
+        pendingDocument = ParsedFilesIntent.ViewDocument(uri.toString(), fallbackMimeType)
+        if (isActivityResumed) resolvePendingDocument()
+    }
+
+    private fun resolvePendingDocument() {
+        val request = pendingDocument ?: return
+        if (isFinishing || !AlphaCrossAppIntents.isUnlocked(this)) return closePreview()
+        previewJob = null
+        store.resolveDocument(lifecycleScope, resolve = {
+            AndroidFilesRepository.resolveUriToEntry(applicationContext, request.uriString.toUri(), request.mimeType)
+        }) { entry ->
+            if (request !== pendingDocument) return@resolveDocument
+            pendingDocument = null
+            if (!isActivityResumed || isFinishing || !AlphaCrossAppIntents.isUnlocked(this)) return@resolveDocument
             if (FilesOrganizer.supportsBuiltInPreview(entry)) {
                 openBuiltInPreview(entry)
             } else {
@@ -540,6 +692,14 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun handleEntryClick(entry: FileEntry) {
+        if (entry.trashOrigin != null) return
+        val current = store.uiState.value
+        if (current.section == FilesSection.TRASH && !current.atHome) {
+            if (current.isOpenDocumentMode || current.hasOwnerDialog || current.isLoading || current.trashMarked.isNotEmpty()) return
+            val displayed = current.visibleEntries.singleOrNull { it === entry } ?: return
+            store.openInfo(displayed)
+            return
+        }
         if (entry.isDirectory) {
             val targetPath = entry.path ?: return
             store.navigateToDirectory(targetPath)
@@ -600,6 +760,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     private fun closePreview() {
+        pendingDocument = null
         previewJob = null
         store.closePreview()
     }
@@ -625,72 +786,259 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         return started
     }
 
-    private fun shareEntry(entry: FileEntry): Boolean {
-        val uri = AndroidFilesRepository.shareableUri(this, entry)
-        if (uri == null) {
-            store.setStatusMessage("Unable to share ${entry.name}")
-            return false
-        }
-        val send = AlphaIntentUriGrants.buildShareSingleIntent(
-            uri = uri,
-            mimeType = entry.mimeType,
-            label = entry.name,
-        )
-        return runCatching {
-            startActivity(Intent.createChooser(send, "Share ${entry.name}"))
-            true
-        }.getOrDefault(false)
+    private fun beginOperation(shown: FilesUiState, operation: FilesSelectionOperation) {
+        val active = visit.value ?: return
+        if (!isActivityResumed || operationBusy || pendingTrash != null || !storageGranted() ||
+            !AlphaCrossAppIntents.isUnlocked(this) || !store.startSelectionOperation(shown, operation)
+        ) return
     }
 
-    private fun performRename(entry: FileEntry, newName: String) {
+    private fun confirmOperation(shown: FilesUiState, destination: FilesDestination?) {
+        val operation = if (shown.reviewingTrash) FilesSelectionOperation.DELETE else shown.selectionOperation ?: return
+        val active = visit.value ?: return
+        val selected = if (shown.deleteTarget != null) listOf(shown.deleteTarget) else shown.selection?.toList()?.takeIf { it.isNotEmpty() } ?: return
+        fun current() = shown === store.uiState.value && active === visit.value
+        if (!current() || operationBusy || !isActivityResumed || pendingTrash != null ||
+            !storageGranted() || !AlphaCrossAppIntents.isUnlocked(this)
+        ) return
+        operationBusy = true
+        lifecycleScope.launch {
+            try {
+                if (operation == FilesSelectionOperation.DELETE) {
+                    val review = trashReview?.takeIf { it.action == shown.trashAction && it.matches(shown) } ?: return@launch
+                    fun authorized() = current() && storageGranted() && AlphaCrossAppIntents.isUnlocked(this@FilesActivity)
+                    val result = FilesTrashActions.submit(applicationContext, review, ::authorized)
+                    if (!authorized()) return@launch
+                    when (result) {
+                        is FilesTrashActions.Submission.Consent -> {
+                            pendingTrash = review
+                            trashReview = null
+                            trashConsent.launch(IntentSenderRequest.Builder(result.prompt.intentSender).build())
+                        }
+                        is FilesTrashActions.Submission.Journal -> {
+                            finishTrash(review, confirmed = true, undo = result.marks.singleOrNull())
+                        }
+                        FilesTrashActions.Submission.CheckTrash -> {
+                            val confirmed = FilesTrashActions.verified(applicationContext, review)
+                            if (!authorized()) return@launch
+                            finishTrash(review, confirmed)
+                        }
+                        null -> store.dismissTrash(shown, "Couldn't confirm the change. Check Trash.")
+                    }
+                    return@launch
+                }
+                if (destination == null) return@launch
+                val result = FilesTransfer.transfer(
+                    applicationContext, shown.rootPath, selected, destination,
+                    move = operation == FilesSelectionOperation.MOVE, current = ::current,
+                )
+                if (!current()) return@launch
+                if (result.succeeded.isEmpty() && result.uncertain.isEmpty()) {
+                    store.closeSelectionOperation(shown, result.failed.values.firstOrNull() ?: "Choose another folder")
+                    return@launch
+                }
+                store.leaveSelection()
+                refreshHomeOverview()
+                refreshActiveListing()
+                val action = if (operation == FilesSelectionOperation.MOVE) "Moved" else "Copied"
+                store.setStatusMessage(when {
+                    result.uncertain.isNotEmpty() -> "Check the destination before retrying"
+                    result.failed.isNotEmpty() -> "$action ${result.succeeded.size} of ${selected.size}. ${result.failed.values.first()}"
+                    result.pendingIndex.isNotEmpty() -> "$action. Categories may take a moment to update."
+                    else -> "$action ${selected.size} " + if (selected.size == 1) "item" else "items"
+                })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingTrash = null
+                if (current()) {
+                    if (shown.reviewingTrash) store.dismissTrash(shown, "Check Trash to confirm")
+                    else store.closeSelectionOperation(shown, "Couldn't confirm the change. Check Files.")
+                }
+            } finally {
+                operationBusy = false
+            }
+        }
+    }
+
+    private fun shareFiles(shown: FilesUiState, one: FileEntry? = null) {
+        if (shown !== store.uiState.value || !isActivityResumed || shareJob?.isActive == true) return
+        val picked = if (one == null) {
+            val selection = shown.selection ?: return
+            if (!shown.canChooseFiles || shown.menu != null || selection.size !in 1..AlphaIntentUriGrants.MAX_SHARE_URIS) return
+            val rows = shown.selectionEntries
+            if (selection.any { target -> rows.none { row -> row === target } }) return
+            selection.toList()
+        } else {
+            if (shown.selectedInfoEntry !== one && shown.previewState?.entry !== one) return
+            if (shown.menu == FilesMenu.PREVIEW) store.setMenu(null)
+            listOf(one)
+        }
+        if (picked.any { it.isDirectory }) return
+        val state = store.uiState.value
+        val visitAtTap = visit.value
+        fun current() = isActivityResumed && visitAtTap === visit.value && store.uiState.value === state &&
+            AlphaCrossAppIntents.isUnlocked(this)
+        if (!current()) return
+        shareJob = lifecycleScope.launch {
+            try {
+                val uris = picked.map { entry ->
+                    AndroidFilesRepository.checkedShareUri(applicationContext, entry)
+                        ?: throw java.io.FileNotFoundException()
+                }
+                if (!current()) return@launch
+                val single = picked.singleOrNull()
+                val title = if (single == null) "Share files" else "Share ${single.name}"
+                val intent = if (single == null) {
+                    val mime = picked.map { it.mimeType }.distinct().singleOrNull() ?: "*/*"
+                    AlphaIntentUriGrants.buildShareMultipleIntent(uris, mime, "Selected files")
+                } else AlphaIntentUriGrants.buildShareSingleIntent(uris.single(), single.mimeType, single.name)
+                startActivity(Intent.createChooser(intent, title))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) store.setStatusMessage("Unable to share. Refresh Files and try again.")
+            }
+        }
+    }
+
+    private fun confirmName(draft: FilesNameDraft) {
+        if (!store.dismissNameDraft(draft)) return
+        val name = draft.name.trim()
+        when (draft) {
+            is RenameDraft -> performRename(draft, name)
+            is NewFolderDraft -> performCreateFolder(name)
+        }
+    }
+
+    private fun performRename(draft: RenameDraft, newName: String) {
+        val entry = draft.entry
+        val shown = store.uiState.value
+        val active = visit.value ?: return
+        val owner = filesOwner()
+        fun current() = isActivityResumed && !isFinishing && visit.value === active && owner === filesOwner() &&
+            AlphaCrossAppIntents.isUnlocked(this) && (entry.previewIdentity == null || storageGranted())
+        if (!current()) return
         lifecycleScope.launch {
             val result = AndroidFilesRepository.renameEntry(applicationContext, entry, newName)
             result.onSuccess { updated ->
-                store.applyRenamedEntry(entry.id, updated)
+                val applied = store.applyRenamedEntry(shown, draft, updated, ::current, AndroidFilesRepository::requestedEntry)
+                if (!applied) return@onSuccess
                 refreshHomeOverview()
-                refreshActiveListing()
+                // Keep the verified preview and its listing row on the same instance.
+                if (store.uiState.value.previewState == null) refreshActiveListing()
             }.onFailure { err ->
-                store.closeRenameDialog()
+                if (!current() || store.uiState.value !== shown) return@onFailure
+                if (err is FilesPreviewChanged) {
+                    if (shown.previewState?.entry === entry) closePreview()
+                    refreshActiveListing()
+                }
                 store.setStatusMessage(err.message ?: "Rename failed")
             }
         }
     }
 
-    private fun performDelete(entry: FileEntry) {
+    private fun finishTrash(review: FilesTrashReview, confirmed: Boolean, undo: String? = null) {
+        if (!review.matches(store.uiState.value)) return
+        store.dismissTrash(review.shown)
+        store.leaveSelection()
+        if (store.uiState.value.previewState != null) closePreview()
+        refreshHomeOverview()
+        refreshActiveListing()
+        val message = when {
+            !confirmed -> "Check Trash to confirm"
+            review.action == FilesTrashAction.ERASE -> "Deleted"
+            review.action == FilesTrashAction.RESTORE -> "Restored"
+            else -> "Moved to Trash"
+        }
+        binReview = null
+        store.setStatusMessage(message, undo)
+    }
+
+    private var binReview: BinReview? = null
+    private var trashJob: Job? = null
+
+    // spec/app/files/trash.md, "Story: Delete into the Trash"
+    private suspend fun reviewDelete(entry: FileEntry) {
+        val active = visit.value ?: return
+        val shown = store.uiState.value
+        if (trashJob?.isActive == true || operationBusy || pendingTrash != null || !isActivityResumed ||
+            !AlphaCrossAppIntents.isUnlocked(this) || !storageGranted() || !entry.canWrite ||
+            (shown.selectedInfoEntry !== entry && shown.previewState?.entry !== entry)
+        ) return
+        val prepared = try {
+            FilesTrash.access(applicationContext, { visit.value === active && storageGranted() }) { review(entry) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (visit.value !== active || shown !== store.uiState.value) return
+        if (prepared == null) {
+            store.closeInfo()
+            store.closePreview()
+            store.setStatusMessage("Can’t move this item to Trash. Check the file and storage access.")
+            return
+        }
+        binReview = prepared
+        store.openDeleteDialog(entry)
+    }
+
+    private fun dismissDelete() {
+        binReview = null
         store.closeDeleteDialog()
-        lifecycleScope.launch {
-            when (val outcome = AndroidFilesRepository.deleteEntry(applicationContext, entry)) {
-                DeleteOutcome.Deleted -> {
-                    store.removeEntry(entry.id)
+    }
+
+    // spec/app/files/trash.md, "Story: Bring something back"
+    // spec/app/files/trash.md, "Story: Erase for good"
+    private fun finishTrash(listing: List<FileEntry>?, ids: Set<String>, erase: Boolean) {
+        val state = store.uiState.value
+        if (listing == null) {
+            if (erase || ids.singleOrNull() != state.undoTrashId || state.undoTrashId == null) return
+        } else if (state.section != FilesSection.TRASH || state.listing != FilesListing.READY ||
+            listing !== state.entries || ids != state.trashMarked || erase != state.reviewingErase
+        ) return
+        val reviewed = listing?.filter { it.trashOrigin != null }
+        if (reviewed != null && reviewed.count { it.id in ids } != ids.size) return
+        store.setStatusMessage(null)
+        runTrashJob({ finish(reviewed, ids, erase, System.currentTimeMillis()) }) { result ->
+            store.setStatusMessage(when {
+                erase -> "Erased ${result.erased} of ${ids.size}"
+                result.restored.size == 1 && ids.size == 1 -> "Restored ${result.restored.single()}"
+                else -> "Restored ${result.restored.size} of ${ids.size}"
+            })
+        }
+    }
+
+    private fun <T> runTrashJob(work: FilesTrash.() -> T, done: (T) -> Unit) {
+        val active = visit.value ?: return
+        if (trashJob?.isActive == true || operationBusy || pendingTrash != null || !isActivityResumed || !storageGranted() ||
+            !AlphaCrossAppIntents.isUnlocked(this) || store.uiState.value.isOpenDocumentMode
+        ) return
+        listingJob?.cancel()
+        store.setLoading(true)
+        val loading = store.uiState.value
+        trashJob = lifecycleScope.launch {
+            try {
+                val result = FilesTrash.access(applicationContext, {
+                    visit.value === active && store.uiState.value === loading && isActivityResumed &&
+                        storageGranted() && AlphaCrossAppIntents.isUnlocked(applicationContext)
+                }, work)
+                if (visit.value === active) done(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (visit.value === active) store.setStatusMessage("Can’t confirm this change. Check Trash again.")
+            } finally {
+                if (isActivityResumed) {
                     refreshHomeOverview()
                     refreshActiveListing()
-                }
-                is DeleteOutcome.NeedsSystemConsent -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val launched = runCatching {
-                            val pendingIntent = MediaStore.createDeleteRequest(contentResolver, listOf(outcome.uri))
-                            pendingDeleteEntryId = entry.id
-                            deleteConsentLauncher.launch(
-                                IntentSenderRequest.Builder(pendingIntent.intentSender).build(),
-                            )
-                            true
-                        }.getOrDefault(false)
-                        if (!launched) {
-                            store.setStatusMessage("Permission needed to delete ${entry.name}")
-                        }
-                    } else {
-                        store.setStatusMessage("Unable to delete ${entry.name}")
-                    }
-                }
-                is DeleteOutcome.Failed -> {
-                    store.setStatusMessage(outcome.message)
                 }
             }
         }
     }
 
     private fun performCreateFolder(name: String) {
-        store.setNewFolderDialogOpen(false)
         val parent = store.uiState.value.currentDirectoryPath
         lifecycleScope.launch {
             val result = AndroidFilesRepository.createFolder(parent, name)
@@ -782,11 +1130,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 if (granted(Manifest.permission.READ_MEDIA_AUDIO)) add(FilesSection.AUDIO)
             }
         }
+        val resolving = store.uiState.value.resolvingDocument
         if (store.setPermissions(hasAllFiles, media, reselected = selected)) {
+            if (resolving) pendingDocument = null
             listingJob?.cancel()
             overviewJob?.cancel()
             previewJob = null
-            pendingDeleteEntryId = null
+            pendingTrash = null
+            trashReview = null
+            binReview = null
             thumbnailLoader.clear()
         }
         store.setStorageSummary(AndroidFilesRepository.loadStorageSummary())
@@ -816,6 +1168,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     context = applicationContext,
                     section = state.section,
                     directoryPath = state.currentDirectoryPath,
+                    current = { isActivityResumed && storageGranted() && store.uiState.value.section == FilesSection.TRASH },
                 )
                 Result.success(entries)
             } catch (e: CancellationException) {

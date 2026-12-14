@@ -41,6 +41,8 @@ public final class ThinNotesObservation {
     private static final String PHOTO_ALBUM_GRID = "photos-album-grid";
     private static final String PHOTO_ALBUM_MEDIA_POSITION = "Open media in position";
     private static final Pattern PHOTO_ALBUM_MEDIA_POSITION_LABEL = Pattern.compile(PHOTO_ALBUM_MEDIA_POSITION + " [1-9][0-9]{0,8}");
+    public static final String WORKFLOWS_AUTOMATION_DRAFT = "workflows-automation-draft";
+    private static final Map<String, Integer> AUTOMATION_TEXT_LIMITS = Map.of("Name", 80, "Instructions", 2_000);
     private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
     private static final Set<String> WORKFLOWS_CLOCK_KINDS = Set.of("Set alarm", "Show alarms", "Snooze", "Dismiss");
     private static final Set<String> WORKFLOWS_REPEAT_DAYS = Set.of("Repeat on Mon", "Repeat on Tue",
@@ -481,10 +483,13 @@ public final class ThinNotesObservation {
             && "workflows-run-details".equals(layer) && "button".equals(role) && "Retry".equals(label);
     }
 
-    public static boolean readsWorkflowRunPosition(Profile profile, String layer, String role, String label) {
+    private static boolean signedWorkflowsApp(Profile profile) {
         return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
-            && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId())
-            && WORKFLOWS_RUN_HISTORY.equals(layer) && "button".equals(role)
+            && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId());
+    }
+
+    public static boolean readsWorkflowRunPosition(Profile profile, String layer, String role, String label) {
+        return signedWorkflowsApp(profile) && WORKFLOWS_RUN_HISTORY.equals(layer) && "button".equals(role)
             && label != null && WORKFLOWS_RUN_POSITION_LABEL.matcher(label).matches();
     }
 
@@ -769,7 +774,8 @@ public final class ThinNotesObservation {
             String settingsForward = appPermissions ? "Notifications" : privacy ? "Permissions" : null;
             int maxSettingsControls = settingsForward == null ? 1 : 2;
             String contactsTitle = CONTACTS_TITLES.get(layer);
-            boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean workflows = signedWorkflowsApp(profile);
+            boolean automationDraft = WORKFLOWS_AUTOMATION_DRAFT.equals(layer);
             boolean workflowsClock = WORKFLOWS_CLOCK.equals(layer);
             boolean workflowsInput = "workflows-step-input-options".equals(layer);
             boolean workflowsOperation = "workflows-step-operation-options".equals(layer);
@@ -821,6 +827,7 @@ public final class ThinNotesObservation {
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
+            if (automationDraft && (!workflows || controls.length() > 4)) return null;
             if (workflowsClock && (!workflows || controls.length() < 1
                 || controls.length() > 3 + WORKFLOWS_CLOCK_KINDS.size() - 1 + WORKFLOWS_REPEAT_DAYS.size())) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
@@ -935,6 +942,7 @@ public final class ThinNotesObservation {
                 case "telegram-file" -> "File";
                 case WORKFLOWS_RUN_HISTORY -> "Run history";
                 case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
+                case WORKFLOWS_AUTOMATION_DRAFT -> "New automation";
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
                 case REMINDERS_SORT_FILTER -> "Sort and filter";
@@ -1287,7 +1295,9 @@ public final class ThinNotesObservation {
                     || (telegramFile && !closesTelegramFile)
                     || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
                     || (workflowsClock && !(picksWorkflowClockKind || repeatsWorkflowDay || fillsWorkflowClock || (index == 0 && closesWorkflowClock)))
-                    || ("Clock alarms".equals(label) && (!workflows || !("workflows-add".equals(layer) || "workflows-add-more".equals(layer))
+                    || (automationDraft && (id == null || requiredReview == null))
+                    || (("Clock alarms".equals(label) || "Automation".equals(label))
+                        && (!workflows || !("workflows-add".equals(layer) || "workflows-add-more".equals(layer))
                         || !"button".equals(role) || id == null || disabled || consequence != null || control.has("value")))
                     || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
                     || ("workflows".equals(profile.app().id()) && workflowClockLabel(label) && !fillsWorkflowClock)
@@ -1382,6 +1392,13 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
+            boolean field = "field".equals(role) && label != null && ("Time".equals(label) || AUTOMATION_TEXT_LIMITS.containsKey(label));
+            return signedWorkflowsApp(profile) && (field || ("button".equals(role) && "Cancel".equals(label))) ? "destructive" : null;
+        }
+        if (profile != null && APP_ACTION.equals(profile.carrier()) && "contacts".equals(profile.app().id())
+            && ("contacts-new".equals(layer) || "contacts-edit".equals(layer))
+            && "button".equals(role) && "Cancel".equals(label)) return "destructive";
         if (messageDraftField(profile, layer, role, label)) return "destructive";
         if (reviewsFilesScannerMove(profile, layer, role, label)) return "destructive";
         if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
@@ -1469,6 +1486,12 @@ public final class ThinNotesObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    public static boolean resizesMapsSheet(Profile profile, String layer, String role, String label) {
+        return maps(profile) && "button".equals(role) && (("maps-place".equals(layer) && "Resize place sheet".equals(label))
+            || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
+    }
+
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-browse" -> maps(profile) && "button".equals(role)
@@ -1519,6 +1542,9 @@ public final class ThinNotesObservation {
         if (("notes-checklist-draft".equals(layer) || (note && "New item".equals(label))) && !checklistItem
             && !checklistRow && !notesChecklistTitle(profile, layer, role, label)) return false;
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
+        boolean automation = WORKFLOWS_AUTOMATION_DRAFT.equals(layer);
+        if (automation && (!editor || !"field".equals(role))) return false;
+        if (automation && "Time".equals(label)) return CLOCK_DRAFT_TIME.matcher(value).matches();
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
@@ -1528,9 +1554,10 @@ public final class ThinNotesObservation {
         if ((SEARCHABLE_PDF.equals(layer) || PHOTO_SEARCHABLE_PDF.equals(layer)) && !scanLine) return false;
         boolean lines = "field".equals(role) && !walletPassField && !scanLine && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
+            || (automation && "Instructions".equals(label))
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = walletPassField ? WALLET_PASS_TEXT_LIMITS.get(label)
+        int limit = automation ? AUTOMATION_TEXT_LIMITS.get(label) : walletPassField ? WALLET_PASS_TEXT_LIMITS.get(label)
             : checklistItem || checklistRow ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
             : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
@@ -1610,14 +1637,34 @@ public final class ThinNotesObservation {
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
     }
 
-    private static final class ClockRows {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    public static final class ClockRows {
         private final Map<String, Boolean> numberedFamilies = new HashMap<>();
         private final Set<Integer> positions = new HashSet<>();
 
-        boolean add(String family, int position) {
+        public boolean addAlarm(String label) {
+            return "Edit alarm".equals(label) ? add(label, 0) : addNumbered(label, false);
+        }
+
+        public boolean addTimer(String label) {
+            if ("Pause".equals(label) || "Resume".equals(label)) return add(label + " timer", 0);
+            return addNumbered(label, true);
+        }
+
+        private boolean addNumbered(String label, boolean timers) {
+            var row = CLOCK_ROW_LABEL.matcher(label);
+            if (!row.matches()) return false;
+            String family = row.group(1);
+            int position = Integer.parseInt(row.group(2));
+            return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
+                : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && add(family, position);
+        }
+
+        private boolean add(String family, int position) {
             boolean numbered = position > 0;
             Boolean prior = numberedFamilies.putIfAbsent(family, numbered);
-            return (prior == null || prior == numbered) && (!numbered || positions.add(position));
+            if (!numbered) return prior == null;
+            return !Boolean.FALSE.equals(prior) && positions.add(position);
         }
     }
 
@@ -1629,16 +1676,9 @@ public final class ThinNotesObservation {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
             case "New timer" -> timers && button;
             case "Add alarm" -> !timers && button;
-            case "Pause", "Resume" -> timers && action && rows.add(label + " timer", 0);
-            case "Edit alarm" -> !timers && action && rows.add(label, 0);
             default -> false;
         }) return true;
-        var row = CLOCK_ROW_LABEL.matcher(label);
-        if (!action || !row.matches()) return false;
-        String family = row.group(1);
-        int position = Integer.parseInt(row.group(2));
-        return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
-            : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && rows.add(family, position);
+        return action && (timers ? rows.addTimer(label) : rows.addAlarm(label));
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {

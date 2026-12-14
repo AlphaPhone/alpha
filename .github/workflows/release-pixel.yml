@@ -304,6 +304,29 @@ jobs:
             --argjson apkCount "${#apks[@]}" \
             '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$suiteChecksumsSha256,$apkCount}' \
             > "$suite_dir/suite-receipt.json"
+      - name: Verify signed suite versions before production
+        if: inputs.native_ui && inputs.purpose != 'qualification'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/suite-apks" "$ANDROID_HOME/build-tools/36.0.0/aapt2" <<'PYAPK'
+          import json, pathlib, re, subprocess, sys
+          suite = pathlib.Path(sys.argv[1])
+          manifest = json.loads((suite / "build-manifest.json").read_text())
+          version = manifest.get("resolvedVersion")
+          if not isinstance(version, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", version) or int(version) > 2100000000:
+              raise SystemExit("Invalid resolved suite version")
+          if manifest.get("requestedVersionCode") not in ("", version):
+              raise SystemExit("Requested and resolved suite versions disagree")
+          apks = sorted(suite.glob("*.apk"))
+          if len(apks) < 22 or len(apks) != manifest.get("apkCount"):
+              raise SystemExit("Signed APK count does not match the suite manifest")
+          for apk in apks:
+              badging = subprocess.check_output([sys.argv[2], "dump", "badging", str(apk)], text=True)
+              codes = re.findall(r"^package: name='[^']+' versionCode='([0-9]+)'", badging, re.M)
+              if codes != [version]:
+                  raise SystemExit(f"{apk.name} does not match resolved suite version {version}")
+          PYAPK
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: inputs.native_ui
         with:
