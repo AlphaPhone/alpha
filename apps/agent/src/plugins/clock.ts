@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@repo/launcher-records";
-import { readTurnContext, showsApp, turnNotes } from "@elizaos/agent-host";
+import { deviceTurnFor, readTurnContext, showsApp, turnNotes, type DeviceTurn } from "@elizaos/agent-host";
+import { ChannelType } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
@@ -734,6 +735,24 @@ function makeClockAction(
   return action;
 }
 
+/** Supply the wall time only for a direct, unambiguous one-time alarm. Clock chooses the date. */
+function oneTimeAlarmNote(turn: DeviceTurn | undefined, launchZone: string): string | undefined {
+  if (!turn || turn.by.actorId !== turn.message.entityId || turn.observation?.sensitive) return undefined;
+  const { source, channelType, attachments, inReplyTo, task } = turn.message.content;
+  if (source !== "device" || attachments?.length || inReplyTo || task !== undefined ||
+    (channelType !== undefined && channelType !== ChannelType.DM && channelType !== ChannelType.VOICE_DM)) return undefined;
+  const text = turn.ownerText;
+  if (text.length > 160 || /[\r\n]/u.test(text)) return undefined;
+  const request = text.trim().toLowerCase().replace(/\s+/gu, " ");
+  const time = request.replace(/^(?:please )?(?:(?:create|set) (?:an? )?(?:new )?alarm (?:for|at)|wake me (?:up )?at) /u, "");
+  if (time === request) return undefined;
+  const match = /^(0?[1-9]|1[0-2])(?::([0-5]\d))? ?([ap])\.?m\.?(?: today)?[.!]?$/u.exec(time);
+  if (!match) return undefined;
+  const hour = Number(match[1]) % 12 + (match[3] === "p" ? 12 : 0);
+  const minute = Number(match[2] ?? 0);
+  return `Use CLOCK_ALARM once now with action=set, hour=${hour}, minute=${minute}, no days. Clock chooses the next ${formatHourMinute(hour, minute)} in ${clockTimeZone(turn.message, launchZone)}, tomorrow if already passed. Skip clarification and report only the returned confirmation.`;
+}
+
 /** What rings on the phone now, sent with each turn while an alarm rings, so snoozing or stopping "it" acts on that alarm. */
 function ringingAlarmNote(store: AlphaAppsStore): string | undefined {
   const ringing = store.getClock().alarms.filter((alarm) => alarm.phase === "ringing");
@@ -753,7 +772,7 @@ function ringingTimerNote(store: AlphaAppsStore): string | undefined {
 /** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`) bound to the shared store. */
 export function clockActions(store: AlphaAppsStore, launchZone: string, gate: DestructiveActionGate = new DestructiveActionGate()): AgentAction[] {
   const lastDeleted: LastDeleted = { alarms: [] };
-  const noted = (action: AgentAction, note: () => string | undefined) => {
+  const noted = (action: AgentAction, note: NonNullable<ReturnType<typeof turnNotes.get>>) => {
     turnNotes.set(action, note);
     return action;
   };
@@ -761,10 +780,10 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     noted(makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings and ends the turn: tell the owner that time. list names when each alarm next rings; for a question about one day, list with day gives only the alarms that ring that day. restore brings back, as they were, the alarms the last delete or delete_all removed: it is the op for undoing a delete. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
+      "For a new alarm or wake-up use action=set once with the requested local hour and minute. A one-time alarm rings at the next occurrence. If today's explicit time has passed, keep AM or PM and let Clock schedule it tomorrow, even if the person said today. Clarify only genuinely ambiguous times. A reminder never stands in for an alarm. Setting an alarm needs no review and ends the turn. Report the returned next ring. list names when each alarm next rings; for a question about one day, list with day gives only the alarms that ring that day. restore brings back, as they were, the alarms the last delete or delete_all removed: it is the op for undoing a delete. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "restore", "disable_all", "delete_all", "list"] } },
-        { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
+        { name: "hour", description: "Local hour, 0–23. Preserve the requested AM or PM.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
         { name: "minute", description: "Minute.", required: false, schema: { type: "integer", minimum: 0, maximum: 59 } },
         { name: "days", description: "Repeat days, each by name (monday), or weekdays, weekends, daily. Omit for one-time.", required: false, schema: { type: "array", items: { type: "string" } } },
         labelParameter(),
@@ -775,7 +794,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
         askFirstConfirmedParam(),
       ],
       (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params, message, gate, lastDeleted),
-    ), () => ringingAlarmNote(store)),
+    ), (runtime, message) => ringingAlarmNote(store) ?? oneTimeAlarmNote(deviceTurnFor(runtime, message), launchZone)),
     noted(makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],

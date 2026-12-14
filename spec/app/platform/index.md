@@ -26,25 +26,33 @@ client reads the cloud's refusals.
 On Android a registered telephony plugin is usable only when the phone's
 host confirms image provisioning. The standalone communications apps ask
 Core for that same decision. A missing or failed check leaves them
-unavailable. A page outside the phone's host registers nothing.
+unavailable. A standalone app waits for the first decision before opening
+the view or its call controls. A new provisioning check retires the old
+controls immediately. Until the latest check succeeds, the assistant
+can receive at most the fixed unavailable notice for that app. A late
+answer to a superseded check cannot restore a control.
+
+A page outside the phone's host registers nothing.
 
 ```quint
 type Variant = Launcher | Image | Browser
 
-pure def variantOf(onPhone: bool, telephony: bool): Variant =
-  if (not(onPhone)) Browser else if (telephony) Image else Launcher
+pure def variantOf(onPhone: bool, telephony: bool, admitted: bool): Variant =
+  if (not(onPhone)) Browser else if (telephony and admitted) Image else Launcher
 
-pure def lawOnlyTheImageRegistersTelephony(onPhone: bool, telephony: bool): bool =
-  (variantOf(onPhone, telephony) == Image) iff (onPhone and telephony)
+pure def lawTheImageNeedsTelephonyAndAdmission(onPhone: bool, telephony: bool, admitted: bool): bool =
+  (variantOf(onPhone, telephony, admitted) == Image) iff (onPhone and telephony and admitted)
 
-pure def lawThePageOffThePhoneIsTheBrowser(telephony: bool): bool = variantOf(false, telephony) == Browser
+pure def lawThePageOffThePhoneIsTheBrowser(telephony: bool, admitted: bool): bool =
+  variantOf(false, telephony, admitted) == Browser
 ```
 
 ### A capability is offered only on a variant whose host registers its plugin
 
-Telephony, Messages and Contacts are the image's; every other plugin
-registers on both phone variants; the browser page has none, and its
-service says the phone's part is absent.
+Only an admitted image offers Phone, Messages and Contacts. Registration
+alone does not open them. Contacts also needs its own plugin. The other
+phone capabilities depend on their respective plugins. The browser
+page has none and reports that the phone capability is absent.
 
 ```quint
 type Reach = AnyPhone | ImageOnly

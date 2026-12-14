@@ -672,6 +672,12 @@ public final class AlphaOgCoreSheetParityTest {
             assertNotNull(userBubble);
             assertNotNull(assistantBubble);
 
+            // This test attaches a window directly, without an Activity to send window focus.
+            Object host = org.robolectric.util.ReflectionHelpers.callInstanceMethod(input, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainFrame();
+            assertTrue("Attached window received focus", input.hasWindowFocus());
             userBubble.performClick();
             View copyBtn = findByContentDescription(messagesList, "Copy");
             View editBtn = findByContentDescription(messagesList, "Edit and resend");
@@ -693,12 +699,6 @@ public final class AlphaOgCoreSheetParityTest {
             assertNull(findByContentDescription(messagesList, "Copied"));
 
             assertEquals(0, input.length());
-            // This test attaches a window directly, without an Activity to send window focus.
-            Object host = org.robolectric.util.ReflectionHelpers.callInstanceMethod(input, "getViewRootImpl");
-            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
-            window.callWindowFocusChanged(true);
-            drainFrame();
-            assertTrue("Attached window received focus", input.hasWindowFocus());
             assertTrue("Composer received input focus", input.requestFocus());
             assertTrue("Empty input offered Paste on hold", input.performLongClick());
             View paste = collectTextViews(root).stream()
@@ -712,12 +712,39 @@ public final class AlphaOgCoreSheetParityTest {
             input.setText("new draft");
             paste.performClick();
             assertEquals("new draft", input.getText().toString());
+            input.setSelection(0, 3);
+            boolean offered = org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "showEditActions",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(EditText.class, input));
+            assertTrue(offered);
+            collectTextViews(root).stream()
+                .filter(label -> app.getString(android.R.string.paste).contentEquals(label.getText()))
+                .findFirst().orElseThrow().performClick();
+            assertEquals("Explain quantum dots draft", input.getText().toString());
+            assertFalse(controller.isTurnInFlight());
             input.setText("");
+
+            assistantBubble.performClick();
+            View retired = findByContentDescription(messagesList, "Copy");
+            assertNotNull(retired);
+            window.callWindowFocusChanged(false);
+            drainFrame();
+            assertFalse(input.hasWindowFocus());
+            retired.performClick();
+            assertNull(findByContentDescription(messagesList, "Copy"));
+            window.callWindowFocusChanged(true);
+            drainFrame();
+            assertTrue(input.hasWindowFocus());
+            retired.performClick();
+            assertEquals("Explain quantum dots", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
 
             // A delayed copy confirmation must never dismiss another message or overwrite a later copy.
             assistantBubble.performClick();
             View copyAnswer = findByContentDescription(messagesList, "Copy");
             assertNotNull(copyAnswer);
+            messagesList.setVisibility(View.INVISIBLE);
+            copyAnswer.performClick();
+            messagesList.setVisibility(View.VISIBLE);
+            assertEquals("Explain quantum dots", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
             copyAnswer.performClick();
             assertEquals("Copied", copyAnswer.getContentDescription());
             assertEquals("Quantum dots are nanoscale semiconductors.", clipboard.getPrimaryClip().getItemAt(0).getText().toString());

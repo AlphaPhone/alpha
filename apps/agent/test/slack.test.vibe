@@ -72,6 +72,66 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     expect(await ask("Read this conversation", "messages_read_selected")).toMatchObject({ success: true, data: { type: "messages_read_selected" } })
   })
 
+  it("asks for current unread conversations without broadening another Slack or phone request", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const owner = stringToUuid("slack-owner")
+    const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap() }
+    const list: Action = {
+      name: "SLACK_LIST_CONVERSATIONS", description: "List Slack conversations.",
+      validate: async () => true, handler: async () => ({ success: true, text: "Listed." }),
+    }
+    const read = { ...list, name: "SLACK_READ_MESSAGES" }
+    withSlackActions({ name: "slack", plugin: { name: "slack", description: "Slack", actions: [list, read] } }, "UTC", planner)
+    const ask = (text: string) => ({ entityId: owner, roomId: runtime.agentId, content: { source: "device", text } })
+    const lookup = planner.turnReadsFirst.get(read)
+    if (!lookup) throw new Error("Missing Slack conversation check")
+    const question = ask("What did Casey Lee say on Slack?")
+    const [named] = lookup(runtime, question)
+    const validLimits = [1, 20, 50]
+    const invalidLimits = [0, 51, 1.5, "20", null]
+    expect(turnNotes.get(read)?.(runtime, question)).toContain("limit 20")
+    for (const limit of validLimits) expect(named?.reads({ person: "Casey Lee", limit })).toBe(true)
+    for (const limit of invalidLimits) expect(named?.reads({ person: "Casey Lee", limit })).toBe(false)
+    expect(named?.reads({ person: "Casey Lee" })).toBe(false)
+    expect(named?.reads({ person: "Casey", limit: 20 })).toBe(false)
+    expect(named?.reads({ channel: "#Casey", limit: 20 })).toBe(false)
+    expect(named?.reads({ person: "Casey Lee", channel: "#Casey", limit: 20 })).toBe(false)
+    expect(named?.reads({ person: "Casey Lee", thread: "123.456", limit: 20 })).toBe(false)
+    for (const text of ["What did Casey say?", "What did Casey say in Slack and email?", "What did I say in Slack?", "What did Casey or Taylor say on Slack?"]) {
+      expect(lookup(runtime, ask(text))).toEqual([])
+    }
+    const guard = planner.turnReadsFirst.get(list)
+    if (!guard) throw new Error("Missing unread conversation check")
+    for (const text of ["What's unread in Slack?", "What’s unread on Slack?", "Can you list my unread Slack conversations?"]) {
+      const turn = ask(text)
+      const [needed] = guard(runtime, turn)
+      for (const limit of validLimits) {
+        expect(needed?.reads({ limit })).toBe(true)
+        expect(needed?.reads({ section: "unread", limit })).toBe(true)
+      }
+      for (const limit of invalidLimits) expect(needed?.reads({ section: "unread", limit })).toBe(false)
+      expect(needed?.reads({})).toBe(false)
+      expect(needed?.reads({ section: "unread" })).toBe(false)
+      expect(needed?.reads({ section: "all", limit: 20 })).toBe(false)
+      expect(needed?.reads({ section: "direct", limit: 20 })).toBe(false)
+      expect(turnNotes.get(list)?.(runtime, turn)).toContain("section unread and limit 20")
+    }
+    const turn = ask("What's unread in Slack?")
+    expect(await list.handler(runtime, turn, undefined, { parameters: { section: "unread", limit: 20 } }))
+      .toEqual({ success: true, text: "Listed." })
+    for (const other of [
+      ask("What’s unread in Slack and Telegram?"), ask("Read the Slackbot DM"), ask("Open Slack"),
+      ask("What is unread in Slack today?"), ask("Search my texts for what's unread in Slack"),
+      ask("List unread Slack messages from Maya"), ask("Don’t check unread Slack conversations"),
+      { ...turn, entityId: runtime.agentId }, { ...turn, content: { ...turn.content, source: "trigger" } },
+      { ...turn, content: { ...turn.content, inReplyTo: owner } },
+      { ...turn, content: { ...turn.content, metadata: { observation: { view: "home", revision: 1, sensitive: true } } } },
+    ]) {
+      expect(guard(runtime, other)).toEqual([])
+      expect(turnNotes.get(list)?.(runtime, other)).toBeUndefined()
+    }
+  })
+
   it("normalizes relative Slack search dates to the phone's local civil day and keeps explicit dates intact", async () => {
     vi.setSystemTime(Date.parse("2026-12-03T01:30:00Z"))
     try {

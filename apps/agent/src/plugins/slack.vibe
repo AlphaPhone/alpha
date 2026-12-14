@@ -63,6 +63,7 @@ export function guardSlackHistory(runtime: IAgentRuntime): void {
   }
 }
 
+const isConversationLimit = Schema.is(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })))
 const searchParameters = Schema.decodeUnknownOption(Schema.Struct({
   query: Schema.String,
 }))
@@ -100,13 +101,18 @@ function searchLimit(params: object) {
   return typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 1 && limit <= 20 ? limit : undefined
 }
 
-/** Match only a whole question about incoming Slack messages on one local day. */
-function receivedDay(message: Memory, owner: string, timeZone?: string) {
+function directSlackQuestion(message: Memory, owner: string): string | undefined {
   const { source, channelType, text, inReplyTo, attachments } = message.content
   if (!text || text.length > 256 || /[\r\n]/u.test(text) || message.entityId !== owner || source !== "device" ||
     (channelType !== undefined && channelType !== ChannelType.DM && channelType !== ChannelType.VOICE_DM) ||
     inReplyTo || attachments?.length || readTurnContext(message).observation?.sensitive) return undefined
-  const words = text.trim().toLowerCase().replace(/\s+/gu, " ").replace(/[?.!]+$/u, "")
+  return text.trim().toLowerCase().replace(/\s+/gu, " ").replace(/[?.!]+$/u, "")
+}
+
+/** Match only a whole question about incoming Slack messages on one local day. */
+function receivedDay(message: Memory, owner: string, timeZone?: string) {
+  const words = directSlackQuestion(message, owner)
+  if (!words) return undefined
   const day = /\b(today|yesterday)\b/u.exec(words)?.[1]
   const scoped = words.replace(/\b(?:on|in|via) slack\b|\bslack(?= (?:direct )?(?:messages?|dms?)\b)/u, "")
   if (!day || scoped === words) return undefined
@@ -115,6 +121,44 @@ function receivedDay(message: Memory, owner: string, timeZone?: string) {
   const today = turnDay(message, message.createdAt ?? Date.now(), timeZone)
   const date = day === "today" ? today.date : turnDay(message, today.startMs - 1, timeZone).date
   return { day, date }
+}
+
+/** A badge may count unread items, but only a list identifies their conversations. */
+function requireUnreadList(action: Action, planner: SlackPlanner): void {
+  const request = (message: Memory) => {
+    const words = directSlackQuestion(message, planner.owner)
+    if (!words || message.content.task !== undefined) return false
+    const question = words.replace(politeLead, "")
+    return /^what(?:['’]s| is) unread (?:on|in) slack$/u.test(question) ||
+      /^(?:show|list|check) (?:me )?(?:my |the )?unread slack (?:messages|conversations|channels)$/u.test(question)
+  }
+  const note = "List unread Slack conversations now using SLACK_LIST_CONVERSATIONS with section unread and limit 20. Give names and counts from this result. Do not mark them read."
+  turnNotes.set(action, (_runtime, message) => request(message) ? note : undefined)
+  planner.turnReadsFirst.set(action, (_runtime, message) => request(message) ? [{
+    note,
+    notRead: "I couldn’t verify which Slack conversations are unread.",
+    reads: (params) => isConversationLimit(params.limit) && (params.section === undefined || params.section === "unread"),
+  }] : [])
+}
+
+function requireSlackConversation(action: Action, planner: SlackPlanner): void {
+  const target = (message: Memory) => {
+    const words = directSlackQuestion(message, planner.owner)
+    if (!words || message.content.task !== undefined) return undefined
+    const person = /^what did ([\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}) say (?:on|in) slack$/u.exec(words)?.[1]
+    return person && !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
+  }
+  const note = "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
+  turnNotes.set(action, (_runtime, message) => target(message) ? note : undefined)
+  planner.turnReadsFirst.set(action, (_runtime, message) => {
+    const person = target(message)
+    return person ? [{
+      note,
+      notRead: "I couldn’t verify that Slack conversation.",
+      reads: (params) => isConversationLimit(params.limit) && typeof params.person === "string" &&
+        params.person.trim().toLowerCase() === person && !params.channel && !params.thread,
+    }] : []
+  })
 }
 
 function requireReceivedHistory(action: Action, planner: SlackPlanner, timeZone?: string): void {
@@ -194,6 +238,8 @@ export function withSlackActions(module: AgentModule, timeZone?: string, planner
   for (const action of module.plugin.actions ?? []) {
     action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
     if (action.name === searchAction && planner !== undefined) requireReceivedHistory(action, planner, timeZone)
+    if (action.name === listAction && planner !== undefined) requireUnreadList(action, planner)
+    if (action.name === readAction && planner !== undefined) requireSlackConversation(action, planner)
     if (wrappedActions.has(action)) continue
     wrappedActions.add(action)
     if (action.name === readAction) {

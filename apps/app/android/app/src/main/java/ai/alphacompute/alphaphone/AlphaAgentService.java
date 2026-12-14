@@ -59,6 +59,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -555,14 +557,24 @@ public final class AlphaAgentService extends AgentService {
     Runnable check = () -> {
       if (settingsSupervisorsStopped(context)) stopped.complete(true);
     };
-    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     try (var observer = observe(check)) {
-      hold.drained().get(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS);
+      // Classic owns its reply listener. Its last turn can leave the shared policy
+      // without a native settlement callback to wake Settings.
+      while (!hold.drained().isDone()) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0L || signingOut != hold) return false;
+        try {
+          hold.drained().get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50)), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException pending) {
+          sealSettingsWhenIdle();
+        }
+      }
       if (!stopAfterTurns(context, hold, deadline)) return false;
       if (!AlphaLocalAgentRunner.shared(context).settledForSignOut().get(
-          deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) return false;
+          deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) return false;
       check.run();
-      stopped.get(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS);
+      stopped.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
       synchronized (AI_MODE_LOCK) {
         return reviewedSettingsOwner(context, hold) && settingsSupervisorsStopped(context);
       }
@@ -1405,7 +1417,11 @@ public final class AlphaAgentService extends AgentService {
     var runner = AlphaLocalAgentRunner.directLaunch(epoch);
     var hold = signingOut;
     // A pending read may finish its original turn. A new question must not extend the hold.
-    if (hold != null && (hold.drained().isDone() || !READ_COMPLETION.matcher(inferenceRoute(path)).matches())) return false;
+    if (hold != null) {
+      if (!READ_COMPLETION.matcher(inferenceRoute(path)).matches()) return false;
+      sealSettingsWhenIdle();
+      if (hold.drained().isDone() || signingOut != hold) return false;
+    }
     return !editingDirectLlm
         && (runner == null || runner.currentDirect(epoch)) && INFERENCE.admit(epoch);
   }

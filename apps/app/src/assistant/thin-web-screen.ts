@@ -2,7 +2,9 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, closedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
+import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
+import { onImageCheck } from "../shell/index.vibe";
 import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
@@ -350,13 +352,46 @@ function buildThinRead(
   return { capture, response };
 }
 
+/** Retire old offers synchronously and withhold controls until the latest provisioning check succeeds. */
+function watchThinView(node: HTMLElement, view: View, host: Window, leave: () => void) {
+  const wireView = view.toLowerCase();
+  let checking: (() => void) | undefined;
+  const current = () => {
+    if (!node.isConnected || node.dataset.alphaView !== view || node.ownerDocument.visibilityState !== "visible") return undefined;
+    const display = shown(node, wireView);
+    return checking === undefined || display?.layer === `${wireView}-image-unavailable` ? display : undefined;
+  };
+  const recheck = (change: Event) => {
+    leave();
+    checking?.();
+    checking = onImageCheck(change, (image, contacts) => {
+      if (available({ ...initial, image, contacts }, view)) checking = undefined;
+    });
+  };
+  const imageOnly = !available(initial, view);
+  let visible = node.ownerDocument.visibilityState === "visible";
+  const onVisibility = (change: Event) => {
+    const wasVisible = visible;
+    visible = node.ownerDocument.visibilityState === "visible";
+    if (imageOnly && visible && !wasVisible) recheck(change);
+    else leave();
+  };
+  node.ownerDocument.addEventListener("visibilitychange", onVisibility);
+  if (imageOnly) host.addEventListener("alpha-image-provisioning", recheck);
+  const close = () => {
+    node.ownerDocument.removeEventListener("visibilitychange", onVisibility);
+    host.removeEventListener("alpha-image-provisioning", recheck);
+    checking?.();
+  };
+  return { current, close };
+}
+
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
-export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
+export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
   const wireView = view.toLowerCase();
   if (!host || (wireView !== "wallet" && screenWithheld(wireView))) return undefined;
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
-  const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
   let offered: Capture | undefined;
   let cameraCapture: { readonly id: string; readonly descriptor: CameraCaptureDescriptor; readonly current: () => CameraCaptureDescriptor | undefined } | undefined;
@@ -373,6 +408,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   const observer = new MutationObserver(retireChanged);
   const retire = () => { offered = undefined; observer.takeRecords(); };
   const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; cameraCapture = undefined; };
+  const { current, close } = watchThinView(node, view, host, leave);
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
     matchesVisit(screen, capture.displayed)
     && host.performance.now() < capture.expires;
@@ -400,8 +436,6 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "aria-readonly", "aria-selected", "data-alpha-draft", "data-alpha-draft-revision",
       "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker, "data-screen-observe-only",
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder", "readonly"] });
-  node.ownerDocument.addEventListener("visibilitychange", leave);
-
   const bridge: ThinWebScreenBridge = {
     read() {
       leave();
@@ -594,7 +628,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   return () => {
     leave();
     observer.disconnect();
-    node.ownerDocument.removeEventListener("visibilitychange", leave);
+    close();
     if (surface.alphaThinScreen === bridge) delete surface.alphaThinScreen;
   };
 }

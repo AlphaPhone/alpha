@@ -112,13 +112,14 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "telegram", "askFirst", "leaveReview", "pendingReview"] as const;
+export const setupKeys = ["contacts", "contactSearch", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail", "wallet", "plan", "update", "slack", "telegram", "askFirst", "leaveReview", "pendingReview"] as const;
 
 /** The `fixture` clause that asks for the agent's own wallet, which the lever makes in `seed` as a `wallet` setup does. */
 const walletShown = /^Wallet showing a balance and an address$/i;
 
 /** Clauses the running phone checks before the owner's prompt. */
 export const checkedFixtures = {
+  absentMessageContact: "no contact or conversation named Bob",
   badgedMessages: "Home with unread messages, the Messages tile showing its badge and Home outside edit mode",
   drive: "No Google account connected",
   namedRelease: "Alpha 1.120 build 120 with no install history",
@@ -291,6 +292,9 @@ export function unmetOnPhone(world: Scene, clauses: readonly string[]): string[]
     const missingNumber = /^no contact and no conversation for (\d+)$/.exec(clause)?.[1];
     if (missingNumber) return names(missingNumber).length !== 0 || texts(missingNumber).length !== 0;
     switch (clause) {
+      case checkedFixtures.absentMessageContact:
+        return [...telephony.people.map((person) => person.displayName), ...Object.values(telephony.threadNames ?? {})]
+          .some((name) => name.toLowerCase().includes(clause.slice(clause.lastIndexOf(" ") + 1).toLowerCase()));
       case "SMS and address-book access granted": return telephony.sms !== "granted" || !telephony.contacts;
       case "SMS access granted": return telephony.sms !== "granted";
       case "all files access granted": return files.access !== "granted";
