@@ -25,7 +25,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.json.JSONException;
@@ -58,7 +57,18 @@ public final class AlphaCoreSignInHost {
     private volatile HeadlessSignInPlugin plugin;
     private final Map<String, Method> methods;
     private final Set<EventListener> listeners = new CopyOnWriteArraySet<>();
-    private final AtomicReference<String> pendingBrowserCaller = new AtomicReference<>();
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    // A manually reopened Welcome on a completed phone owns its return. Only that
+    // screen knows whether the owner has since left the sign-in step.
+    static String browserReturnPackage(String caller, String method, JSONObject options) {
+        if (caller == null || caller.isBlank() || AlphaIpcContract.CORE_PACKAGE.equals(caller)
+            || !BROWSER_METHODS.contains(method)) return null;
+        boolean selfReturning = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE.equals(caller)
+            && "startGoogle".equals(method) && options != null
+            && Boolean.TRUE.equals(options.opt(AlphaBillingReturnActivity.EXTRA_RESUME_RETURN));
+        return selfReturning ? null : caller;
+    }
 
     AlphaCoreSignInHost(Context context) {
         this.appContext = context.getApplicationContext();
@@ -112,7 +122,11 @@ public final class AlphaCoreSignInHost {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
-        dispatch(callingPackage, methodName, options, null, resolve, reject);
+        var caller = browserReturnPackage(callingPackage, methodName, options);
+        dispatch(callingPackage, methodName, options, null, data -> {
+            restoreCallerPackage(caller, data);
+            resolve.accept(data);
+        }, reject);
     }
 
     private void dispatch(String callingPackage, String methodName, JSONObject options, AlphaAgentService.SettingsSignOut hold,
@@ -136,12 +150,6 @@ public final class AlphaCoreSignInHost {
         if (method == null) {
             reject.accept("rejected", "Unsupported ElizaSignIn method: " + methodName);
             return;
-        }
-        if (BROWSER_METHODS.contains(methodName)
-            && callingPackage != null
-            && !callingPackage.isBlank()
-            && !AlphaIpcContract.CORE_PACKAGE.equals(callingPackage)) {
-            pendingBrowserCaller.set(callingPackage);
         }
         boolean launchedTrampoline = false;
         if (ACTIVITY_HOSTED_METHODS.contains(methodName) && AlphaCoreSignInActivity.current() == null) {
@@ -221,13 +229,14 @@ public final class AlphaCoreSignInHost {
             methodName,
             options,
             hold,
-            data -> pending.complete((data == null ? new JSONObject() : data).toString()),
+            resolvePending(browserReturnPackage(callingPackage, methodName, options), pending),
             (code, message) -> pending.complete(errorJson(code, message))
         );
         long timeoutMs = BROWSER_METHODS.contains(methodName) ? BROWSER_OAUTH_TIMEOUT_MS : STANDARD_TIMEOUT_MS;
         try {
             return pending.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception timedOut) {
+            pending.cancel(false);
             return errorJson("unavailable", "Sign-in request timed out");
         }
     }
@@ -253,16 +262,25 @@ public final class AlphaCoreSignInHost {
                 AlphaAgentService.onCloudSignInSettled(appContext, verdict);
             } catch (RuntimeException ignored) {
             }
-            String callerPkg = pendingBrowserCaller.getAndSet(null);
-            if (callerPkg != null && AlphaIpcContract.hasCoreSignature(appContext, callerPkg)) {
-                restoreCallerPackage(callerPkg);
-            }
             AlphaCoreSignInActivity.finishActive();
         }
     }
 
-    void restoreCallerPackage(String packageName) {
-        AlphaBillingReturnActivity.bringPackageToFront(appContext, packageName);
+    // Route the result of this request only. An overlapping rejection or a late reply
+    // must not take the first request's screen or reopen an expired browser visit.
+    Consumer<JSONObject> resolvePending(String caller, CompletableFuture<String> pending) {
+        return result -> {
+            if (pending.complete((result == null ? new JSONObject() : result).toString())) {
+                restoreCallerPackage(caller, result);
+            }
+        };
+    }
+
+    private void restoreCallerPackage(String caller, JSONObject result) {
+        if (caller == null || result == null || !result.has("verdict")) return;
+        if (AlphaIpcContract.hasCoreSignature(appContext, caller)) {
+            AlphaBillingReturnActivity.bringPackageToFront(appContext, caller);
+        }
     }
 
     private void openSignInSurface(String callingPackage, Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
