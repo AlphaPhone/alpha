@@ -671,7 +671,6 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const reviewed = share.state?.handoff.showing
     ? runtime.runSync(Effect.map(SharePages, ({ external }) => external.page))
     : undefined;
-  const nativeReview = reviewed !== undefined && !("load" in reviewed) ? reviewed : undefined;
   const booked = binding !== undefined && bookmarks.some((entry) => entry.url === binding.url);
   const canBookmark = library.can(booked ? { type: "unmark" } : { type: "mark", secure: state.secure, userInfo: false });
   const chooseBookmark = () => {
@@ -838,16 +837,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
           onNewPrivate={opening("Private")}
         />
       )}
-      <ConfirmDialog open={reviewed !== undefined && "load" in reviewed} title="Open private page?" confirmLabel="Open in browser"
-        onConfirm={() => void runtime.runPromise(confirmExternal())}
-        onCancel={() => void runtime.runPromise(cancelExternal())}>
-        The other browser may save {reviewed ? URL.parse(reviewed.url)?.host ?? reviewed.url : "this page"} in its history.
-      </ConfirmDialog>
-      <BrowserReview open={nativeReview !== undefined} title="Leave private browsing?" confirmLabel="Choose browser"
-        onConfirm={() => void runtime.runPromise(confirmExternal())}
-        onCancel={() => void runtime.runPromise(cancelExternal())}>
-        {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
-      </BrowserReview>
+      <PrivatePageReview runtime={runtime} reviewed={reviewed} />
       <AgentPageCard runtime={runtime} />
       <BrowserReadingSheet runtime={runtime} />
       <BrowserReview open={tabs.erasing === "Asked"} screen="asks" title="Clear browsing data?" confirmLabel="Clear data" destructive
@@ -857,6 +847,26 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
       </BrowserReview>
     </div>
     </div>
+  );
+}
+
+function PrivatePageReview({ runtime, reviewed }: Pick<BrowserProps, "runtime"> & {
+  reviewed: Effect.Success<typeof SharePages>["external"]["page"];
+}) {
+  const nativeReview = reviewed !== undefined && !("load" in reviewed) ? reviewed : undefined;
+  const onConfirm = () => void runtime.runPromise(confirmExternal());
+  const onCancel = () => void runtime.runPromise(cancelExternal());
+  return (
+    <>
+      <ConfirmDialog open={reviewed !== undefined && "load" in reviewed} title="Open private page?" confirmLabel="Open in browser"
+        onConfirm={onConfirm} onCancel={onCancel}>
+        The other browser may save {reviewed ? URL.parse(reviewed.url)?.host ?? reviewed.url : "this page"} in its history.
+      </ConfirmDialog>
+      <BrowserReview open={nativeReview !== undefined} title="Leave private browsing?" confirmLabel="Choose browser"
+        onConfirm={onConfirm} onCancel={onCancel}>
+        {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
+      </BrowserReview>
+    </>
   );
 }
 

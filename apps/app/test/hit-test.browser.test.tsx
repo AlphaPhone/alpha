@@ -7921,11 +7921,16 @@ describe("Browser hit-test", () => {
     await expect.poll(thinOffer).toEqual(calendarOffer);
     await actThin("Back to Privacy");
     await expect.element(calendarRow).toHaveFocus();
+    const inboxRow = page.getByRole("button", { name: "Inbox", exact: true });
+    inboxRow.element().scrollIntoView({ block: "start" });
+    await expect.poll(thinOffer).toEqual({
+      ...controlsInPrivacy, controls: controlsInPrivacy.controls.filter(({ label }) => label !== "Permissions"),
+    });
+    permissionsRow.element().scrollIntoView({ block: "start" });
     await expect.poll(thinOffer).toEqual(controlsInPrivacy);
     expect([settingsConnectionReads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
       .toEqual([previousReads + 2, ["privacy"], grantsBefore]);
 
-    const inboxRow = page.getByRole("button", { name: "Inbox", exact: true });
     const inboxBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
     const inboxHeading = page.getByRole("heading", { name: "Inbox", exact: true });
     const inboxOffer = {
