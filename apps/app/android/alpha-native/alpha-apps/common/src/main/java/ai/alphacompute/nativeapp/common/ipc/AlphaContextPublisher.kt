@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.ipc.IAlphaContextRegistry
+import ai.alphacompute.ipc.NativeSelection
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -32,31 +33,6 @@ object AlphaContextContract {
     const val MIN_LEASE_MS: Long = 1_000L
     const val DEFAULT_LEASE_MS: Long = 120_000L
     const val MAX_LEASE_MS: Long = 300_000L
-
-    private val SELECTED_OBJECT_KIND_PATTERN = Regex("^[a-z][a-z0-9-]{0,63}$")
-    private val SELECTED_OBJECT_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,511}$")
-    private val SELECTED_OBJECT_TOKEN_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,127}$")
-
-    fun sanitizeSelectedObject(candidate: SelectedObjectContext?): SelectedObjectContext? {
-        if (candidate == null) return null
-        val kind = candidate.kind.trim()
-        val id = candidate.id.trim()
-        if (!SELECTED_OBJECT_KIND_PATTERN.matches(kind) || !SELECTED_OBJECT_ID_PATTERN.matches(id)) {
-            return null
-        }
-        fun cleanToken(raw: String?): String? {
-            val trimmed = raw?.trim().orEmpty()
-            return trimmed.takeIf { it.isNotEmpty() && SELECTED_OBJECT_TOKEN_PATTERN.matches(it) }
-        }
-        return SelectedObjectContext(
-            kind = kind,
-            id = id,
-            revision = cleanToken(candidate.revision),
-            accountId = cleanToken(candidate.accountId),
-            sourceRevision = cleanToken(candidate.sourceRevision),
-            occurrenceId = cleanToken(candidate.occurrenceId),
-        )
-    }
 
     fun clampLeaseMs(requestedMs: Long): Long =
         requestedMs.coerceIn(MIN_LEASE_MS, MAX_LEASE_MS)
@@ -234,7 +210,11 @@ data class ForegroundContextSnapshot(
             ?.takeIf { it.isNotEmpty() }
 
         val safeBrowserPage = if (sensitive) null else sanitizeBrowserPage(browserPage)
-        val safeSelectedObject = if (sensitive) null else AlphaContextContract.sanitizeSelectedObject(selectedObject)
+        val safeSelectedObject = selectedObject?.takeIf {
+            !sensitive && NativeSelection.accepts(
+                view, screen, it.kind, it.id, it.revision, it.accountId, it.sourceRevision, it.occurrenceId,
+            )
+        }
 
         val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage, safeSelectedObject)
         if (full.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {

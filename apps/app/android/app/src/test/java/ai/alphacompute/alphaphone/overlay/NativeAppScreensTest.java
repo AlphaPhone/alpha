@@ -470,10 +470,12 @@ public final class NativeAppScreensTest {
         String validCtx = new JSONObject()
             .put("packageName", "ai.alphacompute.native.notes")
             .put("view", "notes")
+            .put("route", "/notes/note-42")
             .put("sensitive", false)
             .put("updatedAt", 1_000L)
             .put("expiresAt", 10_000L)
-            .put("snapshot", new JSONObject().put("selectedObject", new JSONObject()
+            .put("snapshot", new JSONObject().put("source", "native").put("screen", "editor")
+                .put("focusedEntityId", "note-42").put("selectedObject", new JSONObject()
                 .put("kind", "canonical-note")
                 .put("id", "note-42")
                 .put("revision", "1700000000")
@@ -487,6 +489,26 @@ public final class NativeAppScreensTest {
         assertEquals("note-42", selected.getString("id"));
         assertEquals("1700000000", selected.getString("revision"));
         assertFalse(selected.has("unexpectedField"));
+
+        var trash = parse("notes", "notes-trash", button("Close recently deleted"));
+        assertNotNull(trash);
+        assertFalse(AlphaNativeScreen.metadata(trash, "ai.alphacompute.native.notes", validCtx, 5_000L)
+            .getJSONObject("observation").has("selectedObject"));
+        for (JSONObject invalid : List.of(
+            new JSONObject(validCtx).put("sensitive", "false"),
+            new JSONObject(validCtx).put("updatedAt", "1000"),
+            new JSONObject(validCtx).put("expiresAt", 301_001L),
+            new JSONObject(validCtx).put("route", "/notes/note-99")
+        )) {
+            assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", invalid.toString(), 5_000L)
+                .getJSONObject("observation").has("selectedObject"));
+        }
+        for (Object invalid : List.of(7, JSONObject.NULL, "not valid", " v2")) {
+            JSONObject malformed = new JSONObject(validCtx);
+            malformed.getJSONObject("snapshot").getJSONObject("selectedObject").put("revision", invalid);
+            assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", malformed.toString(), 5_000L)
+                .getJSONObject("observation").has("selectedObject"));
+        }
 
         String sensitiveCtx = new JSONObject(validCtx).put("sensitive", true).toString();
         assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", sensitiveCtx, 5_000L)
@@ -503,13 +525,13 @@ public final class NativeAppScreensTest {
         assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.calendar", validCtx, 5_000L)
             .getJSONObject("observation").has("selectedObject"));
 
-        String badIdCtx = new JSONObject(validCtx)
-            .put("snapshot", new JSONObject().put("selectedObject", new JSONObject()
-                .put("kind", "canonical-note")
-                .put("id", "has spaces invalid")))
-            .toString();
-        assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", badIdCtx, 5_000L)
-            .getJSONObject("observation").has("selectedObject"));
+        for (Object invalid : List.of(7, JSONObject.NULL, "has spaces invalid")) {
+            JSONObject malformed = new JSONObject(validCtx).put("route", "/notes/" + invalid);
+            malformed.getJSONObject("snapshot").put("focusedEntityId", invalid.toString())
+                .getJSONObject("selectedObject").put("id", invalid);
+            assertFalse(AlphaNativeScreen.metadata(notesOffer, "ai.alphacompute.native.notes", malformed.toString(), 5_000L)
+                .getJSONObject("observation").has("selectedObject"));
+        }
 
         var walletOffer = parse("wallet", "wallet-pass-detail", button("Close pass"));
         assertNotNull(walletOffer);
@@ -519,5 +541,37 @@ public final class NativeAppScreensTest {
             .toString();
         assertFalse(AlphaNativeScreen.metadata(walletOffer, "ai.alphacompute.native.wallet", walletCtx, 5_000L)
             .getJSONObject("observation").has("selectedObject"));
+    }
+
+    @Test public void nativeSelectionsAreBoundToTheCurrentCalendarOrMapsLayer() throws Exception {
+        JSONObject selection = new JSONObject().put("kind", "canonical-calendar-event").put("id", "event-17")
+            .put("revision", "W/\"etag\"").put("accountId", "grant-1");
+        JSONObject snapshot = new JSONObject().put("source", "native").put("screen", "event_detail").put("selectedObject", selection);
+        JSONObject active = new JSONObject().put("view", "calendar").put("packageName", "ai.alphacompute.native.calendar")
+            .put("route", "alpha://calendar/event").put("sensitive", false).put("updatedAt", 1000L)
+            .put("expiresAt", 10_000L).put("snapshot", snapshot);
+        var event = parse("calendar", "calendar-event-detail", button("Close event"));
+        assertNotNull(event);
+        assertEquals("grant-1", AlphaNativeScreen.metadata(event, "ai.alphacompute.native.calendar", active.toString(), 5000L)
+            .getJSONObject("observation").getJSONObject("selectedObject").getString("accountId"));
+        selection.put("accountId", "invalid grant");
+        assertFalse(AlphaNativeScreen.metadata(event, "ai.alphacompute.native.calendar", active.toString(), 5000L)
+            .getJSONObject("observation").has("selectedObject"));
+
+        String maps = "ai.alphacompute.native.maps";
+        active.put("view", "maps").put("packageName", maps).put("route", "/maps/directions");
+        snapshot.put("screen", "directions");
+        selection.remove("accountId");
+        selection.put("kind", "map-route").put("id", "maps_9bb48a58-01de-4920-8a28-c6a5d71eb536").put("revision", "12");
+        var directions = parse("maps", "maps-directions", button("Close directions"));
+        var place = parse("maps", "maps-place-detail", button("Close place detail"));
+        assertNotNull(directions);
+        assertNotNull(place);
+        assertTrue(AlphaNativeScreen.metadata(directions, maps, active.toString(), 5000L).getJSONObject("observation").has("selectedObject"));
+        assertFalse(AlphaNativeScreen.metadata(place, maps, active.toString(), 5000L).getJSONObject("observation").has("selectedObject"));
+        selection.remove("revision");
+        assertFalse(AlphaNativeScreen.metadata(directions, maps, active.toString(), 5000L).getJSONObject("observation").has("selectedObject"));
+        selection.put("revision", "3").put("id", "osm-nominatim");
+        assertFalse(AlphaNativeScreen.metadata(directions, maps, active.toString(), 5000L).getJSONObject("observation").has("selectedObject"));
     }
 }

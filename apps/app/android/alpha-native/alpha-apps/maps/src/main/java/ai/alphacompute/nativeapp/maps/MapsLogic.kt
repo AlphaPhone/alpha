@@ -9,6 +9,7 @@ import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.SelectedObjectContext
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1058,7 +1059,34 @@ object MapsPlaceContactUtils {
     }
 }
 
-object MapsContextBuilder {
+// spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only"
+class MapsContextBuilder {
+    private data class Selection(val place: MapPlace, val directions: Boolean, val route: RoutePlan?, val fromFix: Boolean)
+
+    private var previous: Selection? = null
+    private var handle = ""
+    private var revision = 0L
+
+    private fun selection(state: MapsUiState): SelectedObjectContext? {
+        val directions = state.isNavigating || state.activeSheet == MapsSheet.DIRECTIONS
+        val place = state.selectedPlace?.takeIf {
+            (directions || state.activeSheet == MapsSheet.PLACE_DETAIL) && !it.unverifiedReference &&
+                !state.isLoadingRoute && !state.isSearching
+        }
+        if (place == null) {
+            previous = null
+            return null
+        }
+        val route = state.activeRoute?.takeIf { directions && it.validPreview && it.mode == state.travelMode }
+        val shown = Selection(place, directions, route, route != null && state.routeFromFix)
+        if (previous?.place != place) handle = "maps_${UUID.randomUUID()}"
+        if (previous != shown) revision++
+        previous = shown
+        // A route from the phone may only identify its destination.
+        val showRoute = route != null && !shown.fromFix && route.mode != TravelMode.TRANSIT
+        return SelectedObjectContext(if (showRoute) "map-route" else "map-place", handle, revision.toString())
+    }
+
     fun fromState(state: MapsUiState): ForegroundContextSnapshot {
         val screen = if (state.isNavigating) "navigation" else when (state.activeSheet) {
             MapsSheet.NONE -> "map"
@@ -1067,21 +1095,12 @@ object MapsContextBuilder {
             MapsSheet.PLACE_DETAIL -> "place-detail"
             MapsSheet.DIRECTIONS -> "directions"
         }
-        val selectedObject = if (state.isNavigating || state.activeSheet == MapsSheet.PLACE_DETAIL || state.activeSheet == MapsSheet.DIRECTIONS) {
-            state.selectedPlace?.let { place ->
-                val placeId = place.providerId.trim().ifEmpty { place.id.trim() }
-                if (placeId.isEmpty()) null else SelectedObjectContext(
-                    kind = if (state.isNavigating || state.activeSheet == MapsSheet.DIRECTIONS) "map-route" else "map-place",
-                    id = placeId,
-                )
-            }
-        } else null
         return ForegroundContextSnapshot(
             view = "maps",
             route = "/maps/$screen",
             screen = screen,
             summary = "Maps",
-            selectedObject = selectedObject,
+            selectedObject = selection(state),
         )
     }
 }

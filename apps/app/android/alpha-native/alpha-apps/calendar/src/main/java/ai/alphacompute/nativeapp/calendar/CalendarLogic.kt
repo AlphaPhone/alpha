@@ -2056,15 +2056,19 @@ object CalendarContextBuilder {
                 summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event",
             )
             selected != null -> {
-                val calendarVisible = state.calendars.none {
-                    it.id == selected.calendarId && it.source == selected.source && !it.detailsVisible
+                val calendar = state.calendars.singleOrNull {
+                    it.id == selected.calendarId && it.source == selected.source &&
+                        it.grantId == selected.grantId && it.origin == selected.origin
                 }
-                val selectedObject = if (calendarVisible) {
+                val uniqueEvent = state.events.singleOrNull { it.id == selected.id }
+                val selectedObject = if (calendar?.detailsVisible == true && uniqueEvent != null &&
+                    selected.eventId.isNotBlank() && state.pendingDeletion == null
+                ) {
                     SelectedObjectContext(
                         kind = if (selected.backedByLifeOps) "canonical-calendar-event" else "calendar-event",
-                        id = selected.eventId.ifBlank { selected.id },
-                        revision = selected.providerVersion?.takeIf { it.isNotBlank() },
-                        accountId = selected.grantId?.takeIf { it.isNotBlank() },
+                        id = selected.eventId,
+                        revision = selected.providerVersion,
+                        accountId = selected.grantId,
                     )
                 } else null
                 ForegroundContextSnapshot(

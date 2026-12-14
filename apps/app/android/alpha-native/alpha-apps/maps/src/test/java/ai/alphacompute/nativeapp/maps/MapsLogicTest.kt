@@ -662,7 +662,7 @@ class MapsLogicTest {
         assertEquals("Golden Gate", store.uiState.value.selectedPlace?.name)
         assertEquals(true to null, replies.last())
 
-        val snapshot = MapsContextBuilder.fromState(store.uiState.value)
+        val snapshot = MapsContextBuilder().fromState(store.uiState.value)
         assertEquals("maps", snapshot.view)
         assertEquals("place-detail", snapshot.screen)
         assertFalse(snapshot.toString().contains("Golden Gate"))
@@ -1448,30 +1448,47 @@ class MapsLogicTest {
     }
 
     @Test
-    fun contextPublishesOpaqueSelectedObjectForPlaceDetailAndNavigationOnly() {
+    fun contextBindsOpaqueDestinationAndRevisionWithoutSharingDeviceOrigins() {
+        val builder = MapsContextBuilder()
         val place = MapPlace(
             id = "place-42",
-            providerId = "osm-node-42",
+            providerId = "osm-nominatim",
             name = "Blue Bottle",
             address = "66 Mint St",
             point = GeoPoint(37.7825, -122.4079),
         )
-        val detailCtx = MapsContextBuilder.fromState(
-            MapsUiState(selectedPlace = place, activeSheet = MapsSheet.PLACE_DETAIL),
+        val details = MapsUiState(selectedPlace = place, activeSheet = MapsSheet.PLACE_DETAIL)
+        val detailCtx = builder.fromState(details)
+        val selected = requireNotNull(detailCtx.selectedObject)
+        assertEquals("map-place", selected.kind)
+        assertTrue(selected.id.startsWith("maps_"))
+        assertEquals(4, java.util.UUID.fromString(selected.id.removePrefix("maps_")).version())
+        assertEquals("1", selected.revision)
+        val encoded = detailCtx.toBoundedSnapshotJson()
+        for (privateValue in listOf(place.name, place.address, place.id, place.providerId, "37.7825")) {
+            assertFalse(encoded.contains(privateValue))
+        }
+        assertEquals(selected, builder.fromState(details.copy(zoom = 15.0)).selectedObject)
+        val directions = details.copy(activeSheet = MapsSheet.DIRECTIONS)
+        assertEquals("map-place", builder.fromState(directions).selectedObject?.kind)
+        val route = RoutePlan(
+            TravelMode.DRIVE, 1200.0, 240.0, listOf(GeoPoint(37.78, -122.41), place.point),
+            emptyList(), "OpenStreetMap", MapsDataSource.OPENSTREETMAP,
         )
-        assertEquals("map-place", detailCtx.selectedObject?.kind)
-        assertEquals("osm-node-42", detailCtx.selectedObject?.id)
-        assertFalse(detailCtx.toBoundedSnapshotJson().contains("Blue Bottle"))
-
-        val navCtx = MapsContextBuilder.fromState(
-            MapsUiState(selectedPlace = place, activeSheet = MapsSheet.DIRECTIONS, isNavigating = true),
-        )
-        assertEquals("map-route", navCtx.selectedObject?.kind)
-        assertEquals("osm-node-42", navCtx.selectedObject?.id)
-
-        val mapCtx = MapsContextBuilder.fromState(
-            MapsUiState(selectedPlace = place, activeSheet = MapsSheet.NONE, isNavigating = false),
-        )
-        assertNull(mapCtx.selectedObject)
+        val preview = directions.copy(activeRoute = route)
+        val chosen = requireNotNull(builder.fromState(preview).selectedObject)
+        assertEquals("map-route", chosen.kind)
+        assertEquals(selected.id, chosen.id)
+        assertTrue(chosen.revision != selected.revision)
+        val navigating = preview.copy(isNavigating = true, routeFromFix = true)
+        val destination = requireNotNull(builder.fromState(navigating).selectedObject)
+        assertEquals("map-place", destination.kind)
+        assertEquals(selected.id, destination.id)
+        assertTrue(destination.revision != chosen.revision)
+        val other = details.copy(selectedPlace = place.copy(id = "place-43"))
+        assertTrue(selected.id != requireNotNull(builder.fromState(other).selectedObject).id)
+        assertNull(builder.fromState(details.copy(activeSheet = MapsSheet.NONE)).selectedObject)
+        assertNull(builder.fromState(preview.copy(isLoadingRoute = true)).selectedObject)
+        assertTrue(selected.id != requireNotNull(MapsContextBuilder().fromState(details).selectedObject).id)
     }
 }

@@ -7,6 +7,7 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
+import ai.alphacompute.ipc.NativeSelection;
 import ai.alphacompute.ipc.NativeSettingsScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
@@ -1303,18 +1304,13 @@ final class AlphaNativeScreen {
             .put("revision", offer.revision()).put("controls", controls);
     }
 
-    private static final Pattern SELECTED_OBJECT_KIND = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
-    private static final Pattern SELECTED_OBJECT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,511}$");
-    private static final Pattern SELECTED_OBJECT_TOKEN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,127}$");
-    private static final Set<String> PROTECTED_SELECTED_VIEWS = Set.of("drive", "wallet", "assistant", "vault", HUD_VIEW);
-
     private static JSONObject metadata(Offer offer) throws JSONException {
         return metadata(offer, null, null, 0L);
     }
 
     static JSONObject metadata(Offer offer, String expectedPackage, String activeContextJson, long nowMs) throws JSONException {
         JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
-        JSONObject selectedObject = selectedObjectFromActiveContext(expectedPackage, offer.view(), activeContextJson, nowMs);
+        JSONObject selectedObject = selectedObjectFromActiveContext(expectedPackage, offer, activeContextJson, nowMs);
         if (selectedObject != null) {
             observation.put("selectedObject", selectedObject);
         }
@@ -1323,56 +1319,48 @@ final class AlphaNativeScreen {
                 offer.actions().isEmpty() && "notes".equals(offer.view()) && !NATIVE_NOTES_TRASH.equals(offer.layer())));
     }
 
-    static JSONObject selectedObjectFromActiveContext(
-        String expectedPackage, String expectedView, String activeContextJson, long nowMs
+    private static long contextTime(Object value) {
+        return value instanceof Long || value instanceof Integer ? ((Number) value).longValue() : -1L;
+    }
+
+    private static JSONObject selectedObjectFromActiveContext(
+        String expectedPackage, Offer offer, String activeContextJson, long nowMs
     ) {
-        if (expectedPackage == null || expectedPackage.isBlank()
-            || expectedView == null || expectedView.isBlank()
-            || activeContextJson == null || activeContextJson.isBlank()) {
-            return null;
-        }
-        String normalizedView = expectedView.trim().toLowerCase(Locale.ROOT);
-        if (PROTECTED_SELECTED_VIEWS.contains(normalizedView)
-            || NATIVE_WALLET.getPackageName().equals(expectedPackage)
-            || NATIVE_ASSISTANT.getPackageName().equals(expectedPackage)
-            || PHONE_USE_HUD.getPackageName().equals(expectedPackage)) {
-            return null;
-        }
+        if (expectedPackage == null || activeContextJson == null || activeContextJson.isBlank()) return null;
         try {
             JSONObject ctx = new JSONObject(activeContextJson);
-            if (ctx.optBoolean("sensitive", true)) {
-                return null;
-            }
-            if (!expectedPackage.equals(ctx.optString("packageName", ""))
-                || !expectedView.equals(ctx.optString("view", ""))) {
-                return null;
-            }
-            long updatedAt = ctx.optLong("updatedAt", -1L);
-            long expiresAt = ctx.optLong("expiresAt", -1L);
-            if (updatedAt <= 0L || expiresAt <= updatedAt || nowMs < updatedAt || nowMs >= expiresAt) {
-                return null;
-            }
+            if (!Boolean.FALSE.equals(ctx.opt("sensitive")) || !expectedPackage.equals(ctx.opt("packageName"))
+                || !offer.view().equals(ctx.opt("view"))) return null;
+            long updatedAt = contextTime(ctx.opt("updatedAt"));
+            long expiresAt = contextTime(ctx.opt("expiresAt"));
+            if (updatedAt <= 0L || expiresAt <= updatedAt || nowMs < updatedAt || nowMs >= expiresAt
+                || expiresAt - updatedAt > AlphaIpcContract.MAX_CONTEXT_LEASE_MS) return null;
             JSONObject snapshot = ctx.optJSONObject("snapshot");
-            JSONObject candidate = snapshot == null ? null : snapshot.optJSONObject("selectedObject");
-            if (candidate == null) {
-                return null;
-            }
-            String kind = candidate.optString("kind", "").trim();
-            String id = candidate.optString("id", "").trim();
-            if (!SELECTED_OBJECT_KIND.matcher(kind).matches() || !SELECTED_OBJECT_ID.matcher(id).matches()) {
-                return null;
-            }
+            if (snapshot == null || !"native".equals(snapshot.opt("source"))
+                || !(snapshot.opt("screen") instanceof String screen)) return null;
+            JSONObject candidate = snapshot.optJSONObject("selectedObject");
+            if (candidate == null || !(candidate.opt("kind") instanceof String kind)
+                || !(candidate.opt("id") instanceof String id)) return null;
+            // The registry lease can outlive the layer that published it.
+            boolean matches = switch (offer.layer()) {
+                case "notes-editor" -> NATIVE_NOTES.equals(expectedPackage) && "editor".equals(screen)
+                    && ("/notes/" + id).equals(ctx.opt("route")) && id.equals(snapshot.opt("focusedEntityId"));
+                case "calendar-event-detail" -> CALENDAR_PACKAGE.equals(expectedPackage) && "event_detail".equals(screen)
+                    && "alpha://calendar/event".equals(ctx.opt("route"));
+                case "maps-place-detail", "maps-directions" -> NATIVE_MAPS.getPackageName().equals(expectedPackage)
+                    && offer.layer().equals("maps-" + screen) && ("/maps/" + screen).equals(ctx.opt("route"));
+                default -> false;
+            };
+            if (!matches) return null;
             JSONObject clean = new JSONObject().put("kind", kind).put("id", id);
             for (String optionalKey : List.of("revision", "accountId", "sourceRevision", "occurrenceId")) {
-                if (candidate.isNull(optionalKey)) continue;
-                Object rawValue = candidate.opt(optionalKey);
-                if (!(rawValue instanceof String str)) continue;
-                String trimmed = str.trim();
-                if (!trimmed.isEmpty() && SELECTED_OBJECT_TOKEN.matcher(trimmed).matches()) {
-                    clean.put(optionalKey, trimmed);
-                }
+                if (!candidate.has(optionalKey)) continue;
+                if (!(candidate.opt(optionalKey) instanceof String value)) return null;
+                clean.put(optionalKey, value);
             }
-            return clean;
+            return NativeSelection.accepts(offer.view(), screen, kind, id, (String) clean.opt("revision"),
+                (String) clean.opt("accountId"), (String) clean.opt("sourceRevision"), (String) clean.opt("occurrenceId"))
+                ? clean : null;
         } catch (JSONException invalid) {
             return null;
         }

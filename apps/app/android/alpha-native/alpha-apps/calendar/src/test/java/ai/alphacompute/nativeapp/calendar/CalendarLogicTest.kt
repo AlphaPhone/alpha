@@ -2665,6 +2665,8 @@ class CalendarLogicTest {
             accountName = "work@example.com",
             source = CalendarSource.AGENT,
             writable = true,
+            grantId = "grant-work",
+            origin = CalendarOrigin("google", "remote", "work"),
             detailsVisible = true,
         )
         val hiddenCal = visibleCal.copy(id = "cal-hidden", detailsVisible = false)
@@ -2679,6 +2681,7 @@ class CalendarLogicTest {
             endEpochMs = 3_600_000L,
             providerVersion = "v3",
             grantId = "grant-work",
+            origin = visibleCal.origin,
             backedByLifeOps = true,
         )
         val hiddenEvent = visibleEvent.copy(id = "ev-2", eventId = "remote-2", calendarId = "cal-hidden")
@@ -2696,6 +2699,17 @@ class CalendarLogicTest {
 
         val hiddenCtx = CalendarContextBuilder.fromState(detailState.copy(selectedEventId = hiddenEvent.id), utc)
         assertNull(hiddenCtx.selectedObject)
+
+        for (accounts in listOf(
+            emptyList(),
+            listOf(visibleCal.copy(grantId = "grant-personal")),
+            listOf(visibleCal.copy(origin = null)),
+            listOf(visibleCal, visibleCal.copy(detailsVisible = false)),
+        )) {
+            assertNull(CalendarContextBuilder.fromState(detailState.copy(calendars = accounts), utc).selectedObject)
+        }
+        val ambiguous = detailState.copy(events = listOf(visibleEvent, hiddenEvent.copy(id = visibleEvent.id)))
+        assertNull(CalendarContextBuilder.fromState(ambiguous, utc).selectedObject)
 
         val draftCtx = CalendarContextBuilder.fromState(
             detailState.copy(draft = CalendarDraft(visit = 1L, editingEvent = visibleEvent, startDate = fixedToday, endDate = fixedToday)),
