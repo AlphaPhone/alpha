@@ -972,7 +972,6 @@ public final class AlphaFloatingOverlayController implements
         this.secureDrafts = new AlphaOverlayDraftStore(appContext, chatClient);
         this.keyguardHidden = isDeviceLocked();
         this.customPosition = AlphaDockLayoutPolicy.load(this.appContext);
-        this.seeScreenEnabled = querySeeScreenEnabled();
         AlphaAccessibilityService.setOverlayLifecycleListener(this);
         AlphaUiControlExecutor.setOverlayBridge(this);
         registerScreenReceiver();
@@ -1312,7 +1311,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean requestAssistEntry(AssistSource source, PillAction action, long expires, String query) {
-        var openingScreen = source == AssistSource.QUICK_SETTINGS ? null : prepareExternalScreen();
+        var openingScreen = prepareExternalScreen(source != AssistSource.QUICK_SETTINGS);
         AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires, openingScreen, query);
         assistEntry = opening;
         if (AlphaVoiceInteractionService.showScreenEntry(appContext, opening.token())) {
@@ -1329,7 +1328,14 @@ public final class AlphaFloatingOverlayController implements
     }
 
     AlphaOverlayChatClient.ScreenSnapshot prepareExternalScreen() {
-        return seeScreenEnabled && mode != Mode.SHEET && !isDeviceLocked() ? chatClient.captureUnderlyingScreen(true) : null;
+        return prepareExternalScreen(true);
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private AlphaOverlayChatClient.ScreenSnapshot prepareExternalScreen(boolean capture) {
+        if (rootView == null && !isDeviceLocked()) refreshSeeScreenPreference();
+        return capture && seeScreenEnabled && mode != Mode.SHEET && !isDeviceLocked()
+            ? chatClient.captureUnderlyingScreen(true) : null;
     }
 
     void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit) {

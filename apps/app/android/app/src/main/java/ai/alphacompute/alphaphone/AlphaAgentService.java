@@ -582,13 +582,13 @@ public final class AlphaAgentService extends AgentService {
     if (context == null || startAction == null) return false;
     Context appContext = context.getApplicationContext();
     if (!isUnlockedForegroundUser(appContext) || held(appContext)) return false;
-    boolean updatePaused = pausedForUpdate();
+    if (pausedForUpdate()) return false;
     TextSelection selected = textSelection(appContext);
     if (selected.missingKey()) return false;
     boolean useLocal = selected.usesLocalRunner(appContext);
     boolean hasCloud = !useLocal && hasCloudCredentials(appContext);
     String state = status(appContext).optString("state", "");
-    if (!shouldAutoStartOnEnsure(state, true, false, updatePaused, useLocal, hasCloud)) {
+    if (!shouldAutoStartOnEnsure(state, true, false, false, useLocal, hasCloud)) {
       return false;
     }
     long prev = LAST_AUTO_START_ATTEMPT_MS.get();

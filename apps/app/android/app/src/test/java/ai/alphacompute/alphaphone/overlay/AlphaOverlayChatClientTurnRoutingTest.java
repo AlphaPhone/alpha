@@ -935,7 +935,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
                 client.setTransientRetryBackoffMsForTest(1L);
                 client.sendPrompt("Explain this", externalWindow(), true, false, null, null, visible::get, null);
-                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                boolean finished = listener.settled.get().await(5, TimeUnit.SECONDS);
+                assertTrue("Timed out in " + (revoke ? "permission withdrawal" : "window change")
+                    + ", stream requests=" + sent.size(), finished);
                 assertEquals(1, sent.size());
                 assertTrue(sent.get(0).getString("text").contains("Private summary"));
                 assertEquals("https://example.com/visible", sent.get(0).getJSONObject("metadata")
@@ -1191,7 +1193,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 client.setTransientRetryBackoffMsForTest(5L);
                 CountDownLatch latch = listener.resetLatch();
                 client.sendPrompt("Run action " + i, null, false, false, null, null);
-                assertTrue("case " + i, latch.await(5, TimeUnit.SECONDS));
+                boolean finished = latch.await(5, TimeUnit.SECONDS);
+                assertTrue("Timed out in case " + i + ", conversations created=" + createCount.get()
+                    + ", stream requests=" + streamPaths.size() + ", responses prepared=" + attempts.get(), finished);
                 assertEquals("case " + i, 1, attempts.get());
                 assertEquals("case " + i, 1, listener.errors.size());
             }
