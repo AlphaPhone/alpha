@@ -2430,6 +2430,12 @@ together can include both. A request for available fields excludes
 disabled fields. Before showing a local selection, the phone checks the
 whole description again, including controls left out of the question.
 
+When the owner asks for one enabled button, field or tab, Alpha names
+one complete label of that kind from the current shared controls.
+It skips disabled controls and controls that need approval. A requested
+word count applies to the whole label. If none fits, Alpha says there
+is no match. Naming a control never activates it or changes the view.
+
 When the owner's whole request names one offered button, tab or field,
 the planner can limit the proposal to that control and the exact text
 the owner supplied. It can resolve a role such as “the Keypad tab” or

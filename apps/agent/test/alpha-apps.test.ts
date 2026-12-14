@@ -4089,6 +4089,37 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(enabled).toMatchObject({ tools: [], toolChoice: "none" });
         expect(JSON.stringify(enabled)).toContain("Search cities");
         expect(JSON.stringify(enabled)).not.toMatch(/Region|Close add city|London|description is partial/u);
+        const oneButton = "Name one enabled button here in two words";
+        const tabs = {
+          view: "browser", reading: { layer: "browser-switcher", text: "Tabs" },
+          displayed: [
+            { role: "button", label: "Back to page" }, { role: "button", label: "New tab", disabled: true },
+            { role: "button", label: "Open tab in position 1" },
+          ],
+        } as const;
+        expect(await ask(oneButton, tabs)).toMatchObject({ text: "[answer] No match", toolCalls: [] });
+        expect(await ask("Identify an available button on this screen", tabs))
+          .toMatchObject({ text: "[answer] Back to page", toolCalls: [] });
+        const canAdd = { ...tabs, displayed: [
+          { role: "field", label: "Find tabs", value: "private query" },
+          { role: "button", label: "Close all", consequence: "destructive" },
+          { role: "button", label: "New tab" },
+        ] } as const;
+        expect(await ask(oneButton, canAdd)).toMatchObject({ text: "[answer] New tab", toolCalls: [] });
+        expect(await ask("Name one enabled field here", canAdd)).toMatchObject({ text: "[answer] Find tabs", toolCalls: [] });
+        for (const change of [{ sensitive: true }, { staleReadback: true }, { signed: false }, { expired: true }]) {
+          expect(await ask(oneButton, { ...canAdd, ...change })).toMatchObject(unavailable);
+        }
+        const sharedButton = { ...canAdd, hosted: true, hostScreen: 'view: browser\n- button "New tab"' };
+        for (const options of [sharedButton, { ...sharedButton, retryCue: "Note from the agent host, not the person: try again" }]) {
+          const planned = await ask(oneButton, options);
+          expect(planned).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(planned)).toContain("New tab");
+          expect(JSON.stringify(planned)).not.toMatch(/Find tabs|Close all|private query/u);
+        }
+        expect(JSON.stringify(await ask(oneButton, { ...sharedButton, hostScreen: 'view: browser\n- button "Close all"' })))
+          .not.toContain("New tab");
+        expect(await ask(oneButton + " and press it", sharedButton)).toMatchObject({ toolChoice: "auto" });
         selection = () => ({ text: "2" });
         for (const askForNames of ["List the field names", cityQuestion]) {
           expect(await ask(askForNames, busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
