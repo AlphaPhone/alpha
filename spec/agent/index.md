@@ -755,17 +755,19 @@ a matching lookup Alpha says it could not verify the messages.
 A Slack history request stays in Slack. To summarize a message from
 Slackbot, verify the conversation and sender there. A private request
 for the latest Slackbot message requires a current direct conversation
-lookup. Formatting instructions do not change the recipient. Ask the
+lookup. The other member and the sender of the latest incoming message
+must both have Slackbot's member ID. A display name alone cannot verify
+either. If those IDs are missing, say the message could not be verified.
+Formatting instructions do not change the recipient. Ask the
 planner once more if it skipped the read. A request about Slackbot, a
 named channel or several sources does not select that direct conversation.
-If Slack is signed
-out or no conversation matches, say so. A missing result never permits
+If Slack is signed out or no conversation matches, say so. A missing result never permits
 a substitute read of phone texts, even after another Slack lookup.
 The system members' IDs and mentions identify Slack even when a
 conversation is missing.
 
 ```quint
-pure val slackSearchGuidance: str = "For unread Slack, list unread conversations this turn. Use only returned names and verified counts, state lower bounds and gaps, and leave messages unread. Unread channels exclude DMs and group DMs. Say that Slack may not have counted every conversation. For a named person, read their direct conversation. If it is empty, say so. Never infer a workspace. Clarify ambiguous people or workspaces. Distinguish sign-in requirements from provider failure. The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
+pure val slackSearchGuidance: str = "For unread Slack, list unread conversations this turn. Use only returned names and verified counts, state lower bounds and gaps, and leave messages unread. Unread channels exclude DMs and group DMs. Say that Slack may not have counted every conversation. For a named person, read their direct conversation. If it is empty, say so. Never infer a workspace. Clarify ambiguous people or workspaces. Distinguish sign-in requirements from provider failure. The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. For the latest Slackbot DM, verify USLACKBOT as both the direct peer and the sender. If either ID is missing, say you could not verify the message. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
 pure val slackSendGuidance: str = "To send a direct message to a named person, set person to their name and text to the exact quoted words if provided, even if they are phrased as a title. Slack messages have a body only. After preparing it, direct the owner to review the draft in Slack."
 ```
 

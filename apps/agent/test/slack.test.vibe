@@ -202,7 +202,7 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     }
   })
 
-  it("requires an incoming Slackbot message before accepting a summary of the direct conversation", async () => {
+  it("requires member IDs for the direct peer and the latest incoming Slackbot message", async () => {
     const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
     const owner = stringToUuid("slack-owner")
     const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
@@ -216,16 +216,33 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     if (!check) throw new Error("Missing Slackbot reply check")
     const sent = { ts: "1700000002.000000", user: "Maya", text: "When is the review?", replies: 0 }
     const received = { ts: "1700000001.000000", user: "Slackbot", text: "Review on Friday", replies: 0 }
-    const page = (...messages: (typeof sent)[]) => ({
+    const page = (...messages: (typeof sent & { userId?: string })[]) => ({
       action: read.name, params: { person: "Slackbot", limit: 20 },
       result: { success: true, data: { workspace: "Alpha Team", channel: "D012345", messages } },
     })
     const summary = "Slackbot says the review is Friday."
     expect(check(summary, [page(sent)])?.fixed).toBe("I couldn’t verify a message from Slackbot in that conversation.")
     expect(check(summary, [page({ ...received, user: "Slackbot Support" })])?.fixed).toBeDefined()
-    expect(check(summary, [page(sent, received)])).toBeUndefined()
-    expect(check(summary, [page({ ...received, user: "USLACKBOT" })])).toBeUndefined()
-    expect(check(summary, [page()])?.fixed).toBe("Slack returned no messages in that direct conversation.")
+    expect(check(summary, [page(sent, received)])?.fixed).toBeDefined()
+    expect(check(summary, [page({ ...received, user: "USLACKBOT" })])?.fixed).toBeDefined()
+    const direct = (step: ReturnType<typeof page>, peer = "USLACKBOT", channel = "D012345") => ({
+      ...step, result: { ...step.result, data: { ...step.result.data, peer, channel } },
+    })
+    const incoming = { ...received, user: "Service notices", userId: "USLACKBOT" }
+    const outgoing = { ...sent, userId: "U012345" }
+    const verified = page(outgoing, incoming)
+    expect(check(summary, [verified])?.fixed).toBeDefined()
+    expect(check(summary, [direct(verified, "U012345")])?.fixed).toBeDefined()
+    expect(check(summary, [direct(verified, "USLACKBOT", "C012345")])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page(received))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page({ ...received, userId: "U012345" }))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page({ ...incoming, ts: "unknown" }))])?.fixed).toBeDefined()
+    const blank = { ...incoming, ts: "1700000003.000000", text: " " }
+    expect(check(summary, [direct(page(incoming, blank))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(page(blank, incoming))])?.fixed).toBeDefined()
+    expect(check(summary, [direct(verified)])).toBeUndefined()
+    expect(check(summary, [page()])?.fixed).toBe("I couldn’t verify a message from Slackbot in that conversation.")
+    expect(check(summary, [direct(page())])?.fixed).toBe("Slack returned no messages in that direct conversation.")
     const refusal = "You have no direct messages with Slackbot in Alpha Team."
     expect(check(summary, [{ ...page(), result: {
       success: false, verifiedUserFacing: true, userFacingText: refusal, data: { refusal: "no-direct" },

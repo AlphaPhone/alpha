@@ -74,10 +74,15 @@ const sendParameters = Schema.decodeUnknownOption(Schema.Struct({
 const refusalData = Schema.decodeUnknownOption(Schema.Struct({
   refusal: Schema.String,
 }))
-const isSlackbotMessage = Schema.is(Schema.Struct({
-  user: Schema.String.check(Schema.isPattern(/^(?:slackbot|uslackbot)$/i)),
-  ts: Schema.NonEmptyString,
-  text: Schema.String.check(Schema.isPattern(/\S/u)),
+const slackbotId = "USLACKBOT"
+const slackbotHistory = Schema.decodeUnknownOption(Schema.Struct({
+  channel: Schema.String.check(Schema.isPattern(/^D[A-Z0-9]{6,}$/u)),
+  peer: Schema.Literal(slackbotId),
+  messages: Schema.Array(Schema.Struct({
+    userId: Schema.NonEmptyString,
+    ts: Schema.String.check(Schema.isPattern(/^[1-9]\d{0,9}(?:\.\d{1,6})?$/u)),
+    text: Schema.String,
+  })),
 }))
 
 const relativeDateToken = /"(?:[^"\\]|\\.)*(?:"|$)|(^|\s)(on|after|before):(today|yesterday)(?=\s|$)/gi
@@ -200,11 +205,20 @@ function checkSlackAnswer(action: Action, planner: SlackPlanner): void {
       const result = lookup?.result
       let fixed = result?.verifiedUserFacing && (!result.success || result.turnComplete)
         ? result.userFacingText ?? required.notRead : required.notRead
-      if (action.name === readAction && result?.success && Array.isArray(result.data?.messages)) {
-        if (result.data.messages.length === 0) fixed = "Slack returned no messages in that direct conversation."
-        else if (readString(lookup?.params ?? {}, "person")?.toLowerCase() === "slackbot" && !result.data.messages.some(isSlackbotMessage)) {
-          fixed = "I couldn’t verify a message from Slackbot in that conversation."
-        } else return undefined
+      if (action.name === readAction && result?.success) {
+        const messages = result.data?.messages
+        const person = readString(lookup?.params ?? {}, "person")?.toLowerCase()
+        const empty = "Slack returned no messages in that direct conversation."
+        if (person === "slackbot" || person === "uslackbot") {
+          const page = Option.getOrUndefined(slackbotHistory(result.data))
+          const latest = page?.messages.filter((row) => row.userId === slackbotId)
+            .sort((a, b) => Number(b.ts) - Number(a.ts))[0]
+          if (latest?.text.trim()) return undefined
+          fixed = page?.messages.length === 0 ? empty : "I couldn’t verify a message from Slackbot in that conversation."
+        } else if (Array.isArray(messages)) {
+          if (messages.length > 0) return undefined
+          fixed = empty
+        }
       }
       return reply.trim() === fixed ? undefined : { note: "Use only the verified Slack result or its refusal.", fixed }
     }
@@ -251,7 +265,7 @@ function requireSlackConversation(action: Action, planner: SlackPlanner): void {
     return !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
   }
   const note = (person: string) => person === "slackbot"
-    ? "Find SLACK_READ_MESSAGES with tool_search. Use run_action with person Slackbot and limit 20. Use only a verified incoming Slackbot message. If no conversation is available, report that result. Do not search other conversations or phone messages."
+    ? "Find SLACK_READ_MESSAGES with tool_search. Use run_action with person Slackbot and limit 20. Use only the latest incoming message with USLACKBOT as both peer and sender. A display name alone is insufficient. If no conversation is available, report that result. Do not search other conversations or phone messages."
     : "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
   turnNotes.set(action, (_runtime, message) => {
     const person = target(message)
