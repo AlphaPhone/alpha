@@ -59,6 +59,7 @@ import org.json.JSONObject;
 final class AlphaNativeScreen {
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final long CALL_TIMEOUT_MS = 5_000;
+    private static final long WEBVIEW_READ_TIMEOUT_MS = 9_000;
     private static final long CAMERA_DESTINATION_TIMEOUT_MS = 12_000;
     private static final long MEDIA_START_CALL_TIMEOUT_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS
         + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
@@ -1769,11 +1770,17 @@ final class AlphaNativeScreen {
     void describe(DescriptionRequest request) {
         var reply = request.reply();
         if (!request.current().getAsBoolean()) {
+            if (BuildConfig.DEBUG) Log.d("AlphaNativeScreen", "event=screen_read reason=RETIRED_TURN");
             reply.accept(null);
             return;
         }
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || readBusy()) {
+        if (!current(target)) {
+            if (BuildConfig.DEBUG) Log.d("AlphaNativeScreen", "event=screen_read reason=" + (target == null ? "NO_TARGET" : "NOT_CURRENT"));
+            reply.accept(null);
+            return;
+        }
+        if (target.app().localAssistant() || readBusy()) {
             reply.accept(null);
             return;
         }
@@ -1882,13 +1889,15 @@ final class AlphaNativeScreen {
     }
 
     private final class PendingRead {
-        private final long started = BuildConfig.DEBUG ? SystemClock.elapsedRealtime() : 0L;
+        private final long started = SystemClock.elapsedRealtime();
+        private final long expires;
         private final BooleanSupplier live;
         private final Consumer<Offer> reply;
         private final CancellationSignal signal = new CancellationSignal();
         private final Runnable timeout = () -> cancel(ReadOutcome.TIMEOUT);
 
-        private PendingRead(BooleanSupplier live, Consumer<Offer> reply) {
+        private PendingRead(long budget, BooleanSupplier live, Consumer<Offer> reply) {
+            this.expires = started + budget;
             this.live = live;
             this.reply = reply;
         }
@@ -1919,7 +1928,8 @@ final class AlphaNativeScreen {
             }
             ReadOutcome outcome;
             Offer offer = null;
-            if (!live.getAsBoolean()) outcome = ReadOutcome.CANCELLED;
+            if (SystemClock.elapsedRealtime() >= expires) outcome = ReadOutcome.TIMEOUT;
+            else if (!live.getAsBoolean()) outcome = ReadOutcome.CANCELLED;
             else if (!current(target)) outcome = ReadOutcome.NOT_CURRENT;
             else {
                 try {
@@ -1937,9 +1947,10 @@ final class AlphaNativeScreen {
     }
 
     private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
-        PendingRead reading = new PendingRead(live, reply);
+        long budget = ThinNotesObservation.profileFor(target.app().activity()) == null ? CALL_TIMEOUT_MS : WEBVIEW_READ_TIMEOUT_MS;
+        PendingRead reading = new PendingRead(budget, live, reply);
         pendingRead = reading;
-        handler.postDelayed(reading.timeout, CALL_TIMEOUT_MS);
+        handler.postDelayed(reading.timeout, budget);
         try {
             session.requestDirectActions(target.activity(), reading.signal, context.getMainExecutor(), actions -> reading.receive(target, actions));
         } catch (RuntimeException unavailable) {

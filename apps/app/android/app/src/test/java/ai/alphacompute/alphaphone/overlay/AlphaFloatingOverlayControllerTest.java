@@ -2195,6 +2195,40 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(List.of(newTab), android.presses);
             task.overlay.chatClientForTest().close();
         }
+        try (var host = Robolectric.buildActivity(Activity.class).setup()) {
+            var browserApp = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.THIN_ACTIVITY);
+            var task = new ComposingControls(host.get(), false, browserApp);
+            NativeActions android = org.robolectric.shadow.api.Shadow.extract(getField(task.screen, "session"));
+            var extras = new Bundle();
+            extras.putString(ThinNotesObservation.OFFER, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-find","revision":8,
+                 "controls":[{"role":"field","label":"Find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                             {"role":"button","label":"Close find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+                """);
+            var webFind = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+            var results = new ArrayList<AlphaNativeScreen.Description>();
+            var main = shadowOf(Looper.getMainLooper());
+            task.visit.describe(() -> true, results::add);
+            main.idleFor(java.time.Duration.ofMillis(8_545));
+            assertTrue(results.isEmpty());
+            android.reads.get(0).reply().accept(List.of(webFind));
+            assertEquals("browser-find", results.get(0).metadata().getJSONObject("screen").getString("layer"));
+            assertTrue(results.get(0).current().getAsBoolean());
+            task.visit.describe(() -> true, results::add);
+            assertFalse(results.get(0).current().getAsBoolean());
+            main.idleFor(java.time.Duration.ofSeconds(9));
+            assertTrue(android.reads.get(1).signal().isCanceled());
+            assertNull(results.get(1));
+            task.visit.describe(() -> true, results::add);
+            android.reads.get(1).reply().accept(List.of(webFind));
+            assertEquals(2, results.size());
+            task.screen.forgetForeground();
+            android.reads.get(2).reply().accept(List.of(webFind));
+            assertEquals(3, results.size());
+            assertNull(results.get(2));
+            assertTrue(android.presses.isEmpty());
+            task.overlay.chatClientForTest().close();
+        }
         var tab = nativeAction("browser", "browser-tabs", "button", "Open tab in position 8");
         var tabs = AlphaNativeScreen.Offer.parse(browser, List.of(tab,
             nativeAction("browser", "browser-tabs", "button", "Back to page")), 2);

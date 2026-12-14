@@ -832,7 +832,13 @@ the empty field open. Neither action submits another search. The elected Assista
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
-content. The original native offer and its renderer handle each last at
+content. A signed standalone WebView can take up to nine seconds to
+return its current controls within Core's ten-second request. This wait
+applies only to reading. Losing the foreground visit, withdrawing consent
+or reaching the deadline discards the response. A late response cannot
+replace a later reading or repeat an action.
+
+The original native offer and its renderer handle each last at
 most three minutes, within the original Core screen turn's deadline.
 Leaving that visit, changing the control, withdrawing screen access or
 using the offer can end it sooner. A late proposal never takes a new

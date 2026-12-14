@@ -2444,6 +2444,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             JSONObject peer = readScreen || listener.chatHeight() != null
                 ? residentStatus(channel, epoch, readScreen ? CONTROL_TIMEOUT_MS : 750L) : null;
             boolean acceptsContext = peer != null && peer.opt("serverInstanceId") instanceof String instance && !instance.isEmpty();
+            if (BuildConfig.DEBUG && readScreen && !acceptsContext) Log.d(TAG, "event=screen_read reason=AGENT_UNCONFIRMED");
             AlphaNativeScreen.Description description = acceptsContext && readScreen ? readNativeOffer(notes, turnCurrent) : null;
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
@@ -3214,7 +3215,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private AlphaNativeScreen.Description readNativeOffer(NotesReader notes, BooleanSupplier current) throws InterruptedException {
         var turn = activeLeaseTurn.get();
-        if (turn == null || !current.getAsBoolean()) return null;
+        if (turn == null || !current.getAsBoolean()) {
+            if (BuildConfig.DEBUG) Log.d(TAG, "event=screen_read reason=NO_LIVE_TURN");
+            return null;
+        }
         var offered = new CompletableFuture<AlphaNativeScreen.Description>();
         turn.pending = offered;
         long started = SystemClock.elapsedRealtime();
