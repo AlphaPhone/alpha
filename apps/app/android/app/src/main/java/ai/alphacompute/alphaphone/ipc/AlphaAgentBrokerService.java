@@ -173,11 +173,13 @@ public final class AlphaAgentBrokerService extends Service {
     private enum Kind { CALL, FEED, STATUS, READ_REPLY }
 
     private static final String ASSISTANT = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE;
-    private static final Pattern READ_SUB = Pattern.compile("assistant-read-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}");
+    private static final String READ_UUID = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
+    private static final Pattern READ_SUB = Pattern.compile("assistant-read-" + READ_UUID);
+    private static final Pattern READ_CALL = Pattern.compile("msg-" + READ_UUID);
 
     static boolean admitsReadSubscription(String pkg, String sub, String call) {
         return ASSISTANT.equals(pkg) && sub != null && READ_SUB.matcher(sub).matches()
-            && call != null && call.matches("msg-[a-f0-9]{8}");
+            && call != null && READ_CALL.matcher(call).matches();
     }
 
     private final class ActiveHandle implements IBinder.DeathRecipient {

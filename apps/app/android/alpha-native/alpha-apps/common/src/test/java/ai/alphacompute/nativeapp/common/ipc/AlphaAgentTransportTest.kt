@@ -322,8 +322,11 @@ class AlphaAgentTransportTest {
 
     @Test
     fun onlyAMissingReadRequestIdGetsANewIdentity() {
-        val frame = BrokerRequestFrame("msg-1", "POST", "/api/conversations/conv-1/messages", """{"text":"Check"}""")
+        val call = ChatTurnTickets { _, _ -> }.start().invoke()
+        val frame = BrokerRequestFrame(call, "POST", "/api/conversations/conv-1/messages", """{"text":"Check"}""")
         val (subscription, post) = frame.withReadSubscription()
+        assertTrue(post.callId.startsWith("msg-") && calendarRequestKey.matches(post.callId.removePrefix("msg-")))
+        assertEquals(call, post.callId)
         val sent = JSONObject(requireNotNull(post.bodyJson))
         val id = sent.getString("clientMessageId")
         assertEquals("assistant-read-$id", subscription)
