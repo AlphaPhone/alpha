@@ -152,7 +152,7 @@
         <service
             android:name=".AlphaQuickSettingsTileService"
             android:exported="true"
-            android:icon="@drawable/ic_qs_ask_alpha"
+            android:icon="@drawable/ic_alpha_settings"
             android:label="@string/ask_alpha_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
 
