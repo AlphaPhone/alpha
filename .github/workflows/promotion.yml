@@ -329,4 +329,4 @@ jobs:
           path: apps/app/.cache
           merge-multiple: true
       - name: Run fresh spec checks (proofs, traces, explore)
-        run: node vibestack/spec.ts tasks check --only --concurrency=4 --continue=dependencies-successful --log-order=stream
+        run: node vibestack/spec.ts tasks check --only --concurrency=1 --continue=dependencies-successful --log-order=stream

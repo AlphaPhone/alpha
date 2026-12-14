@@ -754,6 +754,11 @@ async function proofStage(root: string, memory: Memory, specs: Spec[], models: M
  */
 const TEST_PACKAGE_BYTES = 5 * 1024 ** 3;
 
+function testPackageCapacity(): number {
+  const usable = Math.min(os.totalmem(), process.constrainedMemory() || Number.POSITIVE_INFINITY);
+  return Math.max(1, Math.floor(usable / TEST_PACKAGE_BYTES));
+}
+
 type CheckPhase = "generation" | "simulation" | "types" | "proof" | "tests" | "traces" | "explore" | "review";
 type EndPhase = (at?: number) => void;
 type StartPhase = (phase: CheckPhase) => EndPhase;
@@ -1352,8 +1357,6 @@ export async function runOwnerTestsStages(ctx: {
       && (cfg.lang === "vibelang" || cfg.lang === "ts");
   };
   const maxWorkers = Math.max(1, Math.floor(os.availableParallelism() / Math.max(1, dirs.length * activePeerCount())));
-  const usable = Math.min(os.totalmem(), process.constrainedMemory() || Number.POSITIVE_INFINITY);
-  const packagesAtOnce = Math.max(1, Math.floor(usable / TEST_PACKAGE_BYTES));
   try {
     const allTestRows = await withSpecDir(config.spec.dir, () => pool(dirs, async (dir): Promise<Reported<"tests" | "skipped">[]> => {
       const ownerCfg = ownerConfigs.get(dir)!;
@@ -1417,7 +1420,7 @@ export async function runOwnerTestsStages(ctx: {
         rows.push(...tsRows);
       }
       return rows;
-    }, packagesAtOnce));
+    }, testPackageCapacity()));
     for (let i = 0; i < dirs.length; i++) {
       for (const r of allTestRows[i]) report(within(dirs[i], toResult(r)));
     }
@@ -1471,6 +1474,7 @@ function createExploreScheduler(
   mode: TestProfile,
   running: Promise<unknown>[],
   exploreSignal: AbortSignal,
+  waitForTests: boolean,
   observe?: StartPhase,
 ) {
   const exploreRemembered = new Map<string, number>();
@@ -1487,7 +1491,7 @@ function createExploreScheduler(
   };
   const immediate = dirs.map((dir) => {
     const ownerCfg = ownerConfigs.get(dir)!;
-    if (ownerCfg.stages.explore === "skip" || isCargoOwner(ownerCfg)) return undefined;
+    if (waitForTests || ownerCfg.stages.explore === "skip" || isCargoOwner(ownerCfg)) return undefined;
     const p = launchFor(dir);
     running.push(p.catch(() => {}));
     return p;
@@ -1982,8 +1986,9 @@ async function checkLocked(
         if (!allOk) {
           skip(joinStages(namedStages([[needTests, "tests"], [needTraces, "traces"], [needExplore, "explore"]])), restates);
         } else {
+          const waitForTests = needTests && !skipTests && activeDirs.length >= testPackageCapacity();
           const exploreScheduler = needExplore
-            ? createExploreScheduler(root, activeDirs, ownerConfigs, memory, mode, running, exploreWork.signal, observe)
+            ? createExploreScheduler(root, activeDirs, ownerConfigs, memory, mode, running, exploreWork.signal, waitForTests, observe)
             : undefined;
           const testsPromise = needTests
             ? runOwnerTestsStages({
