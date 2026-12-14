@@ -40,6 +40,7 @@ import home from "../src/home/index.tsx";
 import collection from "../src/notices/SettingsCollection.tsx";
 import phoneDetails from "../src/phone/settingsDetails.tsx";
 import { Agent } from "../src/platform/index.vibe";
+import { nativeRemotePlugin } from "../src/platform/agent.vibe";
 import { reportOf } from "../src/settings/about.vibe";
 import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
@@ -433,13 +434,36 @@ describe("Settings", () => {
     expect(review.rejections).toEqual([]);
   });
 
+  it('Retires the old journal when a replacement agent starts serving (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
+    const { alpha, machines, review } = await listedAction();
+    const pending = Promise.withResolvers<void>();
+    const before = (await machines.runPromise(Activity.Machine.use((machine) => machine.get()))).journal.read.ticket;
+    review.proposalsGate = pending.promise;
+    try {
+      await drawn(() => nativeRemotePlugin().restart());
+      await drawn(() => vi.waitFor(async () => {
+        const current = await machines.runPromise(Activity.Machine.use((machine) => machine.get()));
+        expect(current.journal.read.ticket).toBeGreaterThan(before);
+        expect(current).toMatchObject({ journal: { read: { status: "Loading" } }, rows: [] });
+      }));
+      expect(button("Decline")).toBeUndefined();
+    } finally {
+      review.proposalsGate = undefined;
+      await drawn(() => pending.resolve());
+    }
+    await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Loaded" && s.rows.some((row) => row.declinable));
+  });
+
   it('Refuses an ambiguous proposal number (spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone")', async () => {
     const { alpha, machines, review } = await listedAction();
     alsoPending(review, review.proposal.id, review.proposal.payload.operation);
     await press("Decline");
     await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Failed" && s.wordResult === "WordUnconfirmed");
     expect(review.rejections).toEqual([]);
-    const failed = (await machines.runPromise(Activity.Machine.use((machine) => machine.get()))).journal.read.ticket;
+    const retained = await machines.runPromise(Activity.Machine.use((machine) => machine.get()));
+    expect(retained.rows).toHaveLength(1);
+    expect(button("Decline")).toBeUndefined();
+    const failed = retained.journal.read.ticket;
     await hardware("back");
     await until(alpha, machines, Activity.Machine, (s) => s.journal.read.status === "Idle" && s.journal.read.ticket === failed && s.rows.length === 0);
     review.others.length = 0;

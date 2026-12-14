@@ -67,15 +67,24 @@ function carry(fx: Activity.Effect): Job<Activity.Event, Agent | Activity.Machin
   }
 }
 
+// spec/app/settings/activity.md, "Leaving the history forgets the proposals and retires a read"
 const hearingHost = hearing(
   Stream.unwrap(effect {
     const host = (try Agent).life
     const read = Stream.fromEffect(Effect.option(host.status()))
     const change = Stream.catch(host.changes, () => Stream.empty)
-    return Stream.changes(Stream.concat(Stream.map(read, Option.getOrUndefined), change))
+    const reports = Stream.concat(Stream.map(read, Option.getOrUndefined), change)
+    let serving: number | undefined
+    return Stream.flatMap(Stream.changes(reports), (status) => {
+      const next = connection(status)
+      const epoch = next === "Ready" ? status?.epoch : undefined
+      const ended = serving !== undefined && serving !== epoch
+      serving = epoch
+      return Stream.fromIterable<Activity.Event>(ended ? [observed(next), { type: "leaveHistory" }] : [observed(next)])
+    })
   }),
   Activity.Machine,
-  (status) => observed(connection(status)),
+  (event) => event,
   From.phone,
 )
 
