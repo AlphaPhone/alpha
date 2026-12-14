@@ -24,6 +24,7 @@ import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
+import ai.eliza.plugins.passwords.PasswordSurfaces;
 import ai.eliza.voice.SpeechAudioFocusPolicy;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -2409,7 +2410,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!closed.get() && turnCurrent.getAsBoolean()) {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                    finishLocal(screenRead.reply(visible ? shown.summary() : unavailableAppScreen(coreScreen)),
+                    finishLocal(screenRead.reply(visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN)),
                         speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
                 }
                 return;
@@ -2483,7 +2484,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
                 if (!turnCurrent.getAsBoolean()) return;
-                finishLocal(screenRead.reply(seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen) : unavailable),
+                var issue = readScreen && !acceptsContext ? ScreenIssue.AGENT_UNCONFIRMED : ScreenIssue.UNSEEN;
+                finishLocal(screenRead.reply(seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen, issue) : unavailable),
                     speakReply, turnCurrent);
                 return;
             }
@@ -2754,19 +2756,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    private String unavailableAppScreen(CoreScreenAccess screen) {
+    private String unavailableAppScreen(CoreScreenAccess screen, ScreenIssue issue) {
         if (screen == null || !screen.current().getAsBoolean() || !listener.isSeeScreenEnabled()
-            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || isActiveContextSensitive()) return SCREEN_UNAVAILABLE;
+            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || PasswordSurfaces.visible()
+            || isActiveContextSensitive()) return SCREEN_UNAVAILABLE;
         var access = screen.access().get();
-        return screen.current().getAsBoolean() ? screenAccessReply(access) : SCREEN_UNAVAILABLE;
+        return screen.current().getAsBoolean() ? issue.reply(access) : SCREEN_UNAVAILABLE;
     }
 
-    static String screenAccessReply(AlphaScreenContextActivity.Access access) {
-        return switch (access) {
-            case REQUESTABLE -> "Tap +, hold Screen, then choose “Let Alpha read the screen”.";
-            case BLOCKED -> "Screen access is off. Check Android’s digital assistant settings.";
-            case HIDDEN, GRANTED -> SCREEN_UNAVAILABLE;
-        };
+    enum ScreenIssue {
+        UNSEEN(SCREEN_UNAVAILABLE),
+        AGENT_UNCONFIRMED("Alpha couldn’t confirm that the agent supports screen context.");
+
+        private final String message;
+
+        ScreenIssue(String message) { this.message = message; }
+
+        String reply(AlphaScreenContextActivity.Access access) {
+            return switch (access) {
+                case REQUESTABLE -> "Tap +, hold Screen, then choose “Let Alpha read the screen”.";
+                case BLOCKED -> "Screen access is off. Check Android’s digital assistant settings.";
+                case HIDDEN, GRANTED -> message;
+            };
+        }
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
@@ -4820,7 +4832,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static TurnError coreScreenFailure(AlphaCoreScreenTurn.Result answer, BooleanSupplier local) throws JSONException {
         String kind = answer.failureKind();
         return switch (kind) {
-            case "peer_unavailable" -> classifyErrorMessage("Alpha couldn’t confirm that the agent supports screen context.");
+            case "peer_unavailable" -> classifyErrorMessage(ScreenIssue.AGENT_UNCONFIRMED.message);
             case "not_accepted" -> classifyErrorMessage("Alpha couldn’t accept that message. Try again in a moment.");
             case "out_of_funds" -> new TurnError("Alpha Cloud couldn’t authorize this reply.", true, ErrorAction.OPEN_SETTINGS_ACCOUNT);
             case "applied" -> APPLIED_BEFORE_CUT_OFF;

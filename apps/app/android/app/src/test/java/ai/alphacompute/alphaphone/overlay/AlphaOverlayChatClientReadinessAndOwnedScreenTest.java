@@ -664,6 +664,48 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void unconfirmedAgentSupportStopsNamedActionsButLeavesLocalScreenReadsAvailable() throws Exception {
+        var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        String unconfirmed = "Alpha couldn’t confirm that the agent supports screen context.";
+        for (var status : List.of(new AgentStatus(503, "private detail"), new AgentStatus(200, "{}"))) {
+            var channel = newTestChannel("Unexpected replay", requests, null, null, status);
+            assertTrue(channel.open(1, "owned-status", Path.of("/tmp/owned-status.sock")));
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+                    new AlphaNativeScreen.Description(new JSONObject(), "Edit address", current));
+                record Step(String prompt, AlphaScreenContextActivity.Access permission) {}
+                for (var step : List.of(
+                    new Step("Press Clear address", AlphaScreenContextActivity.Access.HIDDEN),
+                    new Step("Fill Address with Sunflowers", AlphaScreenContextActivity.Access.GRANTED),
+                    new Step("What controls are visible?", AlphaScreenContextActivity.Access.GRANTED),
+                    new Step("Press Clear address", AlphaScreenContextActivity.Access.BLOCKED)
+                )) {
+                    var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                        turn -> { throw new AssertionError("A command without agent support cannot run"); }, () -> null, step::permission);
+                    var settled = new CountDownLatch(1);
+                    listener.nextSettled.set(settled);
+                    client.sendPrompt(step.prompt(), null, true, false, offer, access);
+                    assertTrue(settled.await(5, TimeUnit.SECONDS));
+                }
+                assertEquals(List.of(unconfirmed, unconfirmed, "Edit address",
+                    "Screen access is off. Check Android’s digital assistant settings."), listener.replies);
+                assertTrue(listener.errors.isEmpty());
+                assertTrue(requests.isEmpty());
+            } finally {
+                channel.retire(1);
+            }
+        }
+    }
+
     // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
     @Test
     public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
@@ -1223,6 +1265,13 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests, List<String> registrations,
         CountDownLatch volumePoll) {
+        return newTestChannel(replyText, requests, registrations, volumePoll, new AgentStatus(200, "{\"serverInstanceId\":\"test-agent\"}"));
+    }
+
+    private record AgentStatus(int code, String body) {}
+
+    private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests, List<String> registrations,
+        CountDownLatch volumePoll, AgentStatus status) {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
@@ -1284,11 +1333,12 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                         return new ByteArrayInputStream(frame.getBytes(StandardCharsets.UTF_8));
                     }
                     if ("/api/conversations".equals(reqPath) || "/api/status".equals(reqPath)) {
-                        String body = "/api/status".equals(reqPath) ? "{\"serverInstanceId\":\"test-agent\"}"
+                        boolean checkingStatus = "/api/status".equals(reqPath);
+                        String body = checkingStatus ? status.body()
                             : "GET".equals(req.getJSONObject("payload").getString("method")) ? "{\"conversations\":[]}"
                             : "{\"conversation\":{\"id\":\"conv-boot\",\"roomId\":\"room-boot\"}}";
                         JSONObject result = new JSONObject()
-                            .put("status", 200)
+                            .put("status", checkingStatus ? status.code() : 200)
                             .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
                         String frame = new JSONObject()
                             .put("id", id)
