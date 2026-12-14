@@ -2921,7 +2921,14 @@ public final class AlphaSuitePolicyTest {
         String active = detail.replace("]}", "," + trigger + "]}");
         assertEquals(List.of("Edit steps", "Workflow actions"), ThinNotesObservation.offer(workflows, active).controls()
             .stream().map(ThinNotesObservation.Control::label).toList());
-        assertNull(ThinNotesObservation.offer(workflows, active.replace("workflows-detail", "workflows-run-history")));
+        String withHistory = active.replace("workflows-detail", "workflows-run-history").replace("]}", "," + opening.formatted(1, lastId) + "]}");
+        assertEquals(List.of("Edit steps", "Workflow actions", "Open finished run in position 1"),
+            ThinNotesObservation.offer(workflows, withHistory).controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, withHistory));
+        assertNull(ThinNotesObservation.offer(workflows, withHistory.replace(trigger, trigger.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(workflows, withHistory.replace(trigger, trigger.replace("\"id\":", "\"value\":\"private\",\"id\":"))));
+        assertNull(ThinNotesObservation.offer(workflows, withHistory.replace("Workflow actions", "Change")));
+        assertNull(ThinNotesObservation.offer(workflows, active.replace("workflows-detail", "workflows-run-details")));
         String menu = history.replace("workflows-run-history", "workflows-actions").replace("[]", "[" + done.replace("Done", "Change")
             + ",{\"role\":\"button\",\"label\":\"Remove workflow\",\"consequence\":\"destructive\"}]");
         var actions = ThinNotesObservation.offer(workflows, menu);
