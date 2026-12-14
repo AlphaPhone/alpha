@@ -3085,6 +3085,10 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void signedSplitComposerHidesOnlyTheRestingAccessibilityPill() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         var accessibility = Robolectric.buildService(AlphaAccessibilityService.class).create();
         ShadowChoreographer.setPaused(true);
@@ -3097,7 +3101,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
             String pkg = AlphaIpcContract.OS_OVERLAY_PACKAGE;
             installOverlayFixtureCaller(pkg, signer, 22_025);
+            AlphaAccessibilityService.setOverlayLifecycleListener(controller);
             ReflectionHelpers.callInstanceMethod(accessibility.get(), "onServiceConnected");
+            drainOverlayFrame();
+            assertEquals(accessibility.get(), ReflectionHelpers.getField(controller, "accessibilityHost"));
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             drainOverlayFrame();
             int type = ReflectionHelpers.getField(controller, "activeWindowType");
