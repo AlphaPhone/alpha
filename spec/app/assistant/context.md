@@ -1245,8 +1245,11 @@ and fill **Name** in the local draft. The offer omits routine names,
 step text, versions and identifiers. Only the owner can save the edit.
 On an idle editable routine, **Workflow actions** offers **Change**.
 Ask Alpha can fill **Workflow name** in the local rename draft or press
-**Cancel**. Once the owner types in the draft, only the owner can change
-or discard it. Reviewing, saving and removing stay with the owner.
+**Cancel**. Once the owner types in the draft, replacing the text or
+discarding it requires approval for the exact field and replacement
+or for that cancellation. This stays true after an approved edit.
+Another keystroke retires the offer even if it restores the old text.
+Only the owner can submit the rename, save it or remove the workflow.
 Closing an editor, changing the owner or replacing the draft retires
 its controls.
 

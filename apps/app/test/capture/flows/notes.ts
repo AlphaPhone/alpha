@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Page } from "playwright";
 import { note, notesScene, prepared } from "../../fakes/notes.ts";
 import { textReview } from "../../fakes/text-review.ts";
@@ -518,10 +519,21 @@ export const notes: AreaFlows = {
         await button(page, "Open Studio invoice").waitFor();
         await shot("the new note among the pinned");
         await openNote(page, "Groceries");
-        await page.getByLabel("Check Espresso beans").click();
-        await page.getByLabel("New item").fill("Basil");
-        await tap(page, "Add item");
-        await shot("a checklist ticked and added to");
+        const release = holdWrites(capture.world);
+        try {
+          await page.getByLabel("Check Espresso beans").click();
+          await page.getByLabel("New item").fill("Basil");
+          await tap(page, "Add item");
+          await text(page, "Saving…");
+          await shot("a checklist ticked and added to");
+        } finally {
+          release();
+        }
+        await page.getByText("Saving…", { exact: true }).waitFor({ state: "hidden" });
+        const items = capture.world.notes.notes.find(({ id }) => id === "groceries")?.format?.data.items;
+        if (!Array.isArray(items) || !isDeepStrictEqual(items[1], { t: "Espresso beans", done: true })
+          || !isDeepStrictEqual(items.at(-1), { t: "Basil", done: false })) throw new Error("The checklist edits were not saved");
+        await shot("the saved checklist with the checked and added items");
         await tap(page, "Turn into text");
         await shot("the checklist turned into text");
         await tap(page, "Turn into checklist");

@@ -1419,6 +1419,12 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
+            if ("workflows".equals(app) && ThinNotesObservation.WORKFLOWS_RENAME_EDITED.equals(layer)) {
+                if (value == null) return "Cancel".equals(control.label())
+                    ? "Workflows\n\nCancel discards the name you typed." : null;
+                return "Workflow name".equals(control.label())
+                    ? "Replace the name you typed with “" + value + "”.\n\nWorkflows\n\nOnly you can save the rename." : null;
+            }
             if ("files".equals(app) && FILES_RENAME_DRAFT.equals(layer)) {
                 if (value == null) return "Files\n\nCancel closes Rename and discards the unsaved name.";
                 String change = value.isEmpty() ? "Clear the name." : "Set the name to “" + value + "”.";
