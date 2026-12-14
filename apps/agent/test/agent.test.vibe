@@ -799,6 +799,14 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
       { id: "today", direction: "received" }, { id: "sent", direction: "sent" },
     ] })
   })
+  const repeatedDay = try ask("Who emailed me today?", deferredTool("INBOX_READ", {
+    purpose: "today", window: "today", limit: 25,
+  }, "use purpose today"), "Camilla emailed you today.")
+  try Effect.try(() => {
+    expect(broker.queries.slice(4)).toEqual([broker.incomingQuery])
+    const data = repeatedDay.kind === "Replied" ? repeatedDay.reply.actionResults.find(({ action }) => action === "INBOX_READ")?.data : undefined
+    expect(data).toMatchObject({ messages: [{ id: "today" }] })
+  })
   const drafts: { prompt: string; input: Record<string, string[]>; values: object }[] = [
     { prompt: "Create a new email to shawmakesmagic@gmail.com", input: { to: ["shawmakesmagic@gmail.com"] }, values: { mode: "local-compose", emailDraft: { version: 1, to: ["shawmakesmagic@gmail.com"], subject: "", body: "" } } },
     { prompt: "Create a new email to my contact Shaw Walters", input: { toContacts: ["Shaw Walters"] }, values: { mode: "local-compose", emailDraft: { version: 1, to: [], contacts: ["Shaw Walters"], subject: "", body: "" } } },
