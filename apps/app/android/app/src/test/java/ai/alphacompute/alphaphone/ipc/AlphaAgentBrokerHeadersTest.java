@@ -150,6 +150,11 @@ public final class AlphaAgentBrokerHeadersTest {
     }
 
     @Test
+    public void privateRegistrationHeaderCannotCrossTheAppBroker() {
+        assertEquals(null, AlphaAgentBrokerService.parseHeaders("{\"X-ELIZA-Device-context\":\"registered-capabilities-v1\"}"));
+    }
+
+    @Test
     public void parseHeadersStripsTransportAndDisallowedHeadersAndNormalizesAllowedOnes() {
         String raw = "{"
             + "\"Content-Type\":\"application/json\","
