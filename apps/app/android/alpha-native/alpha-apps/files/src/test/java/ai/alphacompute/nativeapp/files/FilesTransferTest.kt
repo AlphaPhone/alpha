@@ -1,3 +1,4 @@
+// spec/app/files/change.md, "Story: Change my files"
 package ai.alphacompute.nativeapp.files
 
 import java.io.File
@@ -11,7 +12,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-// spec/app/files/change.md, "Story: Change my files"
 class FilesTransferTest {
     @get:Rule val sandbox = TemporaryFolder()
 
