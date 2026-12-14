@@ -61,7 +61,7 @@ account screen shows from the phone and the shell.
 
 The connection numbers each start and each stop, knows whether the start
 launched the agent or joined one already running, why the agent last went
-down, how many automatic starts were made since it was last up, who holds
+down, how many retries it has made in this recovery attempt, who holds
 it stopped, and the last check that it is alive.
 
 ```quint
@@ -132,7 +132,7 @@ pure val fair_boot = "weak"
 
 ### After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself
 
-The owner is asked after four automatic starts failed, after a start the
+The owner is asked after four automatic retries failed, after a start the
 phone refused for a reason another start cannot fix, and after cancelling
 a start.
 
@@ -355,7 +355,12 @@ pure def canRetry(s: Resident, now: int): bool = waitsForRetry(s) and due(s.down
 pure def retry(s: Resident, now: int): Moved = launched(false, false, { ...s, tries: s.tries + 1 })
 ```
 
-### Automatic starts are counted, and never more than four are made before the agent is up or the owner starts it
+### Each recovery attempt allows up to four automatic retries
+
+Only a retry after a failure advances the count. The first start leaves
+all four retries available. Coming up, joining a running agent or starting
+afresh after the owner acts, a review ends or a change completes resets
+the count.
 
 ```quint
 pure def alwaysAutomaticStartsAreBounded(s: Resident): bool = s.tries >= 0 and s.tries <= maxTries
@@ -374,7 +379,7 @@ pure def lawAStartComesDue(since: int, tries: int): bool =
   due(since, tries, since + 60000) and due(since, tries, since - 1) and not(due(since, tries, since))
 ```
 
-### A down agent with automatic starts left is started again
+### A down agent with retries left is started again
 
 ```quint
 pure def leadsToADownAgentIsStartedAgain(s: Resident, later: Resident): bool =
@@ -431,7 +436,7 @@ An agent that stops while a check is out takes no answer to it.
 pure def alwaysTheAgentIsCheckedOnlyWhileUp(s: Resident): bool = s.liveness.status == R::Loading implies s.phase == Up
 ```
 
-### The owner can be asked to start the agent after four automatic starts
+### The owner can be asked to start the agent after four automatic retries
 
 ```quint
 pure def sometimesTheOwnerIsAsked(s: Resident): bool = ownerIsAsked(s) and s.tries == maxTries
