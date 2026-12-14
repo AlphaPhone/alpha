@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -29,6 +30,7 @@ import android.service.voice.VisibleActivityInfo;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSession.ActivityId;
 import android.util.Base64;
+import android.util.Log;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DayOfWeek;
@@ -1311,7 +1313,6 @@ final class AlphaNativeScreen {
     }
 
     private record Prefetched(Lease lease, BooleanSupplier current) {}
-    private record PendingRead(BooleanSupplier current, Runnable timeout) {}
     private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
@@ -1733,7 +1734,8 @@ final class AlphaNativeScreen {
 
     private boolean readBusy() {
         PendingRead previous = pendingRead;
-        if (previous != null && !previous.current().getAsBoolean()) runNow(previous.timeout());
+        if (previous != null && !previous.live.getAsBoolean()) previous.cancel(ReadOutcome.CANCELLED);
+        if (pendingRead != null) pendingRead.trace(ReadOutcome.BUSY);
         return pendingRead != null || cancelAction != null;
     }
 
@@ -1874,34 +1876,74 @@ final class AlphaNativeScreen {
         return new Lease(target, UUID.randomUUID().toString(), expires, offer);
     }
 
-    private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
-        CancellationSignal signal = new CancellationSignal();
-        Runnable timeout = () -> {
+    private enum ReadOutcome {
+        BUSY, TIMEOUT, CANCELLED, INVALIDATED, REQUEST_FAILED, LOST_REQUEST, NOT_CURRENT,
+        EMPTY, REJECTED, MALFORMED, DESCRIPTION_ONLY, CURRENT
+    }
+
+    private final class PendingRead {
+        private final long started = BuildConfig.DEBUG ? SystemClock.elapsedRealtime() : 0L;
+        private final BooleanSupplier live;
+        private final Consumer<Offer> reply;
+        private final CancellationSignal signal = new CancellationSignal();
+        private final Runnable timeout = () -> cancel(ReadOutcome.TIMEOUT);
+
+        private PendingRead(BooleanSupplier live, Consumer<Offer> reply) {
+            this.live = live;
+            this.reply = reply;
+        }
+
+        private void trace(ReadOutcome reason) {
+            if (BuildConfig.DEBUG) Log.d("AlphaNativeScreen", "event=screen_read reason=" + reason
+                + " elapsedMs=" + (SystemClock.elapsedRealtime() - started));
+        }
+
+        private boolean detach() {
+            if (pendingRead != this) return false;
             pendingRead = null;
+            handler.removeCallbacks(timeout);
+            return true;
+        }
+
+        private void cancel(ReadOutcome reason) {
+            if (!detach()) return;
+            trace(reason);
             signal.cancel();
             reply.accept(null);
-        };
-        PendingRead reading = new PendingRead(live, timeout);
-        pendingRead = reading;
-        handler.postDelayed(timeout, CALL_TIMEOUT_MS);
-        try {
-            session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
-                if (pendingRead != reading) return;
-                handler.removeCallbacks(timeout);
-                pendingRead = null;
-                Offer offer = null;
-                if (live.getAsBoolean() && current(target)) {
-                    try {
-                        offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
-                    } catch (RuntimeException malformed) {
-                        reply.accept(null);
-                        return;
-                    }
+        }
+
+        private void receive(Target target, List<DirectAction> actions) {
+            if (!detach()) {
+                trace(ReadOutcome.LOST_REQUEST);
+                return;
+            }
+            ReadOutcome outcome;
+            Offer offer = null;
+            if (!live.getAsBoolean()) outcome = ReadOutcome.CANCELLED;
+            else if (!current(target)) outcome = ReadOutcome.NOT_CURRENT;
+            else {
+                try {
+                    offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
+                    if (offer != null) outcome = offer.actions().isEmpty() ? ReadOutcome.DESCRIPTION_ONLY : ReadOutcome.CURRENT;
+                    else outcome = actions == null || actions.isEmpty() ? ReadOutcome.EMPTY : ReadOutcome.REJECTED;
+                } catch (RuntimeException malformed) {
+                    offer = null;
+                    outcome = ReadOutcome.MALFORMED;
                 }
-                reply.accept(offer);
-            });
+            }
+            trace(outcome);
+            reply.accept(offer);
+        }
+    }
+
+    private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
+        PendingRead reading = new PendingRead(live, reply);
+        pendingRead = reading;
+        handler.postDelayed(reading.timeout, CALL_TIMEOUT_MS);
+        try {
+            session.requestDirectActions(target.activity(), reading.signal, context.getMainExecutor(), actions -> reading.receive(target, actions));
         } catch (RuntimeException unavailable) {
-            if (pendingRead == reading) runNow(timeout);
+            reading.cancel(ReadOutcome.REQUEST_FAILED);
         }
     }
 
@@ -2295,7 +2337,7 @@ final class AlphaNativeScreen {
     private void invalidateOffer() {
         foregroundGeneration += 1;
         clearLease();
-        if (pendingRead != null) runNow(pendingRead.timeout());
+        if (pendingRead != null) pendingRead.cancel(ReadOutcome.INVALIDATED);
     }
 
     private void clearLease() {

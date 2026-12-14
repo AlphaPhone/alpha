@@ -599,6 +599,10 @@ public final class ThinNotesObservation {
             && APP_ACTION.equals(profile.carrier()) && "button".equals(role);
     }
 
+    public static boolean closesBrowserFind(Profile profile, String layer, String role, String label) {
+        return browserButton(profile, role) && "browser-find".equals(layer) && "Close find in page".equals(label);
+    }
+
     public static boolean changesPageAddressEditor(Profile profile, String layer, String role, String label) {
         if (!browserButton(profile, role)) return false;
         if ("browser-loaded-address".equals(layer)) return "Cancel editing".equals(label) || "Clear address".equals(label);

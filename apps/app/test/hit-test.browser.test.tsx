@@ -10487,6 +10487,37 @@ describe("Browser hit-test", () => {
     expect(visits()).toEqual(before);
     await closeFind.click();
     await expect.element(findBar).not.toBeInTheDocument();
+
+    // spec/app/browser/address.md, "Closing the find bar clears the search"
+    await openMenu();
+    await actThin("Find in page");
+    await expect.element(findField).toHaveValue("");
+    await expect.element(previousMatch).toBeDisabled();
+    await expect.element(nextMatch).toBeDisabled();
+    const retiredFind = thinOffer()?.controls.find(({ role }) => role === "field")?.id ?? "";
+    expect(retiredFind).not.toBe("");
+    expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-find", controls: [
+      { role: "field", label: "Find in page", id: expect.any(String) as unknown },
+      { role: "button", label: "Close find in page", id: expect.any(String) as unknown },
+    ] });
+    expect(thinBridge()?.perform(retiredFind, "stale query")).toBe("refused");
+    await expect.element(findField).toHaveValue("");
+    await actThin("Find in page", "article");
+    await expect.element(findStatus).toHaveTextContent("1 of 1");
+    const filledFind = thinOffer();
+    expect(JSON.stringify(filledFind)).not.toContain("article");
+    const findCloseId = filledFind?.controls.find(({ label }) => label === "Close find in page")?.id ?? "";
+    expect(findCloseId).not.toBe("");
+    expect(["pending", "applied"]).toContain(thinBridge()?.perform(findCloseId));
+    const closedAt = performance.now();
+    await expect.element(findBar).not.toBeInTheDocument();
+    await expect.poll(() => performance.now() - closedAt, { timeout: 3_000 }).toBeGreaterThan(1_300);
+    await expect.poll(() => thinBridge()?.status(findCloseId)).toBe("applied");
+    expect(thinBridge()?.perform(findCloseId)).toBe("refused");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+    loadedControls("browser-page", "Tabs");
+
     await openMenu();
     await actThin("Find in page");
     await expect.element(findField).toHaveValue("");

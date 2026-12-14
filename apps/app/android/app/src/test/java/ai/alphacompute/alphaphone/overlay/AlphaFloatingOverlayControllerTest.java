@@ -2169,6 +2169,28 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(latest.current().getAsBoolean());
             assertEquals("browser-address", latest.metadata().getJSONObject("screen").getString("layer"));
             assertEquals(List.of("Done."), replies);
+            var recovery = new ArrayList<AlphaNativeScreen.Description>();
+            int previousReads = android.reads.size();
+            task.visit.describe(() -> true, recovery::add);
+            var expired = android.reads.get(previousReads);
+            var main = shadowOf(Looper.getMainLooper());
+            main.idleFor(java.time.Duration.ofMillis(4_999));
+            assertTrue(recovery.isEmpty());
+            assertFalse(expired.signal().isCanceled());
+            main.idleFor(java.time.Duration.ofMillis(1));
+            assertTrue(expired.signal().isCanceled());
+            assertEquals(java.util.Collections.singletonList(null), recovery);
+            assertEquals(previousReads + 1, android.reads.size());
+
+            task.visit.describe(() -> true, recovery::add);
+            var fresh = android.reads.get(previousReads + 1);
+            expired.reply().accept(List.of(newTab));
+            assertEquals(java.util.Collections.singletonList(null), recovery);
+            assertFalse(fresh.signal().isCanceled());
+            fresh.reply().accept(List.of(field));
+            assertEquals(2, recovery.size());
+            assertTrue(recovery.get(1).current().getAsBoolean());
+            assertEquals("browser-address", recovery.get(1).metadata().getJSONObject("screen").getString("layer"));
             assertEquals(List.of(newTab), android.presses);
             task.overlay.chatClientForTest().close();
         }

@@ -220,7 +220,16 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         finishScreenFocus(false);
     }
 
+    private enum ScreenRead { NOT_CURRENT, SUPERSEDED, EMPTY, INVALID, NO_OFFER, REJECTED, LAYER_CHANGED, CURRENT }
+
+    private void traceScreenRead(ScreenRead reason, long started) {
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            Log.d(TAG, "event=screen_read reason=" + reason + " elapsedMs=" + (SystemClock.elapsedRealtime() - started));
+        }
+    }
+
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
+        long started = SystemClock.elapsedRealtime();
         var profile = ThinNotesObservation.profileFor(getComponentName());
         var bridge = getBridge();
         VoiceInteractor assistant = getVoiceInteractor();
@@ -231,12 +240,18 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         thinScreenOffer = null;
         thinScreenReview = null;
         if (!observationCurrent(profile, assistant, page, visit, capture, signal)) {
+            traceScreenRead(ScreenRead.NOT_CURRENT, started);
             complete.accept(List.of());
             return;
         }
         page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
-            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)
-                || result == null || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
+            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)) {
+                traceScreenRead(ScreenRead.SUPERSEDED, started);
+                complete.accept(List.of());
+                return;
+            }
+            if (result == null || "null".equals(result) || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
+                traceScreenRead(result == null || "null".equals(result) ? ScreenRead.EMPTY : ScreenRead.INVALID, started);
                 complete.accept(List.of());
                 return;
             }
@@ -244,6 +259,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             try {
                 description = new JSONObject(result);
             } catch (JSONException invalid) {
+                traceScreenRead(ScreenRead.INVALID, started);
                 complete.accept(List.of());
                 return;
             }
@@ -263,6 +279,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
                     SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews, capture);
             }
+            traceScreenRead(payload == null ? ScreenRead.NO_OFFER : offered == null ? ScreenRead.REJECTED
+                : extras.containsKey(ThinNotesObservation.OFFER) ? ScreenRead.CURRENT : ScreenRead.LAYER_CHANGED, started);
             if (extras.isEmpty()) {
                 complete.accept(List.of());
                 return;
@@ -497,6 +515,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))
             || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
+            || ThinNotesObservation.closesBrowserFind(profile, layer, role, label)
             || ThinNotesObservation.changesPageAddressEditor(profile, layer, role, label)
             || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)

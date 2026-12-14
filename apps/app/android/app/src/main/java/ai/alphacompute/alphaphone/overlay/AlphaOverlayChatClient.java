@@ -2409,6 +2409,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!closed.get() && turnCurrent.getAsBoolean()) {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
+                    if (BuildConfig.DEBUG && shown != null && !visible) Log.d(TAG, "event=screen_read reason=NOT_DISPLAYABLE");
                     finishLocal(screenRead.reply(visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN)),
                         speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
                 }
@@ -3210,6 +3211,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (turn == null || !current.getAsBoolean()) return null;
         var offered = new CompletableFuture<AlphaNativeScreen.Description>();
         turn.pending = offered;
+        long started = SystemClock.elapsedRealtime();
         try {
             if (!current.getAsBoolean()) return null;
             notes.read(() -> !offered.isCancelled() && current.getAsBoolean(), offered::complete);
@@ -3217,6 +3219,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unavailable) {
+            if (BuildConfig.DEBUG) {
+                String reason = unavailable instanceof TimeoutException ? "TURN_TIMEOUT" : "TURN_UNAVAILABLE";
+                Log.d(TAG, "event=screen_read reason=" + reason + " elapsedMs=" + (SystemClock.elapsedRealtime() - started));
+            }
             return null;
         } finally {
             turn.pending = null;
