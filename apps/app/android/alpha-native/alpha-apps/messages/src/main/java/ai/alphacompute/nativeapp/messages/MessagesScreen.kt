@@ -18,7 +18,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.net.Uri
+import ai.alphacompute.ipc.AlphaIpcContract
+import android.os.PersistableBundle
 import android.view.View
+import android.widget.Toast
+import androidx.core.net.toUri
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -586,6 +595,8 @@ private fun ConversationThreadScreen(
         }
         SideEffect { reportReadThread() }
     }
+    val actionsAllowed = visible && attachmentVisit == null && LocalWindowInfo.current.isWindowFocused
+    var selected by remember(thread.id, visit, actionsAllowed) { mutableStateOf<MessageBubble?>(null) }
     val lastId = thread.messages.lastOrNull()?.id
     val anchor = pageState.noticeAnchor
     var positioned by remember(visit, anchor?.target, lastId) { mutableStateOf(false) }
@@ -852,6 +863,8 @@ private fun ConversationThreadScreen(
 
                 MessageBubbleItem(
                     message = msg,
+                    selected = actionsAllowed && selected == msg,
+                    select = { if (actionsAllowed) selected = if (it) msg else null },
                     groupedWithPrev = groupedWithPrev,
                     groupedWithNext = groupedWithNext,
                     showDeliveryMeta = !groupedWithNext,
@@ -982,7 +995,11 @@ private fun openDialer(context: Context, phoneNumber: String) {
 
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    runCatching { manager.setPrimaryClip(ClipData.newPlainText(label, text)) }
+    runCatching {
+        val clip = ClipData.newPlainText(label, text)
+        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        manager.setPrimaryClip(clip)
+    }
 }
 
 private fun readClipboardText(context: Context): String? {
@@ -994,10 +1011,44 @@ private fun readClipboardText(context: Context): String? {
     }.getOrNull()
 }
 
+private val webLink = Regex("""\bhttps?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+private val linkStyles = TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.Underline))
+
+// spec/app/messages/index.md, "A tap toggles message actions and a stationary hold opens them"
+internal fun messageLinks(body: String, open: (String) -> Unit) = buildAnnotatedString {
+    append(body)
+    for (match in webLink.findAll(body)) {
+        val token = match.value.trimEnd('.', ',', '!', '?', ';', ':')
+        if (token.length > 8192) continue
+        val excess = (token.count { it == ')' } - token.count { it == '(' }).coerceAtLeast(0)
+        val raw = token.dropLast(minOf(excess, token.length - token.trimEnd(')').length))
+        val url = runCatching { java.net.URI(raw) }.getOrNull() ?: continue
+        if (url.host.isNullOrBlank() || url.rawUserInfo != null || url.port > 65535 ||
+            raw.any { it.category == CharCategory.FORMAT }
+        ) continue
+        val start = match.range.first
+        addLink(LinkAnnotation.Clickable("link-$start", linkStyles) { open(raw) }, start, start + raw.length)
+    }
+}
+
+private fun openMessageLink(context: Context, url: String) {
+    val browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE
+    runCatching {
+        check(AlphaIpcContract.hasCoreSignature(context, browser))
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, url.toUri().normalizeScheme())
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(browser),
+        )
+    }.onFailure { Toast.makeText(context, "Browser could not open that link", Toast.LENGTH_SHORT).show() }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubbleItem(
     message: MessageBubble,
+    selected: Boolean,
+    select: (Boolean) -> Unit,
     groupedWithPrev: Boolean,
     groupedWithNext: Boolean,
     showDeliveryMeta: Boolean,
@@ -1040,20 +1091,30 @@ private fun MessageBubbleItem(
                 .widthIn(max = 296.dp)
                 .clip(shape)
                 .combinedClickable(
-                    onClick = {},
+                    enabled = message.body.isNotEmpty(),
+                    onClickLabel = if (selected) "Hide message actions" else "Show message actions",
+                    onClick = { select(!selected) },
                     onLongClick = {
-                        copyToClipboard(context, "Message", message.body)
+                        select(true)
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     },
                 ),
         ) {
             Text(
-                text = message.body,
+                text = remember(message.body, context) {
+                    messageLinks(message.body) { openMessageLink(context, it) }
+                },
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
             )
         }
 
+        if (selected) {
+            TextButton(onClick = {
+                select(false)
+                copyToClipboard(context, "Message", message.body)
+            }) { Text("Copy message") }
+        }
         message.media?.let { MmsMedia(it) }
         if (showDeliveryMeta) {
             val meta = if (message.fromMe && message.deliveryLabel != null) {
