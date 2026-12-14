@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
+// spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only agent notices whose links the installed build can open"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.os.agent.AgentChannel;
@@ -40,7 +40,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** The agent's Slack and Telegram notices in the shade for the account signed in, and the newest tap on one until its app takes it. */
 @CapacitorPlugin(name = "AlphaAgentNotices")
 public final class AlphaAgentNoticesPlugin extends Plugin {
  private static final String TAG = "AlphaAgentNotices";
@@ -51,7 +50,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  private static AlphaAgentNoticeMount shade;
  private static Tap tapped;
 
- record Tap(String token, String link) {}
+ record Tap(String token, String link, String owner) {}
 
  static void observe(Context context, CredentialReader reader, Notice notice) {
   if (reader instanceof DeviceCredentialStore store && (notice == null || notice instanceof Notice.ExpiredNotice
@@ -80,10 +79,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   synchronized (LOCK) { visit = shade == null ? null : shade.admitted(); }
   if (visit == null) return null;
   String current = visit.owner();
-  if (BuildConfig.ALPHA_CORE_HEADLESS) {
-   var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
-   if (!(reader instanceof DeviceCredentialStore store) || !current.equals(ownerOf(signedIn(store)))) return null;
-  }
+  if (!current.equals(liveOwner(context))) return null;
   if (!NativeNotificationProjector.onOpened(context, tapActivityClass(), intent, current)) return null;
   Uri link = intent.getData();
   if (link == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !AlphaAgentNoticeMount.APPS.contains(link.getHost())) {
@@ -92,13 +88,24 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   intent.setData(null).setAction(Intent.ACTION_MAIN);
   synchronized (LOCK) {
    if (visit != shade.admitted()) return null;
-   if (!BuildConfig.ALPHA_CORE_HEADLESS) tapped = new Tap(UUID.randomUUID().toString(), link.toString());
+   if (!BuildConfig.ALPHA_CORE_HEADLESS) tapped = new Tap(UUID.randomUUID().toString(), link.toString(), current);
   }
   return link;
  }
 
- static Tap waiting() {
-  synchronized (LOCK) { return tapped; }
+ private static String liveOwner(Context context) {
+  try {
+   var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
+   return reader instanceof DeviceCredentialStore store ? ownerOf(signedIn(store)) : null;
+  } catch (RuntimeException unavailable) {
+   return null;
+  }
+ }
+
+ static Tap waiting(Context context) {
+  synchronized (LOCK) {
+   return tapped != null && tapped.owner().equals(liveOwner(context)) ? tapped : null;
+  }
  }
 
  private static void follow(Context context, DeviceCredentialStore store, boolean ended) {
@@ -297,21 +304,23 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  @Override protected void handleOnResume() { settle(); }
 
  private void announce() {
-  if (waiting() != null) notifyListeners("noticeOpen", new JSObject(), true);
+  if (waiting(getContext()) != null) notifyListeners("noticeOpen", new JSObject(), true);
  }
 
  @PluginMethod public void pendingTap(PluginCall call) {
-  Tap tap = waiting();
+  Tap tap = waiting(getContext());
   call.resolve(tap == null ? new JSObject() : new JSObject().put("token", tap.token()).put("link", tap.link()));
  }
 
  @PluginMethod public void consumeTap(PluginCall call) {
-  String token = call.getString("token");
-  boolean taken;
+  call.resolve(new JSObject().put("taken", consume(getContext(), call.getString("token"))));
+ }
+
+ static boolean consume(Context context, String token) {
   synchronized (LOCK) {
-   taken = tapped != null && tapped.token().equals(token);
-   if (taken) tapped = null;
+   if (tapped == null || !tapped.token().equals(token) || !tapped.owner().equals(liveOwner(context))) return false;
+   tapped = null;
+   return true;
   }
-  call.resolve(new JSObject().put("taken", taken));
  }
 }

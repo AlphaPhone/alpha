@@ -3081,6 +3081,77 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void signedSplitComposerHidesOnlyTheRestingAccessibilityPill() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        var accessibility = Robolectric.buildService(AlphaAccessibilityService.class).create();
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        var controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            String pkg = AlphaIpcContract.OS_OVERLAY_PACKAGE;
+            installOverlayFixtureCaller(pkg, signer, 22_025);
+            ReflectionHelpers.callInstanceMethod(accessibility.get(), "onServiceConnected");
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            int type = ReflectionHelpers.getField(controller, "activeWindowType");
+            assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, type);
+            assertTrue(controller.isRootVisible());
+
+            assertTrue(AlphaControlPolicy.isBlockedTarget(pkg, pkg + ".AlphaAssistSheetActivity"));
+            packages.setPackagesForUid(22_025, pkg, "other.test");
+            new OverlayFixtureBar(22_025).report(registry, true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            packages.setPackagesForUid(22_025, pkg);
+            var visit = new OverlayFixtureBar(22_025);
+            visit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertFalse(AlphaContextRegistryService.hasForegroundAppBarOwner());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertFalse(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+            controller.expandFromAssist("gesture", "", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded() && controller.isRootVisible());
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            controller.onVoicePlaybackState(true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            controller.onVoicePlaybackState(false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            var newer = new OverlayFixtureBar(22_025);
+            newer.report(registry, true);
+            visit.report(registry, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            newer.report(registry, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+            accessibility.destroy();
+            drainOverlayFrame();
+            ShadowChoreographer.reset();
+        }
+    }
+
     // spec/app/shell/index.md, "Standalone Camera keeps the resting dock off its controls"
     @Test
     public void signedCameraHidesOnlyTheRestingDockWithoutAccessibility() throws Exception {

@@ -7,7 +7,7 @@ import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Records from "../../gen/app__account__records.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { Agent, agentStartBlocked, type Cloud, type Life, patience } from "../platform/index.vibe"
+import { Agent, agentStartBlocked, type Cloud, Device, type Life, patience } from "../platform/index.vibe"
 import { type Job, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { AccountShelf, readSignInStatus } from "./bridge.vibe"
 import { From } from "../runtime/index.vibe"
@@ -28,6 +28,12 @@ effect function snapshot(life: Life): (AgentStatus | undefined)!! {
   return timeout(life.status(), patience) catch () => undefined
 }
 
+// spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+effect function stopPurpose(life: Life, inspect = false): string!! {
+  if (life.checkStop === undefined) return ""
+  return timeout(life.checkStop(false, inspect), patience) catch () => "unavailable"
+}
+
 /**
  * Starts the agent and answers once the phone reports how the start ended. The phone only starts its service and
  * answers with the status it had before, then reports the launch on its status feed under a newer epoch, so the start
@@ -36,6 +42,9 @@ effect function snapshot(life: Life): (AgentStatus | undefined)!! {
  */
 effect function launchAgent(ticket: number, joining: boolean, explicit: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
+  const why = try stopPurpose(life)
+  if (why === "Cancelled" || why === "ForChange" || why === "Erased") return { type: "stopFound", ticket, why }
+  if (why !== "") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
   const before = try snapshot(life)
   if (before !== undefined) {
     if (before.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
@@ -63,14 +72,22 @@ effect function launchAgent(ticket: number, joining: boolean, explicit: boolean)
  * status it had before taking it, then reports the change on its status feed, so a stop not yet taken is waited for
  * there, and read once more if no report came.
  */
-effect function haltAgent(ticket: number, temporary: boolean): Resident.Event!!Agent {
+effect function haltAgent(ticket: number, temporary: boolean, erasing: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
-  const stopped = (status: { readonly state: string }) => status.state === "stopped"
-  const answered = life.stop(temporary) catch () => undefined
-  if (answered === undefined || !answered.available || stopped(answered)) return { type: "halted", ticket, confirmed: answered !== undefined && stopped(answered), now: untimed }
-  const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), stopped)), "30 seconds") catch () => Option.none()
-  const settled = Option.isSome(reported) ? reported.value : try snapshot(life)
-  return { type: "halted", ticket, confirmed: settled !== undefined && stopped(settled), now: untimed }
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  const needsConfirmation = (status: AgentStatus) => status.state === "stopped"
+    || (life.checkStop !== undefined && status.state === "failed" && status.failure === "config")
+  let settled = timeout(life.stop(temporary, erasing), patience) catch () => undefined
+  if (settled !== undefined && settled.available && !needsConfirmation(settled)) {
+    const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), needsConfirmation)), "30 seconds") catch () => Option.none()
+    settled = Option.isSome(reported) ? reported.value : try snapshot(life)
+  }
+  let confirmed = settled?.state === "stopped"
+  if (life.checkStop !== undefined && settled !== undefined && needsConfirmation(settled)) {
+    const purpose = timeout(life.checkStop(true), patience) catch () => "unavailable"
+    confirmed = purpose === ""
+  }
+  return { type: "halted", ticket, confirmed, now: untimed }
 }
 
 /** Only a status the phone could read can overturn the last known running state. */
@@ -105,10 +122,10 @@ effect function notifyKept(): void!! {
   if (Records.canOpened(try records.value.get())) try contained(records.value.send({ type: "opened" }), "records opened")
 }
 
-function carryResident(fx: Resident.Effect): Job<Resident.Event, ResidentPorts, SentBy<Resident.Changer>> {
+function carryResident(fx: Resident.Effect, moved: Resident.Moved): Job<Resident.Event, ResidentPorts, SentBy<Resident.Changer>> {
   return match (fx) {
     when { tag: "Launch", let ticket, join: let joining, let explicit }: answer(`agent ${ticket}`, launchAgent(ticket, joining, explicit), { type: "started", ticket, result: "Crashed", now: untimed }, residentBy);
-    when { tag: "Halt", let start, let ticket, let temporary }: answer(`agent ${start}`, haltAgent(ticket, temporary), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
+    when { tag: "Halt", let start, let ticket, let temporary }: answer(`agent ${start}`, haltAgent(ticket, temporary, moved.state.erasing), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
     when { tag: "Held", let by }: run(`held ${by}`, notifyHeld(by), residentBy);
     when { tag: "Probe", let check }: answer("probe agent", probeAgent(check), { type: "probed", ticket: check, alive: true, kept: false, now: untimed }, residentBy);
     when { tag: "Kept" }: run("kept records", notifyKept(), residentBy);
@@ -137,11 +154,31 @@ const bootResident = started(effect {
   })
 }, "resident boot watcher")
 
+// spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+effect function retireStop(life: Life): void!!Resident.Machine {
+  const resident = try Resident.Machine
+  const state = try resident.get()
+  if (!Resident.canStopRetired(state, state.halt) || (try stopPurpose(life, true)) !== "retired") return
+  try contained(resident.send({ type: "stopRetired", ticket: state.halt }, residentBy), "resident stop retired")
+}
+
+const watchStop = started(effect {
+  const life = (try Agent).life
+  if (life.checkStop === undefined) return
+  const resident = try Resident.Machine
+  const session = try Session.Machine
+  const visits = Stream.filter((try Device).visible, (shown) => shown)
+  const owners = Stream.changes(Stream.map(session.changes, (state) => state.authority))
+  const retries = Stream.filter(resident.changes, (state) => state.phase === "Unstopped")
+  try Stream.runForEach(Stream.merge(Stream.merge(visits, owners), retries), () => retireStop(life))
+}, "resident stop watcher")
+
 const watchAgentStatus = started(effect {
   const resident = try Resident.Machine
   const agent = try Agent
   try Stream.runForEach(Stream.catch(agent.life.changes, () => Stream.empty), effect (status) => {
     const state = try resident.get()
+    if (state.phase === "Unstopped") return try retireStop(agent.life)
     if (status.state === "running") {
       if (Resident.canJoinRunning(state)) {
         try contained(resident.send({ type: "joinRunning" }, residentBy), "resident join running")
@@ -179,8 +216,18 @@ const pausedForUpdate = following(
 /** Resident agent lifecycle machine: boot, retries, holds for sign-in, key changes and an update's pause, probes, and recovery. */
 export const residentMachine = together(
   // spec/app/account/index.md, "Story: Reopen Alpha"
-  reacting(Resident, { open: [{ type: "reopened", rebooted: false }, residentBy], carry: carryResident, timers: residentTimers }),
+  Layer.unwrap(effect {
+    const life = (try Agent).life
+    const purpose = try stopPurpose(life)
+    const saved = purpose === "Cancelled" || purpose === "ForChange" || purpose === "Erased"
+      ? Resident.stopping(purpose, { ...Resident.initial, erasing: purpose === "Erased" }).state
+      : Resident.initial
+    return reacting({ ...Resident, machine: () => Resident.machine(saved) }, {
+      open: [{ type: "reopened", rebooted: false }, residentBy], carry: carryResident, timers: residentTimers,
+    })
+  }),
   bootResident,
+  watchStop,
   watchAgentStatus,
   watchUnanswered,
   pausedForUpdate,

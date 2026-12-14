@@ -61,6 +61,7 @@ data class CorePluginReply(
 interface SettingsPlatformBridge {
     val isPlatformConnected: Boolean
     val residentSession: StateFlow<ResidentSession?>
+    val agentStartReview: StateFlow<String?>? get() = null
 
     fun start()
     fun close()
@@ -73,7 +74,7 @@ interface SettingsPlatformBridge {
         timeoutMs: Long = 8_000L,
     ): SettingsBrokerReply
 
-    suspend fun agentLifecycle(command: String): SettingsBrokerReply =
+    suspend fun agentLifecycle(command: String, current: (() -> Boolean)? = null): SettingsBrokerReply =
         SettingsBrokerReply(
             status = 0,
             errorCode = "unsupported",
@@ -224,6 +225,7 @@ class AndroidSettingsPlatformBridge(
         get() = platform.connected
 
     override val residentSession get() = agentProbe.ownerSession
+    override val agentStartReview get() = agentProbe.agentStartReview
 
     private val platformEventCallback = object : IAlphaEventCallback.Stub() {
         override fun onEvent(subId: String?, index: Long, eventJson: String?) {
@@ -298,13 +300,16 @@ class AndroidSettingsPlatformBridge(
         lifecycle.start()
     }
 
-    override suspend fun agentLifecycle(command: String): SettingsBrokerReply = withContext(Dispatchers.IO) {
+    override suspend fun agentLifecycle(command: String, current: (() -> Boolean)?): SettingsBrokerReply = withContext(Dispatchers.IO) {
         val broker = lifecycle.await(2_000L)
             ?: return@withContext SettingsBrokerReply(
                 status = 0,
                 errorCode = "disconnected",
                 errorMessage = "Alpha service is not connected.",
             )
+        if (current != null && !withContext(Dispatchers.Main.immediate) { current() }) {
+            return@withContext SettingsBrokerReply(errorCode = "stale")
+        }
         try {
             val raw = broker.lifecycleCommand(command).orEmpty()
             SettingsBrokerReply(status = 200, body = raw)

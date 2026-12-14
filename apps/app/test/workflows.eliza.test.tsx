@@ -62,7 +62,7 @@ const ResidentMessages = Schema.Struct({
   messages: Schema.Array(Schema.Struct({ role: Schema.String, text: Schema.String })),
 });
 
-// spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"; spec/agent/index.md, "The page names the query values each gated route can receive"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"
+// spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"; spec/agent/index.md, "The page names the query values each gated route can receive"; spec/app/platform/index.md, "The phone shows only agent notices whose links the installed build can open"
 it("Runs Morning check-in end-to-end against the real resident agent and delivers its notification", async () => {
   const { alpha } = await openOver(elizaWorld(elizaHandle), only("home", "view:Workflows", "notice"));
   await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");

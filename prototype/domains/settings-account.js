@@ -310,6 +310,8 @@ function createAccountState() {
     trouble: null,
     records: {
       agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline
+      agentReview: null,
+      exhausting: false,
       reviewOpen: false,
       archiveUnconfirmed: false,
       count: 14,
@@ -372,7 +374,7 @@ function accountStatusDot(S) {
   const signedIn = A.signedIn && S.scenario !== "signed-out";
   if (S.scenario === "offline") return ui.statusDot({ status: "warn", label: "Offline" });
   if (signedIn) return ui.statusDot({ status: "ok", label: "Signed in" });
-  if (A.ai.modelMode === "local" && activeChatModel(A.ai)) return ui.statusDot({ status: "ok", label: "On-device AI" });
+  if (!P.nativeSuite && A.ai.modelMode === "local" && activeChatModel(A.ai)) return ui.statusDot({ status: "ok", label: "On-device AI" });
   return ui.statusDot({ status: "idle", label: "Signed out" });
 }
 
@@ -430,6 +432,43 @@ function activeChatModel(ai) {
   return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.badges.includes("Embeddings"));
 }
 
+function offerAgentDecision(S, stop = null, ownerStopped = false) {
+  const rec = S.account.records;
+  rec.agentReview = { id: String(++nextVisit), stop, ownerStopped };
+  rec.agentState = P.nativeSuite || stop === "Erased" ? "Stopped" : "Recovering";
+}
+
+function agentAction(S) {
+  const { records, ai, signedIn } = S.account;
+  if (!records.agentReview || !accountKnown(S) || S.updateHolding) return null;
+  if (records.agentReview.stop) return P.nativeSuite ? null : "retryStop";
+  if (P.nativeSuite && (ai.modelMode === "cloud" && !signedIn || ai.modelMode === "key" && !ai.keys.cerebras.saved)) return null;
+  return "start";
+}
+
+function ownerDecision(S, el, action) {
+  return (!P.nativeSuite && S.account.sheetOpen || S.view === "Settings" && S.sys.page === "Account") && S.account.tab === "overview"
+    && S.assistantDetent === "Bar" && !S.shadeOpen && !S.confirmDialog && !S.sharePanel
+    && S.account.records.agentReview?.id === el.dataset.review && agentAction(S) === action;
+}
+
+function openAgentAccount(S, ctx, stop, ownerStopped) {
+  offerAgentDecision(S, stop, ownerStopped);
+  ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+}
+
+function signedOut(S) {
+  const ai = S.account.ai;
+  for (const slot of Object.values(ai.keys)) {
+    slot.editing = false;
+    slot.draft = "";
+  }
+  S.account = { ...createAccountState(), ai, signedIn: false, notice: "Signed out" };
+  S.account.records.count = 0;
+  S.account.records.agentState = "Stopped";
+  S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
+}
+
 function renderAccountOverview(S) {
   const A = S.account;
   const signedIn = A.signedIn && S.scenario !== "signed-out";
@@ -437,9 +476,12 @@ function renderAccountOverview(S) {
     : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
-  const reviewable = accountKnown(S) && rec.count > 0 && !rec.archiveUnconfirmed;
-  const agentStatus = S.scenario === "offline" ? "Offline" : rec.agentState;
-  const agentDot = agentStatus === "Ready" ? "ok" : agentStatus === "Starting" || agentStatus === "Recovering" ? "busy" : "warn";
+  const reviewable = accountKnown(S) && !rec.agentReview && rec.count > 0 && !rec.archiveUnconfirmed;
+  const decision = agentAction(S);
+  const running = P.nativeSuite && !signedIn && rec.agentState === "Ready";
+  const agentStatus = running ? "Running" : S.scenario === "offline" ? "Offline"
+    : P.nativeSuite && rec.agentState === "Ready" ? "Connected" : rec.agentState;
+  const agentDot = ["Running", "Connected", "Ready"].includes(agentStatus) ? "ok" : agentStatus === "Starting" || agentStatus === "Recovering" ? "busy" : "warn";
 
   return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-overview">
     ${A.notice ? ui.banner({ id: "account-session-notice", variant: "info", text: esc(A.notice), action: ui.button({ label: "Dismiss", size: "sm", variant: "ghost", act: "acct-dismiss-notice", id: "account-notice-dismiss" }) }) : ""}
@@ -479,17 +521,21 @@ function renderAccountOverview(S) {
     ${ui.card({
       id: "account-records-card",
       body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
-        <h3 class="card-title">Alpha assistant</h3>
+        <h3 class="card-title">${P.nativeSuite ? "Alpha service" : "Alpha assistant"}</h3>
         ${ui.statusDot({ status: agentDot, label: agentStatus })}
       </div>
+      ${running ? "<div>Alpha is running on this device</div>" : ""}
       <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Kept on-device records: ${rec.count} items</div>
       ${rec.archiveUnconfirmed ? ui.banner({ id: "account-archive-unconfirmed", variant: "warn", text: "Archive unconfirmed. Restart your phone." }) : ""}
       <div class="sys-inline-actions">
-        ${agentStatus === "Stopped" || agentStatus === "Offline" ? ui.button({
+        ${decision === "start" ? ui.button({
           label: "Start agent", size: "sm", variant: "primary", act: "acct-agent-start", id: "acct-agent-start-btn",
-          attrs: { "data-story": 'spec/app/account/index.md, "Story: Have the agent running"', "data-quint": "start", "data-screen-observe-only": "" },
+          attrs: { "data-story": 'spec/app/account/index.md, "Story: Have the agent running"', "data-quint": "start", "data-screen-observe-only": "", "data-review": rec.agentReview.id },
         }) : ""}
-        ${agentStatus === "Recovering" ? ui.button({ label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn" }) : ""}
+        ${decision === "retryStop" ? ui.button({
+          label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn",
+          attrs: { "data-story": 'spec/app/account/index.md, "Story: Reopen Alpha"', "data-quint": "retryStop", "data-screen-observe-only": "", "data-review": rec.agentReview.id },
+        }) : ""}
         ${reviewable ? ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" }) : ""}
       </div>
       ${reviewable && rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
@@ -1524,6 +1570,7 @@ function renderNativeSettings(S, ctx) {
   const top = page === "Top";
   const row = (label, action, attrs = {}, icon) => ui.listRow({
     title: esc(label), act: action, attrs: { ...ui.native(label), ...attrs },
+    detail: top && agentAction(S) === "start" ? ({ Account: "Start agent", "Resident Agent": "Start agent in Account" })[label] : undefined,
     id: "os-" + label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
     leading: icon && ui.icon(icon), trailing: action === "sys-page" ? ui.icon("chevronRight") : "",
   });
@@ -1725,17 +1772,26 @@ P.registerDomain("settings-account", {
       S.sys.page = "General";
       ctx.navTo("Settings", { settingsPage: "General" });
     },
-    "signed-out": (S) => {
-      const ai = S.account.ai;
-      for (const slot of Object.values(ai.keys)) {
-        slot.editing = false;
-        slot.draft = "";
-      }
-      S.account = { ...createAccountState(), ai, signedIn: false, notice: "Signed out" };
-      S.account.records.count = 0;
-      S.account.records.agentState = "Stopped";
-      S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
+    "signed-out": signedOut,
+    "agent-stopped": (S, ctx) => {
+      S.account.ai = createAccountState().ai;
+      openAgentAccount(S, ctx, null, true);
     },
+    "agent-local": (S, ctx) => {
+      signedOut(S);
+      S.account.ai = createAccountState().ai;
+      S.account.ai.modelMode = "local";
+      const model = S.account.ai.models.find(canActivateModel);
+      model.status = "active";
+      S.account.ai.activeModelId = model.id;
+      S.account.records.agentState = "Starting";
+      S.account.records.exhausting = true;
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
+    "stop-change": (S, ctx) => openAgentAccount(S, ctx, "ForChange"),
+    "stop-held": (S, ctx) => openAgentAccount(S, ctx, "ForChange", true),
+    "stop-cancelled": (S, ctx) => openAgentAccount(S, ctx, "Cancelled"),
+    "stop-erased": (S, ctx) => openAgentAccount(S, ctx, "Erased"),
     happy: (S) => {
       S.account.signedIn = true;
       S.account.notice = null;
@@ -1758,7 +1814,9 @@ P.registerDomain("settings-account", {
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
       if (name !== "signed-out") {
-        if (!S.account.signedIn) S.account.records.agentState = "Ready";
+        S.account.records.agentState = "Ready";
+        S.account.records.agentReview = null;
+        S.account.records.exhausting = false;
         S.account.signedIn = true;
         S.account.notice = null;
       }
@@ -1768,6 +1826,7 @@ P.registerDomain("settings-account", {
   onNavigate: (S, view, opts) => {
     if (["account-signout-dialog", "account-archive-records-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
     S.account.records.reviewOpen = false;
+    if (S.account.records.agentReview) S.account.records.agentReview.id = String(++nextVisit);
     closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
       S.sys.page = opts.settingsPage;
@@ -1798,6 +1857,13 @@ P.registerDomain("settings-account", {
     const B = S.account.billing;
     const visit = B.visit;
     let dirty = false;
+    const rec = S.account.records;
+    if (rec.agentState === "Starting" && accountKnown(S) && !S.updateHolding) {
+      if (rec.exhausting) offerAgentDecision(S);
+      else rec.agentState = "Ready";
+      rec.exhausting = false;
+      dirty = true;
+    }
     if (P.nativeSuite) {
       const { owner, offline, saved } = localPiiState(S);
       if (owner && !offline && saved?.pending) {
@@ -2155,8 +2221,22 @@ P.registerDomain("settings-account", {
         },
       });
     },
-    "acct-agent-start": (S) => { S.account.records.agentState = "Ready"; },
-    "acct-agent-retry-stop": (S) => { S.account.records.agentState = "Stopped"; },
+    "acct-agent-start": (S, el) => {
+      if (!ownerDecision(S, el, "start")) return;
+      S.account.records.agentReview = null;
+      S.account.records.agentState = "Starting";
+    },
+    "acct-agent-retry-stop": (S, el) => {
+      if (!ownerDecision(S, el, "retryStop")) return;
+      const rec = S.account.records;
+      const { stop, ownerStopped } = rec.agentReview;
+      rec.agentReview = null;
+      if (stop === "Erased") {
+        rec.agentState = "Stopped";
+        rec.count = 0;
+      } else if (stop === "Cancelled" || ownerStopped) offerAgentDecision(S, null, true);
+      else rec.agentState = "Starting";
+    },
     "acct-toggle-records": (S) => { S.account.records.reviewOpen = !S.account.records.reviewOpen; },
     "acct-ask-archive-records": (S, _el, ctx) => {
       const current = reviewOwner(S);
@@ -2440,6 +2520,9 @@ P.registerDomain("settings-account", {
     "acct-signin-second-kind": (S, el) => { S.account.signIn.secondKind = el.dataset.kind || "Authenticator"; },
     "acct-signin-complete": (S, _el, ctx) => {
       S.account.signIn.step = "Closed";
+      S.account.records.agentReview = null;
+      S.account.records.exhausting = false;
+      S.account.records.agentState = "Starting";
       S.account.signedIn = true;
       S.account.notice = null;
       S.account.sheetOpen = false;

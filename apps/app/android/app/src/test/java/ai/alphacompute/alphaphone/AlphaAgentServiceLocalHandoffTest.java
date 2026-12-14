@@ -729,6 +729,50 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    public void splitAccountOwnerStartRequiresTheReviewedSignInAndAnUnheldPhone() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        String settings = "ai.alphacompute.os.settings";
+        String field = "agentStartReview";
+        var credential = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+        try {
+            AlphaAgentService.stopForOwner(context);
+            AlphaAgentService.resetAutoStartStateForTest();
+            AlphaAgentService.ensureSettingsAgent(context, credential);
+            assertFalse(AlphaAgentService.suiteStatus(context, "ai.alphacompute.os.overlay").has(field));
+            String paused = AlphaAgentService.suiteStatus(context, settings).optString(field);
+            assertFalse(paused.isBlank());
+            RuntimeUpdatePause.configureStartAdmission(() -> false);
+            assertFalse(AlphaAgentService.startSettingsAgent(context, paused, credential));
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            String stale = AlphaAgentService.suiteStatus(context, settings).optString(field);
+            assertFalse(stale.isBlank());
+            store.signOut();
+            signIn(store, "alice", "first");
+            assertFalse(AlphaAgentService.startSettingsAgent(context, stale, credential));
+            assertEquals(0, context.starts);
+
+            var next = ((CredentialPolicy.Custody.Active) store.state().custody()).credentialId();
+            assertNotEquals(credential, next);
+            AlphaAgentService.stopForOwner(context);
+            String current = AlphaAgentService.suiteStatus(context, settings).optString(field);
+            assertFalse(AlphaAgentService.startSettingsAgent(context, current, credential));
+            AlphaAgentService.ensureSettingsAgent(context, next);
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(0, context.starts);
+            assertTrue(AlphaAgentService.startSettingsAgent(context, current, next));
+            assertFalse(AlphaAgentService.startSettingsAgent(context, current, next));
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(1, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
     // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
     @Test
     public void settingsFailureLeavesAnExplicitStopAloneAndNeverResumesAReplacementOwner() throws Exception {
@@ -842,6 +886,133 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    public void classicOwnerReviewEndsAtReauthenticationOrANewerStop() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var automatic = AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC;
+        var explicit = AlphaAgentService.ClassicLifecycle.Start.OWNER;
+        try (var page = new AlphaAgentService.ClassicLifecycle()) {
+            AlphaAgentService.stopForOwner(context);
+            assertFalse(page.start(context, automatic));
+            store.signOut();
+            signIn(store, "alice", "first");
+            assertFalse(page.start(context, explicit));
+            assertEquals(0, context.starts);
+            AlphaAgentService.stopForOwner(context);
+            assertFalse(page.start(context, automatic));
+            AlphaAgentService.stopForOwner(context);
+            assertFalse(page.start(context, explicit));
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(0, context.starts);
+            assertTrue(page.start(context, explicit));
+            assertEquals(1, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/index.md, "Story: Reopen Alpha"
+    @Test
+    public void pendingClassicStopBlocksRecoveryUntilTheReviewingPageConfirmsItsOwnRetry() throws Exception {
+        var context = new CloudStarts(app);
+        android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var temporary = new JSONObject().put("resident", true).put("temporary", true);
+        try (var restored = new AlphaAgentService.ClassicLifecycle();
+             var other = new AlphaAgentService.ClassicLifecycle()) {
+            try (var original = new AlphaAgentService.ClassicLifecycle()) {
+                assertTrue(original.stop(context, temporary));
+            }
+            AlphaAgentService.resetAutoStartStateForTest();
+            AlphaAgentService.ensureAgentStarted(context);
+            assertEquals(0, context.starts);
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            assertEquals("ForChange", restored.checkStop(context, false));
+            assertEquals("ForChange", other.checkStop(context, false));
+            assertFalse(other.start(context, AlphaAgentService.ClassicLifecycle.Start.OWNER));
+            assertEquals("unavailable", other.checkStop(context, true));
+            assertTrue(restored.stop(context, temporary));
+            assertEquals("unavailable", other.checkStop(context, true));
+            assertFalse(other.stop(context, temporary));
+            assertTrue(AlphaLocalAgentRunner.shared(context).settledForSignOut().get(5, TimeUnit.SECONDS));
+            assertEquals("", restored.checkStop(context, true));
+            assertEquals("retired", other.checkStop(context, false, true));
+            assertFalse(other.stop(context, temporary));
+            assertEquals("", other.checkStop(context, false));
+            assertFalse(other.start(context, AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC));
+            assertTrue(restored.start(context, AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC));
+            assertEquals(1, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+    @Test
+    public void classicConfirmsBothSupervisorsEvenWhenTheProviderHidesTheirStatus() throws Exception {
+        android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
+        var channel = AgentService.channel();
+        var runner = AlphaLocalAgentRunner.shared(app);
+        try (var page = new AlphaAgentService.ClassicLifecycle()) {
+            assertTrue(page.stop(app, new JSONObject().put("resident", true).put("temporary", true)));
+            assertTrue(runner.settledForSignOut().get(5, TimeUnit.SECONDS));
+            assertEquals("stopped", AlphaAgentService.status(app).getString("state"));
+            long epoch = channel.policy().firstOpenable(1L);
+            assertTrue(channel.open(epoch, ai.eliza.os.agent.LaunchFrame.newToken(), app.getCacheDir().toPath().resolve("held.sock")));
+            try {
+                assertEquals("settling", page.checkStop(app, true));
+                assertEquals("ForChange", page.checkStop(app, false));
+            } finally {
+                channel.retire(epoch);
+            }
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "own-key"));
+            assertEquals("config", AlphaAgentService.status(app).getString("failure"));
+            assertEquals("", page.checkStop(app, true));
+            assertEquals("", page.checkStop(app, false));
+        }
+    }
+
+    // spec/app/account/index.md, "Story: Reopen Alpha"
+    @Test
+    public void rebootRetiresTheRetryButOnlyANewVisitRetiresAnOwnerStop() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        var boot = android.provider.Settings.Global.BOOT_COUNT;
+        android.provider.Settings.Global.putInt(app.getContentResolver(), boot, 11);
+        var cancel = new JSONObject().put("resident", true);
+        signIn(store, "alice", "first");
+        try (var original = new AlphaAgentService.ClassicLifecycle();
+             var reopened = new AlphaAgentService.ClassicLifecycle()) {
+            assertTrue(original.stop(app, cancel));
+            AlphaAgentService.resetAutoStartStateForTest();
+            assertEquals("Cancelled", reopened.checkStop(app, false));
+            android.provider.Settings.Global.putInt(app.getContentResolver(), boot, 12);
+            assertEquals("", reopened.checkStop(app, false));
+            assertTrue(AlphaAgentService.isOwnerStopped(app));
+            assertFalse(original.stop(app, cancel));
+            assertTrue(reopened.stop(app, cancel));
+            store.signOut();
+            signIn(store, "alice", "first");
+            assertEquals("retired", reopened.checkStop(app, false, true));
+            assertFalse(reopened.stop(app, cancel));
+            assertFalse(AlphaAgentService.isOwnerStopped(app));
+            assertEquals("", reopened.checkStop(app, false));
+
+            store.signOut();
+            assertTrue(reopened.stop(app, new JSONObject().put("resident", true).put("erasing", true)));
+            assertEquals("Erased", original.checkStop(app, false));
+            signIn(store, "bob", "second");
+            store.signOut();
+            assertFalse(original.stop(app, cancel));
+            assertEquals("", original.checkStop(app, false));
+        } finally {
+            store.signOut();
+        }
+    }
+
     @Test
     public void corruptJournalAndMissingKeyNeverBecomeASignedOutDeviceBeforeRecovery() {
         Journal journal = new Journal();
@@ -934,6 +1105,34 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(AlphaLocalAgentRunner.shared(app).isActive());
     }
 
+    // spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void pendingAgentTapChecksTheLiveAccountEvenBeforeTheSignOutCallbackRuns() {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        String owner = AlphaAgentNoticesPlugin.ownerOf(store.current().account());
+        var tap = new AlphaAgentNoticesPlugin.Tap("token", "alpha://chat", owner);
+        ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", tap);
+        try {
+            assertEquals(tap, AlphaAgentNoticesPlugin.waiting(app));
+            assertFalse(AlphaAgentNoticesPlugin.consume(app, "other"));
+            store.signOut();
+            assertNull(AlphaAgentNoticesPlugin.waiting(app));
+            signIn(store, "bob", "second");
+            assertNull(AlphaAgentNoticesPlugin.waiting(app));
+            assertFalse(AlphaAgentNoticesPlugin.consume(app, tap.token()));
+            var next = new AlphaAgentNoticesPlugin.Tap("next", "alpha://chat", AlphaAgentNoticesPlugin.ownerOf(store.current().account()));
+            ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", next);
+            assertTrue(AlphaAgentNoticesPlugin.consume(app, next.token()));
+            assertFalse(AlphaAgentNoticesPlugin.consume(app, next.token()));
+        } finally {
+            ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", null);
+            store.signOut();
+        }
+    }
+
+    // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
     @Test
     public void expiryFollowsTheLatestCredentialWithoutRepeatingRetirementOnWake() {
         AtomicLong now = new AtomicLong(System.currentTimeMillis());
@@ -955,8 +1154,11 @@ public final class AlphaAgentServiceLocalHandoffTest {
         expiry.run();
         assertEquals(0L, retired.get());
         now.addAndGet(1000L);
-        expiry.run();
-        expiry.run();
+        expiry.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(1L, retired.get());
+        expiry.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
     }
 
@@ -1324,6 +1526,24 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertEquals("payload", status.getString("failure"));
             assertEquals(0, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
             AlphaAgentService.restartAgent(app);
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void splitAccountRestartsOnlyTheReviewedSignedOutLocalVisit() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try {
+            String ticket = AlphaAgentService.suiteStatus(app, "ai.alphacompute.os.settings").getString("agentStartReview");
+            AlphaAgentService.ensureAgentStarted(app);
+            assertEquals(epoch, runner.statusJson().getLong("epoch"));
+            assertFalse(AlphaAgentService.startSettingsAgent(app, ticket, "not-signed-in"));
+            assertTrue(AlphaAgentService.startSettingsAgent(app, ticket, ""));
             assertTrue(runner.statusJson().getLong("epoch") > epoch);
         } finally {
             assertTrue(runner.stopAndAwait(5_000L));

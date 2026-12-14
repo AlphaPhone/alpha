@@ -1380,6 +1380,65 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   expect(await unload.count()).toBe(0);
 });
 
+it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/app/account/index.md, "Story: Have the agent running")', async (build) => {
+  const { action, ask, page, phone, scenario } = await preview("account");
+  if (build === "native") await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const start = action("start").and(phone.getByRole("button", { name: "Start agent", exact: true }));
+  await scenario("offline");
+  await jump.selectOption("Settings");
+  await phone.locator('[data-proto-id="account-records-card"]').waitFor();
+  expect(await start.count()).toBe(0);
+  await scenario("agent-stopped");
+  expect(await start.getAttribute("data-screen-observe-only")).toBe("");
+  const review = await start.getAttribute("data-review");
+  await jump.selectOption("Clock");
+  await jump.selectOption("Settings");
+  expect(await start.getAttribute("data-review")).not.toBe(review);
+  expect(await ask("Press Start agent")).not.toContain("Pressed");
+  expect(await start.isVisible()).toBe(true);
+  await start.click();
+  expect(await start.count()).toBe(0);
+  await phone.locator('[data-proto-id="account-records-card"]').getByText(build === "native" ? "Connected" : "Ready", { exact: true }).waitFor();
+});
+
+it('Offers Start after local retries fail before connecting and keeps cloud sign-in separate (spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision")', async () => {
+  const { action, page, phone, scenario } = await preview("account");
+  await selectNativeBuild(page);
+  await scenario("signed-out");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  const card = phone.locator('[data-proto-id="account-records-card"]');
+  await card.waitFor();
+  const start = card.getByRole("button", { name: "Start agent" }).and(action("start"));
+  expect(await start.count()).toBe(0);
+  await scenario("agent-local");
+  await start.click();
+  await card.getByText("Alpha is running on this device").waitFor();
+  expect(await card.getByText("Running", { exact: true }).isVisible()).toBe(true);
+  expect(await phone.locator('[data-proto-id="account-alpha-card"]').getByText("Signed out").isVisible()).toBe(true);
+  expect(await start.count()).toBe(0);
+});
+
+it.each([
+  ["stop-change", "Ready", false],
+  ["stop-held", "Recovering", true],
+  ["stop-cancelled", "Recovering", true],
+  ["stop-erased", "Stopped", false],
+] as const)('Recovers %s with the original stop purpose in Classic (spec/app/account/index.md, "Story: Reopen Alpha")', async (state, result, ownerStart) => {
+  const { action, ask, phone, scenario } = await preview("account");
+  await scenario(state);
+  const card = phone.locator('[data-proto-id="account-records-card"]');
+  const retry = action("retryStop");
+  expect(await retry.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await ask("Press Retry stop")).not.toContain("Pressed");
+  expect(await retry.isVisible()).toBe(true);
+  expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
+  await retry.click();
+  expect(await retry.count()).toBe(0);
+  await card.getByText(result, { exact: true }).waitFor();
+  expect(await card.getByRole("button", { name: "Start agent" }).isVisible()).toBe(ownerStart);
+});
+
 it('Keeps the session when signing out is cancelled (spec/app/account/session.md, "Story: Sign out")', async () => {
   const { action, phone, page, scenario } = await preview("account");
   const jump = page.getByRole("combobox", { name: "Jump to app" });

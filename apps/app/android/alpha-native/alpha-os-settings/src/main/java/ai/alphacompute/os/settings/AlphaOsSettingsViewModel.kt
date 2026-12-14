@@ -380,6 +380,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         accountController.onActivityResumed()
     }
 
+    fun startResidentAgent(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.startResidentAgent(reviewed, unlocked(current))
+
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
 
     fun upgradeGoogleMailLease(reviewed: SignInAccountInfo, current: () -> Boolean) =

@@ -132,6 +132,8 @@ fun AccountBillingScreen(
     onConnectGoogle: (GoogleDriveAccess?, SignInAccountInfo) -> Unit,
     onDisconnectGoogle: (String) -> Unit,
     onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) -> Unit,
+    serving: Boolean = false,
+    onStartResidentAgent: () -> Unit = {},
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
     driveFocusRequest: Int? = null,
@@ -487,10 +489,14 @@ fun AccountBillingScreen(
                 }
                 item {
                     val isReconnecting = state.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING
+                    val canStart = !serving && state.agentStartReview != null
+                    val canReconnect = !canStart && state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY
                     val ownerSummary = when {
                         isReconnecting -> "Reconnecting Alpha service..."
+                        canStart -> "Stopped. Start Alpha when you’re ready."
                         state.residentOwner != null ->
                             "Connected (${state.residentOwner.role.lowercase()})"
+                        !state.isSignedIn && serving -> "Alpha is running on this device"
                         !state.isSignedIn -> "Sign in to connect your cloud session"
                         state.agentConnected -> "Connected"
                         else -> "Offline - tap Reconnect after signing in"
@@ -499,35 +505,32 @@ fun AccountBillingScreen(
                         title = "Alpha service",
                         summary = ownerSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
-                        onClick = if (state.isSignedIn && !isReconnecting && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY) {
-                            onReconnectResidentAgent
-                        } else {
-                            null
-                        },
+                        onClick = if (canReconnect && !anyBusy) onReconnectResidentAgent else null,
                         trailingContent = {
                             if (isReconnecting) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
                                 )
-                            } else if (state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY) {
+                            } else if (canStart || canReconnect) {
                                 OutlinedButton(
-                                    onClick = onReconnectResidentAgent,
+                                    onClick = if (canStart) onStartResidentAgent else onReconnectResidentAgent,
                                     enabled = !anyBusy,
                                 ) {
-                                    Text("Reconnect")
+                                    Text(if (canStart) "Start agent" else "Reconnect")
                                 }
                             } else {
                                 StatusPill(
                                     label = when {
                                         state.residentOwner != null -> "Verified"
+                                        !state.isSignedIn && serving -> "Running"
                                         !state.isSignedIn -> "Signed out"
                                         state.agentConnected -> "Connected"
                                         else -> "Standby"
                                     },
                                     tone = when {
                                         state.residentOwner != null -> StatusTone.Ok
-                                        state.agentConnected -> StatusTone.Active
+                                        state.agentConnected || serving -> StatusTone.Active
                                         else -> StatusTone.Neutral
                                     },
                                 )

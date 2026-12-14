@@ -562,27 +562,32 @@ pure def lawAnotherAccountWaitsForTheRetirement(shown: int, signedIn: int): bool
   signedIn != shown implies agentNoticesShownFor(shown, signedIn, false) == 0
 ```
 
-### The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's
+### The phone shows only agent notices whose links the installed build can open
 
-A notice of the agent reaches the shade only when its link names a
-conversation, thread or draft in Slack, a chat or proposal in Telegram, or
-the owner's chat with the agent (eliza's `/chat` link, with the
-conversation and message it is about when it names them), since those are
-the apps that open what a tap is about. The chat link is how a scheduled
-prompt's result and a check-in reach the owner: eliza posts them with it
-([eliza's triggers](https://github.com/elizaOS/eliza/blob/develop/spec/agent/schedule/triggers.md),
+Both Classic and the split image admit a Slack conversation, thread or
+draft, a Telegram chat or proposal, and the owner's chat with the agent
+(eliza's `/chat` link, with the conversation and message when named).
+The chat link is how a scheduled prompt's result and a check-in reach
+the owner ([eliza's triggers](https://github.com/elizaOS/eliza/blob/develop/spec/agent/schedule/triggers.md),
 "A run that stored a reply leaves the owner one notice that opens its
-conversation"). Any other notice, such as a code workflow's approval or
-result, which Workflows already shows with its own notice, or a reminder,
-which Clock rings, is not shown, so no tap opens nothing and nothing is
-announced twice.
+conversation").
+
+The split image also admits the exact links `/reminders` and `/calendar`.
+These open the respective native apps. A reminder category or group
+without an accepted link does not create a second alert. Workflows
+already shows its own approvals and results. Other links and notices
+without a link stay out of the agent's projection.
 
 ```quint
-type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForAsk | NoticeForNoApp
+type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForAsk | NoticeForReminders | NoticeForCalendar | NoticeForNoApp
 
-pure def agentNoticeShown(app: NoticeApp): bool = app == NoticeForSlack or app == NoticeForTelegram or app == NoticeForAsk
+pure def agentNoticeShown(app: NoticeApp, split: bool): bool =
+  app == NoticeForSlack or app == NoticeForTelegram or app == NoticeForAsk
+    or (split and (app == NoticeForReminders or app == NoticeForCalendar))
 
-pure def lawANoticeNoAppOpensIsNeverShown(app: NoticeApp): bool = agentNoticeShown(app) iff app != NoticeForNoApp
+pure def lawANoticeNoAppOpensIsNeverShown(app: NoticeApp, split: bool): bool =
+  agentNoticeShown(app, split) iff (app != NoticeForNoApp
+    and (split or (app != NoticeForReminders and app != NoticeForCalendar)))
 ```
 
 ### A tap opens what its notice is about only when the phone showed that notice for the account signed in now

@@ -285,7 +285,8 @@ public final class AlphaApplication extends Application {
    if (inbox != null && changed) inbox.resume();
    if (main && changed) AlphaAgentService.onCloudCredentialNotice(this, notice instanceof Notice.Announce);
   };
-  var expiry = widgets != null && reader instanceof DeviceCredentialStore store
+  // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+  var expiry = main && reader instanceof DeviceCredentialStore store
    ? new Expiry(store, () -> observed.notice(new Notice.ExpiredNotice())) : null;
   listening = reader.listen(notice -> {
    if (expiry != null) expiry.refresh();
@@ -293,12 +294,12 @@ public final class AlphaApplication extends Application {
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
   if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
+  if (expiry != null) expiry.refresh();
   if (widgets != null) {
    widgets.start();
    AlphaAgentService.onReady(overlay::onResidentReady);
    AlphaAgentService.onReady(() -> AlphaLocalPiiChoice.ready(this));
    Runnable refresh = () -> { if (expiry != null) expiry.refresh(); };
-   refresh.run();
    var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
    actions.addAction(Intent.ACTION_USER_FOREGROUND);
    actions.addAction(Intent.ACTION_TIME_CHANGED);
@@ -309,10 +310,14 @@ public final class AlphaApplication extends Application {
     overlay.onResidentChanged();
     widgets.custodyChanged();
    }, refresh, widgets::localTimeChanged), actions);
+  } else if (expiry != null) {
+   var actions = new IntentFilter(Intent.ACTION_TIME_CHANGED);
+   actions.addAction(Intent.ACTION_USER_FOREGROUND);
+   registerWithUserPresent(this, expiry, actions);
   }
  }
 
- static final class Expiry implements Runnable {
+ static final class Expiry extends BroadcastReceiver implements Runnable {
   private final DeviceCredentialStore store;
   private final Runnable expired;
   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -322,6 +327,8 @@ public final class AlphaApplication extends Application {
    this.store = store;
    this.expired = expired;
   }
+
+  @Override public void onReceive(Context context, Intent intent) { refresh(); }
 
   void refresh() {
    handler.removeCallbacks(this);

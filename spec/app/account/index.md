@@ -137,7 +137,19 @@ The owner is asked after four automatic retries failed, after a start the
 phone refused for a reason another start cannot fix, and after cancelling
 a start. An assistant card may open Account. Only pressing Start in
 Account requests an owner start. Showing or opening the card cannot
-restart the agent or clear a Stop.
+restart the agent or clear a Stop. In Classic, the phone checks the
+reviewed sign-in or signed-out visit again. A replacement sign-in or
+another owner Stop requires a fresh decision.
+
+On a split install, Settings shows **Start agent** for the current
+account when Core reports an owner Stop or exhausted local retries.
+A signed-out owner can start the available local runtime on this device.
+The owner must still be looking at Account on an unlocked phone. Core
+checks the same sign-in or signed-out device visit and the current hold
+again before accepting the request once. Refreshing, reconnecting,
+returning from sign-in and opening the launcher cannot lift a Stop.
+If the local agent exhausts its retries before connecting, Account offers
+Start again. A running device agent is shown separately from cloud sign-in.
 
 ```quint
 pure val maxTries = 4
@@ -669,8 +681,12 @@ pure def sometimesErasedWhileRunning(s: Resident): bool = s.erasing and s.why ==
 A sign-in or key change in flight ends with Alpha: its holders are
 reopened too. The update area's pause is kept on the phone, so it holds
 the agent across the restart, and its holder is told again that the
-agent is down. After the phone itself restarted, no stop is left to
-confirm.
+agent is down. On Android the phone keeps the purpose of an unconfirmed
+stop for this sign-in or signed-out visit and this boot. Reopening
+offers Retry stop without replaying the old launch or sign-in. A retry
+must still belong to that same stop. A new sign-in or a phone restart
+ends the need to confirm it. Confirming a stop or retiring its retry
+never lifts an owner's separate Stop.
 
 ```quint
 pure def reopened(s: Resident, rebooted: bool): Moved =
@@ -695,4 +711,33 @@ pure def sometimesHeldForAnUpdateAcrossARestart(s: Resident): bool =
 
 ```quint
 pure def sometimesARebootEndsAnUnconfirmedStop(s: Resident): bool = s.phase == Down and s.why == NotYet and s.halt > 0 and s.launch == 1
+```
+
+### Rechecking the phone keeps the current stop and retires a superseded retry
+
+If the phone did not answer on opening, Alpha checks again before
+starting or joining. A stop still waiting on this phone goes back to
+Retry stop. If another page confirmed it or the sign-in changed, Alpha
+takes up the phone's current state again. Losing a reply alone cannot
+confirm a stop. No pending change, update or erase is released this way.
+Android confirms a stop only after both the local and Cloud agents have
+stopped serving and the phone has finished shutting down the local
+process. A missing provider key can hide their state in Settings.
+
+```quint
+pure def canStopFound(s: Resident, ticket: int, why: Why): bool =
+  canStarted(s, ticket) and (why == Cancelled or why == ForChange or why == Erased)
+
+pure def stopFound(s: Resident, ticket: int, why: Why): Moved =
+  { state: { ...s, phase: Unstopped, why: why, erasing: why == Erased, owned: false }, out: List(Unbind) }
+
+pure def canStopRetired(s: Resident, ticket: int): bool =
+  s.phase == Unstopped and s.halt == ticket and not(held(s))
+
+pure def stopRetired(s: Resident, ticket: int): Moved =
+  { state: { ...s, phase: Down, why: NotYet, tries: 0 }, out: List(Unbind) }
+
+pure def stepRecheckingNeverConfirmsAStopOrLaunches(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
+  (via == "stopFound" or via == "stopRetired") implies
+    (out == List(Unbind) and (if (via == "stopFound") after.phase == Unstopped else canBoot(after)))
 ```

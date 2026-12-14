@@ -587,11 +587,17 @@ public final class AlphaContextRegistryService extends Service {
     /** These signed visits affect the resting dock only. They grant no foreground observation. */
     private static boolean dockOnlyPackage(String owner) {
         return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner)
+            || AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(owner)
             || AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(owner);
     }
 
     public static boolean assistantOwnsRestingDock() {
         return AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(currentDockOwnerPackage());
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    public static boolean splitSheetOwnsRestingDock() {
+        return AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(currentDockOwnerPackage());
     }
 
     public static boolean cameraOwnsRestingDock() {

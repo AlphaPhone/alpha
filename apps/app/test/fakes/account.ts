@@ -90,6 +90,10 @@ export interface AccountScene {
   /** Explicit flag actually received on each resident start, excluding transport starts. */
   agentResidentStarts: (boolean | undefined)[];
   agentStopCalls: number;
+  pendingAgentStop?: "Cancelled" | "Erased" | "ForChange";
+  loseStopRead?: boolean;
+  maskStoppedAgent?: boolean;
+  settlingStop?: boolean;
   agentStopRefused: boolean;
   holdAgentStop?: Promise<void>;
   /** Delay delivery of the next native status snapshot, keeping what the phone read. */
@@ -641,6 +645,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   }));
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
+    let reviewedStop: AccountScene["pendingAgentStop"];
     scene.emitAgentStatus = (status) => emit("status", status);
     let epoch = scene.immediateAgentFailure === "config" || scene.immediateAgentFailure === "credential" ? 0 : 1;
     const currentStatus = (): AgentStatus => {
@@ -650,6 +655,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       }
       if (scene.agentState === "running") return { ...base, state: "running" };
       if (scene.agentState === "starting") return { ...base, state: "starting" };
+      if (scene.agentState === "stopped" && scene.maskStoppedAgent) return { ...base, state: "failed", failure: "config" };
       if (scene.agentState === "stopped") return { ...base, state: "stopped" };
       return { ...base, state: "unavailable" };
     };
@@ -696,9 +702,28 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         void launch(fails, missingCredential ? "credential" : undefined);
         return Promise.resolve(answered);
       },
-      stop: (options?: { readonly temporary?: boolean }) => {
+      checkStop: ({ confirm, inspect }: { confirm: boolean; inspect: boolean }) => {
+        if (scene.loseStopRead) {
+          delete scene.loseStopRead;
+          return Promise.reject(rejection("Stop read unavailable"));
+        }
+        if (inspect) return Promise.resolve({ purpose: scene.pendingAgentStop !== reviewedStop ? "retired" : "" });
+        if (confirm && scene.settlingStop) {
+          delete scene.settlingStop;
+          return Promise.resolve({ purpose: "settling" });
+        }
+        if (confirm && scene.agentState === "stopped") delete scene.pendingAgentStop;
+        if (!confirm) reviewedStop = scene.pendingAgentStop;
+        return Promise.resolve({ purpose: scene.pendingAgentStop ?? "" });
+      },
+      stop: (options?: { readonly temporary?: boolean; readonly resident?: boolean; readonly erasing?: boolean }) => {
         scene.agentStopCalls += 1;
         const answered = currentStatus();
+        if (options?.resident) {
+          if (reviewedStop !== scene.pendingAgentStop) return Promise.resolve({ ...answered, state: "unavailable", available: false } as const);
+          scene.pendingAgentStop = options.temporary ? "ForChange" : options.erasing ? "Erased" : "Cancelled";
+          reviewedStop = scene.pendingAgentStop;
+        }
         if (scene.agentStopRefused) return Promise.resolve(answered);
         if (options?.temporary !== true) scene.agentOwnerStopped = true;
         const held = scene.holdAgentStop;
