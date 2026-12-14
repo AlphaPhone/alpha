@@ -7,6 +7,8 @@ import { Skeleton } from "../Skeleton.tsx";
 export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
   /** What the list shows: the notes, nothing while the first reading is under way, or the notes out of reach. */
   state: "listed" | "loading" | "unavailable";
+  /** Includes the list's clipping when identifying fully visible cards. */
+  screenScrollport?: boolean;
   /** The pinned notes, each a `NoteRow`, listed first under their own heading. */
   pinned?: ReactNode[];
   /** Every other note, each a `NoteRow`. */
@@ -31,7 +33,7 @@ export type NotesListProps = Omit<ComponentProps<"div">, "children"> & {
 const heading = "px-2 pt-2 pb-0.5 text-caption font-semibold text-muted-foreground";
 
 /** The Notes list: the pinned notes first, then the rest, narrowed to a folder when asked, or why there are none. */
-export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, className, ...props }: NotesListProps) {
+export function NotesList({ state, pinned = [], others = [], filter, onClearFilter, clearFilterButtonProps, message = "Agent offline", onRetry, emptyActions, screenScrollport, className, ...props }: NotesListProps) {
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", className)} {...props}>
       {filter !== undefined && (
@@ -45,7 +47,7 @@ export function NotesList({ state, pinned = [], others = [], filter, onClearFilt
           </span>
         </div>
       )}
-      <div className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto px-4")}>
+      <div data-screen-scrollport={screenScrollport ? "" : undefined} className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto px-4")}>
         {state === "loading" && (
           <div role="status" aria-label="Loading notes" aria-busy className="flex flex-col gap-2 pt-2">
             <Skeleton className="h-14" />

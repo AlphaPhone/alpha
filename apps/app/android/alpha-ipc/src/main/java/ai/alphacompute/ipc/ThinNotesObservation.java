@@ -39,6 +39,8 @@ public final class ThinNotesObservation {
     private static final Set<String> PHOTO_BUILT_IN_ALBUMS = Set.of("Open Favorites album", "Open Videos album",
         "Open Camera album", "Open Screenshots album");
     private static final String PHOTO_ALBUM_GRID = "photos-album-grid";
+    private static final String NOTE_POSITION = "Open note in position";
+    private static final Pattern NOTE_POSITION_LABEL = Pattern.compile(NOTE_POSITION + " [1-9][0-9]{0,8}");
     private static final String PHOTO_ALBUM_MEDIA_POSITION = "Open media in position";
     private static final Pattern PHOTO_ALBUM_MEDIA_POSITION_LABEL = Pattern.compile(PHOTO_ALBUM_MEDIA_POSITION + " [1-9][0-9]{0,8}");
     public static final String WORKFLOWS_AUTOMATION_DRAFT = "workflows-automation-draft";
@@ -392,7 +394,7 @@ public final class ThinNotesObservation {
         return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "button".equals(role) && ("inbox-options".equals(layer) && "Refresh".equals(label)
                 || "inbox-list-unreachable".equals(layer) && "Try again".equals(label)
-                || "inbox-search".equals(layer) && "Back to inbox".equals(label));
+                || "inbox-search".equals(layer) && ("Back to inbox".equals(label) || "Clear search".equals(label)));
     }
 
     public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
@@ -1066,6 +1068,8 @@ public final class ThinNotesObservation {
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
                     && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
+                if (label.stripLeading().regionMatches(true, 0, NOTE_POSITION, 0, NOTE_POSITION.length())
+                    && (!opensNotePosition(profile, layer, role, label) || id == null || control.length() != 3)) return null;
                 boolean browserPositionLabel = label.stripLeading().regionMatches(true, 0, BROWSER_TAB_POSITION, 0, BROWSER_TAB_POSITION.length());
                 if (browserSwitcher && !browserPositionLabel && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
                 if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "New tab".equals(label) || "Find in page".equals(label)
@@ -1535,6 +1539,12 @@ public final class ThinNotesObservation {
 
     private static boolean notesEditor(Profile profile, String layer) {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
+    }
+
+    public static boolean opensNotePosition(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && "ai.alphacompute.notes".equals(profile.app().applicationId())
+            && ACTION.equals(profile.carrier()) && "notes-list".equals(layer)
+            && "button".equals(role) && label != null && NOTE_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean finishesNotesEditor(Profile profile, String layer, String role, String label) {

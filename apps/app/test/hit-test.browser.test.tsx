@@ -3472,12 +3472,16 @@ describe("Browser hit-test", () => {
     }
     await expect.element(page.getByText("No messages match this search", { exact: true })).toBeVisible();
     const emptyResults = thinOffer();
-    expect(emptyResults?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
-    expect(emptyResults?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail"]);
+    expect(emptyResults?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail", "Clear search"]);
     expect(JSON.stringify(emptyResults)).not.toContain(query);
     const submittedReads = world.inbox.pageReads.length;
     expect(thinBridge()?.perform(emptyResults?.controls.find(({ label }) => label === "Search mail")?.id ?? "", "")).toBe("refused");
     await expect.element(search).toHaveValue(query);
+    const retiredClear = thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(retiredClear).not.toBe("");
+    await search.fill("Owner changed the search");
+    await search.fill(query);
+    expect(thinBridge()?.perform(retiredClear)).toBe("refused");
     await actThin("Search mail", "Standup");
     await expect.element(search).toHaveValue("Standup");
     expect(world.inbox.pageReads).toHaveLength(submittedReads);
@@ -3488,23 +3492,45 @@ describe("Browser hit-test", () => {
     await expect.element(standup).toBeEnabled();
     expect(thinBridge()?.perform(staleBack)).toBe("refused");
     await expect.element(closeSearch).toBeEnabled();
-    const matchingResults = thinOffer();
-    expect(JSON.stringify(matchingResults)).not.toContain("Standup");
-    const leaveResults = matchingResults?.controls.find(({ label }) => label === "Back to inbox")?.id ?? "";
-    const beforeLeaving = inboxReads();
-    const heldReturn = Promise.withResolvers<void>();
-    refreshedInbox = heldReturn.promise;
-    try {
-      expect(thinBridge()?.perform(leaveResults)).toBe("pending");
-      await expect.poll(inboxReads).toBe(beforeLeaving + 1);
-      expect(thinBridge()?.status(leaveResults)).toBe("pending");
-      heldReturn.resolve();
-      await expect.poll(() => thinBridge()?.status(leaveResults)).toBe("applied");
-    } finally {
-      refreshedInbox = undefined;
-      heldReturn.resolve();
-    }
-    expect(inboxReads()).toBe(beforeLeaving + 1);
+    const returnFromResults = async (action: "Clear search" | "Back to inbox") => {
+      const matchingResults = thinOffer();
+      expect(JSON.stringify(matchingResults)).not.toContain("Standup");
+      const leaveResults = matchingResults?.controls.find(({ label }) => label === action)?.id ?? "";
+      const beforeLeaving = inboxReads();
+      const heldReturn = Promise.withResolvers<void>();
+      refreshedInbox = heldReturn.promise;
+      try {
+        expect(thinBridge()?.perform(leaveResults)).toBe("pending");
+        await expect.poll(inboxReads).toBe(beforeLeaving + 1);
+        expect(thinBridge()?.status(leaveResults)).toBe("pending");
+        expect(thinBridge()?.perform(leaveResults)).toBe("refused");
+        heldReturn.resolve();
+        await expect.poll(() => thinBridge()?.status(leaveResults)).toBe("applied");
+      } finally {
+        refreshedInbox = undefined;
+        heldReturn.resolve();
+      }
+      expect(inboxReads()).toBe(beforeLeaving + 1);
+    };
+    const resultField = search.element();
+    // spec/app/inbox/index.md, "Inbox reads ahead only from a fresh list on screen"
+    const readBeforeClear = world.inbox.bodyReads.length;
+    const changesBeforeClear = [...world.inbox.changes];
+    const ahead = world.inbox.mail.slice(0, 2).map(({ card }) => card.id).sort();
+    await returnFromResults("Clear search");
+    expect(search.element()).toBe(resultField);
+    await expect.element(search).toHaveValue("");
+    await expect.element(revised).toBeEnabled();
+    await expect.poll(() => world.inbox.bodyReads.slice(readBeforeClear).sort()).toEqual(ahead);
+    expect(world.inbox.changes).toEqual(changesBeforeClear);
+    await expect.element(revisedMessage).not.toBeInTheDocument();
+    await expect.element(standupMessage).not.toBeInTheDocument();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail"]);
+    await search.fill("Standup");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(revised).not.toBeInTheDocument();
+    await expect.element(standup).toBeEnabled();
+    await returnFromResults("Back to inbox");
     await expect.element(search).not.toBeInTheDocument();
     await expect.element(standup).toBeEnabled();
     await page.getByRole("button", { name: "More folders", exact: true }).click();

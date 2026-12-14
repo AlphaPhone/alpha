@@ -391,6 +391,14 @@ pure def sometimesAFolderRemoved(s: Notes): bool = s.retired != List() and s.rea
 > As the owner, I want a note I tap to open as the list shows it, in the
 > view its kind needs.
 
+In standalone Notes I can also ask Alpha to open a fully visible row by its
+position, counted from one in the current folder view with pinned notes first.
+Every listed note counts. Only saved text notes and checklists with content
+and no web source, and saved voice notes, offer that action. A link or linked
+note remains mine to open. The offer identifies no title, content or stored
+note ID. A change of owner, read, shelf, filter, position or revision retires
+the offer. Alpha checks the opened editor or voice view against the saved row.
+
 ### The owner opens a note the list shows, when nothing else of Notes is open, and it opens as listed
 
 The list hands the row it shows, at the revision and with the source it

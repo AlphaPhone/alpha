@@ -225,6 +225,22 @@ async function pressNamed(label: string) {
   await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
 }
 
+function positionOfNote(button: Element) {
+  const index = page.getByRole("button", { name: /^Open /u }).elements().findIndex((one) => one === button);
+  if (index === -1) throw new Error("Expected a listed note");
+  return `Open note in position ${index + 1}`;
+}
+
+async function openListedNote(title: string) {
+  const button = page.getByRole("button", { name: `Open ${title}`, exact: true });
+  await expect.element(button).toBeVisible();
+  button.element().scrollIntoView({ block: "center" });
+  const label = positionOfNote(button.element());
+  await expect.poll(() => read()?.offer?.controls.find((control) => control.label === label)?.id).toBeDefined();
+  expect(JSON.stringify(read())).not.toContain(title);
+  await pressNamed(label);
+}
+
 // spec/app/notes/editor.md, "Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved"
 it('Shows discard only in the new editor through autosave (spec/app/notes/editor.md, "Story: Write a note")', async () => {
   const { world, alpha, asking, close } = await openLauncherNotes("discard-new", { type: "screen_press", label: "More" });
@@ -656,6 +672,8 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   const trigger = options.element();
   const offered = read()?.offer?.controls;
   const currentOptions = offered?.find(({ label }) => label === "Notes options")?.id ?? "";
+  const beforeRefresh = offered?.find(({ label }) => label === "Open note in position 2")?.id ?? "";
+  expect(beforeRefresh).not.toBe("");
   const earlierNewNote = offered?.find(({ label }) => label === "New note")?.id ?? "";
   expect(currentOptions).not.toBe("");
   expect(earlierNewNote).not.toBe("");
@@ -667,6 +685,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await later(alpha, 31_000);
   await expect.element(page.getByRole("button", { name: `Open ${refreshedTitle}`, exact: true })).toBeVisible();
   expect(options.element()).toBe(trigger);
+  expect(host.alphaThinScreen?.perform(beforeRefresh)).toBe("refused");
   expect(host.alphaThinScreen?.perform(earlierNewNote)).toBe("refused");
   const menuOpened = host.alphaThinScreen?.perform(currentOptions);
   await expect.poll(() => menuOpened === "pending" ? host.alphaThinScreen?.status(currentOptions) : menuOpened).toBe("applied");
@@ -1054,6 +1073,17 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(link).toBeVisible();
   const linkRow = link.element();
   const voiceRow = voice.element();
+  const linkPosition = positionOfNote(linkRow);
+  const afterLink = page.getByRole("button", { name: "Open Gift ideas · Priya", exact: true }).element();
+  const afterLinkPosition = positionOfNote(afterLink);
+  const offersFollowingNote = () => read()?.offer?.controls.some(({ label }) => label === afterLinkPosition);
+  await page.viewport(390, 360);
+  await expect.poll(offersFollowingNote).toBe(false);
+  afterLink.scrollIntoView({ block: "center" });
+  await expect.poll(offersFollowingNote).toBe(true);
+  await page.viewport(390, 844);
+  expect(read()?.offer?.controls.some(({ label }) => label === linkPosition)).toBe(false);
+  expect(JSON.stringify(read())).not.toMatch(/Design sync|The case for on-device agents|news\.example|Private field recording|Gift ideas|Film camera/u);
   const shelf = linkRow.closest('[data-alpha-subview="notes-list"]');
   const offeredBack = (layer: string) => {
     const offer = read()?.offer;
@@ -1122,7 +1152,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(linkDetail).not.toBeInTheDocument();
   expect(link.element()).toBe(linkRow);
 
-  await voice.click();
+  await openListedNote(voiceTitle);
   const voiceDetail = page.getByRole("region", { name: voiceTitle, exact: true });
   await expect.element(voiceDetail).toBeVisible();
   await detailActions();
@@ -1665,7 +1695,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(read()?.offer?.layer).toBe("notes-list");
   expect(host.alphaThinScreen?.perform(returnId, undefined, true)).toBe("refused");
   expect(world.notes.notes).toHaveLength(originalCount + 1);
-  await page.getByRole("button", { name: "Open Screen draft title", exact: true }).click();
+  await openListedNote("Screen draft title");
   await expect.element(bodyText).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words/u);
   const more = page.getByRole("button", { name: "More", exact: true });
@@ -1852,7 +1882,9 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     return agent(request);
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const opener = page.getByRole("button", { name: "Open Groceries", exact: true });
-  await opener.click();
+  await expect.element(opener).toBeVisible();
+  expect(positionOfNote(opener.element())).toBe("Open note in position 3");
+  await openListedNote("Groceries");
   const field = page.getByRole("textbox", { name: "New item", exact: true });
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   await expect.element(field).toBeVisible();
