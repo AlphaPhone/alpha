@@ -244,6 +244,25 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
     }
   });
 
+  it.runIf(process.env.OPEN_METEO_BASE_URL !== undefined)(`checks the shared Open-Meteo emulator through WEATHER_LOOKUP (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async () => {
+    const origin = process.env.OPEN_METEO_BASE_URL;
+    if (!origin || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin)) {
+      throw new Error("Use the loopback OPEN_METEO_BASE_URL printed by the shared emulator.");
+    }
+    const { plugin } = createAlphaAppsPlugin({
+      environment: { ALPHA_WEATHER_BASE_URL: origin, MET_BASE_URL: origin, NOMINATIM_BASE_URL: origin },
+    });
+    const weather = actionOf(plugin, WEATHER_LOOKUP_ACTION);
+    const forecast = await weather.handler(emptyRuntime, emptyMessage, emptyState, {
+      parameters: { location: "San Francisco, CA", days: 2 },
+    });
+    expect(forecast?.success).toBe(true);
+    expect(forecast?.text).toContain("San Francisco, California, United States");
+    expect(forecast?.text).toContain("Light rain");
+    const unknown = await weather.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "AtlantisXYZ" } });
+    expect(unknown).toMatchObject({ success: false, data: { refusal: "LOCATION_NOT_FOUND" } });
+  });
+
   it(`resolves city and region weather via configured Open-Meteo or commercial-safe MET Norway fallback and fails closed on misconfiguration, missing location, oversized response, or network failure (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async () => {
     expect(describeWmoWeatherCode(0)).toBe("Clear sky");
     expect(describeWmoWeatherCode(2)).toBe("Partly cloudy");
