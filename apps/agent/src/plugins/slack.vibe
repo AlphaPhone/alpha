@@ -6,7 +6,7 @@ import { Option, Schema } from "effect"
 import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
 import { PROPOSE_DEVICE_ACTION } from "./local-compactor.ts"
 import { turnDay } from "./turn-day.vibe"
-import { asRecord } from "./types.ts"
+import { asRecord, readString } from "./types.ts"
 
 const listAction = "SLACK_LIST_CONVERSATIONS"
 const readAction = "SLACK_READ_MESSAGES"
@@ -73,6 +73,11 @@ const sendParameters = Schema.decodeUnknownOption(Schema.Struct({
 }))
 const refusalData = Schema.decodeUnknownOption(Schema.Struct({
   refusal: Schema.String,
+}))
+const isSlackbotMessage = Schema.is(Schema.Struct({
+  user: Schema.String.check(Schema.isPattern(/^(?:slackbot|uslackbot)$/i)),
+  ts: Schema.NonEmptyString,
+  text: Schema.String.check(Schema.isPattern(/\S/u)),
 }))
 
 const relativeDateToken = /"(?:[^"\\]|\\.)*(?:"|$)|(^|\s)(on|after|before):(today|yesterday)(?=\s|$)/gi
@@ -191,12 +196,15 @@ function checkSlackAnswer(action: Action, planner: SlackPlanner): void {
     const [required] = planner.turnReadsFirst.get(action)?.(runtime, message) ?? []
     if (!required) return undefined
     return (reply, steps) => {
-      const result = steps.findLast((step) => step.action === action.name && required.reads(step.params))?.result
+      const lookup = steps.findLast((step) => step.action === action.name && required.reads(step.params))
+      const result = lookup?.result
       let fixed = result?.verifiedUserFacing && (!result.success || result.turnComplete)
         ? result.userFacingText ?? required.notRead : required.notRead
       if (action.name === readAction && result?.success && Array.isArray(result.data?.messages)) {
-        if (result.data.messages.length > 0) return undefined
-        fixed = "Slack returned no messages in that direct conversation."
+        if (result.data.messages.length === 0) fixed = "Slack returned no messages in that direct conversation."
+        else if (readString(lookup?.params ?? {}, "person")?.toLowerCase() === "slackbot" && !result.data.messages.some(isSlackbotMessage)) {
+          fixed = "I couldn’t verify a message from Slackbot in that conversation."
+        } else return undefined
       }
       return reply.trim() === fixed ? undefined : { note: "Use only the verified Slack result or its refusal.", fixed }
     }
@@ -224,22 +232,35 @@ function requireUnreadList(action: Action, planner: SlackPlanner): void {
   }] : [])
 }
 
+function latestSlackbotMessage(request: string): boolean {
+  if (!readCommand.test(request)) return false
+  const subject = request.replace(readCommand, "")
+    .replace(/(?:,? (?:without (?:quoting|repeating) (?:it|the message)|in (?:one|a|two|\d+) (?:short )?(?:sentences?|lines?|words?))){1,2}$/u, "")
+  return /^(?:me )?(?:(?:the|my) )?(?:latest|last|newest|most recent) (?:(?:direct )?(?:message|dm) from @?(?:slackbot|uslackbot)|slackbot (?:direct message|message|dm))$/u.test(subject)
+}
+
 function requireSlackConversation(action: Action, planner: SlackPlanner): void {
   const target = (message: Memory) => {
     const words = directSlackQuestion(message, planner.owner)
     if (!words || message.content.task !== undefined) return undefined
     const question = words.replace(politeLead, "")
+    if (latestSlackbotMessage(question)) return "slackbot"
     const person = /^what did (.+) say (?:on|in) slack$/u.exec(question)?.[1] ??
       /^tell me what (.+) said (?:on|in) slack$/u.exec(question)?.[1]
     if (!person || !/^[\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}$/u.test(person)) return undefined
     return !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
   }
-  const note = "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
-  turnNotes.set(action, (_runtime, message) => target(message) ? note : undefined)
+  const note = (person: string) => person === "slackbot"
+    ? "Find SLACK_READ_MESSAGES with tool_search. Use run_action with person Slackbot and limit 20. Use only a verified incoming Slackbot message. If no conversation is available, report that result. Do not search other conversations or phone messages."
+    : "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
+  turnNotes.set(action, (_runtime, message) => {
+    const person = target(message)
+    return person ? note(person) : undefined
+  })
   planner.turnReadsFirst.set(action, (_runtime, message) => {
     const person = target(message)
     return person ? [{
-      note: "Note from the agent host, not the person: No matching conversation was read. " + note,
+      note: "Note from the agent host, not the person: No matching conversation was read. " + note(person),
       notRead: "I couldn’t verify that Slack conversation.",
       reads: (params) => isConversationLimit(params.limit) && typeof params.person === "string" &&
         params.person.trim().toLowerCase() === person && !params.channel && !params.thread,
