@@ -25,9 +25,10 @@ export function PaymentCardsSection({ runtime }: { runtime: SettingsRuntime }) {
       {state.notice === "CardFailed" ? <Banner variant="warn">Payment card update unconfirmed</Banner> : null}
       {state.notice === "CardSaved" ? <Banner variant="info">Payment card saved</Banner> : null}
       {state.notice === "CardRemoved" ? <Banner variant="info">Payment card deleted</Banner> : null}
-      <div className="flex items-center justify-between gap-2 pt-2" data-story='spec/app/settings/paymentCards.md, "Story: Manage saved payment cards from Password manager"'>
+      <div className="flex items-center justify-between gap-2 pt-2">
         <span className="text-sm font-medium text-muted-foreground">Payment cards</span>
-        <Button disabled={!can(add)} data-quint="openNewCard" onClick={() => void send(add)}>Add card</Button>
+        <Button disabled={!can(add)} data-story='spec/app/settings/paymentCards.md, "Story: Manage saved payment cards from Password manager"'
+          data-quint="openNewCard" onClick={() => void send(add)}>Add card</Button>
       </div>
       <ListGroup aria-label="Payment cards">
         {state.loading ? <ListRow title="Loading payment cards…" />

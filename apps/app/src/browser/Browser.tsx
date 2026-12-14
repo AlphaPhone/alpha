@@ -860,12 +860,14 @@ function BrowserAutofillPill({ runtime }: Pick<BrowserProps, "runtime">) {
   if (offer.tag !== "OfferLogin") return null;
   const dismiss = { type: "dismissOffer" } as const;
   return (
-    <div className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5" data-story='spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"'>
+    <div className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5">
       <Button variant="outline" size="sm" onClick={() => void runtime.runPromise(openPasswords)}>
         <Lock aria-hidden className="size-3.5" />Fill {offer.host} login
       </Button>
       {can(dismiss) && (
-        <Button variant="ghost" size="sm" aria-label="Dismiss login autofill" data-quint="dismissOffer" onClick={() => void send(dismiss)}>
+        <Button variant="ghost" size="sm" aria-label="Dismiss login autofill"
+          data-story='spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"'
+          data-quint="dismissOffer" onClick={() => void send(dismiss)}>
           Dismiss
         </Button>
       )}
