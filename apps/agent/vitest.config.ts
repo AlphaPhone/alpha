@@ -10,8 +10,6 @@ const linked = (directory: string) => new RegExp(`^${RegExp.escape(directory)}`)
 const base = project({ root: import.meta.dirname });
 
 export default defineConfig(async (env) => {
-  // A new pin can be building while .eliza still links to the previous checkout.
-  // Transformed imports must share the same agent-host turn and action registries.
   const root = realpathSync.native(new URL("../../.eliza", import.meta.url));
   const elizaCache = createHash("sha256").update(JSON.stringify([checkout().commit, root])).digest("hex");
   return mergeConfig(typeof base === "function" ? await base(env) : await base, {
