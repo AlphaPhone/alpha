@@ -573,9 +573,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun goToOobeStep(step: OobeStep) = oobeController.goToStep(step)
 
     fun skipOobeSignIn() {
-        val account = accountController.state.value
-        if (account.busyAction != null || account.emailSignIn.busy) return
-        oobeController.skipSignIn()
+        if (accountController.state.value.canSkipSignIn) oobeController.skipSignIn()
     }
 
     fun selectOobeAiOption(option: OobeAiOption) = oobeController.selectAiOption(option)

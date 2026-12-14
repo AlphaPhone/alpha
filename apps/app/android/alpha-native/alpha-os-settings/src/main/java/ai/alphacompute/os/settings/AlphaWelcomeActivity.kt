@@ -1269,7 +1269,7 @@ private fun SignInStepContent(
             secondaryLabel = "Back",
             onSecondary = onBack,
             primaryIsQuiet = !accountState.isSignedIn,
-            primaryEnabled = !busy,
+            primaryEnabled = if (accountState.isSignedIn) !busy else accountState.canSkipSignIn,
         )
     }
 }

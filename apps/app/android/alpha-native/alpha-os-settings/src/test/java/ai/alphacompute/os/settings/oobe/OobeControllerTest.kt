@@ -21,6 +21,7 @@ import ai.alphacompute.os.settings.screens.deviceFitLabel
 import ai.alphacompute.os.settings.screens.recommendedForDevice
 import ai.alphacompute.os.settings.selectRecommendedLocalModel
 import android.content.Intent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -387,6 +388,48 @@ class OobeControllerTest {
             assertEquals(OobeStep.SIGN_IN, wizard.state.value.step)
             assertNull(account.state.value.emailSignIn.attemptId)
         }
+        account.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun returningAfterBackAllowsOfflineSetupWhileTheOldGoogleVisitSettles() = runTest {
+        val browser = CompletableDeferred<String>()
+        val calls = mutableListOf<String>()
+        val bridge = object : SettingsPlatformBridge by FakeCoreBridge(null, null) {
+            override suspend fun signInCall(method: String, argsJson: String): String? {
+                calls += method
+                return if (method == "startGoogle") browser.await() else "{}"
+            }
+        }
+        val account = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val wizard = OobeController(
+            preferences = FakeOobePreferences(),
+            systemAdapter = FakeOobeSystemAdapter(),
+            onAbandonSignIn = account::closeEmailSignInForm,
+        )
+        wizard.start()
+        wizard.beginSetup()
+        wizard.skipScreenLock()
+        account.startGoogleSignIn()
+        testScheduler.runCurrent()
+        assertFalse(account.state.value.canSkipSignIn)
+        wizard.previousStep()
+        wizard.nextStep()
+        assertEquals(OobeStep.SIGN_IN, wizard.state.value.step)
+        assertTrue(account.state.value.canSkipSignIn)
+        account.startGoogleSignIn()
+        account.startEmailSignIn("owner@alpha.test")
+        testScheduler.runCurrent()
+        assertEquals(listOf("startGoogle"), calls)
+        wizard.skipSignIn()
+        assertEquals(OobeStep.POWER_AI, wizard.state.value.step)
+        browser.complete("""{"attempt":73,"verdict":"factor-asked","factors":["sms"]}""")
+        testScheduler.runCurrent()
+        assertEquals(listOf("startGoogle", "cancel"), calls)
+        assertFalse(account.state.value.emailSignIn.active)
+        assertTrue(wizard.state.value.skippedSignIn)
         account.close()
     }
 

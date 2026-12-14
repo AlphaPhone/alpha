@@ -308,9 +308,14 @@ data class AccountBillingUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val emailSignIn: EmailSignInFlowState = EmailSignInFlowState(),
+    private val googleVisitAbandoned: Boolean = false,
 ) {
     val isSignedIn: Boolean
         get() = signIn.signedIn || profile != null
+
+    internal val canSkipSignIn: Boolean
+        get() = !isSignedIn && !emailSignIn.busy &&
+            (busyAction == null || (busyAction == "google-sign-in" && googleVisitAbandoned))
 
     private val verifiedCloudPlan: BillingPlanSummary?
         get() = plan?.takeIf { loaded && !loading && signIn.matchesCloudAccount(profile) && it.verifiedSnapshot }
@@ -1254,7 +1259,13 @@ class AccountBillingController(
         signInVisit = Any()
         val current = _state.value
         val session = emailSession
-        _state.update { it.copy(awaitingSignInReturn = false, emailSignIn = EmailSignInFlowState()) }
+        _state.update {
+            it.copy(
+                awaitingSignInReturn = false,
+                emailSignIn = EmailSignInFlowState(),
+                googleVisitAbandoned = it.busyAction == "google-sign-in",
+            )
+        }
         current.emailSignIn.attemptId?.let { attempt ->
             scope.launch { cancelClosedEmailAttempt(attempt, current.signIn, session) }
         }
@@ -2320,6 +2331,7 @@ class AccountBillingController(
         _state.update {
             it.copy(
                 busyAction = actionName,
+                googleVisitAbandoned = false,
                 googleError = null,
                 planSwitch = null,
                 billingManagementNotice = null,
@@ -2334,7 +2346,7 @@ class AccountBillingController(
                 if (admitted) block()
             } finally {
                 if (billing != null && admitted) withContext(NonCancellable) { reservations.leaveBilling(billing) }
-                _state.update { it.copy(busyAction = null, codePending = reservations.blocksBilling(it.signIn)) }
+                _state.update { it.copy(busyAction = null, googleVisitAbandoned = false, codePending = reservations.blocksBilling(it.signIn)) }
             }
         }
     }
