@@ -1519,7 +1519,13 @@ cannot send the draft to chat. In the native Browser, a fill addressed to a loca
 field that fails the single-line command format stays on the phone.
 Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
-composer on Android 12 or later. With See screen on, the sheet accepts both
+composer on Android 12 or later. With Accessibility off, a plain Assist
+gesture while that signed sheet owns the dock leaves the owner in the
+existing editor. Core skips a second hidden editor and retires an empty
+one still waiting for its first focus if the signed report arrives late.
+The visit grants no screen access. Leaving the app does not replay the
+gesture.
+With See screen on, the sheet accepts both
 forms of **Fill Message Alpha** from an owner edit in its current unlocked,
 focused composer. A pending approval, open attachment panel or active
 voice session keeps the draft unchanged.

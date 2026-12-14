@@ -1,7 +1,8 @@
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
 import { Button, InboxComposer, InboxDiscardDialog, InboxDraftReview, InboxFileOfferSheet, InboxSuggestionSheet, type InboxNoticeKind, type InboxSendOutcomeProps } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { use, useCallback, useMemo, useSyncExternalStore } from "react";
+import { StandaloneView } from "../surface.ts";
 import { type Mailbox, accessOf } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { Machine as Writing } from "../../gen/app__inbox__drafts.effect.vibe";
@@ -144,6 +145,7 @@ function draftReviewRef({ runtime, state, operations, words, canDiscard, sending
  * @model spec/app/inbox/drafts.md
  */
 export function Compose({ runtime, list, backLayer }: ComposeProps) {
+  const standalone = use(StandaloneView) === "Inbox";
   const { state, can, send } = useTimed(runtime, useDrafts);
   const ops = useTimed(runtime, useChanges);
   const adding = useAdding(runtime);
@@ -249,29 +251,35 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const clash = letter.draft.sync === "Conflicted";
   const copy = clash ? lettersStore.copy(letter.gmail) : undefined;
   const latest = choiceOf(copy);
-  const gmail = clash ? "clash" : letter.draft.sync === "Saving" ? "saving" : letter.gmail === 0 || letter.unsure ? "none" : letter.draft.sync === "Edited" ? "unsaved" : "saved";
+  const deletingCopy = letter.sending !== 0 && letter.use === "ToDelete";
+  const gmail = deletingCopy ? "deleting" : clash ? "clash" : letter.draft.sync === "Saving" ? "saving"
+    : letter.gmail === 0 || letter.unsure ? "none" : letter.draft.sync === "Edited" ? "unsaved" : "saved";
   const deleting = { type: "prepare", kind: "DeleteDraft", access, letter, kept, again: false } as const;
   const confirm = { type: "confirm", revision: letter.revision, access, now: untimed } as const;
   const reviewAgain = { type: "reviewAgain", letter, kept: kept && addressed } as const;
   const cancelReview = { type: "cancel" } as const;
-  const dismissOutcome = { type: "dismissOutcome" } as const;
-  const discardDraft = { type: "discard" } as const;
+  const dismissOutcome = { type: "dismissOutcome", attempt: ops.state.attempt.id } as const;
+  const discardDraft = { type: "discard", draft, revision: letter.revision } as const;
   const keepDraft = { type: "keepDraft" } as const;
   const reviewed = ops.state.kind === "Send" || ops.state.kind === "SaveDraft" || ops.state.kind === "ReplaceDraft" || ops.state.kind === "DeleteDraft";
   const reviewing = ops.state.review.showing && ops.state.draft === draft && reviewed;
   const confirming = ops.state.draft === draft && (ops.state.attempt.outcome === "Recorded" || ops.state.attempt.outcome === "Sent");
   const outcomeKind = outcomeOf(ops.state, state);
-  const thinDraft = letter.kind === "Fresh" && letter.gmail === 0 && !letter.unsure && !clash && letter.draft.sync !== "Saving"
-    && letter.sending === 0 && letter.sent === 0 && letter.doubt.revision === 0 && outcomeKind === undefined
+  const newMessage = letter.kind === "Fresh" && !clash && letter.sent === 0 && letter.doubt.revision === 0 && outcomeKind === undefined
     && words.files.length === 0 && !contactsOpen && contactState.picker.status !== "Loading" && contactState.thing === 0
-    && !ops.state.review.showing && !confirming && !state.leaving && state.lookup.status !== "Loading" && can(write, "Owner");
+    && !ops.state.review.showing && !state.leaving && state.lookup.status !== "Loading";
+  const thinDraft = newMessage && letter.gmail === 0 && !letter.unsure && letter.draft.sync !== "Saving"
+    && letter.sending === 0 && !confirming && can(write, "Owner");
+  const describeCopy = standalone && newMessage && !state.discarding && !thinDraft && ready(state) && list.selected.account === letter.account
+    && mail.ownerConfirmed() && access.grant.read && (letter.sending === 0 || letter.use !== "ToSend");
   const checkingSent = state.checking === draft && state.check.status === "Loading";
   const outcomeProps: InboxSendOutcomeProps | undefined = outcomeKind === undefined ? undefined : {
     outcome: outcomeKind,
     checking: checkingSent,
     onCheckSent: checkingSent || (outcomeKind === "unknown" && can(checkSent, "Owner")) ? () => { if (!checkingSent) void send(checkSent, From.owner); } : undefined,
     onSendAgain: outcomeKind !== "sending" && outcomeKind !== "sent" && !checkingSent && ops.can(sendingAgain, "Owner") && !ops.can(sending, "Owner") ? () => void ops.send(sendingAgain, From.owner) : undefined,
-    onDismiss: ops.can(dismissOutcome, "Owner") ? () => void ops.send(dismissOutcome, From.owner) : undefined,
+    onDismiss: ops.state.kind === "Send" && ops.state.draft === draft && ops.can(dismissOutcome, "Owner")
+      ? () => void ops.send(dismissOutcome, From.owner) : undefined,
   };
   const aside = { type: "setAside" } as const;
   // spec/app/inbox/adding.md, "A file is attached to the draft open only once the picker gives one that fits within the room its account leaves; one too large, unreadable or without room is refused and said so"
@@ -280,7 +288,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
   const notice: InboxNoticeKind | undefined = state.lookup.status === "Loading" ? "checkingGmailCopy"
     : letter.unsure ? "gmailCopyUnknown"
     : state.lookup.status === "Failed" ? "unreachable"
-    : notices[state.notice] ?? (letter.textOnly ? "forwardTextOnly" : undefined);
+    : deletingCopy || gmail === "saving" ? undefined : notices[state.notice] ?? (letter.textOnly ? "forwardTextOnly" : undefined);
   // spec/app/inbox/drafts.md, "A file joins the draft open only within its account's limits, and one is removed with its size"
   const detach = (id: string) => {
     const file = words.files[Number(id)];
@@ -343,6 +351,7 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
         onReloadStorage={can({ type: "reload" }, "World") ? () => void send({ type: "reload" }, From.world) : undefined}
         keeping={keepingOf(state)}
         gmail={gmail}
+        describeCopy={describeCopy && refused === undefined}
         clash={clash}
         onRestoreMine={copy?.seen && can({ type: "restoreMine" }, "Owner") ? () => void runtime.runPromise(restoreMyEdits()) : undefined}
         onUseSaved={latest && can(latest, "Owner") ? () => void runtime.runPromise(chooseLatestSavedDraft()) : undefined}
@@ -375,7 +384,8 @@ export function Compose({ runtime, list, backLayer }: ComposeProps) {
       <InboxDiscardDialog
         open={state.discarding}
         gmailCopy={letter.gmail !== 0}
-        onDiscard={() => { if (can(discardDraft, "Owner")) void send(discardDraft, From.owner); }}
+        uncertain={letter.doubt.revision !== 0 ? "send" : letter.unsure ? "copy" : undefined}
+        onDiscard={can(discardDraft, "Owner") ? () => void send(discardDraft, From.owner) : undefined}
         onKeep={() => { if (can(keepDraft, "Owner")) void send(keepDraft, From.owner); }}
       />
     </div>

@@ -5,6 +5,7 @@ import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
 import { type AuditedTarget, type ControlAudit, type ControlGap, withheldDialog } from "../capture/flow.ts";
 import { developedRecording } from "./notes.ts";
+import { privateCommsLayer, verifiedPrivateComms } from "../capture/private-comms.ts";
 import { plugIn, pressButton } from "./phone.ts";
 import type { EditPicture, PhotoEdit } from "./photos.ts";
 import { plugins } from "./plugins.ts";
@@ -143,6 +144,7 @@ async function auditControls(): Promise<ControlAudit> {
     const run = screenRunNow(fill ? { type: "screen_fill", label, value: "example" } : { type: "screen_press", label }, false, visit);
     return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : { kind: "absent", reason: "refused" };
   }
+  const privateLayer = standalone ? privateCommsLayer(page, view) : null;
   const touched: AuditedTarget[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(targets)) {
     const box = touchTarget(element);
@@ -151,7 +153,7 @@ async function auditControls(): Promise<ControlAudit> {
       const outcome = classify(element, fill);
       const kind = typeof outcome === "string" ? outcome : outcome.kind;
       counts[kind]++;
-      if (!standalone && !available) touched.push({ element, kind });
+      if (privateLayer || (!standalone && !available)) touched.push({ element, kind });
       if (initial?.place?.kind === "dom" && (kind === "direct" || kind === "answer" || kind === "review")
         && !initial.place.exposed.has(element)) result.namedOnly++;
       if (typeof outcome !== "string") {
@@ -162,6 +164,10 @@ async function auditControls(): Promise<ControlAudit> {
         });
       }
     }
+  }
+  if (privateLayer) {
+    if (available || thin !== null) throw new Error("A private communication exposed a standalone screen or lost its bridge");
+    return { ...result, status: verifiedPrivateComms(privateLayer, page, thin, seen, touched) ? "protected" : "unavailable" };
   }
   const status = available ? "ok" : withheldDialog(seen, touched) ? "protected" : "unavailable";
   return { ...result, ...(initial && { truncated: initial.description.truncated }), status };

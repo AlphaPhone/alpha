@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class ResidentOwnerInfo(
@@ -212,6 +213,7 @@ data class GoogleAccountLink(
     val canReadDrive: Boolean = false,
     val canManageDrive: Boolean = false,
     val driveAvailable: Boolean = false,
+    val capabilitiesKnown: Boolean = false,
 ) {
     internal val canDisconnect: Boolean get() = grantId.matches(Regex("[A-Za-z0-9_-]{1,256}"))
 
@@ -219,7 +221,8 @@ data class GoogleAccountLink(
         get() = buildList {
             val mail = buildList {
                 if (canModifyMail) add(if (canSendMail) "Read, manage and send" else "Read and manage") else {
-                    if ("google.gmail.triage" in capabilities) add("Read")
+                    if (canReadMail) add("Read")
+                    if ("google.gmail.manage" in capabilities || "google.gmail.mailbox" in capabilities) add("Manage")
                     if ("google.gmail.drafts" in capabilities) add("Drafts")
                 }
                 if (canSendMail && !canModifyMail) add("Send")
@@ -429,6 +432,7 @@ class AccountBillingController(
     private val _state = MutableStateFlow(AccountBillingUiState())
     val state: StateFlow<AccountBillingUiState> = _state.asStateFlow()
 
+    private val calendarSync = GoogleDisconnectSync(bridge)
     private var lastPlanTimeMs = 0L
 
     private fun planTimeMs(): Long {
@@ -1019,7 +1023,15 @@ class AccountBillingController(
                         }
                     }
 
-                    val listing = readGoogleAccounts()
+                    val listing = GoogleDisconnectSync.changes.withLock {
+                        val fresh = readGoogleAccounts()
+                        if (fresh.complete && fresh.links != null) {
+                            calendarSync.reconcile(signInInfo, fresh.links) {
+                                confirmedAccount()?.let { signInInfo.sameAccount(it) } == true
+                            }
+                        }
+                        fresh
+                    }
                     googleAccounts = listing.links.orEmpty()
                     refreshedGoogleAccounts = listing.links != null
                     leaseUpgradeNeeded = listing.leaseNeeded
@@ -2210,46 +2222,59 @@ class AccountBillingController(
         if (!selected.canDisconnect) return
         val visit = billingVisit
         launchAction("disconnect-google") {
-            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-            val before = readGoogleAccounts()
-            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-            if (before.links != reviewed.googleAccounts) {
+            GoogleDisconnectSync.changes.withLock {
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+                val before = readGoogleAccounts()
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+                if (before.links != reviewed.googleAccounts) {
+                    _state.update {
+                        it.copy(
+                            googleAccounts = before.links ?: it.googleAccounts,
+                            googleAccountsKnown = before.links != null,
+                            googleLeaseUpgradeNeeded = before.leaseNeeded,
+                            errorMessage = "Check your Google accounts before disconnecting.",
+                        )
+                    }
+                    return@launchAction
+                }
+                suspend fun active() = googleVisitCurrent(reviewed.signIn, visit, current)
+                if (before.complete) {
+                    calendarSync.reconcile(reviewed.signIn, reviewed.googleAccounts, selected, ::active)
+                    if (!active()) return@launchAction
+                }
+                calendarSync.pause(reviewed.signIn, selected, ::active)
+                if (!active()) return@launchAction
+                val reply = bridge.cloudRequest(
+                    method = "POST",
+                    path = PATH_GOOGLE_DISCONNECT,
+                    bodyJson = SettingsJson.obj("grantId" to SettingsJson.quote(grantId)),
+                    expectedCredentialId = reviewed.signIn.credentialId,
+                )
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+                val after = readGoogleAccounts()
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+                if (after.complete && after.links != null) {
+                    calendarSync.reconcile(reviewed.signIn, after.links, current = ::active)
+                    if (!active()) return@launchAction
+                }
+                val stillConnected = after.links?.any { it.grantId == grantId } == true
+                val disconnected = after.complete && !stillConnected
                 _state.update {
                     it.copy(
-                        googleAccounts = before.links ?: it.googleAccounts,
-                        googleAccountsKnown = before.links != null,
-                        googleLeaseUpgradeNeeded = before.leaseNeeded,
-                        errorMessage = "Check your Google accounts before disconnecting.",
+                        googleAccounts = after.links ?: it.googleAccounts,
+                        googleAccountsKnown = after.links != null,
+                        googleLeaseUpgradeNeeded = after.leaseNeeded,
+                        statusMessage = if (disconnected) "Google account disconnected." else null,
+                        googleError = when {
+                            disconnected -> null
+                            stillConnected -> GoogleActionError(GoogleStep.DISCONNECT, "This Google account is still connected.", grantId)
+                            else -> googleFailure(GoogleStep.DISCONNECT, reply, grantId)
+                        },
+                        errorMessage = if (!disconnected && after.links?.isEmpty() == true) {
+                            "Couldn’t confirm disconnection. Refresh your accounts."
+                        } else null,
                     )
                 }
-                return@launchAction
-            }
-            val reply = bridge.cloudRequest(
-                method = "POST",
-                path = PATH_GOOGLE_DISCONNECT,
-                bodyJson = SettingsJson.obj("grantId" to SettingsJson.quote(grantId)),
-                expectedCredentialId = reviewed.signIn.credentialId,
-            )
-            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-            val after = readGoogleAccounts()
-            if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-            val stillConnected = after.links?.any { it.grantId == grantId } == true
-            val disconnected = after.complete && !stillConnected
-            _state.update {
-                it.copy(
-                    googleAccounts = after.links ?: it.googleAccounts,
-                    googleAccountsKnown = after.links != null,
-                    googleLeaseUpgradeNeeded = after.leaseNeeded,
-                    statusMessage = if (disconnected) "Google account disconnected." else null,
-                    googleError = when {
-                        disconnected -> null
-                        stillConnected -> GoogleActionError(GoogleStep.DISCONNECT, "This Google account is still connected.", grantId)
-                        else -> googleFailure(GoogleStep.DISCONNECT, reply, grantId)
-                    },
-                    errorMessage = if (!disconnected && after.links?.isEmpty() == true) {
-                        "Couldn’t confirm disconnection. Refresh your accounts."
-                    } else null,
-                )
             }
         }
     }
@@ -2978,8 +3003,9 @@ class AccountBillingController(
                 .ifBlank { obj.str("id")?.trim().orEmpty() }
             if (email.isEmpty() && grantId.isEmpty()) return null
             val caps = obj.arr("grantedCapabilities")?.strings().orEmpty()
-            val modify = "google.gmail.manage" in caps || "google.gmail.mailbox" in caps
-            val read = modify || "google.gmail.triage" in caps || "google.gmail.drafts" in caps
+            val read = obj.bool("connected") == true && !obj.str("connectionId").isNullOrBlank() &&
+                "google.gmail.triage" in caps
+            val modify = read && ("google.gmail.manage" in caps || "google.gmail.mailbox" in caps)
             val identity = obj.obj("identity")
             val driveIdentity = listOf(obj.str("connectionId"), identity?.str("id"), identity?.str("email"))
             val driveAvailable = obj.bool("connected") == true && obj.bool("configured") == true &&
@@ -2999,6 +3025,13 @@ class AccountBillingController(
                 canReadDrive = "google.drive.read" in caps || "google.drive.write" in caps,
                 canManageDrive = "google.drive.write" in caps,
                 driveAvailable = driveAvailable,
+                capabilitiesKnown = obj.bool("connected") == true && obj.str("connectionId") == grantId &&
+                    ("configured" !in obj.entries || obj.bool("configured") == true) &&
+                    ("provider" !in obj.entries || obj.str("provider") == "google") &&
+                    ("side" !in obj.entries || obj.str("side") == "owner") &&
+                    obj.arr("grantedCapabilities")?.items?.all {
+                        it is SettingsJsonValue.Str && it.value.isNotBlank() && it.value == it.value.trim()
+                    } == true,
             )
         }
 

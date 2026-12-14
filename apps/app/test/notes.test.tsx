@@ -1487,6 +1487,7 @@ describe("Notes", () => {
     await until(first.alpha, first.runtime, Recorder, (state) => state.unsaved >= 2);
     await drawn(() => { world.notes.tape.state = "stopped"; world.notes.tape.stopReason = "error"; world.notes.tape.segments.push({ segmentId: "after-error", durationMs: 2000 }); world.notes.tapeChanged(); });
     await until(first.alpha, first.runtime, Recorder, (state) => state.phase === "Failed" && state.kept === 1);
+    const previousTape = structuredClone(world.notes.tape);
     await rendered(() => expect([seen(), spoken("alert"), button(/^Save recording$/)?.disabled])
       .toEqual(["Voice noteDiscard0:02 Save recording", "Recording stopped. The saved audio is still here.", false]));
     await press("Discard recording");
@@ -1496,8 +1497,15 @@ describe("Notes", () => {
     await rendered(() => expect(world.notes.tape.state).toBe("idle"));
 
     await record();
+    await drawn(() => {
+      const active = world.notes.tape;
+      world.notes.tape = previousTape;
+      world.notes.tapeChanged();
+      world.notes.tape = active;
+    });
     await heard(4000);
     await until(first.alpha, first.runtime, Recorder, (state) => state.unsaved >= 4);
+    expect(await first.runtime.runPromise(Recorder.use((machine) => machine.get()))).toMatchObject({ phase: "Recording", kept: 0 });
     world.telephony.live = [{ id: "c1", state: "ringing", connectedAt: null }];
     world.telephony.report();
     await until(first.alpha, first.runtime, Recorder, (state) => state.calling && state.phase === "Paused" && state.kept === 1);
@@ -1557,8 +1565,24 @@ describe("Notes", () => {
     await until(fourth.alpha, fourth.runtime, Recorder, (state) => state.recovered && state.phase === "Paused" && state.kept === 2);
     // spec/app/notes/recording.md, "A recording cut off waits, paused and without the microphone, holding exactly the segments the phone found, until the owner goes on, keeps or discards it": Resume after the restart holds while the phone's status still reads paused
     await resumedBeforeThePhone(fourth);
-    await press(/^Stop recording$/);
-    await until(fourth.alpha, fourth.runtime, Recorder, (state) => state.phase === "Kept" && state.note > 0);
+    world.notes.authMeFailures = 100;
+    try {
+      await press(/^Stop recording$/);
+      await rendered(async () => {
+        expect(world.notes.authMeFailures).toBeLessThan(100);
+        expect(await phase(fourth)).toBe("Failed");
+      });
+    } finally {
+      delete world.notes.authMeFailures;
+    }
+    expect(world.notes.notes.some((one) => one.format?.kind === "voice" && one.id.startsWith("fake-note-"))).toBe(false);
+    await rendered(() => expect(button(/^Save recording$/)?.disabled).toBe(false));
+    await press(/^Save recording$/);
+    await rendered(async () => {
+      const state = await fourth.runtime.runPromise(Recorder.use((machine) => machine.get()));
+      expect(state.phase).toBe("Kept");
+      expect(state.note).toBeGreaterThan(0);
+    });
     const kept = world.notes.notes.filter((one) => one.format?.kind === "voice" && one.id.startsWith("fake-note-"));
     expect([world.notes.told, kept.length, world.notes.audio.get("recording-2")])
       .toEqual([["Start", "Start", "Pause", "Resume", "Pause", "Resume", "End"], 1, { noteId: kept[0]?.id, durationMs: 31_000 }]);
@@ -1978,7 +2002,12 @@ describe("Notes", () => {
     expect(world.notes.tape.state).toBe("recording");
 
     const nextOwner = numberOf("owner", "recording-owner-two");
+    const recordingId = world.notes.tape.recordingId;
     await switchNotesOwner(world, alpha, runtime, "recording-owner-two");
+    await rendered(() => expect(world.notes.tape).toMatchObject({
+      recordingId, state: "stopped", segments: [{ durationMs: 1000 }],
+    }));
+    expect(world.notes.told).toEqual(["Start", "End"]);
     await until(alpha, runtime, Recorder, (state) => state.owner === nextOwner && state.phase === "Idle");
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
     expect(document.querySelector("[data-alpha-subview=notes-recording]")).toBeNull();
@@ -1988,7 +2017,7 @@ describe("Notes", () => {
     const importWorld: Scene = { ...scene(), phone: true };
     importWorld.notes.documents = { held: false, next: { status: "picked", text: "Imported note body", handle: "doc://1" }, picks: [], written: [] };
     const { alpha, runtime } = await openLoadedNotes(importWorld);
-    await drawn(() => runtime.runPromise(Transfer.use((t) => t.send({ type: "importText", available: true }, From.owner))));
+    await chooseNotesOption("Notes options", "Import text note", true);
     await until(alpha, runtime, Transfer, (state) => state.notice === "Done");
     await rendered(() => {
       expect(document.body.textContent).toContain("Saved");
@@ -2005,7 +2034,7 @@ describe("Notes", () => {
     lateWorld.notes.documents = { held: true, next: { status: "picked", text: "Late import" }, picks: [], written: [] };
     const { alpha, runtime } = await openLoadedNotes(lateWorld);
     const countBefore = lateWorld.notes.notes.length;
-    await drawn(() => runtime.runPromise(Transfer.use((t) => t.send({ type: "importText", available: true }, From.owner))));
+    await chooseNotesOption("Notes options", "Import text note", true);
     await until(alpha, runtime, Transfer, (state) => state.pick.status === "Loading");
     await goHome(alpha);
     await drawn(() => lateWorld.notes.documents?.answer?.({ status: "picked", text: "Late import" }));

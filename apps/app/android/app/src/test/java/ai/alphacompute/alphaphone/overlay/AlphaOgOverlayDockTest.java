@@ -923,6 +923,47 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void androidSetupCompletionRestoresTheColdFallbackWithoutReplayingAssist() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var resolver = app.getContentResolver();
+        var setup = AlphaFloatingOverlayController.SETTING_USER_SETUP_COMPLETE;
+        Settings.Secure.putInt(resolver, setup, 0);
+        var controller = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            controller.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
+            controller.attachFallbackService(app);
+            controller.expandFromAssist("gesture", null, true);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+            assertFalse(controller.hasPendingExpand());
+            assertFalse(controller.chatClientForTest().isVoiceActivityActive());
+
+            // Android completes after Alpha. No service restart, unlock or window report follows.
+            Settings.Secure.putInt(resolver, setup, 1);
+            resolver.notifyChange(Settings.Secure.getUriFor(setup), null);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.chatClientForTest().isVoiceActivityActive());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            Settings.Secure.putInt(resolver, setup, 1);
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test
     public void voiceReadyHonorsDirectBootUpdatePauseAndOwnerStopWithOneAdmission() {
         AlphaAgentService.clearOwnerStopped(app);

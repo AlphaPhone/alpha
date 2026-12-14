@@ -11,6 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
+import org.json.JSONObject
 
 /** Request over an existing authenticated binding. The caller owns its lifecycle and session checks. */
 suspend fun BrokerRequestFrame.requestPlatformCloud(
@@ -57,7 +59,16 @@ internal suspend fun BrokerRequestFrame.exchangeCloudFrame(
                             return
                         }
                         if (bodyFd != null) result.invokeOnCompletion { PfdStreams.closeQuietly(bodyFd) }
-                        result.complete(decodeResponse(callId, status, inlineBody, bodyFd, maxBytes))
+                        val reply = decodeResponse(callId, status, inlineBody, bodyFd, maxBytes)
+                        // Core supplies Retry-After as retryAfter. Retain only that field on an HTTP refusal.
+                        val wait = if (reply != null && !reply.isSuccess && headersJson != null) {
+                            try {
+                                JSONObject(headersJson).opt("retryAfter") as? String
+                            } catch (_: JSONException) {
+                                null
+                            }
+                        } else null
+                        result.complete(if (wait == null) reply else reply?.copy(retryAfter = wait))
                     }
 
                     override fun onError(callId: String?, failureCode: String?, message: String?) {

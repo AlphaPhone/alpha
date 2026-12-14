@@ -2,6 +2,7 @@
 import { Banner, Button, ConfirmDialog, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger } from "@repo/ui";
 import { ChevronRight, CreditCard, Ellipsis, Trash2 } from "lucide-react";
 import { useMachine as usePaymentCards } from "../../gen/app__settings__paymentCards.react.ts";
+import { useMachine as useFacts } from "../../gen/app__settings__facts.react.ts";
 import type { SettingsRuntime } from "./Settings.tsx";
 
 function cardDetail(brand: string, last4: string, expiryMonth: number, expiryYear: number): string {
@@ -12,13 +13,15 @@ function cardDetail(brand: string, last4: string, expiryMonth: number, expiryYea
 
 export function PaymentCardsSection({ runtime }: { runtime: SettingsRuntime }) {
   const { state, can, send } = usePaymentCards(runtime);
-  if (!state || !state.unlocked || !state.front) return null;
-  const add = { type: "openNewCard" } as const;
+  const vault = useFacts(runtime, (facts) => facts?.vault).state;
+  if (!state || !state.unlocked || !state.front || !vault?.front || vault.phase !== "VaultReady") return null;
+  const { visit } = state;
+  const add = { type: "openNewCard", visit } as const;
   const remove = state.remove;
   const removeTarget = remove.tag === "CardRemovalSelected"
     ? state.rows.find((row) => row.id === remove.id && row.revision === remove.revision)
     : undefined;
-  const cancel = { type: "cancelRemoveCard" } as const;
+  const cancel = { type: "cancelRemoveCard", visit } as const;
 
   return (
     <>
@@ -33,8 +36,8 @@ export function PaymentCardsSection({ runtime }: { runtime: SettingsRuntime }) {
       <ListGroup aria-label="Payment cards">
         {state.loading ? <ListRow title="Loading payment cards…" />
           : state.rows.length > 0 ? state.rows.map(({ id, revision, label, brand, last4, expiryMonth, expiryYear }) => {
-            const edit = { type: "openEditCard", id, revision } as const;
-            const review = { type: "reviewRemoveCard", id, revision } as const;
+            const edit = { type: "openEditCard", visit, id, revision } as const;
+            const review = { type: "reviewRemoveCard", visit, id, revision } as const;
             return (
               <div key={id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center">
                 <ListRow
@@ -65,11 +68,11 @@ export function PaymentCardsSection({ runtime }: { runtime: SettingsRuntime }) {
         <ConfirmDialog
           open
           title={`Delete card “${removeTarget.label || `•••• ${removeTarget.last4}`}”?`}
-          destructive
+          destructive withheld
           confirmLabel="Delete"
           onCancel={() => { if (can(cancel)) void send(cancel); }}
           onConfirm={() => {
-            const confirm = { type: "confirmRemoveCard", id: removeTarget.id, revision: removeTarget.revision } as const;
+            const confirm = { type: "confirmRemoveCard", visit, id: removeTarget.id, revision: removeTarget.revision } as const;
             if (can(confirm)) void send(confirm);
           }}
         />

@@ -475,8 +475,9 @@ describe("Inbox story specifications", () => {
     expect(edited.state.letter.attachments).toBe(moved.state.letter.attachments);
 
     await wait(Drafts.Machine, (s) => s.write.status !== "Loading");
-    await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "askDiscard" }, From.owner)));
-    await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "discard" }, From.owner)));
+    const review = await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "askDiscard" }, From.owner)));
+    const { id: draft, revision } = review.state.letter;
+    await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "discard", draft, revision }, From.owner)));
     expect(await runtime.runPromise(begin({
       kind: "Reply",
       account: firstAccount,

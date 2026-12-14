@@ -253,6 +253,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                 return;
             }
             String query = entry == null ? null : entry.initialQuery();
+            var appAsk = entry == null ? null : entry.appAsk();
             AlphaFloatingOverlayController.PillAction action = activation(entry);
             AlphaFloatingOverlayService.start(getContext());
             if (Build.VERSION.SDK_INT >= 33 && admitsAssist(entry != null, showFlags)) {
@@ -261,9 +262,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                 }
                 nativeScreen.show(showFlags);
                 coreAssistVisit = new CoreAssistVisit();
-                controller.expandFromAssist(query, action, coreAssistVisit, openingScreen);
+                controller.expandFromAssist(query, action, coreAssistVisit, openingScreen, appAsk);
             } else {
-                controller.expandFromAssist(query, action, null, openingScreen);
+                controller.expandFromAssist(query, action, null, openingScreen, appAsk);
                 hide();
             }
             return;

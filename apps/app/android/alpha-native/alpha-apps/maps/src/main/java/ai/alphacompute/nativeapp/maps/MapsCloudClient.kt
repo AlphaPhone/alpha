@@ -12,10 +12,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -24,6 +28,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -55,6 +61,7 @@ data class CloudProxyResponse(
     val bodyText: String,
     val errorCode: String? = null,
     val errorMessage: String? = null,
+    val retryAfter: String? = null,
 ) {
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
@@ -161,7 +168,7 @@ class AndroidMapsPlatformBrokerProbe(
             ?: return null
         return CloudProxyResponse(
             response.callId, if (response.errorCode == null) response.status else 502,
-            response.bodyJson, response.errorCode, response.errorMessage,
+            response.bodyJson, response.errorCode, response.errorMessage, response.retryAfter,
         )
     }
 }
@@ -318,14 +325,84 @@ interface MapsRemoteService {
     suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan?
 }
 
+// spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+internal class MapsCloudWaiting : IOException()
+
+internal data class MapsCloudWait(val untilElapsedMs: Long, val notice: String)
+
+private fun retryAt(header: String?, now: Long): Long? {
+    val value = header?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 } ?: return null
+    if (value.all { it in '0'..'9' }) {
+        val seconds = value.toLongOrNull() ?: return null
+        return if (seconds > (Long.MAX_VALUE - now) / 1_000L) null else now + seconds * 1_000L
+    }
+    return try {
+        ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+    } catch (_: DateTimeParseException) {
+        null
+    }
+}
+
+internal fun CloudProxyResponse.cloudWait(now: Long, elapsed: Long): MapsCloudWait? {
+    if (errorCode != null || status == 502 || (status != 402 && status != 429 && status !in 500..599)) return null
+    val body = try {
+        JSONObject(bodyText)
+    } catch (_: JSONException) {
+        null
+    }
+    val code = body?.opt("error") as? String
+    fun timestamp(name: String): Long? = when (val time = body?.opt(name)) {
+        is Long -> time
+        is Int -> time.toLong()
+        else -> null
+    }?.takeIf { it in 1L..9_007_199_254_740_991L }
+    fun bounded(at: Long?, limit: Long): Long {
+        if (at == null || at <= now || at - now > limit * 1_000L) return 60L
+        return (at - now + 999L) / 1_000L
+    }
+    if (status == 402) {
+        if (code != "allowance_exhausted") return null
+        val seconds = bounded(timestamp("resetsAt"), 34_560_000L)
+        return MapsCloudWait(elapsed + seconds * 1_000L, "Maps limit reached · resets in ${(seconds + 86_399) / 86_400}d")
+    }
+    val until = timestamp("retryAt")?.takeIf { code != null } ?: retryAt(retryAfter, now)
+    if (status == 429) {
+        val seconds = bounded(until, 86_400L)
+        return MapsCloudWait(elapsed + seconds * 1_000L, "Limit reached · retry in ${(seconds + 59) / 60}m")
+    }
+    if (until == null || (status == 503 && body?.opt("reason") == "google_not_configured")) return null
+    return MapsCloudWait(elapsed + 60_000L, "Limit reached · retry later")
+}
+
 class HybridMapsRemoteService(
     private val cloudProbe: MapsCloudBrokerProbe,
     private val httpGateway: MapsHttpGateway = AndroidMapsHttpGateway(),
     private val connectAwaitTimeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val isCurrent: () -> Boolean = { true },
 ) : MapsRemoteService {
 
     @Volatile private var visit = Any()
+    private val waiting = MutableStateFlow<MapsCloudWait?>(null)
+    internal val cloudWait = waiting.asStateFlow()
+
+    // A temporary disconnect ends the request, but does not reset the account's wait.
+    @Synchronized
+    internal fun forgetAccount() {
+        visit = Any()
+        waiting.value = null
+    }
+
+    internal fun expireWait() {
+        val wait = waiting.value ?: return
+        if (wait.untilElapsedMs <= elapsedMs()) waiting.compareAndSet(wait, null)
+    }
+
+    private fun requireAvailable() {
+        expireWait()
+        if (waiting.value != null) throw MapsCloudWaiting()
+    }
 
     override fun connect() = cloudProbe.connect()
 
@@ -341,23 +418,35 @@ class HybridMapsRemoteService(
 
     private suspend fun requestCloud(started: Any, prefix: String, path: String, body: String): String? {
         requireCurrent(started)
+        requireAvailable()
         val response = try {
             if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
                 requireCurrent(started)
+                requireAvailable()
                 val key = UUID.randomUUID()
                 val request = CloudProxyRequest(
                     "$prefix-$key", "POST", path, bodyJson = body,
                     headersJson = """{"content-type":"application/json","Idempotency-Key":"$key"}""",
                 )
-                cloudProbe.request(request)?.takeIf { it.callId == request.callId && it.isSuccess }
+                cloudProbe.request(request)?.takeIf { it.callId == request.callId }
             } else null
+        } catch (held: MapsCloudWaiting) {
+            throw held
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
         requireCurrent(started)
-        return response?.bodyText
+        if (response?.isSuccess == true) return response.bodyText
+        val wait = response?.cloudWait(nowMs(), elapsedMs())
+        if (wait != null) synchronized(this) {
+            if (visit !== started || !isCurrent()) throw CancellationException("Maps visit ended")
+            if (wait.untilElapsedMs > (waiting.value?.untilElapsedMs ?: 0L)) waiting.value = wait
+        }
+        // A named refusal must not send the same query or coordinates to a fallback provider.
+        requireAvailable()
+        return null
     }
 
     // spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"

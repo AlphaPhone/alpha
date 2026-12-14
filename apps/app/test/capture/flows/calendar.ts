@@ -4,7 +4,7 @@ import { account } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
-import { drawPage, standalone } from "../steps.ts";
+import { awayAndBack, drawPage, standalone } from "../steps.ts";
 import { agendaCard } from "./home.ts";
 import { behind } from "./shell.ts";
 import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDeviceReview, storageFull } from "./workflows.ts";
@@ -165,8 +165,9 @@ function proposes(world: Scene, words: string, id: string, operation: Proposed) 
 
 /** Settings' list of what the agent did or waits for on this phone, under About. */
 async function activity({ open, page, press }: Capture) {
+  if (await button(page, "Minimize chat").isVisible()) await minimizeChat(page);
   await press("home");
-  await page.waitForTimeout(800);
+  await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
   await open("Settings");
   await button(page, "About").click();
   await button(page, /Agent activity/).click();
@@ -244,12 +245,30 @@ function morningPhone(world: PhoneWorld) {
   world.calendar.phoneEvents.push({ id: "p1", calendarId: "local", title: "School run", begin: today.getTime() + 8 * 3_600_000, end: today.getTime() + 8.75 * 3_600_000, allDay: false, recurring: false });
 }
 
-/** Calendar left for Home and opened again from its tile. */
-async function away(capture: Capture) {
-  await capture.press("home");
-  await capture.page.waitForTimeout(1000);
-  await capture.open("Calendar");
+/** Both a hidden standalone task and a trip through Home drive Calendar's foreground refresh. */
+async function away(capture: Capture, pause = 1000) {
+  if (standalone(capture.page, "Calendar")) await awayAndBack(capture.page, pause);
+  else {
+    await capture.press("home");
+    await capture.page.waitForTimeout(pause);
+    await capture.open("Calendar");
+  }
   await capture.page.waitForTimeout(3000);
+}
+
+/** A draft offered to the returning owner must restore exactly the words they left. */
+async function resumeDraft(page: Page, title: string) {
+  await button(page, "Resume event draft").click();
+  const field = page.getByRole("textbox", { name: "Title", exact: true });
+  await field.waitFor();
+  if (await field.inputValue() !== title) throw new Error("Calendar restored the wrong draft");
+}
+
+async function closeEventMenu(page: Page) {
+  const menu = page.getByRole("menu");
+  await menu.waitFor();
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
 }
 
 /** The day from today whose next night the clocks change in: an event from its evening to the next morning crosses the change. */
@@ -776,17 +795,23 @@ export const calendar: AreaFlows = {
         await openEvent(page, "School run");
         await shot("an event of the phone's calendar");
         await button(page, "Open in Android Calendar").click();
-        await page.waitForTimeout(2000);
-        await shot("Android Calendar opened from it: Alpha steps aside to Home");
-        await button(page, "Back to calendar").waitFor({ timeout: 10_000 }).catch(() => capture.open("Calendar"));
-        await page.waitForTimeout(2000);
-        await shot("back in Calendar from Android Calendar, the event read again");
-        await capture.press("back");
-        await page.waitForTimeout(1500);
-        await shot("Back from that event leaves Calendar for Home");
-        await capture.open("Calendar");
-        await page.waitForTimeout(2500);
-        await shot("Calendar opened again: the event comes back, its action restored");
+        if (standalone(page, "Calendar")) {
+          await awayAndBack(page, 1000);
+          await button(page, "Open in Android Calendar").waitFor();
+          await shot("Calendar refreshed the phone event after returning from Android Calendar");
+        } else {
+          await page.waitForTimeout(2000);
+          await shot("Android Calendar opened from it: Alpha steps aside to Home");
+          await button(page, "Back to calendar").waitFor({ timeout: 10_000 }).catch(() => capture.open("Calendar"));
+          await page.waitForTimeout(2000);
+          await shot("back in Calendar from Android Calendar, the event read again");
+          await capture.press("back");
+          await page.waitForTimeout(1500);
+          await shot("Back from that event leaves Calendar for Home");
+          await capture.open("Calendar");
+          await page.waitForTimeout(2500);
+          await shot("Calendar opened again: the event comes back, its action restored");
+        }
         await button(page, "Back to calendar").click();
         await page.waitForTimeout(1500);
         await openEvent(page, "Launch review");
@@ -800,22 +825,35 @@ export const calendar: AreaFlows = {
         }
         await button(page, "Event actions").click();
         await shot("the event's actions");
-        await button(page, "Close menu").click();
+        await closeEventMenu(page);
         await button(page, "Back to calendar").click();
         await openEvent(page, "Lunch · Priya");
         await shot("an event with a place");
-        await button(page, /^Open .* in Maps$/).click();
-        await page.waitForTimeout(2500);
-        await shot("its place in Maps");
-        await capture.press("back");
-        await page.waitForTimeout(2500);
-        await shot("back on the event from Maps");
-        await button(page, /^Open .* in Maps$/).click();
-        await page.waitForTimeout(2000);
-        world.calendar.events = world.calendar.events.filter((event) => event.title !== "Lunch · Priya");
-        await capture.press("back");
-        await page.waitForTimeout(3000);
-        await shot("the event went while I was in Maps");
+        if (standalone(page, "Calendar")) {
+          await button(page, /^Open .* in Maps$/).click();
+          await page.waitForFunction(() => localStorage.getItem("alpha.calendar.maps.place")?.includes("Tartine") === true);
+          await awayAndBack(page, 1000);
+          await button(page, /^Open .* in Maps$/).waitFor();
+          await shot("Calendar restored the open event after the Maps handoff");
+          await button(page, /^Open .* in Maps$/).click();
+          world.calendar.events = world.calendar.events.filter((event) => event.title !== "Lunch · Priya");
+          await awayAndBack(page, 1000);
+          await button(page, "Back to calendar").waitFor({ state: "hidden" });
+          await shot("the removed event closed on returning from Maps");
+        } else {
+          await button(page, /^Open .* in Maps$/).click();
+          await page.waitForTimeout(2500);
+          await shot("its place in Maps");
+          await capture.press("back");
+          await page.waitForTimeout(2500);
+          await shot("back on the event from Maps");
+          await button(page, /^Open .* in Maps$/).click();
+          await page.waitForTimeout(2000);
+          world.calendar.events = world.calendar.events.filter((event) => event.title !== "Lunch · Priya");
+          await capture.press("back");
+          await page.waitForTimeout(3000);
+          await shot("the event went while I was in Maps");
+        }
         await pick(page, 3);
         await openEvent(page, "Northpoint partner dinner");
         await shot("a Google invitation, its page offered in Google Calendar");
@@ -924,10 +962,7 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(3000);
         await shot("the agent answers 503: the day stays blank");
         world.calendar.down = false;
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
-        await page.waitForTimeout(3000);
+        await away(capture, 800);
         await shot("the agent back: the day is read");
       },
     },
@@ -944,7 +979,7 @@ export const calendar: AreaFlows = {
         await calendarOpen(capture);
         await page.route("**/api/lifeops/calendar/feed**", (route) => route.abort());
         await day(page, 1);
-        await page.getByText("Calendar couldn't read this day.").waitFor();
+        await page.getByText("Couldn't load day").waitFor();
         await shot("the day couldn't be read, Retry offered");
         await page.unroute("**/api/lifeops/calendar/feed**");
         world.calendar.feedState = "partial";
@@ -954,10 +989,7 @@ export const calendar: AreaFlows = {
         world.calendar.feedState = "complete";
         await button(page, "Today").click();
         world.calendar.events.push(agentEvent("Call with the landlord", at(0, 18), at(0, 18.5)));
-        await capture.press("home");
-        await page.waitForTimeout(1000);
-        await capture.open("Calendar");
-        await page.waitForTimeout(3000);
+        await away(capture, 1000);
         await scroll(page, "Calendar timeline", 600);
         await shot("back in front, read again with the new event");
       },
@@ -982,8 +1014,15 @@ export const calendar: AreaFlows = {
         await shot("left and back: the month dialog closed");
         world.calendar.events.push(agentEvent("Early call", at(0, 8), at(0, 8.5)));
         await shot("the agent's calendar gained an early call, not yet read");
-        await page.waitForTimeout(65_000);
+        await row(page, "Early call").waitFor({ timeout: 75_000 });
         await shot("a minute later Calendar read again: the early call shows");
+        if (standalone(page, "Calendar")) {
+          world.calendar.events.push(agentEvent("Prep call", at(0, 9), at(0, 9.5)));
+          await away(capture);
+          await row(page, "Prep call").waitFor();
+          await shot("a new event from the agent appears when Calendar returns to the foreground");
+          return;
+        }
         world.ask.nextReplyChunks = ["I've proposed a prep call at 9 today. It's waiting for your approval."];
         world.ask.nextActions = () => {
           world.calendar.approvals.push(proposed("approval-prep", "Prep call", { location: "", startAt: new Date(at(0, 9)).toISOString(), endAt: new Date(at(0, 9.5)).toISOString(), timeZone: zone }));
@@ -1001,6 +1040,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "from-home",
+      requiresLauncher: "Opens Calendar from the agenda card on Home.",
       title: "A tap on Home's agenda card opens Calendar",
       stories: ['spec/app/home/cards.md, "Story: Open my day from a card"'],
       async run(capture) {
@@ -1015,6 +1055,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "from-home-later",
+      requiresLauncher: "Checks the agenda card on Home after time advances.",
       title: "Open Calendar on a later day from Home",
       stories: ['spec/app/home/cards.md, "Story: Open my day from a card"'],
       world(world) {
@@ -1183,10 +1224,7 @@ export const calendar: AreaFlows = {
         await page.getByRole("textbox", { name: "Title" }).fill("Deep work: onboarding");
         await shot("editing an event of the agent's calendar");
         touched(world, "Deep work", { title: "Deep work (moved)", startAt: utc(at(0, 12)), endAt: utc(at(0, 13.5)) });
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
-        await page.waitForTimeout(2500);
+        await away(capture, 800);
         await capture.press("back");
         await button(page, "Resume event draft").click();
         await page.waitForTimeout(1500);
@@ -1351,19 +1389,20 @@ export const calendar: AreaFlows = {
         await newEvent(page);
         await page.getByRole("textbox", { name: "Title" }).fill("Dinner with Sam");
         await page.getByRole("textbox", { name: "Location" }).fill("Nopa");
-        await capture.press("home");
-        await page.waitForTimeout(1000);
-        await capture.open("Calendar");
-        await page.waitForTimeout(2000);
+        await away(capture, 1000);
         await shot("the draft set aside, offered back");
         await button(page, "Discard event draft").click();
         await shot("discarding the kept draft asks first");
         await button(page, "Keep it").click();
         await page.waitForTimeout(800);
         await restart(capture);
-        await shot("after a restart no draft is offered");
+        await resumeDraft(page, "Dinner with Sam");
+        if (await page.getByRole("textbox", { name: "Location" }).inputValue() !== "Nopa") throw new Error("The saved location was lost");
+        await shot("after a restart the kept draft restores its title and location");
+        await discardDraft(capture);
         await newEvent(page);
-        await shot("New event opens blank, the kept draft not in it");
+        if (await page.getByRole("textbox", { name: "Title" }).inputValue()) throw new Error("A discarded event returned");
+        await shot("New event opens blank after the owner discards the draft");
         await capture.press("back");
         await page.waitForTimeout(1000);
         await shot("that blank form closed: no draft offered");
@@ -1384,7 +1423,7 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(1000);
         await openEvent(page, "Gym");
         await act(page, "Delete");
-        await button(page, "Yes").click();
+        await confirmDelete(page);
         await button(page, "Undo").waitFor();
         await restart(capture);
         await shot("a deletion a restart paused");
@@ -1403,7 +1442,8 @@ export const calendar: AreaFlows = {
         await calendarOpen(capture);
         await newEvent(page);
         await page.getByRole("textbox", { name: "Title" }).fill("Half written");
-        await capture.press("home");
+        if (standalone(page, "Calendar")) await leaveForm(capture);
+        else await capture.press("home");
         await page.waitForTimeout(1000);
         await page.evaluate(() => {
           for (const key of Object.keys(localStorage)) if (key.startsWith("alpha.calendar.form.")) localStorage.setItem(key, "{");
@@ -1434,27 +1474,21 @@ export const calendar: AreaFlows = {
         await calendarOpen(capture);
         await newEvent(page);
         await page.getByRole("textbox", { name: "Title" }).fill("Pick up the dry cleaning");
-        await capture.press("home");
-        await page.waitForTimeout(1000);
-        await capture.open("Calendar");
-        await page.waitForTimeout(1500);
+        await away(capture, 1000);
         await shot("the owner's draft offered");
         world.signedIn = false;
         await capture.onPhone((phone) => { phone.signedIn = false; });
-        await capture.press("home");
-        await page.waitForTimeout(1500);
-        await capture.open("Calendar");
-        await page.waitForTimeout(3000);
+        await away(capture, 1500);
         await shot("signed out: no agent rows and no draft offered");
         world.signedIn = true;
         await capture.onPhone((phone) => { phone.signedIn = true; });
-        await capture.press("home");
-        await page.waitForTimeout(1000);
-        await capture.open("Calendar");
-        await page.waitForTimeout(3000);
-        await shot("signed in again: the owner's draft is not offered back");
+        await away(capture, 1000);
+        await button(page, "Resume event draft").waitFor();
+        await shot("signed in again, the owner's draft is offered back");
         const firstBack = await samSignsIn(capture);
         await away(capture);
+        await row(page, "Sam's studio visit").waitFor();
+        if (await button(page, "Resume event draft").isVisible()) throw new Error("Sam could resume another owner's draft");
         await shot("another owner signed in: no draft of the first, the phone's calendar stays");
         await newEvent(page);
         await page.getByRole("textbox", { name: "Title" }).fill("Sam's own plan");
@@ -1463,9 +1497,8 @@ export const calendar: AreaFlows = {
         await shot("the other owner's own draft, set aside");
         await firstBack();
         await away(capture);
-        await shot("the first owner back: their draft is not offered");
-        await newEvent(page);
-        await shot("the first owner's new event: blank, their draft not in it");
+        await resumeDraft(page, "Pick up the dry cleaning");
+        await shot("the first owner's draft restored without Sam's changes");
       },
     },
     {
@@ -1528,19 +1561,14 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(1500);
         await shot("declined, nothing changed");
         world.calendar.approvals.push(proposed("approval-2", "Coffee with Ana"));
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
+        await away(capture, 800);
         await page.getByRole("region", { name: "Calendar change" }).getByRole("button", { name: "Approve" }).waitFor();
         await shot("a new event waiting for me");
         await button(page, "Approve").click();
         await page.waitForTimeout(3000);
         await shot("done, and seen in the calendar");
         world.calendar.approvals.push({ ...proposed("approval-3", "Lens check"), expiresAt: new Date(Date.now() - hour).toISOString() });
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
-        await page.waitForTimeout(3000);
+        await away(capture, 800);
         await shot("an expired request, said to be one Alpha can't check");
       },
     },
@@ -1592,6 +1620,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-ask",
+      requiresLauncher: "Sends a calendar request from the launcher conversation.",
       title: "The agent reads my calendar and asks in Ask Alpha",
       stories: [
         'spec/app/calendar/agent.md, "Story: Let the agent read my calendar"',
@@ -1622,6 +1651,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "assistant-open",
+      requiresLauncher: "Asks the launcher conversation about the open event.",
       title: "Ask Alpha about the event I have open",
       stories: ['spec/app/calendar/index.md, "Story: Let the assistant act only on what I have open"'],
       world(world) {
@@ -1681,10 +1711,7 @@ export const calendar: AreaFlows = {
         await shot("read-only: allow changes to link it");
         world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"] };
         await capture.press("back");
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
-        await page.waitForTimeout(2000);
+        await away(capture, 800);
         await month(page);
         await button(page, "Calendars").click();
         await page.waitForTimeout(2500);
@@ -1727,6 +1754,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-phone-actions",
+      requiresLauncher: "Uses the launcher conversation and inspects pending actions in Settings.",
       title: "The agent proposes adding to and reading my phone's calendar, as eliza's agent proposes it: no card comes",
       stories: [
         'spec/app/calendar/actions.md, "Story: Let the agent change my phone\'s calendar only through my reviews"',
@@ -1763,6 +1791,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-named",
+      requiresLauncher: "Asks the launcher conversation to share and delete a named phone event.",
       title: "The agent proposes sharing an event I named, and deletes one only after I said yes",
       stories: [
         'spec/app/calendar/sharing.md, "Story: Be told plainly what the agent was shown of an event I named"',
@@ -1818,6 +1847,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-range",
+      requiresLauncher: "Approves sharing the requested calendar range in Workflows.",
       title: "A reviewed workflow step reads my phone's calendars for a range",
       stories: [
         'spec/app/calendar/sharing.md, "Story: Let a reviewed step read my phone\'s calendars for the range I approved"',
@@ -1829,6 +1859,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-range-more",
+      requiresLauncher: "Reviews an over-limit calendar range request in Workflows.",
       title: "A reviewed workflow step whose range holds more than it may read",
       stories: [
         'spec/app/calendar/sharing.md, "Story: Let a reviewed step read my phone\'s calendars for the range I approved"',
@@ -1839,6 +1870,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-range-denied",
+      requiresLauncher: "Reviews a calendar read denied by Android in Workflows.",
       title: "A reviewed workflow step whose range Android does not let Alpha read (CalendarPlugin.java readWorkflowRange)",
       stories: [
         'spec/app/calendar/sharing.md, "Story: Let a reviewed step read my phone\'s calendars for the range I approved"',
@@ -1916,6 +1948,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "assistant-closed",
+      requiresLauncher: "Checks what the launcher conversation can see after Calendar closes.",
       title: "Ask Alpha is given nothing I closed, sent away, or another owner's",
       stories: ['spec/app/calendar/index.md, "Story: Let the assistant act only on what I have open"'],
       phone: phoneCalendar,
@@ -1971,6 +2004,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "assistant-covered",
+      requiresLauncher: "Checks what the launcher conversation can see over Calendar forms.",
       title: "What Ask Alpha is given over a form, the month, a changed event and another owner",
       stories: ['spec/app/calendar/index.md, "Story: Let the assistant act only on what I have open"'],
       phone: phoneCalendar,
@@ -2026,6 +2060,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "assistant-busy",
+      requiresLauncher: "Checks launcher conversation context during an unfinished calendar read or change.",
       title: "What Ask Alpha is given over a change's form, a day that could not be read, and a write under way",
       stories: ['spec/app/calendar/index.md, "Story: Let the assistant act only on what I have open"'],
       async run(capture) {
@@ -2057,6 +2092,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "assistant-wide",
+      requiresLauncher: "Checks the launcher conversation alongside a wide Calendar view.",
       title: "What Ask Alpha is given over search, and beside the delete review and the Calendars sheet",
       viewport: wide,
       stories: ['spec/app/calendar/index.md, "Story: Let the assistant act only on what I have open"'],
@@ -2165,6 +2201,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "scanned",
+      requiresLauncher: "Starts in the Files scanner and reviews the suggested event in Calendar.",
       title: "A scan opens a new event already filled in",
       stories: ['spec/app/calendar/editor.md, "Story: Write an event"'],
       async run(capture) {
@@ -2179,7 +2216,7 @@ export const calendar: AreaFlows = {
           if (resume) await scanner.getByRole("button", { name: "Resume draft" }).first().click();
           else {
             await page.locator('input[aria-label="Add page"]').setInputFiles(await poster(page, ["Dinner with Sam", "December 4, 2027", "7:00 PM to 9:00 PM", "Location: Nopa"]));
-            await press("Read text");
+            await scanner.getByRole("button", { name: "Read text on page 1", exact: true }).click();
           }
           await scanner.getByRole("button", { name: "Suggest event" }).last().waitFor({ timeout: 70_000 });
           await press("Suggest event");
@@ -2327,22 +2364,35 @@ export const calendar: AreaFlows = {
         await restart(capture);
         await shot("restarted: the change is in doubt");
         await openEvent(page, "School run");
+        await page.getByText("Unconfirmed", { exact: true }).waitFor();
         await shot("the event says Unconfirmed until a whole read");
-        await button(page, "Event actions").click();
-        await shot("while in doubt it offers no delete");
-        await page.getByRole("menuitem", { name: "Edit event", exact: true }).click();
-        await page.getByRole("textbox", { name: "Title" }).fill("School run, the twins");
-        await page.waitForTimeout(600);
+        if (await button(page, "Event actions").isVisible()) throw new Error("Calendar offered another edit or delete over the held draft");
+        await button(page, "Back to calendar").click();
+        await resumeDraft(page, "School run, both of them");
+        const title = page.getByRole("textbox", { name: "Title", exact: true });
+        await button(page, "Keep my changes").waitFor();
+        const conflict = page.getByRole("status").getByText("Event changed", { exact: true });
+        if (!await conflict.evaluate((node) => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)) {
+          throw new Error("Calendar's conflict notice overlaps its choices");
+        }
+        if (await title.isEnabled()) throw new Error("Calendar allowed editing before the conflict was resolved");
+        await shot("the event changed, choose before editing");
+        await button(page, "Keep my changes").click();
+        await title.fill("School run, the twins");
+        if (await button(page, "Save event").isEnabled()) throw new Error("Calendar offered to repeat an unconfirmed update");
         await shot("while in doubt an edit of it cannot be saved");
         await discardDraft(capture);
         await openEvent(page, "Deep work");
         await button(page, "Event actions").click();
         await shot("another event can still be changed and deleted");
-        await button(page, "Close menu").click();
+        await closeEventMenu(page);
         await onPhone((world) => { world.calendar.truncated = false; });
         await button(page, "Back to calendar").click();
         await away(capture);
         await openEvent(page, "School run");
+        await page.getByText("Unconfirmed", { exact: true }).waitFor({ state: "hidden" });
+        await button(page, "Event actions").click();
+        await page.getByRole("menuitem", { name: "Delete", exact: true }).waitFor();
         await shot("a whole read released the doubt");
       },
     },
@@ -2353,27 +2403,37 @@ export const calendar: AreaFlows = {
       world: (world) => { world.calendar.events.push(ownGoogle("Gallery talk", at(0, 14), at(0, 15))); },
       async run(capture) {
         const { page, shot, world } = capture;
-        await calendarOpen(capture);
+        const task = standalone(page, "Calendar");
+        if (task) {
+          await page.clock.install({ time: at(0, 24) - 100_000 });
+          await restart(capture);
+        } else await calendarOpen(capture);
         await edit(page, "Gallery talk");
         await shot("the form as the event was, nothing edited");
-        const talk = world.calendar.events.find((event) => event.title === "Gallery talk");
-        world.ask.nextReplyChunks = ["I've asked for your approval before changing that calendar."];
-        world.ask.nextActions = () => {
-          if (talk) world.calendar.approvals.push(googleChange("approval-rename", talk, { title: "Gallery talk with Lena" }));
-          return [{ action: "CALENDAR", data: { subaction: "update_event", approvalRequestId: "approval-rename" } }];
-        };
-        await page.route("**/api/approvals/*/resolve", (route) => {
-          if (talk) talk.updatedAt = utc(Date.parse(talk.updatedAt) + 60_000);
-          return route.fallback();
-        });
-        await converse(page);
-        await said(page, "rename this to Gallery talk with Lena");
-        await page.getByRole("button", { name: "Approve", exact: true }).last().click();
-        await page.waitForTimeout(3500);
-        await shot("approved in the chat over the form");
-        await button(page, "Minimize chat").click();
+        if (task) {
+          touched(world, "Gallery talk", { title: "Gallery talk with Lena" });
+          await page.clock.fastForward("02:00");
+        } else {
+          const talk = world.calendar.events.find((event) => event.title === "Gallery talk");
+          world.ask.nextReplyChunks = ["I've asked for your approval before changing that calendar."];
+          world.ask.nextActions = () => {
+            if (talk) world.calendar.approvals.push(googleChange("approval-rename", talk, { title: "Gallery talk with Lena" }));
+            return [{ action: "CALENDAR", data: { subaction: "update_event", approvalRequestId: "approval-rename" } }];
+          };
+          await page.route("**/api/approvals/*/resolve", (route) => {
+            if (talk) talk.updatedAt = utc(Date.parse(talk.updatedAt) + 60_000);
+            return route.fallback();
+          });
+          await converse(page);
+          await said(page, "rename this to Gallery talk with Lena");
+          await page.getByRole("button", { name: "Approve", exact: true }).last().click();
+          await page.waitForTimeout(3500);
+          await shot("approved in the chat over the form");
+          await button(page, "Minimize chat").click();
+        }
         await page.waitForTimeout(1500);
-        await shot("the form with no edits still shows the event's old title");
+        await page.getByRole("textbox", { name: "Title", exact: true }).and(page.locator('[value="Gallery talk with Lena"]')).waitFor();
+        await shot("the untouched form follows the event's new title");
         await capture.press("back");
         await page.waitForTimeout(1000);
         await shot("the event itself, renamed");
@@ -2394,10 +2454,10 @@ export const calendar: AreaFlows = {
         await shot("the save on its way");
         await restart(capture);
         await shot("Alpha started again before the answer came");
-        await newEvent(page);
-        await page.waitForTimeout(1500);
-        await shot("a new form: Alpha can't tell whether the last new event was saved");
-        await page.getByRole("textbox", { name: "Title" }).fill("Dinner with Sam");
+        await resumeDraft(page, "Dinner with Sam");
+        await page.getByText("Last event unconfirmed").waitFor();
+        if (await button(page, "Save event").isEnabled()) throw new Error("Calendar offered to repeat an unconfirmed creation");
+        await shot("the restored draft cannot be saved again until the last event is resolved");
         await page.waitForTimeout(600);
         await scroll(page, "Event details", -3000);
         await shot("Save stays off beside an event in doubt");
@@ -2450,10 +2510,7 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(800);
         await edit(page, "Deep work");
         await page.getByRole("textbox", { name: "Title" }).fill("Deep work: onboarding");
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
-        await page.waitForTimeout(2500);
+        await away(capture, 800);
         if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
         await page.waitForTimeout(1000);
         await shot("an event change set aside on leaving, offered back");
@@ -2467,63 +2524,60 @@ export const calendar: AreaFlows = {
       stories: ['spec/app/calendar/editor.md, "Story: Keep my draft through a restart"'],
       async run(capture) {
         const { page, shot } = capture;
-        const other = await page.context().newPage();
-        const elsewhere = async () => {
-          if (await button(other, "New event").isVisible()) await button(other, "New event").click();
-          else {
-            for (const name of ["Keep mine", "Retry"]) {
-              if (await button(other, name).isVisible()) await button(other, name).click();
-              await other.waitForTimeout(800);
-            }
-            await other.getByRole("textbox", { name: "Title" }).fill("Dinner, from the other copy");
-          }
-          await page.getByText("Another copy of this draft replaced it.").waitFor();
-          await page.waitForTimeout(800);
-        };
         await page.context().addInitScript(() => { Reflect.deleteProperty(Navigator.prototype, "locks"); });
+        const otherTitle = "Dinner, from the other copy";
+        const elsewhere = async (mine: string) => {
+          const other = await page.context().newPage();
+          try {
+            await other.goto(page.url(), { waitUntil: "domcontentloaded", timeout: 120_000 });
+            const home = other.locator("[data-alpha-home-layer]:not([inert])");
+            const days = button(other, /^Choose date/);
+            for (let step = 0; step < 240 && !(await home.first().isVisible()) && !(await days.isVisible()); step += 1) {
+              const skip = other.getByRole("button", { name: "Skip", exact: true });
+              if (await skip.isVisible()) await skip.click().catch(() => undefined);
+              await other.waitForTimeout(250);
+            }
+            if (!(await button(other, /^Choose date/).isVisible())) await home.getByRole("button", { name: "Calendar", exact: true }).first().click();
+            await button(other, /^Choose date/).waitFor();
+            await resumeDraft(other, mine);
+            await other.getByRole("textbox", { name: "Title", exact: true }).fill(otherTitle);
+            await page.getByText("Draft changed elsewhere").waitFor();
+          } finally {
+            await other.close();
+          }
+        };
         await restart(capture);
-        await other.goto(page.url(), { waitUntil: "domcontentloaded", timeout: 120_000 });
-        const home = other.locator("[data-alpha-home-layer]:not([inert])");
-        const days = button(other, /^Choose date/);
-        for (let step = 0; step < 240 && !(await home.first().isVisible()) && !(await days.isVisible()); step += 1) {
-          const skip = other.getByRole("button", { name: "Skip", exact: true });
-          if (await skip.isVisible()) await skip.click().catch(() => undefined);
-          await other.waitForTimeout(250);
-        }
-        if (!(await button(other, /^Choose date/).isVisible())) await home.getByRole("button", { name: "Calendar", exact: true }).first().click();
-        await button(other, /^Choose date/).waitFor();
-        await other.waitForTimeout(3000);
         await newEvent(page);
-        await page.getByRole("textbox", { name: "Title" }).fill("Dinner with Sam");
-        await page.waitForTimeout(800);
-        await elsewhere();
+        const title = page.getByRole("textbox", { name: "Title", exact: true });
+        await title.fill("Dinner with Sam");
+        await elsewhere("Dinner with Sam");
         await scroll(page, "Event details", -3000);
         await shot("another copy of this draft replaced it");
+        const free = await storageFull(page, "alpha.calendar.form.");
         await button(page, "Keep mine").click();
-        await page.waitForTimeout(1000);
+        await button(page, "Retry").waitFor();
         await shot("mine chosen: the phone says it is not saved");
+        await free();
         await button(page, "Retry").click();
-        await page.waitForTimeout(800);
+        await button(page, "Retry").waitFor({ state: "hidden" });
         await shot("Retry kept it");
-        await capture.press("back");
-        await page.waitForTimeout(800);
-        if (await button(page, "Resume event draft").isVisible()) await button(page, "Resume event draft").click();
-        await page.waitForTimeout(800);
-        await shot("set aside and resumed: whose draft was kept");
-        await page.getByRole("textbox", { name: "Title" }).fill("Dinner with Sam and Ana");
-        await page.waitForTimeout(800);
-        await elsewhere();
+        await leaveForm(capture);
+        await resumeDraft(page, "Dinner with Sam");
+        await shot("set aside and resumed: my draft was kept");
+        await title.fill("Dinner with Sam and Ana");
+        await elsewhere("Dinner with Sam and Ana");
         await button(page, "Use the other").click();
-        await page.waitForTimeout(600);
+        await button(page, "Replace mine").waitFor();
         await shot("using the other asks first");
         await button(page, "Cancel").click();
-        await page.waitForTimeout(600);
+        await button(page, "Replace mine").waitFor({ state: "hidden" });
+        if (await title.inputValue() !== "Dinner with Sam and Ana") throw new Error("Cancel replaced my draft");
         await shot("called off: still to choose");
         await button(page, "Use the other").click();
         await button(page, "Replace mine").click();
-        await page.waitForTimeout(1000);
+        await page.getByText("Draft changed elsewhere").waitFor({ state: "hidden" });
+        if (await title.inputValue() !== otherTitle) throw new Error("Replace mine lost the other draft");
         await shot("the other copy taken in place of mine");
-        await other.close();
       },
     },
     {
@@ -2540,19 +2594,20 @@ export const calendar: AreaFlows = {
         await deleted(page, "Deep work");
         const firstBack = await samSignsIn(capture);
         const release = await hold(page, oneEvent, "DELETE");
-        await capture.press("home");
-        await capture.open("Calendar");
+        await away(capture);
         await page.getByText("Deleting…").waitFor();
-        await page.waitForTimeout(800);
-        if (await button(page, "Undo").isVisible()) await button(page, "Undo").click();
-        await page.waitForTimeout(300);
-        await button(page, "Resume event draft").click();
-        await page.waitForTimeout(400);
-        await shot("Sam resumed the first owner's draft: it belongs to another account, Save is off");
+        if (await button(page, "Resume event draft").isVisible() || await page.getByRole("textbox", { name: "Title", exact: true }).isVisible()) {
+          throw new Error("Sam could inspect the previous owner's draft during a write");
+        }
+        await shot("the previous owner's draft is withheld while the write finishes");
         await release();
-        await page.waitForTimeout(3000);
-        await shot("the write ended: the first owner's form closed, Sam's own days");
+        await row(page, "Sam's studio visit").waitFor();
+        if (await button(page, "Resume event draft").isVisible()) throw new Error("A draft leaked to Sam after the write");
+        await shot("the write ended with Sam's own days");
         await firstBack();
+        await away(capture);
+        await resumeDraft(page, "The first owner's plan");
+        await shot("only the original owner can restore the draft");
       },
     },
     {
@@ -2592,7 +2647,7 @@ export const calendar: AreaFlows = {
         await openEvent(page, "Nobody organizes");
         await button(page, "Event actions").click();
         await shot("no known organizer: nothing to delete, only Edit");
-        await button(page, "Close menu").click();
+        await closeEventMenu(page);
         await button(page, "Back to calendar").click();
         await scroll(page, "Calendar timeline", 900);
         await openEvent(page, "Weekly invitation");
@@ -2903,7 +2958,7 @@ export const calendar: AreaFlows = {
         const { page, shot } = capture;
         await calendarOpen(capture);
         const release = await declineInvitation(capture);
-        await button(page, "Undo").click();
+        await button(page, "Undo").waitFor({ state: "hidden" });
         await page.waitForTimeout(800);
         await shot("the decline on its way: Declining");
         await release();
@@ -2968,9 +3023,7 @@ export const calendar: AreaFlows = {
         await shot("restarted: the review closed, nothing deleted");
         await deleted(page, "Deep work");
         const release = await hold(page, oneEvent, "DELETE");
-        await capture.press("home");
-        await page.waitForTimeout(1000);
-        await capture.open("Calendar");
+        await away(capture, 1000);
         await page.getByText("Deleting…").waitFor();
         await shot("a deletion on its way");
         const read = await unread(page);
@@ -3005,9 +3058,7 @@ export const calendar: AreaFlows = {
         await page.getByText("Alpha restarted before deleting").waitFor();
         await shot("another deletion a restart paused");
         const firstBack = await samSignsIn(capture);
-        await capture.press("home");
-        await page.waitForTimeout(800);
-        await capture.open("Calendar");
+        await away(capture, 800);
         await page.getByText("was not deleted").first().waitFor({ timeout: 6000 }).catch(() => undefined);
         await shot("another owner signed in: dropped, and told it was not deleted");
         await firstBack();
@@ -3067,10 +3118,7 @@ export const calendar: AreaFlows = {
         const { page, shot } = capture;
         await calendarOpen(capture);
         const { release, firstBack } = await approveInFlight(capture, "approval-owner");
-        await capture.press("home");
-        await page.waitForTimeout(1000);
-        await capture.open("Calendar");
-        await page.waitForTimeout(300);
+        await away(capture, 1000);
         await shot("another owner as Calendar comes forward: its request can't be found, Unavailable");
         await page.waitForTimeout(3000);
         await shot("a moment later: Alpha can't tell whether the change was made");
@@ -3126,6 +3174,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-named-told",
+      requiresLauncher: "Follows a chat reply into Calendar and then Agent activity in Settings.",
       title: "The reply followed: the named event opened in Calendar, where nothing offers to share it",
       stories: [
         'spec/app/calendar/sharing.md, "Story: Be told plainly what the agent was shown of an event I named"',
@@ -3144,7 +3193,7 @@ export const calendar: AreaFlows = {
         await button(page, "Event actions").click();
         await page.waitForTimeout(600);
         await shot("its menu: nothing to share it with there either");
-        await button(page, "Close menu").click();
+        await closeEventMenu(page);
         await converse(page);
         await page.waitForTimeout(3000);
         await shot("the conversation over the open event: still no card");
@@ -3154,6 +3203,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-named-change",
+      requiresLauncher: "Reviews a proposed change to a named event in the launcher conversation.",
       title: "The agent proposes changing or deleting an event I named and have open: no card comes",
       stories: [
         'spec/app/calendar/sharing.md, "Story: Be told plainly what the agent was shown of an event I named"',
@@ -3185,6 +3235,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-open",
+      requiresLauncher: "Carries an open event into the launcher conversation and checks Settings.",
       title: "The agent proposes reading or deleting the event I have open, and adding one where my form saves: no card comes",
       stories: [
         'spec/app/calendar/actions.md, "Story: Let the agent change my phone\'s calendar only through my reviews"',
@@ -3340,10 +3391,7 @@ export const calendar: AreaFlows = {
         });
         const kept = world.calendar.events;
         const read = await unread(page);
-        await capture.press("home");
-        await page.waitForTimeout(600);
-        await capture.open("Calendar");
-        await page.waitForTimeout(1200);
+        await away(capture, 600);
         await dismissUndo(page);
         await shot("the connection dropped after the deletion was sent: what Alpha says");
         await page.waitForTimeout(7000);
@@ -3453,6 +3501,7 @@ export const calendar: AreaFlows = {
     },
     {
       id: "agent-offers",
+      requiresLauncher: "Reads the Calendar capabilities sent with a conversation turn from the launcher.",
       title: "The Calendar actions this phone offers the agent",
       stories: ['spec/app/calendar/sharing.md, "Story: Offer the agent only the Calendar actions this phone runs"'],
       phone: phoneCalendar,

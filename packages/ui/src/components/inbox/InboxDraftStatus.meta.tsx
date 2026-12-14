@@ -12,6 +12,7 @@ export const meta: ComponentMeta<InboxDraftStatusProps> = {
     "Storage full": { keeping: "full" },
     "Saved to Gmail": { gmail: "saved" },
     "Saving to Gmail": { gmail: "saving", keeping: "writing" },
+    "Deleting Gmail copy": { gmail: "deleting" },
     "Changed in Gmail": { gmail: "clash" },
     "Unsure of the copy": { gmail: "unsure" },
     "Already sent": { sent: "already" },

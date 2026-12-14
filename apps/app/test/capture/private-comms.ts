@@ -1,0 +1,44 @@
+import type { SeenScreen } from "../../src/assistant/screen-dom.ts";
+import { type AuditedTarget, type ControlAudit, withheldDialog } from "./flow.ts";
+
+const privateSheet = '[data-alpha-portal-root] [role="dialog"][data-state="open"][data-screen-withheld]';
+const attachments = '[data-alpha-attach-sheet="messages"] [role="menu"][aria-label="Message attachments"]';
+
+/** Only the Messages sheet over this task, its own deletion dialog or an explicitly private record. */
+export function privateCommsLayer(page: Element, view: ControlAudit["view"]): Element | null {
+  if (view === "Messages") {
+    const sheet = page.closest('[data-alpha-surface="app"][data-alpha-view="Messages"]')?.querySelector(privateSheet);
+    if (sheet?.querySelector(attachments)) return sheet;
+    return page.querySelector('[data-alpha-message-delete][role="alertdialog"][data-state="open"][data-screen-withheld]')
+      ?? page.querySelector("[data-alpha-messages-conversation][data-screen-withheld]");
+  }
+  if (view === "Contacts") return page.querySelector('section[aria-label="Contacts"][data-screen-withheld]');
+  return null;
+}
+
+/** Require a live bridge returning no offer, a blank DOM reading and a real owner control in that same layer. */
+export function verifiedPrivateComms(layer: Element, page: Element, thin: unknown, seen: SeenScreen | undefined, touched: readonly AuditedTarget[]): boolean {
+  if (thin !== null || !seen || seen.text !== "" || seen.controls.length > 0 || seen.heading || seen.tab || seen.layer || seen.partial
+    || !layer.hasAttribute("data-screen-withheld") || layer.hasAttribute("data-alpha-thin-layer")
+    || !touched.some(({ element }) => !element.closest(":disabled,[aria-disabled=true],[readonly],[aria-readonly=true]"))
+    || touched.some(({ element, kind }) => kind !== "protected" || !layer.contains(element)
+      || element.hasAttribute("data-alpha-thin-control"))) return false;
+  if (layer.matches(privateSheet)) return layer === privateCommsLayer(page, "Messages") && withheldDialog(seen, touched)
+    && layer.querySelectorAll(`${attachments} [role="menuitem"]`).length === 2;
+  if (!page.contains(layer)) return false;
+  if (layer.hasAttribute("data-alpha-message-delete")) return withheldDialog(seen, touched);
+  if (seen.root !== page) return false;
+  if (layer.hasAttribute("data-alpha-messages-conversation")) {
+    return !!layer.querySelector('[data-alpha-sms-actions][role="menu"] [role="menuitem"],'
+      + '[data-alpha-message-id][aria-label="Message actions: Open in messaging app"],'
+      + 'header button[aria-description="Shows the people in it"]')
+      || layer.querySelector('[data-alpha-messages-thread] [role="note"]')?.textContent === "Couldn’t load conversation";
+  }
+  if (!layer.matches('section[aria-label="Contacts"]')) return false;
+  const form = layer.querySelector('form[aria-label="Edit contact"]');
+  if (form) return !!form.querySelector('[role="alert"][data-alpha-contact-notice]')
+    && !!form.querySelector('button[aria-label="Save"]:disabled') && touched.every(({ element }) => form.contains(element));
+  return !!layer.querySelector("[data-alpha-contact-detail]")
+    && (!!layer.querySelector('[data-alpha-contact-confirm][role="group"] button[aria-label="Keep"]')
+      || layer.querySelector('[role="status"]')?.textContent === "Contact change pending");
+}

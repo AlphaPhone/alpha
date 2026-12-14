@@ -3012,7 +3012,17 @@ describe("Browser hit-test", () => {
     await opened.close();
 
     const inbox = { ...scene(), phone: true };
-    await openOver(fakeWorld(inbox), only("view:Inbox", "notice"), { world: inbox, surface: { mode: "app", view: "Inbox" } });
+    const mailServer = services(inbox).cloud;
+    let draftReads = 0;
+    const draftsReady = Promise.withResolvers<void>();
+    await openOver(fakeWorld(inbox, { cloud: async (request) => {
+      const result = await mailServer(request);
+      if (new URL(request.url).pathname.endsWith("/gmail/inbox-v1/drafts")) {
+        draftReads += 1;
+        await draftsReady.promise;
+      }
+      return result;
+    } }), only("view:Inbox", "notice"), { world: inbox, surface: { mode: "app", view: "Inbox" } });
     const more = page.getByRole("button", { name: "More folders", exact: true });
     await expect.element(more).toBeEnabled();
     const privateMail = inbox.inbox.mail[0]?.card.subject;
@@ -3024,8 +3034,26 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toMatchObject({ view: "inbox", layer: "inbox-folders", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "Drafts" }) as unknown,
     ]) as unknown });
-    await actThin("Drafts");
-    await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
+    const staleDrafts = thinOffer()?.controls.find(({ label }) => label === "Drafts")?.id;
+    if (!staleDrafts) throw new Error("The folder menu did not offer Drafts");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(draft).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(staleDrafts)).toBe("refused");
+    await actThin("More folders");
+    await expect.element(draft).toBeVisible();
+    const chooseDrafts = thinOffer()?.controls.find(({ label }) => label === "Drafts")?.id ?? "";
+    try {
+      expect(thinBridge()?.perform(chooseDrafts)).toBe("pending");
+      await expect.poll(() => draftReads).toBe(1);
+      await expect.element(draft).not.toBeInTheDocument();
+      await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
+      expect(thinBridge()?.status(chooseDrafts)).toBe("pending");
+      draftsReady.resolve();
+      await expect.poll(() => thinBridge()?.status(chooseDrafts)).toBe("applied");
+      expect(thinBridge()?.perform(chooseDrafts)).toBe("refused");
+    } finally {
+      draftsReady.resolve();
+    }
     expect(inbox.inbox.changes).toEqual([]);
     expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
   });
@@ -5283,6 +5311,32 @@ describe("Browser hit-test", () => {
     await expect.poll(() => player.paused).toBe(true);
     expect([phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed, phone.telephony.deletionAttempts])
       .toEqual([["11"], [], [], []]);
+  });
+
+  it.each([
+    ["inbox", "Your code is 482 910"],
+    ["inbox", "Code ٤٨٢‑٩١٠"],
+    ["inbox", "Verification code is Q3RA91"],
+    ["sent", "Recovery phrase for my account"],
+    ["sent", "My temporary password is juniper"],
+    ["inbox", "Card ending in 0193 was charged today"],
+    ["inbox", "Payment received for your order"],
+    ["inbox", "Balance is $28.00"],
+    ["inbox", "Charged 84.01 at checkout"],
+  ] as const)('Withholds a private %s conversation containing %s (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async (box, body) => {
+    const messages = { ...scene(), phone: true, image: true };
+    const [ordinary] = messages.telephony.texts;
+    if (!ordinary) throw new Error("The Messages fixture needs an ordinary conversation");
+    messages.telephony.texts.push({ ...ordinary, id: 8311, date: messages.now, box, body });
+    await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    await expect.poll(() => thinOffer()?.layer).toBe("messages-list");
+    await maya.click();
+    await expect.element(page.getByText(body, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: "Text Maya", exact: true })).toBeVisible();
+    expect(thinBridge()?.read()).toBeNull();
+    expect(seeScreen(document)).toMatchObject({ text: "", controls: [] });
+    expect(messages.telephony.sent).toEqual([]);
   });
 
   it('Pages thin Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {

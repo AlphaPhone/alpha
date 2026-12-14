@@ -441,10 +441,15 @@ function formChanges(row: Row): boolean {
 }
 
 /** Open `row`'s form holding `fields` as its first edit, with Calendar in front beside Ask Alpha; whether it opened. */
-effect function openChange(row: Row, fields: Fields, owner: number, current: () => Promise<boolean>, sameTarget: boolean!!(View.Machine | Shown)) {
+effect function openChange(row: Row, fields: Fields, owner: number, day: number, current: () => Promise<boolean>, sameTarget: boolean!!(View.Machine | Shown)) {
   const editor = try Editor.Machine
   const edit: Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring }
   if (!Editor.enabled(try editor.get(), edit) || !(try calendarForward(current))) return false
+  const view = try View.Machine
+  const ready = timeout(Stream.runHead(Stream.filter(view.changes, (s) =>
+    s.owner !== owner || s.anchor !== day || (s.front && !View.reading(s)))), readsSettleWithin) catch () => Option.none<View.Calendar>()
+  if (Option.isNone(ready) || ready.value.owner !== owner || ready.value.anchor !== day || !ready.value.front ||
+    !Shell.showing(try (try Shell.Machine).get(), "Calendar") || !(try (try Device).showing())) return false
   const gate = try OwnerReady
   const state = try editor.get()
   if (owner !== state.owner || gate.confirmed.get() !== owner || !Editor.enabled(state, edit) || !(try keep(fields, owner, undefined, state))) return false
@@ -510,11 +515,13 @@ export effect function draftChange(operation: EventEdit, current: () => Promise<
       const fields: Fields = { ...rowFields(row), ...timing, title: change.title ?? row.title, place: change.location ?? row.place, notes: change.description ?? row.notes }
       const view = try View.Machine
       const sameTarget = effect {
-        const before = timeout(Stream.runHead(Stream.filter(view.changes, (s) =>
-          s.front || s.owner !== form.owner || s.anchor !== day)), readsSettleWithin) catch () => Option.none<View.Calendar>()
-        if (Option.isNone(before) || before.value.owner !== form.owner || before.value.anchor !== day) return false
+        const before = try view.get()
+        if (!before.front || before.owner !== form.owner || before.anchor !== day) return false
         const latest = try rowsAround(day)
         if (latest === undefined) return false
+        const settled = timeout(Stream.runHead(Stream.filter(view.changes, (s) =>
+          s.owner !== form.owner || !s.front || s.anchor !== day || !View.reading(s))), readsSettleWithin) catch () => Option.none<View.Calendar>()
+        if (Option.isNone(settled)) return false
         const active = try view.get()
         if (active.owner !== form.owner || !active.front || active.anchor !== day || !View.canRefresh(active) ||
           (allows(active.access) && active.phone.status !== "Loaded") ||
@@ -524,7 +531,7 @@ export effect function draftChange(operation: EventEdit, current: () => Promise<
         const [only] = matches
         return matches.length === 1 && only?.id === row.id && only.revision === row.revision && formChanges(only)
       }
-      return (try openChange(row, fields, form.owner, current, sameTarget)) ? answer("opened", [row], fields) : unopened
+      return (try openChange(row, fields, form.owner, day, current, sameTarget)) ? answer("opened", [row], fields) : unopened
     }
   }
 }

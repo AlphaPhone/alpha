@@ -315,6 +315,13 @@ pure def sometimesSavedDraftBack(c: Composer): bool =
 > nothing, marked as Alpha's, undone with one tap, and never sent without
 > my tap.
 
+The owner asks for a draft in Ask Alpha. A proposal with text shows the
+recipient and the words for review before **Open draft** brings them to
+Messages. An answer without a proposal leaves the composer alone.
+**Message attachments** offers **Add media** and **Camera**. Opening that
+sheet never requests a suggested reply or shares the conversation with
+the agent.
+
 ### Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is
 
 ```quint

@@ -10,20 +10,23 @@ import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 
+// spec/app/messages/composer.md, "An addressed send names the exact number, text and SIM before it can send"
+// Android's default-subscription marker is not a line. It could resolve to a different SIM on the next call.
+internal fun Int.isConcreteSmsLine(): Boolean = this in 0 until Int.MAX_VALUE
+
 internal data class SmsLine(val id: Int, val label: String)
 
 internal data class SmsLines(val active: List<SmsLine>, val default: Int?, val hasAccess: Boolean) {
     fun selected(id: Int?): SmsLine? {
-        if (id != null) return active.singleOrNull { it.id == id }
-        if (default == null || default < 0 || default == Int.MAX_VALUE) return null
-        return active.singleOrNull { it.id == default }
-            ?: if (active.isEmpty()) SmsLine(default, "Default SIM") else null
+        val selected = (id ?: default)?.takeIf { it.isConcreteSmsLine() } ?: return null
+        return active.singleOrNull { it.id == selected }
+            ?: if (id == null && active.isEmpty()) SmsLine(selected, "Default SIM") else null
     }
 }
 
 internal object SmsSubscriptions {
     fun read(context: Context): SmsLines {
-        val default = SubscriptionManager.getDefaultSmsSubscriptionId().takeIf(SubscriptionManager::isValidSubscriptionId)
+        val default = SubscriptionManager.getDefaultSmsSubscriptionId().takeIf { it.isConcreteSmsLine() }
         val hasAccess = context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         val lines = if (!hasAccess) emptyList() else runCatching {
             context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty().map {
@@ -35,7 +38,7 @@ internal object SmsSubscriptions {
 
     @Suppress("DEPRECATION")
     fun ownNumber(context: Context, subscription: Int): String? {
-        if (!SubscriptionManager.isValidSubscriptionId(subscription) ||
+        if (!subscription.isConcreteSmsLine() ||
             context.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED
         ) return null
         return runCatching {
@@ -52,7 +55,7 @@ internal object SmsSubscriptions {
 
     @Suppress("DEPRECATION")
     fun manager(context: Context, id: Int): SmsManager {
-        check(SubscriptionManager.isValidSubscriptionId(id))
+        check(id.isConcreteSmsLine())
         return if (Build.VERSION.SDK_INT >= 31) {
             requireNotNull(context.getSystemService(SmsManager::class.java)).createForSubscriptionId(id)
         } else {

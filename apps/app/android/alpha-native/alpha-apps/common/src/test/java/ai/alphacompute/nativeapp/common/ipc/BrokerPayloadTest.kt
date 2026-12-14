@@ -358,6 +358,19 @@ class BrokerPayloadTest {
     }
 
     @Test
+    fun platformCloudRetainsOnlyTheRefusedRequestsRetryAfter() = runBlocking {
+        suspend fun answer(status: Int, headers: String) =
+            request.exchangeCloudFrame(5_000, 128, { true }) { _, callback ->
+                callback.onResponse("cloud", status, headers, "{}".toByteArray(), null)
+            }
+        val headers = """{"retryAfter":"120","etag":"other"}"""
+        assertEquals("120", answer(429, headers)?.retryAfter)
+        assertNull(answer(200, headers)?.retryAfter)
+        assertNull(answer(503, """{"retryAfter":true}""")?.retryAfter)
+        assertEquals(429, answer(429, "{")?.status)
+    }
+
+    @Test
     fun platformCloudMatchesIdsAndDoesNotConfuseErrorsWithSuccess() = runBlocking {
         val reply = request.exchangeCloudFrame(5_000, 128, { true }) { payload, callback ->
             assertArrayEquals("{}".toByteArray(), payload.inlineBody())

@@ -948,6 +948,7 @@ describe("Messages on an Alpha image", () => {
     await press("Send this text");
     try {
       const confirmation = await exactSmsConfirmation(review, sms);
+      await vi.waitFor(() => expect([button("Send this text")?.disabled, button("Decline")?.disabled]).toEqual([true, true]));
       expect([review.decisions, review.claims, world.telephony.sent]).toEqual([[review.proposal.id], [review.proposal.id], []]);
       expect(review.journal.get(review.proposal.id)).toMatchObject({
         ownerId: world.notes.owner, agentId: world.notes.owner, installationId: world.notes.owner,
@@ -958,6 +959,26 @@ describe("Messages on an Alpha image", () => {
     } finally {
       for (const confirmation of review.confirmations) confirmation.confirm();
     }
+  });
+
+  it("Keeps the reviewed SMS inert until Decline finishes (spec/app/contacts/agent.md, \"A text's review shows the recipient and body with separate Send and Decline controls\")", async () => {
+    const world = image();
+    const sms = { type: "sms_send", recipients: ["+14155550100"], body: "Meet at the front door", subscriptionId: 1 } as const;
+    const review = textReview(world.notes.owner, "declined-text", sms);
+    const gate = Promise.withResolvers<void>();
+    review.decisionGate = gate.promise;
+    await proposeText(world, review, "Use SIM 1 to send +14155550100 the text Meet at the front door", "The proposal is read");
+    await vi.waitFor(() => expect(button("Send this text")?.disabled).toBe(false));
+    try {
+      await press("Decline");
+      await vi.waitFor(() => expect(review.rejections).toEqual([review.proposal.id]));
+      expect([button("Send this text")?.disabled, button("Decline")?.disabled]).toEqual([true, true]);
+      expect(button("Send this text")?.closest("[data-alpha-sms-review]")?.textContent).toContain(sms.body);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Declined"));
+    expect([button("Send this text"), review.rejections, review.decisions, world.telephony.sent]).toEqual([undefined, [review.proposal.id], [], []]);
   });
 
   it('Uses the sole Android SIM when Ask Alpha opens over the Messages list (spec/app/messages/composer.md, "The phone says how many SIMs it has, and with more than one the owner picks one, which needs SIM access")', async () => {

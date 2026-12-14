@@ -24,6 +24,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AlphaInbox">
 
+        <provider
+            android:name=".InboxGrantProvider"
+            android:authorities="${applicationId}.grants"
+            android:exported="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC" />
+
         <activity
             android:name=".InboxActivity"
             android:exported="true"
