@@ -3139,6 +3139,39 @@ describe("Account", () => {
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview"));
   });
 
+  it.each(["config", "credential"] as const)('stops retrying a %s refusal and joins a later launch (spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once")', async (failure) => {
+    const { runtime, scene, advance } = await bootAccount({
+      signedIn: true, agentState: "failed", agentFailure: failure, immediateAgentFailure: failure,
+    });
+    await vi.waitFor(async () => {
+      const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+      expect(state).toMatchObject({ phase: "Down", why: "CannotStart", tries: 0 });
+      expect(Resident.ownerIsAsked(state)).toBe(true);
+    });
+    await advance(120_000);
+    expect(scene.agentStartCalls).toBe(1);
+
+    scene.agentState = "running";
+    scene.agentFailure = undefined;
+    scene.emitAgentStatus?.({ available: true, epoch: 3, requestBodyLimit: 1_048_576, state: "running" });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
+    expect(scene.agentStartCalls).toBe(1);
+  });
+
+  it('retries a newer failed launch reported directly and waits through its stale answer on the next start (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
+    const { runtime, scene, advance } = await bootAccount({
+      signedIn: true, agentState: "stopped", immediateAgentFailure: "payload",
+    });
+    await vi.waitFor(async () => {
+      const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+      expect(state).toMatchObject({ phase: "Down", why: "StartFailed", tries: 0 });
+    });
+    expect(scene.agentStartCalls).toBe(1);
+    await advance(Resident.wait(0));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
+    expect(scene.agentStartCalls).toBe(2);
+  });
+
   it("recovers Resident and Binding across Cloud sign-out and sign-in without a credential retry storm, and joins when the phone reports running (spec/app/account/index.md, \"Story: Change what the agent runs on\"; spec/app/account/index.md, \"A down agent that failed or could not start joins immediately when the phone reports it running\")", async () => {
     const { alpha, scene, runtime, advance } = await bootAccount({
       signedIn: true,
