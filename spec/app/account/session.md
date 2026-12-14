@@ -306,7 +306,11 @@ A sign-in the phone could not remove stays, and the owner is told.
 Settings verifies the reviewed credential before and after holding the
 agent. Core checks it again before requesting removal. Only an explicit
 signed-out account confirms removal. An empty answer or an acknowledgement
-alone cannot clear the session. If removal fails, release the held agent.
+alone cannot clear the session. Classic checks the organization, user and
+credential again after the hold and sends the reviewed credential id to
+Android for comparison at removal. A different credential for the same
+account needs a new confirmation too. If removal fails, release the held
+agent and check the phone again for a change that arrived during the hold.
 
 ```quint
 pure def canConfirmSignOut(s: Session): bool = V::canConfirm(s.leave) and steady(s)
@@ -389,8 +393,8 @@ pure def lawANearEndIsShownInAccountNotOnHome(now: int): bool =
 
 ### Only Cloud refusing the sign-in itself ends it: a refusal by the agent or another service never does, and neither does the phone's clock
 
-The plan's check reports Cloud's refusal; a sign-in past its end is
-refused by Cloud at the next check. Ending waits for a turn in flight,
+The plan sends a refusal only to the sign-in and credential it checked.
+Cloud refuses an expired sign-in at the next check. Ending waits for a turn in flight,
 holds the agent and removes the sign-in, and the owner is asked to sign
 in again. While the phone's store is being read, the sign-in it will
 report is not yet known, so nothing is removed; Cloud refuses it again at

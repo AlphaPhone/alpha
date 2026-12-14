@@ -29,7 +29,7 @@ function landed(status: AgentStatus): Resident.Outcome {
  * is waited for there, as long as the phone itself waits for a launch to be ready, and read once more if no report
  * came. A start the phone was already making is joined under its own epoch.
  */
-effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!Agent {
+effect function launchAgent(ticket: number, joining: boolean, explicit: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
   const before = life.status() catch () => undefined
   if (before !== undefined) {
@@ -37,7 +37,7 @@ effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!A
     if (before.state === "failed" && before.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
     if (joining && before.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
   }
-  const answered = life.start() catch () => undefined
+  const answered = life.start(explicit ? "owner" : "resident") catch () => undefined
   if (answered === undefined) {
     return { type: "started", ticket, result: before?.state === "running" ? "Came" : "Crashed", now: untimed }
   }
@@ -58,11 +58,11 @@ effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!A
  * status it had before taking it, then reports the change on its status feed, so a stop not yet taken is waited for
  * there, and read once more if no report came.
  */
-effect function haltAgent(ticket: number): Resident.Event!!Agent {
+effect function haltAgent(ticket: number, temporary: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
   const stopped = (status: { readonly state: string }) => status.state === "stopped"
-  const answered = life.stop() catch () => undefined
-  if (answered === undefined || stopped(answered)) return { type: "halted", ticket, confirmed: answered !== undefined, now: untimed }
+  const answered = life.stop(temporary) catch () => undefined
+  if (answered === undefined || !answered.available || stopped(answered)) return { type: "halted", ticket, confirmed: answered !== undefined && stopped(answered), now: untimed }
   const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), stopped)), "30 seconds") catch () => Option.none()
   const settled = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
   return { type: "halted", ticket, confirmed: settled !== undefined && stopped(settled), now: untimed }
@@ -101,8 +101,8 @@ effect function notifyKept(): void!! {
 
 function carryResident(fx: Resident.Effect): Job<Resident.Event, ResidentPorts, SentBy<Resident.Changer>> {
   return match (fx) {
-    when { tag: "Launch", let ticket, join: let joining }: answer("launch agent", launchAgent(ticket, joining), { type: "started", ticket, result: "Crashed", now: untimed }, residentBy);
-    when { tag: "Halt", let ticket }: answer("halt agent", haltAgent(ticket), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
+    when { tag: "Launch", let ticket, join: let joining, let explicit }: answer("launch agent", launchAgent(ticket, joining, explicit), { type: "started", ticket, result: "Crashed", now: untimed }, residentBy);
+    when { tag: "Halt", let ticket, let temporary }: answer("halt agent", haltAgent(ticket, temporary), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
     when { tag: "Held", let by }: run(`held ${by}`, notifyHeld(by), residentBy);
     when { tag: "Probe", let check }: answer("probe agent", probeAgent(check), { type: "probed", ticket: check, alive: false, kept: false, now: untimed }, residentBy);
     when { tag: "Kept" }: run("kept records", notifyKept(), residentBy);

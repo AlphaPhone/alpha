@@ -112,6 +112,11 @@ public final class AlphaCoreSignInHost {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
+        dispatch(callingPackage, methodName, options, null, resolve, reject);
+    }
+
+    private void dispatch(String callingPackage, String methodName, JSONObject options, AlphaAgentService.SettingsSignOut hold,
+                          Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
         if (!AlphaApplication.credentialsReady(appContext)) {
             reject.accept("unavailable", "Credential storage is unavailable. Unlock the phone and try again.");
             return;
@@ -122,7 +127,7 @@ public final class AlphaCoreSignInHost {
         }
         if ("signOut".equals(methodName) && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPackage)) {
             String reviewed = options == null ? "" : options.optString("expectedCredentialId", "");
-            if (reviewed.isBlank() || !reviewed.equals(AlphaCorePluginDispatch.signInStatus(appContext).optString("credentialId", ""))) {
+            if (hold == null || reviewed.isBlank() || !reviewed.equals(AlphaCorePluginDispatch.signInStatus(appContext).optString("credentialId", ""))) {
                 reject.accept("wrong-account", "Review the current account before signing out");
                 return;
             }
@@ -194,11 +199,28 @@ public final class AlphaCoreSignInHost {
         } catch (JSONException malformed) {
             options = new JSONObject();
         }
+        if (!"signOut".equals(methodName) || !AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPackage)) {
+            return invoke(callingPackage, methodName, options, null);
+        }
+        var hold = AlphaAgentService.beginSettingsSignOut(appContext, options.optString("expectedCredentialId", ""));
+        if (hold == null) return errorJson("wrong-account", "Review the current account before signing out");
+        try {
+            if (!AlphaAgentService.awaitSettingsSignOut(appContext, hold)) {
+                return errorJson("unavailable", "Could not verify the account and stop Alpha. Review the account and try again.");
+            }
+            return invoke(callingPackage, methodName, options, hold);
+        } finally {
+            AlphaAgentService.finishSettingsSignOut(appContext, hold);
+        }
+    }
+
+    private String invoke(String callingPackage, String methodName, JSONObject options, AlphaAgentService.SettingsSignOut hold) {
         CompletableFuture<String> pending = new CompletableFuture<>();
         dispatch(
             callingPackage,
             methodName,
             options,
+            hold,
             data -> pending.complete((data == null ? new JSONObject() : data).toString()),
             (code, message) -> pending.complete(errorJson(code, message))
         );

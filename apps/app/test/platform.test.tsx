@@ -82,9 +82,9 @@ it.each([
   });
   const before = await resident((agent) => agent.life.status());
   await drawn(async () => {
-    await resident((agent) => agent.life.stop());
+    await resident((agent) => agent.life.stop(false));
     world.residentAvailable = true;
-    await resident((agent) => agent.life.start());
+    await resident((agent) => agent.life.start("owner"));
   });
   await vi.waitFor(async () => {
     await drawn(() => undefined);
@@ -187,8 +187,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(await life((agent) => agent.life.review())).toEqual(Exit.succeed({ kind: "unavailable" }));
     expect(await life((agent) => agent.life.archive("token-1"))).toEqual(Exit.succeed({ kind: "unavailable" }));
     const states = phone ? alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => Stream.runCollect(Stream.take(agent.life.changes, 3)))) : Promise.resolve([]);
-    expect(Exit.isSuccess(await life((agent) => agent.life.stop()))).toBe(phone);
-    expect(Exit.isSuccess(await life((agent) => agent.life.start()))).toBe(phone);
+    expect(Exit.isSuccess(await life((agent) => agent.life.stop(false)))).toBe(phone);
+    expect(Exit.isSuccess(await life((agent) => agent.life.start("owner")))).toBe(phone);
     expect((await states).map((status) => status.state)).toEqual(phone ? ["stopped", "starting", "running"] : []);
     if (!phone) return;
     // spec/app/platform/index.md, "A streamed answer the phone relays never grows past two mebibytes"

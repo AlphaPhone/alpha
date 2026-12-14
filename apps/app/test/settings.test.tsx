@@ -1791,8 +1791,8 @@ describe("Settings", () => {
   it('replays only the latest unconfirmed owner choice on a new resident (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
     const world = { ...scene(), phone: true };
     const { alpha, machines } = await settingsOpen(world);
-    const stop = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop()));
-    const start = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start()));
+    const stop = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.stop(false)));
+    const start = () => alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => agent.life.start("owner")));
     await press("Privacy");
     await until(alpha, machines, LocalPii.Machine, (s) => s.modelStatus === "PiiLoaded");
     await stop();

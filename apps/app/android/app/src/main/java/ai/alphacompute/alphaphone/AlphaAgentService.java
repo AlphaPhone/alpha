@@ -471,7 +471,169 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static boolean held(Context context) {
+    if (classicChange != null || settingsSignOutHeld(context)) return true;
     return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context);
+  }
+
+  // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
+  record SettingsSignOut(AlphaAgentCredentials.Owner owner, String credential, boolean resume) {}
+  private static volatile SettingsSignOut signingOut;
+
+  private static boolean settingsSignOutHeld(Context context) {
+    if (signingOut == null) return false;
+    synchronized (AI_MODE_LOCK) {
+      if (signingOut == null) return false;
+      var current = AlphaAgentCredentials.preferenceVisit(context);
+      if (current == null || (current.scope().equals(signingOut.owner().scope())
+          && current.credential().equals(signingOut.credential()))) return true;
+      signingOut = null;
+      return false;
+    }
+  }
+
+  public static boolean settingsCredentialCurrent(Context context, String credential) {
+    return credential != null && !credential.isBlank() && AlphaIpcContract.isInteractiveAndUnlocked(context)
+        && AlphaAgentCredentials.owner(context, credential) != null;
+  }
+
+  static SettingsSignOut beginSettingsSignOut(Context context, String credential) {
+    synchronized (AI_MODE_LOCK) {
+      if (classicChange != null || !settingsCredentialCurrent(context, credential) || settingsSignOutHeld(context)) return null;
+      var owner = AlphaAgentCredentials.owner(context, credential);
+      if (owner == null) return null;
+      var local = AlphaLocalAgentRunner.shared(context);
+      String localState = local.statusJson().optString("state");
+      String cloudState = AgentService.status(context).optString("state");
+      boolean active = "running".equals(localState) || "starting".equals(localState)
+          || "running".equals(cloudState) || "starting".equals(cloudState);
+      var hold = new SettingsSignOut(owner, credential, active && !isOwnerStopped(context));
+      signingOut = hold;
+      try {
+        cancelPendingStartModeSyncLocked();
+        if (active || !local.idleForSignOut()) stopRuntime(context);
+        else if (!"stopped".equals(cloudState)) AgentService.stop(context);
+        return hold;
+      } catch (RuntimeException failure) {
+        signingOut = null;
+        throw failure;
+      }
+    }
+  }
+
+  static boolean settingsSupervisorsStopped(Context context) {
+    return AlphaLocalAgentRunner.shared(context).idleForSignOut()
+        && "stopped".equals(AgentService.status(context).optString("state"))
+        && AgentService.channel().policy().servingEpoch() == 0L;
+  }
+
+  static boolean awaitSettingsSignOut(Context context, SettingsSignOut hold) {
+    var stopped = new CompletableFuture<Boolean>();
+    Runnable check = () -> {
+      if (settingsSupervisorsStopped(context)) stopped.complete(true);
+    };
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    try (var observer = observe(check)) {
+      if (!AlphaLocalAgentRunner.shared(context).settledForSignOut().get(
+          deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) return false;
+      check.run();
+      stopped.get(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS);
+      synchronized (AI_MODE_LOCK) {
+        return signingOut == hold && AlphaIpcContract.isInteractiveAndUnlocked(context)
+            && hold.owner().equals(AlphaAgentCredentials.owner(context, hold.credential()))
+            && settingsSupervisorsStopped(context);
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (Exception unavailable) {
+      return false;
+    }
+  }
+
+  static void finishSettingsSignOut(Context context, SettingsSignOut hold) {
+    synchronized (AI_MODE_LOCK) {
+      if (signingOut != hold) return;
+      signingOut = null;
+      if (hold.resume() && hold.owner().equals(AlphaAgentCredentials.owner(context, hold.credential()))) {
+        ensureSettingsAgent(context, hold.credential());
+      }
+    }
+  }
+
+  // spec/agent/index.md, "Settings verifies the current resident session"
+  public static void ensureSettingsAgent(Context context, String credential) {
+    synchronized (AI_MODE_LOCK) {
+      if (!settingsCredentialCurrent(context, credential) || held(context) || pausedForUpdate()) return;
+      String state = status(context).optString("state");
+      if ("running".equals(state) || "starting".equals(state)) return;
+      try {
+        ensureAgentStarted(context);
+      } catch (IllegalStateException deferred) {
+        Log.w(TAG, "Resident start deferred after account check");
+      }
+    }
+  }
+
+  private static volatile ClassicLifecycle classicChange;
+
+  // spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"
+  // spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it"
+  public static final class ClassicLifecycle implements AutoCloseable {
+    private boolean closed;
+
+    public enum Start { TRANSPORT, RESTART, AUTOMATIC, OWNER }
+
+    public static Start request(boolean resident, boolean explicit) {
+      if (!resident) return Start.TRANSPORT;
+      return explicit ? Start.OWNER : Start.AUTOMATIC;
+    }
+
+    /** Only the account machine that acquired a temporary hold may release it. */
+    public boolean start(Context context, Start request) {
+      synchronized (AI_MODE_LOCK) {
+        if (closed) return false;
+        if (classicChange == this && request == Start.AUTOMATIC) classicChange = null;
+        if (classicChange != null || settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
+            || !AlphaApplication.credentialsReady(context) || pausedForUpdate()) return false;
+        if (request == Start.OWNER) clearOwnerStopped(context);
+        else if (isOwnerStopped(context)) return false;
+        startConfigured(context, request == Start.RESTART);
+        return true;
+      }
+    }
+
+    public boolean stop(Context context, boolean temporary) {
+      synchronized (AI_MODE_LOCK) {
+        if (closed) return false;
+        if (!temporary) {
+          if (classicChange == this) classicChange = null;
+          stopForOwner(context);
+          return true;
+        }
+        if (settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
+        classicChange = this;
+        cancelPendingStartModeSyncLocked();
+        stopRuntime(context);
+        return true;
+      }
+    }
+
+    @Override public void close() {
+      synchronized (AI_MODE_LOCK) {
+        closed = true;
+        if (classicChange == this) classicChange = null;
+      }
+    }
+
+    /** A refusal is a reply to this request. getStatus still describes the resident itself. */
+    public static JSONObject refused() {
+      try {
+        return new JSONObject().put("available", false).put("state", "unavailable")
+            .put("epoch", 0).put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT);
+      } catch (JSONException impossible) {
+        throw new IllegalStateException(impossible);
+      }
+    }
   }
 
   public static void stopForOwner(Context context) {
@@ -557,6 +719,8 @@ public final class AlphaAgentService extends AgentService {
   }
 
   static void resetAutoStartStateForTest() {
+    classicChange = null;
+    signingOut = null;
     ownerStop = null;
     stoppedOwner = null;
     LAST_AUTO_START_ATTEMPT_MS.set(0L);
@@ -634,6 +798,7 @@ public final class AlphaAgentService extends AgentService {
   public static void startAgent(Context context) {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
+      if (classicChange != null || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
       startConfigured(context, false);
     }
@@ -676,6 +841,7 @@ public final class AlphaAgentService extends AgentService {
   public static void restartAgent(Context context) {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
+      if (classicChange != null || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
       startConfigured(context, true);
     }
