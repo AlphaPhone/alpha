@@ -824,6 +824,10 @@ function inferenceNotice(S) {
     data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">${recipient}</div>`;
 }
 
+function chatActionsButton() {
+  return ui.iconBtn({ icon: "plus", ariaLabel: "Chat actions", act: "asst-actions-open", id: "asst-plus-btn" });
+}
+
 function renderComposerFooter(S) {
   const A = S.assistant;
   const notice = inferenceNotice(S);
@@ -868,7 +872,7 @@ function renderComposerFooter(S) {
     ${editBar}
     ${attachStrip}
     <div class="asst-composer-row">
-      <button type="button" class="icon-btn" data-act="asst-actions-open" aria-label="Chat actions" data-proto-id="asst-plus-btn">${ui.icon("plus")}</button>
+      ${chatActionsButton()}
       <input type="text" class="asst-composer-input" placeholder="Ask Alpha…" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha"${notice ? ' aria-describedby="asst-inference"' : ""} />
       <button type="button" class="icon-btn" data-act="dictation-open" aria-label="Dictate message" data-proto-id="asst-dictation-btn">${ui.icon("mic")}</button>
       ${renderComposerAction(A)}
@@ -1267,8 +1271,8 @@ function renderAssistantSlot(S, ctx) {
       ${inferenceNotice(S)}
       <div class="asst-dock-bar">
         <button type="button" class="asst-dock-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-dock-mark">${ui.alphaMark()}</button>
+        ${chatActionsButton()}
         <button type="button" class="asst-dock-prompt" data-act="asst-open-typing" data-proto-id="asst-dock-prompt">Ask Alpha…</button>
-        <button type="button" class="icon-btn" data-act="dictation-open" aria-label="Dictate" data-proto-id="asst-dock-dictate">${ui.icon("mic")}</button>
         <button type="button" class="icon-btn primary asst-dock-talk" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-dock-talk">${ui.icon("audioLines")}</button>
       </div>
     </div>`;
@@ -1828,6 +1832,7 @@ P.registerDomain("assistant", {
 
     /* Chat Actions, AttachmentSources, SearchSheet, MailReviewDialogs */
     "asst-actions-open": (S) => {
+      if (S.assistantDetent === "Bar" || !S.assistantDetent) S.assistantDetent = "Sheet";
       S.assistant.chatActionsOpen = true;
     },
     "asst-actions-close": (S) => {
