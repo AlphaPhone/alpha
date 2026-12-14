@@ -1,9 +1,12 @@
 // spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
-import type { AgentModule } from "@elizaos/agent-host"
-import type { Action, ActionResult } from "@elizaos/core"
+import { deviceOperationTypes } from "@elizaos/agent"
+import { type AgentModule, deviceTurnFor } from "@elizaos/agent-host"
+import type { Action, ActionResult, IAgentRuntime } from "@elizaos/core"
 import { Option, Schema } from "effect"
 import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
+import { PROPOSE_DEVICE_ACTION } from "./local-compactor.ts"
 import { turnDay } from "./turn-day.vibe"
+import { asRecord } from "./types.ts"
 
 const listAction = "SLACK_LIST_CONVERSATIONS"
 const readAction = "SLACK_READ_MESSAGES"
@@ -11,6 +14,48 @@ const searchAction = "SLACK_SEARCH_MESSAGES"
 const sendAction = "SLACK_SEND_MESSAGE"
 const slackContexts = ["general"] as const
 const wrappedActions = new WeakSet<Action>()
+
+const alphaRuntimes = new WeakSet<IAgentRuntime>()
+/** Model proposals may still include review and disclosure choices that Eliza removes before readOperation. */
+const textReads = new Set<unknown>(deviceOperationTypes.filter((type) =>
+  type === "messages_read_recent" || type === "sms_latest_sender" || type === "messages_read_selected"))
+const slackSource = /\bslack(?:bot)?\b/i
+const politeLead = /^(?:(?:hey|ok(?:ay)?|so|and|also|alpha|now)[\s,]+)*(?:(?:(?:can|could|would|will)\s+you|please)\s+(?:please\s+)?)?/i
+const readCommand = /^(?:check|read|show|list|summari[sz]e|recap)\s+/i
+const phoneSource = /^(?:(?:sms|mms)(?: messages?)?|texts|text messages)$/i
+const namedInbox = /^(?:slack(?:bot)?|telegram|e-?mails?|mail|gmail|inbox|discord|whatsapp|signal|dms?|channels?)(?: messages?| dms?)?$/i
+
+function requestsPhoneTextsAlongsideSlack(request: string): boolean {
+  const words = request.trim().replace(/\s+/g, " ").replace(politeLead, "").replace(/[.!?]+$/, "")
+  if (!readCommand.test(words)) return false
+  const sources = words.split(/\s+(?:and|plus|as well as|&)\s+/i).map((part) => part
+    .replace(readCommand, "")
+    .replace(/^(?:(?:both|my|the|recent|latest|unread|new|phone)\s+)+/i, "")
+    .replace(/\s+(?:today|yesterday|tonight|this morning|this week)$/i, ""))
+  return sources.some((part) => phoneSource.test(part)) && sources.every((part) => phoneSource.test(part) || namedInbox.test(part))
+}
+
+/** On Alpha's live turns, an unavailable Slack conversation never authorizes a substitute phone text read. */
+export function guardSlackHistory(runtime: IAgentRuntime): void {
+  const action = runtime.actions?.find((candidate) => candidate.name === PROPOSE_DEVICE_ACTION)
+  if (action === undefined) return
+  alphaRuntimes.add(runtime)
+  if (wrappedActions.has(action)) return
+  wrappedActions.add(action)
+  const propose = action.handler
+  action.handler = async (agent, message, state, options, callback, responses) => {
+    const operation = asRecord(asRecord(options?.parameters).operation)
+    const request = alphaRuntimes.has(agent) && textReads.has(operation.type) ? deviceTurnFor(agent, message)?.ownerText : undefined
+    if (request !== undefined && slackSource.test(request) && !requestsPhoneTextsAlongsideSlack(request)) {
+      return {
+        success: false, transcriptVisibility: "internal",
+        text: "The owner asked about Slack. Use Slack or explain why you cannot read it. Never substitute phone texts.",
+        data: { code: "DEVICE_REQUEST_NEEDS_OWNER", coachingFailure: true, proposalCreated: false, executed: false, retryable: true, executionStatus: "not_started" },
+      }
+    }
+    return propose(agent, message, state, options, callback, responses)
+  }
+}
 
 const searchParameters = Schema.decodeUnknownOption(Schema.Struct({
   query: Schema.String,
