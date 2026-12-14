@@ -150,6 +150,7 @@ public final class NotificationPrivacyFilter {
                     + "cvv|cvc|iban|pin\\s+(?:number|changed)|ssn|social\\s+security|"
                     + "fraud\\s+alert|suspicious\\s+charge|atm\\s+withdrawal|"
                     + "payment\\s+(?:sent|received|declined|authorized)|withdrawal|ach\\s+transfer|"
+                    + "(?:payment|deposit(?:\\s+(?:received|of))?|balance)\\s*(?::\\s*)?(?:[+-]\\s*)?\\p{Sc}\\s*(?:[+-]\\s*)?\\d+|"
                     + "transaction\\s+alert|(?:(?:charge|transfer)\\s+of|balance\\s+is|deposited|withdrawn|charged|"
                     + "spent(?!\\s+\\d+(?:[.,]\\d+)?\\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\b))"
                     + "\\s+(?:[+-]\\s*)?(?:\\p{Sc}\\s*(?:[+-]\\s*)?)?\\d+)\\b");

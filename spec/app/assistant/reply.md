@@ -522,7 +522,7 @@ Nothing else is dropped, so the prose after a card is kept, and a reply
 left with nothing to show leaves no bubble.
 
 ```quint
-type CardOf = MapsCard | CalendarCard | EmailCard | WorkflowCard | ChoiceCard | BrowserCard
+type CardOf = MapsCard | CalendarCard | EmailCard | WorkflowCard | ChoiceCard
 type Line = Prose | FenceMark | Block({ card: CardOf }) | UnknownTag | FormBlock | BrokenBlock | ToolCallBlock
 type Piece = Text | Code | Card({ card: CardOf }) | Hidden
 

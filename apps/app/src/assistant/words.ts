@@ -123,9 +123,9 @@ export function replyBlocks(text: string, streaming = false): Blocks {
     }
     const closes = share !== null ? choiceClose : formOpen.test(line) ? formClose : cardClose;
     let end = at;
-    while (end < lines.length && !closes.test(lines[end] ?? "")) end++;
-    if (end >= lines.length) {
-      if (streaming) break;
+    while (end < lines.length && !fence.test(lines[end] ?? "") && !closes.test(lines[end] ?? "")) end++;
+    if (end >= lines.length || fence.test(lines[end] ?? "")) {
+      if (streaming && end >= lines.length) break;
       kept.push(line);
       continue;
     }

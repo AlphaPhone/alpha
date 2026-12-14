@@ -702,7 +702,7 @@ describe("Maps on a phone", () => {
     expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
   });
 
-  it('Retires a handed query as soon as the owner edits it, before coverage arrives (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation")', async () => {
+  it.each(["edits it", "chooses a pin"])('Retires a handed query when the owner %s before coverage arrives (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation")', async (action) => {
     const world = scene();
     const coverage = Promise.withResolvers<void>();
     onTestFinished(() => coverage.resolve());
@@ -710,6 +710,19 @@ describe("Maps on a phone", () => {
     const { alpha, runtime } = await openMaps(world, (s) => s.link.known && s.link.coverage.status === "Loading");
     await drawn(() => runtime.runPromise(handedOver("harbour", 0)));
     await until(alpha, runtime, Screen, (s) => s.handedOver && s.waitingProvider);
+    if (action === "chooses a pin") {
+      await drawn(() => runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "menuPin", lat: 43_731_000, lng: 7_421_000 }))));
+      await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.pinning);
+      await drawn(() => coverage.resolve());
+      await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+      await hardware("back");
+      await until(alpha, runtime, Screen, (s) => s.searching && s.place === 0);
+      await seen(false);
+      await until(alpha, runtime, Screen, (s) => s.trip.away);
+      await seen(true);
+      await until(alpha, runtime, Screen, (s) => !s.trip.away);
+      expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search")).toEqual([]);
+    }
     await typeMapSearch("gallery");
     await until(alpha, runtime, Screen, (s) => s.pausing && s.typing === "gallery");
     await drawn(() => coverage.resolve());

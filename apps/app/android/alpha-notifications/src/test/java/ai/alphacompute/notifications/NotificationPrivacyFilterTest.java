@@ -39,6 +39,7 @@ public final class NotificationPrivacyFilterTest {
         for (String body : new String[] {
                 "Spent $5", "Spent $54.20", "Charged $84.13", "Charge of $67.45",
                 "Transfer of $1,980", "Your balance is -$14.20", "Deposited 750",
+                "Deposit received: $75", "Balance: -$14.20", "Deposit of €34",
                 "Withdrawn $90", "Balance is £-35.00", "Spent €91.50",
                 "Charged\u200b₹ ९९०", "Transfer of ￥１２３４", "Balance is $80 today"}) {
             var input = new NotificationPrivacyFilter.NotificationInput(
@@ -50,7 +51,7 @@ public final class NotificationPrivacyFilterTest {
             check(NotificationPrivacyFilter.isSensitiveText(body), "The same preview must stay private: " + body);
         }
         for (String body : new String[] {
-                "Spent 45 minutes writing", "Spent 1.5 hours at the park",
+                "Spent 45 minutes writing", "Spent 1.5 hours at the park", "Balance: 45 minutes",
                 "Spent all day outside", "A transfer of ideas", "Charged the phone to 90%"}) {
             check(!NotificationPrivacyFilter.isSensitiveText(body), "Ordinary update hidden: " + body);
         }
