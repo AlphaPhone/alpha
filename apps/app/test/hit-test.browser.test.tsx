@@ -2311,13 +2311,16 @@ describe("Browser hit-test", () => {
     // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
     const discardDraft = page.getByRole("button", { name: "Discard draft", exact: true });
     const confirmDiscard = page.getByRole("button", { name: "Confirm discard", exact: true });
-    await actThin("Name", "Temporary draft");
-    await actThin("Text", "First step");
-    add.element().scrollIntoView({ block: "center" });
-    await actThin("Add step");
-    step.element().scrollIntoView({ block: "center" });
-    await actThin("Step", "Compose text");
-    await actThin("Prefix", prefixText);
+    const startComposeDraft = async (title: string, text: string) => {
+      await actThin("Name", title);
+      await actThin("Text", text);
+      add.element().scrollIntoView({ block: "center" });
+      await actThin("Add step");
+      step.element().scrollIntoView({ block: "center" });
+      await actThin("Step", "Compose text");
+      await actThin("Prefix", prefixText);
+    };
+    await startComposeDraft("Temporary draft", "First step");
     await actThin("Suffix", suffixText);
     custom.element().scrollIntoView({ block: "center" });
     await actThin("Custom");
@@ -2337,13 +2340,7 @@ describe("Browser hit-test", () => {
     expect(steps.getByRole("listitem").elements()).toHaveLength(0);
     expect(thinBridge()?.perform(discardedPrefix, "Old input")).toBe("refused");
     name.element().scrollIntoView({ block: "center" });
-    await actThin("Name", "No steps yet");
-    await actThin("Text", "Not yet added");
-    add.element().scrollIntoView({ block: "center" });
-    await actThin("Add step");
-    step.element().scrollIntoView({ block: "center" });
-    await actThin("Step", "Compose text");
-    await actThin("Prefix", prefixText);
+    await startComposeDraft("No steps yet", "Not yet added");
     await page.getByRole("button", { name: "Remove last step", exact: true }).click();
     await expect.element(input).toHaveValue("");
     input.element().scrollIntoView({ block: "center" });
