@@ -759,6 +759,7 @@ public final class AlphaFloatingOverlayController implements
     private TextView sheetHistoryStatus;
     private LinearLayout sheetHistoryList;
     private long sheetHistoryGeneration;
+    private long historyNoticeRevision;
     private int pendingHistoryPosition = -1;
     private HorizontalScrollView pendingAttachmentsScroll;
     private LinearLayout pendingAttachmentsRow;
@@ -6739,6 +6740,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void chatSwitchNotice(String message) {
+        historyNoticeRevision++;
         if (sheetHistoryPanel != null && sheetHistoryPanel.getVisibility() == View.VISIBLE && sheetHistoryStatus != null) {
             sheetHistoryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             sheetHistoryStatus.setText(message);
@@ -6779,10 +6781,12 @@ public final class AlphaFloatingOverlayController implements
         long gen = ++sheetHistoryGeneration;
         pendingHistoryPosition = position;
         chatSwitchNotice("Opening chat…");
+        long openingNotice = historyNoticeRevision;
         chatClient.fetchConversationMessages(summary, origin.binding().owner().epoch(),
             messages -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
                 pendingHistoryPosition = -1;
+                if (openingNotice != historyNoticeRevision) return;
                 if (!current.getAsBoolean() || !origin.equals(chatOrigin())) {
                     chatSwitchNotice("The current chat changed. Choose a chat again.");
                     return;
@@ -6792,7 +6796,13 @@ public final class AlphaFloatingOverlayController implements
             error -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
                 pendingHistoryPosition = -1;
-                if (current.getAsBoolean()) chatSwitchNotice(error);
+                if (openingNotice != historyNoticeRevision) return;
+                if (current.getAsBoolean() && origin.equals(chatOrigin())) {
+                    chatSwitchNotice(error);
+                } else if (sheetHistoryStatus != null) {
+                    sheetHistoryStatus.setText(null);
+                    sheetHistoryStatus.setVisibility(View.GONE);
+                }
             })
         );
     }
