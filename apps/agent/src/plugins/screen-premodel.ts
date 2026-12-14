@@ -858,6 +858,8 @@ function publicControlState(screen: ScreenDescription, panel: string | undefined
   if (role !== "toggle" || (value !== "on" && value !== "off")) return undefined;
   if ((panel === "Notifications" && screen.layer === "settings-os-notifications")
     || (panel === "Phone Use" && screen.layer === "settings-os-phone-use")) return value;
+  if (screen.view === "reminders" && screen.layer === "reminders-list" && panel === "Reminders"
+    && !disabled && (label === "Today" || label === "Tomorrow")) return value;
   if (disabled || consequence !== undefined) return undefined;
   if (screen.view === "clock" && ((screen.layer === "clock-new-alarm" && panel === "New alarm")
     || (screen.layer === "clock-edit-alarm" && panel === "Edit alarm")) && nativeAlarmSwitch.test(label)) return value;

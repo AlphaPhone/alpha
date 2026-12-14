@@ -178,12 +178,37 @@ class NewFolderDraft(name: String = "") : FilesNameDraft(name, FILES_NEW_FOLDER_
 internal class RenameListing(state: FilesUiState) {
     private val home = state.atHome
     private val section = state.section
+    private val root = state.rootPath
     private val directory = state.currentDirectoryPath
     private val rows = if (home) state.recentFiles else state.entries
+    private val preview = state.previewState
 
-    fun matches(state: FilesUiState) = state.atHome == home && state.section == section &&
+    fun matches(state: FilesUiState) = state.atHome == home && state.section == section && state.rootPath == root &&
         state.currentDirectoryPath == directory && state.listing == FilesListing.READY &&
-        rows === (if (home) state.recentFiles else state.entries)
+        rows === (if (home) state.recentFiles else state.entries) && state.previewState === preview
+
+    companion object {
+        fun capture(state: FilesUiState, entry: FileEntry): RenameListing? {
+            if (state.isOpenDocumentMode || !state.hasAllFilesAccess || !entry.canWrite ||
+                state.listing != FilesListing.READY || state.section == FilesSection.TRASH
+            ) return null
+            val preview = state.previewState
+            if (preview == null) {
+                if (state.selectedInfoEntry !== entry) return null
+            } else {
+                val source = when (preview) {
+                    is QuickPreviewState.Image -> FilesRow.IMAGE
+                    is QuickPreviewState.Pdf -> FilesRow.PDF
+                    else -> return null
+                }
+                if (state.section != FilesSection.BROWSE || state.isHomeScreen || preview.entry !== entry ||
+                    FilesRow.forEntry(entry) != source || entry.path == null ||
+                    FilesOrganizer.parentPath(state.rootPath, entry.path) != state.currentDirectoryPath
+                ) return null
+            }
+            return if (state.selectionEntries.any { it === entry }) RenameListing(state) else null
+        }
+    }
 }
 
 internal class RenameDraft(val entry: FileEntry, val listing: RenameListing?, name: String = entry.name) :
@@ -848,10 +873,7 @@ class FilesStore(
 
     fun openRenameDialog(entry: FileEntry) {
         _uiState.update { state ->
-            val listed = state.previewState == null && !state.isOpenDocumentMode && state.hasAllFilesAccess &&
-                state.selectedInfoEntry === entry && entry.canWrite && state.listing == FilesListing.READY &&
-                state.section != FilesSection.TRASH && (if (state.atHome) state.recentFiles else state.visibleEntries).any { it === entry }
-            val draft = RenameDraft(entry, if (listed) RenameListing(state) else null)
+            val draft = RenameDraft(entry, RenameListing.capture(state, entry))
             state.copy(selectedInfoEntry = null, menu = null, nameDraft = draft)
         }
     }

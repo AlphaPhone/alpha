@@ -92,7 +92,7 @@ class RemindersStore(
             (editor != null && (editor.changed || editor.title.isNotBlank()))
     }
 
-    fun updateQuickPreset(preset: String) {
+    fun updateQuickPreset(preset: QuickReminderDay?) {
         _uiState.update { it.copy(quickPreset = preset) }
     }
 
@@ -169,7 +169,7 @@ class RemindersStore(
                 selectedListId = null,
                 navView = ReminderNavView.Overview,
                 quickTitle = "",
-                quickPreset = "default",
+                quickPreset = null,
                 sortMenuOpen = false,
                 tabCounts = RemindersOrganizer.computeTabCounts(state.items, null, now, zone),
             )
@@ -346,23 +346,25 @@ class RemindersStore(
 
     suspend fun quickCreateFromInput(explicitDueDate: String? = null): ReminderItem? {
         if (!sourceCurrent()) return null
-        val title = _uiState.value.quickTitle.trim()
-        if (title.isEmpty()) return null
-        val now = nowProvider()
-        val zone = zoneProvider()
         val state = _uiState.value
+        val title = state.quickTitle.trim()
+        if (title.isEmpty()) return null
+        val today = editorToday()
         val explicit = explicitDueDate?.let { ReminderTimeMath.parseCivilDate(it)?.toString() ?: return null }
-        val dueDate = explicit ?: when (val nav = state.navView) {
+        val preset = when (state.quickPreset) {
+            QuickReminderDay.TODAY -> today
+            QuickReminderDay.TOMORROW -> ReminderTimeMath.addDays(today, 1)
+            null -> null
+        }
+        val dueDate = explicit ?: preset ?: when (val nav = state.navView) {
             is ReminderNavView.Smart -> when (nav.view) {
-                ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
-                    ReminderTimeMath.todayCivilDate(now, zone)
+                ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE -> today
                 ReminderSmartView.ALL, ReminderSmartView.COMPLETED -> null
             }
             is ReminderNavView.CustomList -> null
             ReminderNavView.Overview -> when (state.activeTab) {
-                ReminderTab.TODAY, ReminderTab.OVERDUE -> ReminderTimeMath.todayCivilDate(now, zone)
-                ReminderTab.UPCOMING -> ReminderTimeMath.addDays(ReminderTimeMath.todayCivilDate(now, zone), 1)
-                ReminderTab.COMPLETED -> ReminderTimeMath.todayCivilDate(now, zone)
+                ReminderTab.TODAY, ReminderTab.OVERDUE, ReminderTab.COMPLETED -> today
+                ReminderTab.UPCOMING -> ReminderTimeMath.addDays(today, 1)
             }
         }
         val targetListId = when (val nav = state.navView) {
@@ -380,7 +382,7 @@ class RemindersStore(
             priority = ReminderPriority.NONE,
             flagged = false,
             subtasks = emptyList(),
-            onPersisted = { _uiState.update { it.copy(quickTitle = "", quickPreset = "default") } },
+            onPersisted = { _uiState.update { it.copy(quickTitle = "", quickPreset = null) } },
         )
         return created
     }

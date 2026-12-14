@@ -296,7 +296,7 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 onSetPriorityFilter = store::setPriorityFilter,
                 onSearchChange = store::updateSearch,
                 onQuickTitleChange = store::updateQuickTitle,
-                onQuickAddSubmit = { dueDate -> sessionScope.launch { store.quickCreateFromInput(dueDate) } },
+                onQuickAddSubmit = { sessionScope.launch { store.quickCreateFromInput() } },
                 onOpenNewEditor = { store.openNewEditor() },
                 onOpenEditEditor = { id -> store.openEditEditor(id) },
                 onUpdateDraft = store::updateEditorDraft,
@@ -444,16 +444,22 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 }
             }.sortedBy { it.position }
         }
+        val quickAdd = state != null && visit == null && state.navView != ReminderNavView.Overview &&
+            state.navView != ReminderNavView.Smart(ReminderSmartView.COMPLETED) && !state.sortMenuOpen
         val visible = if (state == null) emptySet() else placedControls.filter { (label, placement) ->
             val (owner, coordinates, current) = placement
             if (owner != visit || !coordinates.isAttached || !current()) return@filter false
             val bounds = coordinates.boundsInWindow()
+            if (quickAdd && bounds.bottom > rowBottom &&
+                (label == REMINDERS_QUICK_ADD_LABEL || QuickReminderDay.entries.any { it.label == label })
+            ) return@filter false
             val inWindow = !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
                 bounds.height + 1 >= coordinates.size.height && bounds.bottom <= availableBottom
             inWindow && (state.editorDraft == null || label == REMINDERS_BACK_LABEL || bounds.insideReminderEditor(viewport, rowBottom))
         }.keys
         val drawn = state?.takeIf { it.listDraft == null || REMINDERS_LIST_HEADING in visible }
-        return screenFrames.capture(drawn, visible, displayedToday, rows).also { frame ->
+        val today = if (quickAdd) store.editorToday() else displayedToday
+        return screenFrames.capture(drawn, visible, today, rows).also { frame ->
             screenRendered(frame)
             renderedReminders.value = frame
         }

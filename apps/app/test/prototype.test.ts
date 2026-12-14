@@ -313,6 +313,18 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   const { ask, phone, page, submit } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
+  await phone.locator('[data-proto-id="rem-list-default"]').click();
+  const quick = phone.getByRole("textbox", { name: "New reminder..." });
+  await quick.fill("Private errand");
+  for (const [day, state] of [["Tomorrow", "Today (off), Tomorrow (on)"], ["Today", "Today (on), Tomorrow (off)"], ["Today", "Today (off), Tomorrow (off)"]] as const) {
+    await submit("Press " + day);
+    await phone.getByRole("button", { name: "Approve" }).click();
+    const controls = await ask("What controls are visible");
+    expect(controls).toContain(state);
+    expect(controls).not.toMatch(/Private errand|\bAdd\b/);
+    expect(await quick.inputValue()).toBe("Private errand");
+  }
+  await phone.locator('[data-act="rem-back-overview"]').click();
   await phone.getByRole("button", { name: "New reminder", exact: true }).click();
   const list = phone.locator('[data-proto-id="rem-ed-opt-list"]');
   await list.click();
@@ -435,7 +447,7 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await phone.getByText(original, { exact: true }).first().waitFor();
 });
 
-it('Lets Ask Alpha inspect local PDFs and images and return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Lets Ask Alpha inspect local PDFs and images and return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { phone, page, submit, ask } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
@@ -450,7 +462,9 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
     await submit(`Press ${open}`);
     const previewTitle = phone.getByRole("dialog").getByRole("button", { name, exact: true });
     await previewTitle.waitFor();
+    if (kind === "PDF") await submit("Press Next page");
     const previewControls = await ask("What controls are visible");
+    if (kind === "PDF") expect(previewControls).toContain("Previous page");
     expect(previewControls).toContain("File actions");
     expect(previewControls).not.toContain(name);
     await submit("Press File actions");
@@ -459,9 +473,27 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
     expect(menu).not.toMatch(/Share|Email|Android|Messages/);
     await submit("Press Details");
     await phone.getByRole("dialog").filter({ hasText: name }).getByRole("button", { name: "Close", exact: true }).waitFor();
-    expect((await ask("What controls are visible")).trim()).toMatch(/^File details\s+Close$/);
+    expect((await ask("What controls are visible")).trim()).toMatch(/^File details\s+Close, Rename$/);
     await submit("Press Close");
     await previewTitle.waitFor();
+    await submit("Press File actions");
+    if (kind === "PDF") await submit("Press Details");
+    const approve = phone.getByRole("button", { name: "Approve", exact: true });
+    const field = phone.getByRole("textbox", { name: "Name", exact: true });
+    await submit("Press Rename");
+    await approve.click();
+    expect(await field.inputValue()).toBe(name);
+    expect(await ask("Fill Name with ../Orchard")).toContain("doesn’t fit");
+    await submit("Fill Name with Orchard");
+    expect(await field.inputValue()).toBe(name);
+    await approve.click();
+    expect(await field.inputValue()).toBe("Orchard");
+    expect((await ask("What controls are visible")).trim()).toMatch(/^Rename\s+Name \(field\), Cancel$/);
+    expect(await ask("Press Rename")).toContain("couldn’t find");
+    await submit("Press Cancel");
+    await approve.click();
+    await previewTitle.waitFor();
+    expect(await ask("What controls are visible")).toBe(previewControls);
     await submit("Press Close preview");
     expect(await ask("What controls are visible")).toBe(listing);
   };
@@ -484,6 +516,13 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
   await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
   expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
   await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  await phone.getByRole("button", { name: /Q4-Release-Spec\.pdf/ }).click();
+  await submit("Press File actions");
+  await submit("Press Details");
+  expect((await ask("What controls are visible")).trim()).toMatch(/^File details\s+Close$/);
+  expect(await ask("Press Rename")).toContain("couldn’t find");
+  await submit("Press Close");
+  await submit("Press Close preview");
   await phone.locator('[data-proto-id="fl-home-trash-row"]').click();
   expect(await ask("What controls are visible")).not.toMatch(/in position|\.jpg|\.txt/i);
 });

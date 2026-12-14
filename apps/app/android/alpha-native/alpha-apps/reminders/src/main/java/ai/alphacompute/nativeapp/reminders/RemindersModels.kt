@@ -217,6 +217,13 @@ data class ReminderItemsGroup(
     val items: List<ReminderItem>,
 )
 
+enum class QuickReminderDay(val label: String) {
+    TODAY("Today"),
+    TOMORROW("Tomorrow");
+
+    fun toggled(current: QuickReminderDay?) = takeUnless { it == current }
+}
+
 data class RemindersUiState(
     val lists: List<ReminderList> = emptyList(),
     val items: List<ReminderItem> = emptyList(),
@@ -229,7 +236,7 @@ data class RemindersUiState(
     val priorityFilter: ReminderPriority = ReminderPriority.NONE,
     val searchQuery: String = "",
     val quickTitle: String = "",
-    val quickPreset: String = "default",
+    val quickPreset: QuickReminderDay? = null,
     val listDraft: ReminderListDraft? = null,
     val editorDraft: ReminderEditorDraft? = null,
     val editorPage: ReminderEditorPage = ReminderEditorPage.FORM,

@@ -1103,8 +1103,6 @@ P.confirmFilesHandoff = (label, page) => {
     case "New folder":
       return dialog?.dataset.protoId === "files-newfolder-dialog" && files.contains(dialog) &&
         visible(dialog.querySelector('[data-input="fl-nf-input"]'));
-    case "Rename":
-      return !dialog && visible(preview?.querySelector('[data-input="fl-pv-title-input"]'));
     case "Delete":
       return dialog?.dataset.protoId === "fl-pv-del-confirm" && visible(preview) &&
         visible(dialog.querySelector('[data-act="shell-confirm-ok"]'));
@@ -1120,6 +1118,23 @@ function nativeFilesAvailable(F) {
 
 function nativeFilesReady(F) {
   return nativeFilesAvailable(F) && !F.renameDialog && !F.newFolderDialog;
+}
+
+function localFileKind(item) {
+  if (item.errorState || item.textLines ||
+      [...item.path, item.name].some(part => !part || part === "." || part === ".." || part.includes("/"))) return "";
+  return item.kind === "Folder" ? "folder"
+    : item.pdfPages?.length ? "PDF"
+    : item.kind === "Image" && item.scene ? "image" : "";
+}
+
+function previewRenameVisit(F) {
+  const pv = F.preview;
+  if (!pv?.visit || !nativeFilesAvailable(F) || F.toolsOpen || F.selecting || pv.editingTitle ||
+      F.location.kind !== "Folder" || pv.folder !== F.location || pv.entries !== F.items ||
+      pv.entry.id !== pv.id || (F.detailsId && F.detailsId !== pv.id) || !listedFilesFor(F).includes(pv.entry)) return;
+  const kind = localFileKind(pv.entry);
+  if ((kind === "PDF" && pv.entry.pdfPages[pv.pdfPage] !== undefined) || kind === "image") return `${pv.visit}/${pv.pdfPage}`;
 }
 
 function canBrowseStorage(F) {
@@ -1142,6 +1157,7 @@ function renderFilesPreview(S, ctx) {
 
   const ready = nativeFilesReady(F) && !item.errorState && !pv.editingTitle && !F.detailsId && !F.toolsOpen && !F.selecting;
   const preview = ready && !pv.menuOpen;
+  const rename = ready && pv.menuOpen && previewRenameVisit(F);
   let contentHtml = "";
   if (item.errorState === "locked") {
     contentHtml = ui.emptyState({
@@ -1221,7 +1237,7 @@ function renderFilesPreview(S, ctx) {
         <button type="button" class="mw-menu-item" data-act="fl-pv-email" data-proto-id="fl-pvm-email">${icon("inbox", "ico-sm")} Email</button>
         <button type="button" class="mw-menu-item" data-act="fl-pv-ask" data-proto-id="fl-pvm-ask">${icon("sparkles", "ico-sm")} Ask Alpha</button>
         <button type="button" class="mw-menu-item" data-act="fl-pv-messages" data-proto-id="fl-pvm-msg">${icon("messages", "ico-sm")} Use in Messages</button>
-        <button type="button" class="mw-menu-item" data-act="fl-pv-title-edit" data-proto-id="fl-pvm-rename"${ready ? ` data-native-control="Rename" data-native-review="true" data-native-visit="${pv.visit}"` : ""}>${icon("pencil", "ico-sm")} Rename</button>
+        <button type="button" class="mw-menu-item" data-act="fl-pv-title-edit" data-proto-id="fl-pvm-rename"${rename ? ` data-native-control="Rename" data-native-review="true" data-native-visit="${rename}"` : ""}>${icon("pencil", "ico-sm")} Rename</button>
         <button type="button" class="mw-menu-item" data-act="fl-pv-details" data-proto-id="fl-pvm-details"${ready ? ' data-native-control="Details"' : ""}>${icon("info", "ico-sm")} Details</button>
         <button type="button" class="mw-menu-item" data-act="toast-msg" data-text="Opened in Android" data-proto-id="fl-pvm-android">${icon("external", "ico-sm")} Open in Android</button>
         <div class="mw-menu-sep"></div>
@@ -1418,11 +1434,8 @@ function renderFiles(S, ctx) {
   const filter = main && F.filterOpen;
   const rowStory = 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"';
   const rowLabel = (item, index) => {
-    if (!main || loc.kind !== "Folder" || item.errorState || item.textLines ||
-        [...item.path, item.name].some(part => !part || part === "." || part === ".." || part.includes("/"))) return "";
-    const kind = item.kind === "Folder" ? "folder"
-      : item.pdfPages?.length ? "PDF"
-      : item.kind === "Image" && item.scene ? "image" : "";
+    if (!main || loc.kind !== "Folder") return "";
+    const kind = localFileKind(item);
     return kind ? `Open ${kind} in position ${index + 1}` : "";
   };
 
@@ -1703,6 +1716,7 @@ function renderFiles(S, ctx) {
     const it = F.items.find((x) => x.id === F.detailsId);
     if (it) {
       const info = nativeFilesReady(F) && !F.toolsOpen && !it.errorState;
+      const rename = info && previewRenameVisit(F);
       subOverlay += ui.dialog({
         id: "files-details-card",
         title: it.name,
@@ -1716,13 +1730,16 @@ function renderFiles(S, ctx) {
             ui.listRow({ title: esc(it.path.join(" / ")), detail: "Location", id: "fl-det-loc" }),
           ],
         }),
-        actions: ui.button({ label: "Close", variant: "secondary", act: "fl-close-details", attrs: info ? { ...ui.native("Close"), "data-native-title": "File details" } : {}, id: "fl-det-close" }),
+        actions: ui.button({ label: "Close", variant: "secondary", act: "fl-close-details", attrs: info ? { ...ui.native("Close"), "data-native-title": "File details" } : {}, id: "fl-det-close" })
+          + (rename ? ui.button({ label: "Rename", act: "fl-pv-title-edit", id: "fl-det-rename",
+            attrs: { ...ui.native("Rename", true), "data-native-visit": rename, "data-story": rowStory, "data-quint": "screenStepAllowed" } }) : ""),
       });
     }
   }
 
   const nameDraft = F.renameDialog || F.newFolderDialog;
-  const naming = nameDraft?.visit && nativeFilesAvailable(F) && !F.preview && !F.detailsId && !F.toolsOpen;
+  const naming = nameDraft?.visit && nativeFilesAvailable(F) && !F.detailsId && !F.toolsOpen &&
+    (nameDraft.previewVisit ? nameDraft.id === F.preview?.id && nameDraft.previewVisit === previewRenameVisit(F) : !F.preview);
   const cancelName = naming ? { ...ui.native("Cancel", true), "data-native-visit": nameDraft.visit } : {};
   const nameField = label => naming ? `data-native-title="${F.renameDialog ? "Rename" : "New folder"}" data-native-control="${label}" data-native-visit="${nameDraft.visit}" maxlength="255"` : "";
   if (F.renameDialog) {
@@ -1807,7 +1824,7 @@ function renderFiles(S, ctx) {
     }
   }
 
-  if (F.preview && (!P.nativeSuite || !F.detailsId)) subOverlay += renderFilesPreview(S, ctx);
+  if (F.preview && (!P.nativeSuite || (!F.detailsId && !F.renameDialog))) subOverlay += renderFilesPreview(S, ctx);
   if (F.scanner) subOverlay += renderFilesScanner(S, ctx);
 
   return `<div class="view-layer" data-alpha-view="Files" data-proto-id="view-files"${main ? ` data-native-title="${filter ? "Filter files" : "Files"}"` : ""}>
@@ -1990,6 +2007,7 @@ P.registerDomain("camera-photos-files", {
         return true;
       }
       if (P.nativeSuite && F.detailsId) { F.detailsId = null; return true; }
+      if (F.renameDialog) { F.renameDialog = null; return true; }
       if (F.preview) {
         if (F.preview.menuOpen) { F.preview.menuOpen = false; return true; }
         F.preview = null;
@@ -1997,7 +2015,6 @@ P.registerDomain("camera-photos-files", {
       }
       if (F.conflictDialog) { F.conflictDialog = null; return true; }
       if (F.destPicker) { F.destPicker = null; return true; }
-      if (F.renameDialog) { F.renameDialog = null; return true; }
       if (F.newFolderDialog) { F.newFolderDialog = null; return true; }
       if (F.detailsId) { F.detailsId = null; return true; }
       if (F.trashItemCardId) { F.trashItemCardId = null; return true; }
@@ -2739,11 +2756,20 @@ P.registerDomain("camera-photos-files", {
       const it = S.files.items.find((x) => x.id === el.dataset.id);
       if (!it) return;
       S.files.preview = { id: it.id, editingTitle: false, titleDraft: it.name, menuOpen: false, pdfPage: 0, mediaPlaying: false, mediaPos: 0 };
-      if (P.nativeSuite) S.files.preview.visit = ++mediaVisit;
+      if (P.nativeSuite) Object.assign(S.files.preview, { visit: ++mediaVisit, entry: it, entries: S.files.items, folder: S.files.location });
     },
     "fl-pv-close": (S) => { S.files.preview = null; },
-    "fl-pv-title-edit": (S) => {
+    "fl-pv-title-edit": (S, el) => {
       if (!S.files.preview) return;
+      const previewVisit = previewRenameVisit(S.files);
+      if (el.dataset.nativeVisit && el.dataset.nativeVisit !== previewVisit) return;
+      if (previewVisit) {
+        const entry = S.files.preview.entry;
+        S.files.preview.menuOpen = false;
+        S.files.detailsId = null;
+        S.files.renameDialog = { id: entry.id, draft: entry.name, visit: ++mediaVisit, previewVisit };
+        return;
+      }
       const it = S.files.items.find((x) => x.id === S.files.preview.id);
       S.files.preview.editingTitle = true;
       S.files.preview.titleDraft = it ? it.name : "";

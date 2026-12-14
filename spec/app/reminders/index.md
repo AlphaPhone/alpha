@@ -362,6 +362,13 @@ fills **New reminder...** on a list or **Title** or **Notes** on an open
 draft, including an empty field. The same list or draft must show the exact
 new text. **Search reminders** needs no draft review.
 
+The native quick reminder card reports the visible **Today** and
+**Tomorrow** controls as on or off. Only one override can be on. After
+review, pressing the active day restores the list default. Pressing the
+other day selects it instead. Ask Alpha confirms the change on the same
+card, list and local day with the title intact. Only the owner can add
+or schedule the reminder.
+
 In a new or edited reminder, the owner reviews a request to switch
 **Date** or **Time** on or off. Ask Alpha can press a visible preset that
 changes the draft. These presses apply only to the same visit and day.

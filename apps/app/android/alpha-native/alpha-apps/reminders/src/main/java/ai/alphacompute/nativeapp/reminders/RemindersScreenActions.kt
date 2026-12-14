@@ -371,6 +371,17 @@ internal fun RemindersStore.remindersScreenSurface(
                 updateQuickTitle(value)
                 confirm { sameList(it.state) && it.state.quickTitle == value && REMINDERS_QUICK_ADD_LABEL in it.visibleControls }
             }
+            for (day in QuickReminderDay.entries) {
+                if (day.label !in frame.visibleControls) continue
+                controls += ScreenControl.Toggle(day.label, day == state.quickPreset) {
+                    if (!sourceCurrent() || uiState.value !== state || frame.today != editorToday()) return@Toggle false
+                    val next = day.toggled(state.quickPreset)
+                    updateQuickPreset(next)
+                    confirm {
+                        it.state == state.copy(quickPreset = next) && it.today == frame.today && day.label in it.visibleControls
+                    }
+                }
+            }
             "reminders-list"
         }
     }

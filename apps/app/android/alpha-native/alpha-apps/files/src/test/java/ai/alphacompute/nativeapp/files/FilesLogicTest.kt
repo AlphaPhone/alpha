@@ -697,6 +697,7 @@ class FilesLogicTest {
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
     // spec/app/files/preview.md, "Story: Look at a file"
+    // spec/app/files/index.md, "Story: Change my files"
     @Test
     fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
         val store = FilesStore()
@@ -915,6 +916,35 @@ class FilesLogicTest {
         assertEquals(true, act(pdfRow))
         assertEquals(QuickPreviewState.Pdf(pdf, 0, 5), store.uiState.value.previewState)
         assertTrue(FilesContextBuilder.fromState(store.uiState.value).metadata.isEmpty())
+        suspend fun editNameOnSecondPage() {
+            assertEquals(true, act(FILES_NEXT_PAGE_LABEL))
+            val secondPage = store.uiState.value.previewState
+            assertEquals(true, act(FILES_PREVIEW_MENU_LABEL))
+            assertEquals(true, act(FILES_DETAILS_LABEL))
+            replacement = pdf.copy(previewIdentity = pdfId.copy(inode = 9))
+            assertEquals(false, act(FILES_RENAME_LABEL))
+            assertNull(store.uiState.value.nameDraft)
+            replacement = null
+            assertEquals(true, act(FILES_RENAME_LABEL))
+            val offered = requireNotNull(actions.offer(caller, frame()))
+            assertEquals(setOf("field" to "Name", "button" to "Cancel"), offered.targets.map { it.role to it.label }.toSet())
+            ready = false
+            assertNull(actions.offer(caller, frame()))
+            ready = true
+            replacement = pdf.copy(previewIdentity = pdfId.copy(changedNs = 7))
+            assertEquals(false, act(FILES_NAME_LABEL, ScreenInput.Fill("Wrong.pdf")))
+            assertEquals(pdf.name, store.uiState.value.nameDraft?.name)
+            replacement = null
+            assertEquals(true, act(FILES_NAME_LABEL, ScreenInput.Fill("Orchard.pdf")))
+            assertEquals("Orchard.pdf", store.uiState.value.nameDraft?.name)
+            assertTrue(FilesContextBuilder.fromState(store.uiState.value).let { it.sensitive && it.metadata.isEmpty() })
+            assertEquals(true, act(FILES_CANCEL_LABEL))
+            assertNull(store.uiState.value.nameDraft)
+            assertTrue(store.uiState.value.previewState === secondPage)
+            assertEquals(listed, store.uiState.value.entries)
+            assertEquals(true, act(FILES_PREV_PAGE_LABEL))
+        }
+        editNameOnSecondPage()
         assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
         val old = frame(rows)
         val imageAction = requireNotNull(actions.offer(caller, old)).targets.last()
@@ -933,6 +963,17 @@ class FilesLogicTest {
         ready = true
         assertEquals(true, act(filtered))
         assertEquals(QuickPreviewState.Image(image, 400, 300), store.uiState.value.previewState)
+        assertEquals(true, act(FILES_PREVIEW_MENU_LABEL))
+        assertEquals(true, act(FILES_RENAME_LABEL))
+        beforeDraw = { replacement = image.copy(previewIdentity = pdfId) }
+        assertNull(act(FILES_NAME_LABEL, ScreenInput.Fill("Orchard.png")))
+        beforeDraw = {}
+        assertEquals(false, act(FILES_CANCEL_LABEL))
+        replacement = null
+        store.closePreview()
+        assertNull(actions.offer(caller, frame()))
+        store.dismissNameDraft(requireNotNull(store.uiState.value.nameDraft))
+        assertEquals(true, act(filtered))
         assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
         assertEquals(listOf(image), store.uiState.value.visibleEntries)
         assertEquals(true, act(FILES_CLEAR_FILTER_LABEL))

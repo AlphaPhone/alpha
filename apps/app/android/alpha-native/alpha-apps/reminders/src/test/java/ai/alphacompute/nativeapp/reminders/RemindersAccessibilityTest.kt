@@ -82,7 +82,7 @@ class RemindersAccessibilityTest {
                     onOpenSmartView = {}, onOpenCustomList = {}, onNavigateToOverview = {},
                     onSetSortMenuOpen = {}, onSetSortKey = {}, onToggleShowCompleted = {},
                     onSetPriorityFilter = {}, onSearchChange = {}, onQuickTitleChange = {},
-                    onQuickPresetChange = { actions.add(it) }, onQuickAddSubmit = {}, onOpenNewEditor = {},
+                    onQuickPresetChange = { actions.add(it?.name?.lowercase() ?: "default") }, onQuickAddSubmit = {}, onOpenNewEditor = {},
                     onOpenEditEditor = { actions.add("open $it") },
                     onUpdateDraft = { updates.add(it(requireNotNull(state.editorDraft))) },
                     onSetEditorPage = {}, onSaveDraft = {}, onCloseEditor = {},
@@ -239,14 +239,14 @@ class RemindersAccessibilityTest {
         )
         val state = RemindersUiState(
             lists = listOf(ReminderList(item.listId, "Reminders", isDefault = true)),
-            items = listOf(item), navView = ReminderNavView.Smart(ReminderSmartView.ALL), quickPreset = "today",
+            items = listOf(item), navView = ReminderNavView.Smart(ReminderSmartView.ALL), quickPreset = QuickReminderDay.TODAY,
         )
         screen(state) { nodes ->
-            val presets = nodes.filter { it.config.getOrNull(SemanticsProperties.Selected) != null }
-            val todayChip = presets.single { it.label() == "Today" }
-            val tomorrow = presets.single { it.label() == "Tomorrow" }
-            assertEquals(true, todayChip.config[SemanticsProperties.Selected])
-            assertEquals(false, tomorrow.config[SemanticsProperties.Selected])
+            val presets = nodes.filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Switch }
+            val todayChip = presets.single { it.config[SemanticsProperties.ContentDescription] == listOf("Today") }
+            val tomorrow = presets.single { it.config[SemanticsProperties.ContentDescription] == listOf("Tomorrow") }
+            assertEquals(ToggleableState.On, todayChip.config[SemanticsProperties.ToggleableState])
+            assertEquals(ToggleableState.Off, tomorrow.config[SemanticsProperties.ToggleableState])
             tomorrow.press()
             val boxes = nodes.filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Checkbox }
             val complete = boxes.single {
