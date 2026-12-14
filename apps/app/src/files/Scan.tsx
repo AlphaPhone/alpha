@@ -190,7 +190,7 @@ function createScanMoveAction(input: {
     };
     return <Button ref={bind} variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} ${direction}`}
       disabled={!enabled} data-screen-withheld={offered ? undefined : ""} data-alpha-thin-control={offered ? scanDocumentLayer : undefined}
-      data-alpha-thin-row="" data-screen-viewport-only="" data-consequence={offered ? "destructive" : undefined}
+      data-alpha-thin-row="" data-screen-fully-visible="" data-consequence={offered ? "destructive" : undefined}
       data-screen-press-receipt={offered ? "" : undefined}
       onClick={(press) => {
         const button = press.currentTarget;

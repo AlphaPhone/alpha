@@ -167,25 +167,6 @@ function expectFilesButtonLayer(world: FilesScene, layer: string, ...labels: rea
   return metadata;
 }
 
-async function sendFilesScreenPress(
-  world: FilesScene,
-  dock: ReturnType<typeof page.getByRole>,
-  operation: string,
-  label: string,
-  reply: string,
-) {
-  const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
-  world.telephony.textReview = review;
-  const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
-  if (openConversation.query() !== null) await openConversation.click();
-  await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
-  world.ask.metadata = [];
-  world.ask.nextReplyChunks = [reply];
-  world.ask.nextActions = () => bindDirect(world, review);
-  await dock.getByRole("button", { name: "Send", exact: true }).click();
-  return review;
-}
-
 async function openFilesSurface(world: ReturnType<typeof scene>, standalone: boolean) {
   const { alpha } = standalone
     ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
@@ -863,24 +844,40 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
     const moveOffer = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label);
     const dock = scanner.getByRole("region", { name: "Ask Alpha", exact: true });
     const approve = dock.getByRole("button", { name: "Approve", exact: true });
+    const reveal = async (label: string) => {
+      const button = scanner.getByRole("button", { name: label, exact: true });
+      button.element().scrollIntoView({ block: "center", behavior: "instant" });
+      await expect.poll(() => seeScreen(document)?.controls.find(({ element }) => element === button.query())?.control)
+        .toMatchObject({ label, role: "button", consequence: "destructive" });
+    };
     const ask = async (label: string, operation: string) => {
-      const review = await sendFilesScreenPress(world, dock, operation, label, "Review this move.");
-      await expect.element(approve).toBeVisible();
-      const context = world.ask.metadata?.at(-1);
-      expect(context).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      await reveal(label);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Review this move."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ label, consequence: "destructive" }),
       ]) as unknown } });
-      expect(JSON.stringify(context)).not.toMatch(/scan-(40|60)|blob:|Document page|Message Alpha/u);
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/scan-(40|60)|blob:|Document page|Message Alpha/u);
+      await expect.element(approve).toBeVisible();
       return review;
     };
     let stale: string | undefined;
     if (launcher) {
-      await ask(forward, "decline-moving-scan-page");
+      const declined = await ask(forward, "decline-moving-scan-page");
       await dock.getByRole("button", { name: "Decline", exact: true }).click();
+      await expect.poll(() => declined.proposal.state).toBe("rejected");
       await expect.element(approve).not.toBeInTheDocument();
       await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
       await minimizeFilesChat(dock);
     } else {
+      await reveal(forward);
       await expect.poll(() => moveOffer(forward)).toMatchObject({ id: expect.any(String) as unknown, consequence: "destructive" });
       const unreviewed = moveOffer(forward)?.id;
       if (unreviewed === undefined || bridge === undefined) throw new Error("Files did not offer the reviewed move");
@@ -901,6 +898,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
       await minimizeFilesChat(dock);
     } else if (bridge && stale !== undefined) {
       expect(bridge.perform(stale, undefined, true)).toBe("refused");
+      await reveal(reverse);
       await expect.poll(() => moveOffer(reverse)).toMatchObject({ id: expect.any(String) as unknown, consequence: "destructive" });
       const reviewed = moveOffer(reverse)?.id;
       if (reviewed === undefined) throw new Error("Files did not offer the inverse move");

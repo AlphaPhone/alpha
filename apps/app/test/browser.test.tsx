@@ -92,8 +92,7 @@ async function askingBeside(world: ReturnType<typeof scene>) {
 
 /** The Browser opened from Home with Ask Alpha mounted beside it, once its tabs are read back. */
 async function browserBeside(world: ReturnType<typeof scene>) {
-  const { alpha } = await open(world, only("home", "assistant", "view:Browser"));
-  const runtime = browser.runtime(alpha);
+  const { alpha, runtime } = await askingBeside(world);
   await press("Browser");
   await until(alpha, runtime, Tabs, (s) => s.hydrated);
   return { alpha, runtime };
@@ -539,18 +538,20 @@ describe("The Browser on a phone", () => {
       return Promise.resolve({ readingToken: "on-device-review" });
     };
     const { alpha, runtime } = await browserBeside(world);
-    await goSecure(alpha, runtime, "https://example.test/article", kind);
+    const { tab } = await goSecure(alpha, runtime, "https://example.test/article", kind);
     placeNative();
     const readPage = async () => {
       await press("Menu");
-      await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
+      await until(alpha, runtime, Tabs, (state) => state.layer === "Menu" && state.selected === tab);
+      await runtime.runPromise(reviewPage(tab, "OnPhone"));
     };
     const speaking = assistant.runtime(alpha);
     const cancellations = () => world.browser.calls.filter((call) => call === "cancelReading").length;
     await readPage();
-    await drawn(() => vi.waitFor(() => expect(world.voice.spokenPages).toHaveLength(1)));
+    await until(alpha, speaking, Speaker, (state) => state.text === "Page" && state.stage === "Silent" && !state.retiring);
+    expect(speaking.runSync(Speaker.use((machine) => machine.get())).outcome).toBe("Finished");
     await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
-    await until(alpha, speaking, Speaker, (state) => state.stage === "Silent" && !state.retiring);
+    expect(world.voice.spokenPages).toHaveLength(1);
     if (kind === "private") expect(world.browser.saved.history).not.toContain("https://example.test/article");
     expect(world.voice.spoken).toEqual([]);
     const requestId: unknown = expect.any(String);
