@@ -1991,7 +1991,10 @@ fields. When peer support has not yet loaded or failed transiently on this
 connection, Alpha re-checks `/api/status` before refusing; when the peer does
 not take optional turn-context fields, Alpha refuses to post a turn carrying a
 reviewed email or voice-note transcript rather than concatenating untrusted
-data into `text` or silently dropping the attachment. A turn sent with only
+data into `text` or silently dropping the attachment. If Alpha cannot confirm
+support, the words and the chip stay in the same draft for the same owner
+and open item. A later attempt still checks the current item and the agent
+before sending. A turn sent with only
 the reviewed email or transcript draws no empty bubble of the owner's, live
 or read again from history.
 
