@@ -120,7 +120,7 @@ In another terminal at Alpha’s root, set `OPEN_METEO_BASE_URL` to the loopback
 OPEN_METEO_BASE_URL=http://127.0.0.1:4321 pnpm --filter @repo/agent test test/contacts-weather.test.ts
 ```
 
-The shared service test maps this origin to Alpha’s existing `ALPHA_WEATHER_BASE_URL` for one agent instance and keeps both fallback endpoints on loopback. It checks a two-day forecast and an unknown location through `WEATHER_LOOKUP`. To use the same provider from a local Alpha agent, set `ALPHA_WEATHER_BASE_URL` to that loopback origin in the agent process. Stop the provider with Ctrl+C.
+The same test uses Alpha’s local fixture by default. With the shared provider running, it maps this origin to Alpha’s existing `ALPHA_WEATHER_BASE_URL` for one agent instance and keeps both fallback endpoints on loopback. It checks a two-day forecast and an unknown location through `WEATHER_LOOKUP`. To use the same provider from a local Alpha agent, set `ALPHA_WEATHER_BASE_URL` to that loopback origin in the agent process. Stop the provider with Ctrl+C.
 
 ## Operating Alpha
 
