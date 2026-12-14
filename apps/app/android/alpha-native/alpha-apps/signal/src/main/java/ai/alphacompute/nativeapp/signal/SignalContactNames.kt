@@ -17,7 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val serviceId = Regex(
-    """(?i)(?:(?:aci|pni|uuid):)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}""",
+    """(?i)(?:(?:aci|pni|uuid):\s*)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}""",
 )
 private val e164 = Regex("""[+][1-9][0-9]{6,14}""")
 
