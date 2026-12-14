@@ -553,7 +553,7 @@ function renderConfirmDialog(S) {
     scrimAct: "shell-confirm-cancel",
     actions: [
       ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: c.cancelId || "confirm-cancel-btn" }),
-      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: c.confirmId || "confirm-ok-btn" }),
+      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: c.confirmId || "confirm-ok-btn", attrs: c.confirmAttrs }),
     ].join(""),
   });
 }

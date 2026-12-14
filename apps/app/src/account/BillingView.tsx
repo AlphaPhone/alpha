@@ -110,6 +110,7 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
           type="submit"
           size="sm"
           consequence="outward"
+          data-story='spec/app/account/codes.md, "Story: Redeem a code"' data-quint="redeem"
           loading={codeState.redeem.outcome === "Sent"}
           disabled={!codes.can(redeem)}
         >
@@ -142,6 +143,7 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
           size="sm"
           variant="secondary"
           consequence="outward"
+          data-story='spec/app/account/codes.md, "Story: Share or apply a referral"' data-quint="applyReferral"
           loading={codeState.apply.outcome === "Sent"}
           disabled={!codes.can(applyReferral)}
         >
@@ -162,6 +164,7 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
           <Button
             size="sm"
             variant="ghost"
+            data-story='spec/app/account/codes.md, "Story: Share or apply a referral"' data-quint="readReferral"
             disabled={!codes.can({ type: "readReferral", signIn })}
             onClick={() => { void codes.send({ type: "readReferral", signIn }); }}
           >

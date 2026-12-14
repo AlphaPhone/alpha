@@ -63,6 +63,7 @@ public final class AlphaCoreSignInWireTest {
         assertEquals(java.util.List.of(AlphaIpcContract.CREDENTIAL_RETIRED), seen);
     }
 
+    // spec/app/account/session.md, "Sign-out is reviewed for the account signed in, with nothing else under way and the phone's store not being read"
     @Test public void settingsCannotSignOutWithoutTheReviewedCredential() throws Exception {
         AlphaCoreSignInHost host = AlphaCoreSignInHost.shared(RuntimeEnvironment.getApplication());
         java.util.concurrent.atomic.AtomicReference<String> failure = new java.util.concurrent.atomic.AtomicReference<>();
@@ -101,11 +102,10 @@ public final class AlphaCoreSignInWireTest {
         return new JSONObject(host.invokeSync(AlphaIpcContract.CORE_PACKAGE, "signOut", args.toString()));
     }
 
-    // spec/app/account/session.md, "Story: Sign out"
-    @Test
     @Config(shadows = {AlphaAgentServiceLocalHandoffTest.TestSlots.class, SignInConfig.class,
         OfflineReadiness.class, OfflineKeyClient.class}, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
-    public void signOutRequiresFreshConfirmationAfterTheSameAccountRenewsItsCredential() throws Exception {
+    // spec/app/account/session.md, "Story: Sign out"
+    @Test public void signOutRequiresFreshConfirmationAfterTheSameAccountRenewsItsCredential() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         var host = new AlphaCoreSignInHost(app);
         var custody = DeviceCustody.cloud(app, BuildConfig.CLOUD_API_ORIGIN);
