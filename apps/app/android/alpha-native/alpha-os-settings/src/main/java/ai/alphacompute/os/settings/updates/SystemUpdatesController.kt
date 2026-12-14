@@ -183,6 +183,9 @@ data class SystemUpdatesUiState(
     val busy: Boolean
         get() = loading || checkStatus == UpdateCheckStatus.CHECKING || installing || coordinatorState.pending
 
+    val canCheckCore: Boolean
+        get() = brokerConnected && !busy
+
     val showAndroidUpdater: Boolean
         get() = loaded && brokerConnected && coreDiagnostics.systemUpdaterAvailable
 
@@ -327,7 +330,7 @@ class SystemUpdatesController(
         actionJob?.join()
         refresh()
         refreshJob?.join()
-        if (checkOnEntry() && !alreadyRunning && state.value.brokerConnected) checkForUpdates()
+        if (checkOnEntry() && !alreadyRunning) checkForUpdates()
         state.map { it.coordinatorState.pending || it.installing }.distinctUntilChanged().collectLatest { active ->
             if (active) while (true) {
                 delay(1_000)
@@ -372,12 +375,14 @@ class SystemUpdatesController(
             statusMessage = if (installing && coord.pending) "Alpha Core is preparing the update." else statusMessage,
         )
         val failure = coord.installFailure
+        if (!coord.pending && (coordinatorState.pending || installing) && failure == null) {
+            return if (coord.outcome == "installed") current.withoutResult(UpdateCheckStatus.NEVER_CHECKED)
+                .copy(statusMessage = "Alpha Core reports the update was installed.")
+            else current.copy(statusMessage = "Alpha Core reports no active installation.")
+        }
         if (failure == null || coord.pending || (availableOffer == null && checkStatus != UpdateCheckStatus.NEVER_CHECKED) ||
             availableOffer?.let { it.versionCode != failure.versionCode || it.sha256 != failure.sha256 } == true) {
-            return if (!coord.pending && (coordinatorState.pending || installing) && failure == null) {
-                current.copy(statusMessage = if (coord.outcome == "installed") "Alpha Core reports the update was installed."
-                    else "Alpha Core reports no active installation.")
-            } else current
+            return current
         }
         val target = "Alpha Core build ${failure.versionCode}"
         return when (failure.status) {
@@ -388,10 +393,18 @@ class SystemUpdatesController(
         }
     }
 
+    private fun SystemUpdatesUiState.withoutResult(status: UpdateCheckStatus) = copy(
+        checkStatus = status,
+        availableOffer = null,
+        statusMessage = null,
+        lastCheckedAtMs = null,
+        installPermissionRequired = false,
+    )
+
     private fun SystemUpdatesUiState.readFailed(): SystemUpdatesUiState {
         val offline = copy(loading = false, brokerConnected = false, errorMessage = UPDATE_READ_FAILED)
         if (installing || coordinatorState.pending) return offline
-        return offline.copy(checkStatus = UpdateCheckStatus.FAILED, availableOffer = null, statusMessage = null)
+        return offline.withoutResult(UpdateCheckStatus.FAILED)
     }
 
     fun refresh(): Deferred<SystemUpdatesUiState?>? {
@@ -434,26 +447,17 @@ class SystemUpdatesController(
             )
 
             _state.updateAndGet { current ->
-                current.copy(
+                val sameBuild = current.installedCoreVersionCode == diagnostics.versionCode
+                val base = if (sameBuild) current else current.withoutResult(UpdateCheckStatus.NEVER_CHECKED)
+                val refreshed = base.copy(
                     loaded = true,
                     loading = false,
                     refreshRevision = current.refreshRevision + 1,
                     brokerConnected = coordState != null,
                     localBuild = localBuild,
                     coreDiagnostics = diagnostics,
-                ).let { refreshed ->
-                    when {
-                        coordState == null -> refreshed.readFailed()
-                        !coordState.pending && current.installedCoreVersionCode != diagnostics.versionCode ->
-                            refreshed.copy(
-                                checkStatus = UpdateCheckStatus.NEVER_CHECKED,
-                                availableOffer = null,
-                                statusMessage = null,
-                                lastCheckedAtMs = null,
-                            ).observed(coordState)
-                        else -> refreshed.observed(coordState)
-                    }
-                }
+                )
+                if (coordState == null) refreshed.readFailed() else refreshed.observed(coordState)
             }.takeIf { it.brokerConnected }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -462,7 +466,7 @@ class SystemUpdatesController(
         }
 
     fun checkForUpdates() {
-        if (actionJob?.isActive == true || state.value.busy) return
+        if (actionJob?.isActive == true || !state.value.canCheckCore) return
         _state.update {
             it.copy(
                 checkStatus = UpdateCheckStatus.CHECKING,
@@ -557,7 +561,7 @@ class SystemUpdatesController(
 
     fun installAvailableUpdate() {
         val offer = _state.value.availableOffer ?: return
-        if (actionJob?.isActive == true || state.value.busy) return
+        if (actionJob?.isActive == true || !state.value.canCheckCore) return
         _state.update { it.copy(installing = true, errorMessage = null, statusMessage = null) }
         actionJob = scope.launch {
             val payload = SettingsJson.obj(
@@ -577,6 +581,7 @@ class SystemUpdatesController(
             _state.update { current ->
                 val settled = current.copy(installing = false, coordinatorState = readback ?: current.coordinatorState)
                 when {
+                    refusal != null && (refusal.disconnected || readback == null) -> settled.readFailed()
                     refusal != null -> settled.copy(errorMessage = refusal.errorMessage ?: "Update install request failed.")
                     status == "permission-required" -> settled.copy(installPermissionRequired = true,
                         statusMessage = "Grant install permission for Alpha Core to stage OTA updates.")
@@ -602,9 +607,11 @@ class SystemUpdatesController(
     fun openInstallPermissionSettings() {
         if (actionJob?.isActive == true) return
         actionJob = scope.launch {
-            val reply = bridge.corePluginCall("AlphaDevice", "openUpdatePermissionSettings", "{}")
-            val status = reply.result?.str("status").orEmpty()
-            if (reply.ok && status == "opened") {
+            val reply = callUpdate("openUpdatePermissionSettings")
+            val status = reply?.result?.str("status").orEmpty()
+            if (reply == null || reply.disconnected) {
+                _state.update { it.readFailed() }
+            } else if (reply.ok && status == "opened") {
                 _state.update {
                     it.copy(
                         installPermissionRequired = false,
@@ -634,9 +641,13 @@ class SystemUpdatesController(
             fun stillHere() = isActive && state.value === shown && bridge.residentSession.value === owner && current()
             if (!stillHere()) return@launch
             val reply = try {
-                val available = bridge.isPlatformConnected && bridge.corePluginCall("AlphaDevice", "settingsFacts").offersAndroidUpdater()
+                val facts = if (bridge.isPlatformConnected) bridge.corePluginCall("AlphaDevice", "settingsFacts") else null
                 if (!stillHere()) return@launch
-                if (!available || !bridge.isPlatformConnected) null else bridge.corePluginCall(
+                if (facts == null || facts.disconnected || !bridge.isPlatformConnected) {
+                    _state.update { it.readFailed() }
+                    return@launch
+                }
+                if (!facts.offersAndroidUpdater()) null else bridge.corePluginCall(
                     "AlphaDevice", "openSettings", SettingsJson.obj("page" to SettingsJson.quote("system-update")),
                 )
             } catch (cancelled: CancellationException) {
@@ -645,13 +656,13 @@ class SystemUpdatesController(
                 null
             }
             if (!isActive || bridge.residentSession.value !== owner) return@launch
-            val result = reply?.result?.takeIf { reply.ok && !reply.disconnected }
+            val connected = bridge.isPlatformConnected && reply?.disconnected != true
+            val result = reply?.result?.takeIf { connected && reply.ok }
             val opened = result?.str("status") == "opened" && result.str("page") == "system-update" && result.bool("specific") == true
             _state.update {
                 if (it !== shown) it
                 else if (opened) it.copy(statusMessage = "Opened Android System Update.", errorMessage = null)
-                else it.copy(
-                    brokerConnected = bridge.isPlatformConnected && reply?.disconnected != true,
+                else (if (connected) it else it.readFailed()).copy(
                     coreDiagnostics = it.coreDiagnostics.copy(systemUpdaterAvailable = false),
                     statusMessage = null,
                     errorMessage = "Couldn’t open Android System Update.",

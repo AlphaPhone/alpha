@@ -545,6 +545,19 @@ class SystemUpdatesControllerTest {
             runCurrent()
             assertFalse(controller.state.value.busy)
             assertNotNull(controller.state.value.errorMessage)
+            assertFalse(controller.state.value.brokerConnected)
+            assertNull(controller.state.value.availableOffer)
+            val checks = bridge.calls.count { it.second == "checkForUpdate" }
+            controller.checkForUpdates()
+            runCurrent()
+            assertEquals(checks, bridge.calls.count { it.second == "checkForUpdate" })
+            updateState = """{"pending":false,"idle":true}"""
+            controller.refresh()
+            runCurrent()
+            controller.checkForUpdates()
+            runCurrent()
+            assertEquals(240L, controller.state.value.availableOffer?.versionCode)
+            updateState = "{}"
         }
         for (missingAck in listOf(
             CorePluginReply(ok = false, errorCode = "TIMEOUT"),
@@ -686,6 +699,8 @@ class SystemUpdatesControllerTest {
         val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
         var online = true
         var version = 220L
+        var pending = false
+        var outcome = ""
         var failAfterCheck = false
         var checkUnavailable = false
         val bridge = FakeUpdatesBridge().apply {
@@ -697,8 +712,10 @@ class SystemUpdatesControllerTest {
                     )
                     "updateState" -> if (online) CorePluginReply(
                         ok = true,
-                        result = SettingsJson.parseObject("""{"pending":false,"idle":true}"""),
+                        result = SettingsJson.parseObject("""{"pending":$pending,"idle":${!pending},"outcome":"$outcome"}"""),
                     ) else CorePluginReply(ok = false, disconnected = true)
+                    "settingsFacts" -> CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"systemUpdaterAvailable":true,"fieldUpdaterEligible":false}"""))
+                    "openSettings" -> CorePluginReply(ok = false, disconnected = true)
                     "checkForUpdate" -> if (checkUnavailable) error("Channel unavailable") else CorePluginReply(
                         ok = true,
                         result = SettingsJson.parseObject(
@@ -748,12 +765,37 @@ class SystemUpdatesControllerTest {
         version = 219L
         requestedVisit(UpdateCheckStatus.UPDATE_AVAILABLE)
         assertEquals(220L, controller.state.value.availableOffer?.versionCode)
+        pending = true
+        controller.refresh()
+        runCurrent()
+        pending = false
+        outcome = "installed"
+        controller.refresh()
+        runCurrent()
+        assertNull(controller.state.value.availableOffer)
+        controller.installAvailableUpdate()
+        runCurrent()
+        assertFalse(bridge.calls.any { it.second == "installUpdate" })
+        outcome = ""
+        requestedVisit(UpdateCheckStatus.UPDATE_AVAILABLE)
+        pending = true
         version = 220L
+        controller.refresh()
+        runCurrent()
+        assertTrue(controller.state.value.coordinatorState.pending)
+        assertNull(controller.state.value.availableOffer)
+        pending = false
         controller.refresh()
         runCurrent()
         assertNull(controller.state.value.availableOffer)
         assertEquals(UpdateCheckStatus.NEVER_CHECKED, controller.state.value.checkStatus)
         version = 219L
+        requestedVisit(UpdateCheckStatus.UPDATE_AVAILABLE)
+        controller.openAndroidSystemUpdate(controller.state.value) { true }
+        runCurrent()
+        assertFalse(controller.state.value.brokerConnected)
+        assertNull(controller.state.value.availableOffer)
+        assertEquals(UpdateCheckStatus.FAILED, controller.state.value.checkStatus)
         requestedVisit(UpdateCheckStatus.UPDATE_AVAILABLE)
         online = false
         requestedVisit(UpdateCheckStatus.FAILED)
