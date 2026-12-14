@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -214,6 +215,25 @@ internal class RenameListing(state: FilesUiState) {
 internal class RenameDraft(val entry: FileEntry, val listing: RenameListing?, name: String = entry.name) :
     FilesNameDraft(name, FILES_RENAME_LABEL, FILES_NAME_LABEL) {
     override fun edited(name: String) = RenameDraft(entry, listing, name)
+
+    // spec/app/files/preview.md, "Rename, Move to and Move to Trash act on the storage-backed preview still showing"
+    internal fun renamedPreview(shown: FilesUiState, updated: FileEntry): QuickPreviewState? {
+        val page = shown.previewState ?: return null
+        val source = FilesRow.forEntry(entry) ?: return null
+        if (page.entry !== entry || listing?.matches(shown) != true || !shown.hasAllFilesAccess ||
+            shown.isOpenDocumentMode || updated.name != name.trim() ||
+            updated.path != "${shown.currentDirectoryPath}/${updated.name}" || FilesRow.forEntry(updated) != source
+        ) return null
+        val old = entry.previewIdentity ?: return null
+        val next = updated.previewIdentity ?: return null
+        // Rename may advance ctime, but a different inode or content revision must never inherit the bitmap.
+        if (old.copy(changed = next.changed, changedNs = next.changedNs) != next) return null
+        return when (page) {
+            is QuickPreviewState.Pdf -> page.copy(entry = updated)
+            is QuickPreviewState.Image -> page.copy(entry = updated)
+            else -> null
+        }
+    }
 }
 
 enum class FilesListing { READY, LOADING, UNAVAILABLE }
@@ -986,16 +1006,36 @@ class FilesStore(
         }
     }
 
-    fun applyRenamedEntry(oldId: String, updated: FileEntry) {
-        if (_uiState.value.previewState?.entry?.id == oldId) closePreview()
+    internal suspend fun applyRenamedEntry(
+        shown: FilesUiState,
+        draft: RenameDraft,
+        updated: FileEntry,
+        current: () -> Boolean,
+        readLocal: suspend (String) -> FileEntry?,
+    ): Boolean {
+        fun active() = uiState.value === shown && current()
+        if (!active()) return false
+        val retained = draft.renamedPreview(shown, updated)?.takeIf {
+            try {
+                readLocal(requireNotNull(updated.path)) == updated
+            } catch (_: IOException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+        if (!active()) return false
+        if (retained == null && shown.previewState?.entry === draft.entry) closePreview()
         _uiState.update { state ->
             state.copy(
                 selection = null, selectionOperation = null,
-                entries = state.entries.map { if (it.id == oldId) updated else it },
-                selectedInfoEntry = if (state.selectedInfoEntry?.id == oldId) updated else state.selectedInfoEntry,
+                entries = state.entries.map { if (it === draft.entry) updated else it },
+                selectedInfoEntry = if (state.selectedInfoEntry === draft.entry) updated else state.selectedInfoEntry,
+                previewState = retained ?: state.previewState,
                 statusMessage = null,
             )
         }
+        return true
     }
 
     fun setStatusMessage(message: String?, undoTrashId: String? = null) {

@@ -897,19 +897,33 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         if (!store.dismissNameDraft(draft)) return
         val name = draft.name.trim()
         when (draft) {
-            is RenameDraft -> performRename(draft.entry, name)
+            is RenameDraft -> performRename(draft, name)
             is NewFolderDraft -> performCreateFolder(name)
         }
     }
 
-    private fun performRename(entry: FileEntry, newName: String) {
+    private fun performRename(draft: RenameDraft, newName: String) {
+        val entry = draft.entry
+        val shown = store.uiState.value
+        val active = visit.value ?: return
+        val owner = filesOwner()
+        fun current() = isActivityResumed && !isFinishing && visit.value === active && owner === filesOwner() &&
+            AlphaCrossAppIntents.isUnlocked(this) && (entry.previewIdentity == null || storageGranted())
+        if (!current()) return
         lifecycleScope.launch {
             val result = AndroidFilesRepository.renameEntry(applicationContext, entry, newName)
             result.onSuccess { updated ->
-                store.applyRenamedEntry(entry.id, updated)
+                val applied = store.applyRenamedEntry(shown, draft, updated, ::current, AndroidFilesRepository::requestedEntry)
+                if (!applied) return@onSuccess
                 refreshHomeOverview()
-                refreshActiveListing()
+                // Keep the verified preview and its listing row on the same instance.
+                if (store.uiState.value.previewState == null) refreshActiveListing()
             }.onFailure { err ->
+                if (!current() || store.uiState.value !== shown) return@onFailure
+                if (err is FilesPreviewChanged) {
+                    if (shown.previewState?.entry === entry) closePreview()
+                    refreshActiveListing()
+                }
                 store.setStatusMessage(err.message ?: "Rename failed")
             }
         }
