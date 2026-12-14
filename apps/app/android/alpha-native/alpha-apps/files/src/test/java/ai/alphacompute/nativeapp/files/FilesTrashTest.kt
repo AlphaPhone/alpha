@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.files
 import android.provider.MediaStore.Files.FileColumns
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -10,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -187,6 +189,20 @@ class FilesTrashTest {
             entries = listOf(item), deleteTarget = item, trashAction = action,
         )
         return FilesTrashReview(frozen, "v1", listOf(FilesTrashTarget(item, target(item, row.id).file, row)), action)
+    }
+
+    // spec/app/files/trash.md, "Only items the phone confirmed are reported done, and only items the job asked about"
+    @Test
+    @Config(sdk = [29])
+    fun androidTenCannotSubmitOrResumeATrashWrite() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        for (action in listOf(FilesTrashAction.RESTORE, FilesTrashAction.ERASE)) {
+            val review = manage(action)
+            assertFalse(FilesTrashActions.eligible(review.shown))
+            assertNull(FilesTrashActions.prepare(context, review.shown, action) { true })
+            assertNull(FilesTrashActions.submit(context, review) { true })
+            assertFalse(FilesTrashActions.finishConsent(context, review) { true })
+        }
     }
 
     // spec/app/files/trash.md, "Only items the phone confirmed are reported done, and only items the job asked about"
