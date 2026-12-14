@@ -154,10 +154,18 @@ async function askInFilesDock(
   return dock;
 }
 
-async function fillFilesPress(dock: ReturnType<typeof page.getByRole>, label: string) {
+async function prepareFilesPress(
+  dock: ReturnType<typeof page.getByRole>,
+  world: ReturnType<typeof scene>,
+  operation: string,
+  label: string,
+) {
+  const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+  world.telephony.textReview = review;
   const open = dock.getByRole("button", { name: "Open conversation", exact: true });
   if (open.query() !== null) await open.click();
   await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+  return review;
 }
 
 async function minimizeFilesChat(dock: ReturnType<typeof page.getByRole>) {
@@ -225,9 +233,7 @@ it.each([
     const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
     const submitLauncher = async (label: string, operation: string) => {
       if (launcher === undefined) throw new Error("Files is not mounted in Launcher");
-      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
-      world.telephony.textReview = review;
-      await fillFilesPress(dock, label);
+      const review = await prepareFilesPress(dock, world, operation, label);
       world.ask.metadata = [];
       world.ask.nextReplyChunks = ["Ready."];
       world.ask.nextActions = () => bindDirect(world, review);
@@ -855,9 +861,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
         .toMatchObject({ label, role: "button", consequence: "destructive" });
     };
     const ask = async (label: string, operation: string) => {
-      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
-      world.telephony.textReview = review;
-      await fillFilesPress(dock, label);
+      const review = await prepareFilesPress(dock, world, operation, label);
       await reveal(label);
       world.ask.metadata = [];
       world.ask.nextReplyChunks = ["Review this move."];
@@ -977,7 +981,9 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
       world.telephony.textReview = proposal;
       const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
       await expect.element(dock).toBeVisible();
-      await fillFilesPress(dock, label);
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
       metadata.length = 0;
       world.ask.metadata = metadata;
       world.ask.nextReplyChunks = ["Ready."];
