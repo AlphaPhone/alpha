@@ -17,7 +17,7 @@ import { offerMatches, paidOf, storedBilling, tierOf } from "./billing.vibe"
 import { bindCommand, permitsAction, type PlanAction, readInvoice, readQuote, samePlan, sendPlanAction } from "./change-cloud.vibe"
 import { accountLayer, billingSubscription, profileShelf, sameBuyer } from "./profile.vibe"
 import { shownSection } from "./sections.vibe"
-import { codeReceipt, codesVersion, giftValue, referralReceipt, reservationSaved, storedCodes } from "./codes.vibe"
+import { codeReceipt, codesVersion, giftValue, referralFailure, referralReceipt, reservationSaved, storedCodes } from "./codes.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 
 schema PortalReply { url: string }
@@ -695,13 +695,7 @@ effect function applyFriendReferral(attempt: number, receipt: string, value: str
     }), "10 seconds")
     return { type: "referralApplied", attempt, result: "CodeTaken" } satisfies Codes.Event
   } catch (cause): Codes.Event => {
-    if (cause instanceof CloudError && cause.failure.tag === "CloudRefused") {
-      const refCode = String(cause.failure.code)
-      if (refCode.includes("NotFound") || refCode.includes("Invalid") || refCode.includes("Bad")) return { type: "referralApplied", attempt, result: "CodeInvalid" }
-      if (refCode.includes("Conflict")) return { type: "referralApplied", attempt, result: "CodeUsed" }
-      return { type: "referralApplied", attempt, result: "CodeRefused" }
-    }
-    return { type: "referralApplied", attempt, result: "CodeUnknown" }
+    return { type: "referralApplied", attempt, result: referralFailure(cause) }
   }
   if ((try codeOwner(signIn, "referral", attempt, receipt))?.credentialId !== owner.credentialId) {
     return { type: "referralApplied", attempt, result: "CodeUnknown" }

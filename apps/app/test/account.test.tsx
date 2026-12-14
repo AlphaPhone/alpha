@@ -1001,6 +1001,22 @@ describe("Account", () => {
     expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
   });
 
+  // spec/app/account/codes.md, "Story: Share or apply a referral"
+  it.each([
+    { status: 409, error: "referral_already_applied", notice: "ReferralUsed", message: "Referral already applied" },
+    { status: 409, error: "billing_state_conflict", notice: "ReferralRefused", message: "Couldn’t apply referral" },
+    { status: 404, error: "not_found", notice: "ReferralInvalid", message: "Invalid referral code" },
+    { status: 503, error: "service_unavailable", notice: "OutcomeUnknown", message: "Rechecking plan…" },
+  ])("reports the referral outcome for $error in Billing", async ({ status, error, notice, message }) => {
+    const { alpha, scene, runtime } = await bootFreeAccount({ applyReferralFailure: { status, error } });
+    await openAccountTab(alpha, "Billing");
+    await submitInput("#account-referral-code", "FRIEND-2026");
+    await waitFor(runtime, Codes.Machine, (c) => c.notice !== "Quiet");
+    expect((await runtime.runPromise(Codes.Machine.use((m) => m.get()))).notice).toBe(notice);
+    expect(scene.codeCredentials).toEqual([scene.credentialId]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+  });
+
   // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
   it.each(["redeem", "applyReferral"] as const)('keeps only the receipt during and after %s (spec/app/account/codes.md, "Story: Keep codes to their sign-in")', async (type) => {
     const gift = type === "redeem";
