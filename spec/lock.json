@@ -356,7 +356,7 @@
         "4edf375b515d"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "41cfadc7699f",
+        "528ae60ea0fd",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -376,17 +376,17 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "fc04f33823bc",
+        "398010b53659",
         "d667138a8ed9",
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
-        "d0d6e209f7b3",
+        "da61e7f51e38",
         "c3c2025522c5"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
-        "bcbc59b30393",
-        "b73d11092628"
+        "46b315adf1a4",
+        "08809d5f35c8"
       ],
       "Story: Run Alpha's agent on the phone / Only a complete, current mailbox read can declare the Inbox empty": [
         "f2ba289743ec",
@@ -1690,7 +1690,7 @@
         "865ec01826b8"
       ],
       "Story: Have the agent running / The resident agent is down, starting, up, stopping, stopped without the phone confirming it, or waiting for a review of what it kept": [
-        "2ed0190b066e",
+        "5f8765e0ba2f",
         "55db72bad28f",
         "0a60708db89d"
       ],
@@ -1710,7 +1710,7 @@
         "82983b7b5659"
       ],
       "Story: Have the agent running / After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself": [
-        "39c5cfff7cf6",
+        "5aadcfdcbeec",
         "605ff7966852",
         "9abcd9297d0b"
       ],
@@ -1797,8 +1797,8 @@
         "110d105a1022",
         "a57f44979713"
       ],
-      "Story: Come back after a failure / Automatic starts are counted, and never more than four are made before the agent is up or the owner starts it": [
-        "e3b0c44298fc",
+      "Story: Come back after a failure / Each recovery attempt allows up to four automatic retries": [
+        "86bd78fc93f7",
         "b1d048671c04",
         "a57f44979713"
       ],
@@ -1807,7 +1807,7 @@
         "637201f6c8e2",
         "d0e21f4e931b"
       ],
-      "Story: Come back after a failure / A down agent with automatic starts left is started again": [
+      "Story: Come back after a failure / A down agent with retries left is started again": [
         "e3b0c44298fc",
         "2e24444e5f97",
         "d0e21f4e931b"
@@ -1832,7 +1832,7 @@
         "a69548c74da4",
         "a57f44979713"
       ],
-      "Story: Come back after a failure / The owner can be asked to start the agent after four automatic starts": [
+      "Story: Come back after a failure / The owner can be asked to start the agent after four automatic retries": [
         "e3b0c44298fc",
         "8491dbd5f7c1",
         "a57f44979713"
@@ -4189,7 +4189,7 @@
         "467b6267b955"
       ],
       "Story: Move between Home and the apps / Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": [
-        "e3b0c44298fc",
+        "222660a6344f",
         "7b2b32739ecd",
         "467b6267b955"
       ],
@@ -4453,7 +4453,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "73c8b4d699cc",
+        "182cda9a1d15",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -5494,7 +5494,7 @@
         "f9896bd1f879"
       ],
       "Story: Go where I typed / A tab's page is blank, loading, shown, failed or stopped, under the number of its latest load, in a normal or a private tab": [
-        "dfdd903e1a98",
+        "d3e178c8d2b8",
         "cdbe1b3523a6",
         "5361083934a5"
       ],
@@ -20271,13 +20271,13 @@
         "d1963ea92fe0"
       ],
       "Story: Reach the phone's native capabilities / Alpha is the browser page off the phone, the Alpha image where the phone's host says so, and the launcher otherwise": [
-        "fb09f8edfa60",
-        "00280b012930"
+        "ca3ef113f452",
+        "64fdded81e0d"
       ],
       "Story: Reach the phone's native capabilities / A capability is offered only on a variant whose host registers its plugin": [
-        "1b3bf4cecda4",
+        "8983bb642dc6",
         "00c14a27ff54",
-        "7d67c06ce6d0"
+        "86053f7f4169"
       ],
       "Story: Reach the phone's native capabilities / On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins": [
         "6276a52cd8dc",
@@ -25166,7 +25166,7 @@
         "091ff0c60531"
       ],
       "Story: Write a workflow step by step / A step is removed from the end, so no step loses what it reads": [
-        "e3b0c44298fc",
+        "ef14eab01db1",
         "82de26d9980d",
         "7bfb5997772e"
       ],
@@ -25225,13 +25225,13 @@
         "50498ca679e1"
       ],
       "Story: Keep the draft on the phone / When another window saved the draft meanwhile, the owner keeps theirs or takes the saved one": [
-        "e3b0c44298fc",
-        "006a8be4a361",
-        "a23ccb465eb2"
+        "d253b1339dfb",
+        "b70a21d9a6e1",
+        "8ce9ef2245ea"
       ],
       "Story: Keep the draft on the phone / Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for": [
-        "0cae127df31b",
-        "4d47cfbce84b",
+        "54553d048561",
+        "732558159731",
         "7bfb5997772e"
       ],
       "Story: Keep the draft on the phone / Each write names its own number, and a write that failed can be told apart from a conflict": [
