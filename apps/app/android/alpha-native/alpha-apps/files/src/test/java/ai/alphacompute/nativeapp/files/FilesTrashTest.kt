@@ -394,7 +394,7 @@ class FilesTrashTest {
     }
 
     private inline fun withTestVolume(block: (File) -> Unit) {
-        val root = Files.createTempDirectory("files-trash").toFile()
+        val root = Files.createTempDirectory("files-trash").toRealPath().toFile()
         try {
             block(root)
         } finally {
