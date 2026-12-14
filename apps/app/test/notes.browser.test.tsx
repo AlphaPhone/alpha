@@ -2019,7 +2019,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const localItem = "Fresh pears waiting in the editor";
   const titleHandle = () => offered()?.controls.find(({ label }) => label === "Title")?.id ?? "";
   const itemHandle = () => offered()?.controls.find(({ label }) => label === "Item (2)")?.id ?? "";
-  let savingTitle = "";
+  let savingTitle: string;
   const release = Promise.withResolvers<void>();
   world.notes.interactGate = release.promise;
   try {
