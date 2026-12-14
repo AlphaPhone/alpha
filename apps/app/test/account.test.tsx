@@ -1341,6 +1341,25 @@ describe("Account", () => {
     expect(scene.disconnectedGrantIds).toEqual([]);
   });
 
+  it("never forgets the newly read Google grant while replacing an earlier sign-in without a credential (spec/app/account/google.md, \"Story: Keep Google to its sign-in\")", async () => {
+    const { organizationId, userId } = accountScene();
+    const account = accountIdNumber(`${organizationId}:${userId}`);
+    localStorage.setItem(storeKey(Session.Machine.key, 1), JSON.stringify({
+      ...Session.initial, account, signIn: 1, known: true, authority: undefined,
+    }));
+    localStorage.setItem(storeKey(Google.Machine.key, 1), JSON.stringify({
+      ...Google.initial, links: [{ id: 2, read: true, modify: true, send: false }],
+      list: { status: "Loaded", ticket: 2 },
+    }));
+    const { runtime } = await bootAccount({ signedIn: true, organizationId, userId });
+    await waitFor(runtime, Session.Machine, (s) => s.signIn === 2 && s.authority !== "");
+    await waitFor(runtime, Google.Machine, (g) => g.list.ticket === 4 && g.list.status === "Loaded" && g.links.length === 1);
+    const google = await runtime.runPromise(Google.Machine.use((m) => m.get()));
+    expect(google.review.revision).toBe(3);
+    expect(google.links[0].id).not.toBe(2);
+    await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.sync(() => s.snapshot().forgottenMailAccounts)))).toEqual([2]));
+  });
+
   it("opens Google consent at once, with no confirmation of the owner asked first, when Connect Google is tapped (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
     const { scene, runtime } = await bootAccount({
       signedIn: true,

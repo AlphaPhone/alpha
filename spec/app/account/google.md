@@ -55,7 +55,8 @@ pure val weight_listed = 20
 
 ```quint
 type Effect =
-  ReadAccounts({ check: int }) | OpenConsent({ tab: int, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool })
+  ReadAccounts({ check: int }) | ReadAccountsForSignIn({ check: int, signIn: int })
+  | OpenConsent({ tab: int, read: bool, modify: bool, send: bool, driveRead: bool, driveWrite: bool })
   | Disconnect({ ticket: int, account: int }) | PauseSync({ account: int }) | ResumeSync({ account: int }) | Forget({ account: int })
 type Moved = { state: Google, out: List[Effect] }
 ```
@@ -95,13 +96,22 @@ pure def mayDriveWrite(g: Google, id: int): bool = g.links.some(l => l.id == id 
 
 ### The accounts are read again on the owner's request, one read at a time, and only the newest read is taken
 
+A restart, a new sign-in and a requested refresh send the sign-in number
+with the read. If the phone replaces that sign-in before the read starts or
+answers, the old read cannot load the replacement's accounts or forget its
+mail. The phone must confirm the credential even for the same account.
+
 ```quint
 pure def reading(work: Work, g: Google): Moved =
   { state: { ...g, work: work, list: R::ask(g.list) }, out: List(ReadAccounts({ check: g.list.ticket + 1 })) }
 
+pure def readingForSignIn(g: Google, signIn: int): Moved =
+  val pending = R::ask(g.list)
+  { state: { ...g, work: Resting, list: pending }, out: List(ReadAccountsForSignIn({ check: pending.ticket, signIn: signIn })) }
+
 pure def canRefresh(g: Google, signIn: int): bool = signIn > 0 and g.list.status != R::Loading and g.work == Resting
 
-pure def refresh(g: Google, signIn: int): Moved = reading(Resting, g)
+pure def refresh(g: Google, signIn: int): Moved = readingForSignIn(g, signIn)
 ```
 
 ### A readback replaces the accounts, says when one allows less than before, and forgets the mail of every account no longer listed or no longer readable
@@ -442,7 +452,8 @@ pure def canReset(g: Google, signIn: int): bool = signIn >= 0
 
 pure def reset(g: Google, signIn: int): Moved =
   val c = cleared(Quiet, g)
-  if (signIn > 0) { state: reading(Resting, c).state, out: forgotten(g.links, List()).concat(reading(Resting, c).out) }
+  val request = readingForSignIn(c, signIn)
+  if (signIn > 0) { state: request.state, out: forgotten(g.links, List()).concat(request.out) }
   else { state: c, out: forgotten(g.links, List()) }
 
 pure def lawSigningOutLeavesNoGoogle(read: bool, send: bool, driveRead: bool): bool =
@@ -471,8 +482,12 @@ pure def canRestart(g: Google, signIn: int): bool = signIn >= 0
 pure def restart(g: Google, signIn: int): Moved =
   val r = { ...g, tab: O::orphaned(g.tab), work: Resting, leaving: 0, review: V::dismiss(V::revise(g.review)), list: O::retire(g.list),
     note: if (g.work != Resting) Unconfirmed else if (attempt(g.note)) Quiet else g.note }
-  if (signIn > 0) reading(Resting, r)
+  if (signIn > 0) readingForSignIn(r, signIn)
   else { state: cleared(Quiet, g), out: forgotten(g.links, List()) }
+
+pure def lawRestartReadsOnlyForTheSavedSignIn(g: Google, signIn: int): bool =
+  val restarted = restart(g, signIn)
+  signIn > 0 implies restarted.out == List(ReadAccountsForSignIn({ check: restarted.state.list.ticket, signIn: signIn }))
 
 pure def stepNoSignInHoldsNoGoogle(before: Google, via: str, after: Google): bool =
   (via == "restart" and after.list.status != R::Loading) implies (after.links == List() and not(after.tab.open) and not(after.tab.orphan))
