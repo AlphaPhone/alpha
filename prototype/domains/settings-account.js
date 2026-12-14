@@ -208,11 +208,25 @@ const visitLimit = 1_800_000;
 const cloudDelay = 1500;
 let nextVisit = 0;
 
+function accountKnown(S) {
+  return S.scenario !== "loading" && S.account.profileStatus === "ready" && S.account.signIn.step === "Closed";
+}
+
+function reviewOwner(S) {
+  if (!accountKnown(S)) return null;
+  const account = S.account;
+  const { email, signIn, signedIn } = account;
+  return () => accountKnown(S) && S.account === account && account.email === email
+    && account.signIn === signIn && account.signedIn === signedIn;
+}
+
+P.reviewOwner = reviewOwner;
+
 function billingReady(S) {
   return S.view === "Settings" && S.sys.page === "Account" && S.account.tab === "billing"
-    && S.account.signedIn && S.account.signIn.step === "Closed" && S.account.profileStatus === "ready"
+    && S.account.signedIn && accountKnown(S)
     && S.assistantDetent === "Bar" && !S.shadeOpen && !S.confirmDialog && !S.sharePanel
-    && !["signed-out", "loading", "offline"].includes(S.scenario);
+    && !["signed-out", "offline"].includes(S.scenario);
 }
 
 // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
@@ -423,6 +437,7 @@ function renderAccountOverview(S) {
     : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
+  const reviewable = accountKnown(S) && rec.count > 0 && !rec.archiveUnconfirmed;
   const agentStatus = S.scenario === "offline" ? "Offline" : rec.agentState;
   const agentDot = agentStatus === "Ready" ? "ok" : agentStatus === "Starting" || agentStatus === "Recovering" ? "busy" : "warn";
 
@@ -443,7 +458,7 @@ function renderAccountOverview(S) {
           : `<div style="font-size:var(--text-sm);color:var(--muted-foreground)">${signedIn ? `${esc(A.name)} · ${esc(A.email)}` : "Sign in for Alpha Cloud, Billing, and synced services."}</div>`}
       <div class="sys-inline-actions">
         ${signedIn
-          ? ui.button({ label: "Sign out", size: "sm", variant: "secondary", act: "acct-ask-signout", id: "account-signout-btn" })
+          ? ui.button({ label: "Sign out", size: "sm", variant: "secondary", act: "acct-ask-signout", disabled: !accountKnown(S), id: "account-signout-btn" })
           : ui.button({ label: "Sign in", size: "sm", variant: "primary", act: "acct-signin-begin", id: "account-signin-btn" })}
       </div>`,
     })}
@@ -472,14 +487,15 @@ function renderAccountOverview(S) {
       <div class="sys-inline-actions">
         ${agentStatus === "Stopped" || agentStatus === "Offline" ? ui.button({ label: "Start agent", size: "sm", variant: "primary", act: "acct-agent-start", id: "acct-agent-start-btn" }) : ""}
         ${agentStatus === "Recovering" ? ui.button({ label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn" }) : ""}
-        ${ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" })}
+        ${reviewable ? ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" }) : ""}
       </div>
-      ${rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
+      ${reviewable && rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
         <div class="sys-kv-list">
           <div class="sys-kv-row"><span class="sys-kv-key">Conversations</span><span class="sys-kv-val">9 threads</span></div>
           <div class="sys-kv-row"><span class="sys-kv-key">Memories & drafts</span><span class="sys-kv-val">5 entries</span></div>
         </div>
-        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn" })}
+        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn",
+          attrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive" } })}
       </div>` : ""}`,
     })}
   </div>`;
@@ -1468,8 +1484,7 @@ const localPiiStory = 'spec/app/settings/localPii.md, "Story: Enable or disable 
 
 function localPiiState(S) {
   const account = S.account;
-  const checking = S.scenario === "loading" || account.signIn.step !== "Closed" || account.profileStatus !== "ready";
-  const owner = checking ? null : account.signedIn ? account.email : "device";
+  const owner = !accountKnown(S) ? null : account.signedIn ? account.email : "device";
   const offline = S.scenario === "offline" || account.records.agentState !== "Ready";
   return { owner, offline, saved: S.sys.privacy.localPii.get(owner) };
 }
@@ -1749,6 +1764,8 @@ P.registerDomain("settings-account", {
   },
 
   onNavigate: (S, view, opts) => {
+    if (["account-signout-dialog", "account-archive-records-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
+    S.account.records.reviewOpen = false;
     closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
       S.sys.page = opts.settingsPage;
@@ -2118,8 +2135,9 @@ P.registerDomain("settings-account", {
     "acct-dismiss-notice": (S) => { S.account.notice = null; },
     "acct-retry-session": (S) => { S.account.trouble = null; },
     "acct-ask-signout": (S, _el, ctx) => {
-      const reviewed = S.account;
-      const email = reviewed.email;
+      const current = reviewOwner(S);
+      if (!current || !S.account.signedIn) return;
+      const email = S.account.email;
       ctx.openConfirm({
         id: "account-signout-dialog",
         title: "Sign out of Alpha?",
@@ -2128,7 +2146,7 @@ P.registerDomain("settings-account", {
         cancelLabel: "Keep signed in",
         danger: true,
         onConfirm: () => {
-          if (S.account !== reviewed || !reviewed.signedIn || email !== reviewed.email) return;
+          if (!current()) return;
           ctx.applyScenario("signed-out");
           ctx.navTo("Settings", { settingsPage: "Account" });
           ctx.showToast("Signed out");
@@ -2139,16 +2157,23 @@ P.registerDomain("settings-account", {
     "acct-agent-retry-stop": (S) => { S.account.records.agentState = "Stopped"; },
     "acct-toggle-records": (S) => { S.account.records.reviewOpen = !S.account.records.reviewOpen; },
     "acct-ask-archive-records": (S, _el, ctx) => {
+      const current = reviewOwner(S);
+      const records = S.account.records;
+      const count = records.count;
+      const available = () => current?.() && S.account.records === records && records.reviewOpen
+        && !records.archiveUnconfirmed && count > 0 && records.count === count;
+      if (!available()) return;
       ctx.openConfirm({
         id: "account-archive-records-dialog",
         title: "Archive kept records?",
-        description: "Archives saved local assistant conversations and memory entries.",
+        description: `Archive the ${count} saved conversations, memories and drafts you reviewed?`,
         confirmLabel: "Archive",
         cancelLabel: "Keep",
         danger: true,
         onConfirm: () => {
-          S.account.records.count = 0;
-          S.account.records.reviewOpen = false;
+          if (!available()) return;
+          records.count = 0;
+          records.reviewOpen = false;
           ctx.showToast("Kept records archived");
         },
       });

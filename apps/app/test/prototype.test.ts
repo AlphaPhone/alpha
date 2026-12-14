@@ -745,6 +745,30 @@ it('Keeps an unmatched Calendar answer in chat without unrelated approval cards 
   expect(await phone.locator('[data-proto-id="view-calendar-form"],[data-proto-id="asst-cal-proposal"],[data-proto-id="asst-avail-card"]').count()).toBe(0);
 });
 
+it(`Retires a pending local Calendar review on sign-in and permits a fresh request (spec/app/calendar/agent.md, "Story: Approve what the agent changes"; spec/app/calendar/agent.md, "The status follows the request's state and whether its owner was verified")`, async () => {
+  const { phone, page, scenario, submit } = await preview("account");
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const approval = phone.locator('[data-proto-id="asst-cal-proposal"]');
+  const minimize = phone.getByRole("button", { name: "Minimize Ask Alpha" });
+  await scenario("signed-out");
+  await submit("Move Design Review to 1pm");
+  await approval.waitFor({ timeout: 3000 });
+  await minimize.click();
+  await jump.selectOption("Settings");
+  await phone.getByRole("button", { name: "Sign in", exact: true }).click();
+  await phone.getByRole("button", { name: "Continue with Google" }).click();
+  await phone.getByRole("button", { name: "Complete sign-in" }).click();
+  await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
+  expect(await approval.count()).toBe(0);
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await prompt.fill("Move Design Review to 1pm");
+  await prompt.press("Enter");
+  await approval.getByRole("button", { name: "Approve" }).click();
+  await minimize.click();
+  await jump.selectOption("Calendar");
+  expect(await phone.locator('.cal-event-block[data-id="ev-sync"]').getAttribute("aria-label")).toContain("1:00 PM");
+});
+
 it('Offers a Calendar review only for the active request in the classic prototype (spec/app/calendar/agent.md, "The owner can decline")', async () => {
   const { phone, submit } = await preview("index");
   const approval = phone.locator('[data-proto-id="asst-cal-proposal"]');
@@ -1282,11 +1306,40 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
 });
 
 it('Keeps the session when signing out is cancelled (spec/app/account/session.md, "Story: Sign out")', async () => {
-  const { action, phone } = await preview("account");
+  const { action, phone, page, scenario } = await preview("account");
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
   const signOut = action("askSignOut").and(phone.getByRole("button", { name: "Sign out", exact: true }));
   await signOut.click();
   await phone.getByRole("button", { name: "Keep signed in" }).click();
+  await signOut.click();
+  await jump.selectOption("Clock");
+  expect(await phone.getByRole("dialog", { name: "Sign out of Alpha?" }).count()).toBe(0);
+  await jump.selectOption("Settings");
   await signOut.waitFor();
+  await scenario("loading");
+  await jump.selectOption("Settings");
+  expect(await signOut.isDisabled()).toBe(true);
+});
+
+it.each(accountBuilds)('Archives the %s records only from a fresh review (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async build => {
+  const { phone, page } = await preview("account");
+  if (build === "native") await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const review = phone.getByRole("button", { name: "Review kept records" });
+  const archive = phone.getByRole("button", { name: "Archive kept records" });
+  const dialog = phone.getByRole("dialog", { name: "Archive kept records?" });
+  await review.click();
+  await archive.click();
+  await jump.selectOption("Clock");
+  expect(await dialog.count()).toBe(0);
+  await jump.selectOption("Settings");
+  await review.click();
+  await archive.click();
+  expect(await dialog.innerText()).toContain("14");
+  await dialog.getByRole("button", { name: "Archive", exact: true }).click();
+  expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("0 items");
+  expect(await review.count()).toBe(0);
+  expect(await archive.count()).toBe(0);
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

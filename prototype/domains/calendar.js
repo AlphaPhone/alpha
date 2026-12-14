@@ -1256,7 +1256,7 @@ function renderCalendarView(S) {
 function askedHere(S, item) {
   const chat = S.assistant.conversations.find((c) => c.id === S.assistant.conversationId);
   const last = chat?.messages.findLast((m) => m.role === "user");
-  return Boolean(last && item?.request === last && !last.edited);
+  return Boolean(last && item?.request === last && !last.edited && item.currentOwner?.());
 }
 
 function calendarMove(S, text, ctx) {
@@ -1312,8 +1312,10 @@ Calendar: ${esc(p.calendarName)} · ${esc(p.scope)}
 Notify guests: ${p.notifyGuests ? "Yes" : "No"}</div>
     </div>
     <div class="decision-footer">
-      <button type="button" class="decision-decline-btn" data-act="cal-prop-decline" data-proto-id="asst-cal-decline">Decline</button>
-      ${ui.button({ label: "Approve", size: "sm", act: "cal-prop-approve", disabled: p.incomplete, id: "asst-cal-approve" })}
+      <button type="button" class="decision-decline-btn" data-act="cal-prop-decline" data-proto-id="asst-cal-decline"
+        data-story='spec/app/calendar/agent.md, "Story: Approve what the agent changes"' data-quint="decline">Decline</button>
+      ${ui.button({ label: "Approve", size: "sm", act: "cal-prop-approve", disabled: p.incomplete, id: "asst-cal-approve",
+        attrs: { "data-story": 'spec/app/calendar/agent.md, "Story: Approve what the agent changes"', "data-quint": "approve" } })}
     </div>
   </div>`;
 }
@@ -1363,7 +1365,7 @@ function openAvailability(S, ctx, chat, request, range, overlay = false) {
   const offered = offeredCalendars(S.cal);
   const ready = offered.length > 0 && offered.length <= 64 && new Set(offered.map((c) => c.id)).size === offered.length;
   S.cal.availability = {
-    id: String(++nextAvailability), view: S.view, owner: S.account, email: S.account.email, chat, request, range, overlay, hide,
+    id: String(++nextAvailability), view: S.view, currentOwner: P.reviewOwner(S), chat, request, range, overlay, hide,
     offered, selected: [], step: ready ? "Choosing" : "Unavailable", answer: null,
   };
   document.addEventListener("visibilitychange", hide);
@@ -1374,8 +1376,7 @@ function activeAvailability(S) {
   if (!av) return null;
   const shown = av.overlay ? S.assistantDetent === "Bar" : ["Sheet", "Full"].includes(S.assistantDetent);
   const chat = S.assistant.conversations.find((c) => c.id === S.assistant.conversationId);
-  if (shown && av.view === S.view && av.owner === S.account && av.email === S.account.email
-    && av.chat === chat && askedHere(S, av) && availabilityVisible(S)) return av;
+  if (shown && av.view === S.view && av.chat === chat && askedHere(S, av) && availabilityVisible(S)) return av;
   closeAvailability(S);
   return null;
 }
@@ -2082,6 +2083,9 @@ P.registerDomain("calendar", {
     if (!P.nativeSuite && /^(move|change) (the )?design review( today)? to 1(:00)? ?pm[.!]?$/.test(t)) {
       const event = S.cal.events.find((e) => e.id === "ev-sync");
       if (!event || event.readOnly || event.startMin !== 615 || event.endMin !== 675) return { text: "Check the event in Calendar first." };
+      const currentOwner = P.reviewOwner(S);
+      if (!currentOwner) return { text: "Wait until Alpha finishes checking your account." };
+      S.cal.proposal.currentOwner = currentOwner;
       S.cal.proposal.request = request;
       S.cal.proposal.original = JSON.stringify(event);
       S.cal.proposal.status = "Waiting";
