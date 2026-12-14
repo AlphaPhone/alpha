@@ -504,13 +504,17 @@ pure def sometimesFoundDead(s: Resident): bool = s.phase == Down and s.why == Fo
 
 ### A down agent that failed or could not start joins immediately when the phone reports it running
 
-When the phone starts the agent itself (for example after a new sign-in arrives), Alpha takes it as up without waiting for a retry timer or asking the owner.
+When the phone starts the agent itself (for example after a new sign-in
+arrives), Alpha joins without waiting for a retry timer or asking the
+owner. A running report cannot override an unconfirmed stop. Alpha checks
+the phone for that stop before joining and ignores a late answer from
+an earlier launch.
 
 ```quint
-pure def canJoinRunning(s: Resident): bool =
-  s.phase == Down and not(held(s)) and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
+pure def canJoinRunning(s: Resident, ticket: int): bool =
+  ticket == s.launch and s.phase == Down and not(held(s)) and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
 
-pure def joinRunning(s: Resident): Resident =
+pure def joinRunning(s: Resident, ticket: int): Resident =
   { ...s, phase: Up, why: NotYet, tries: 0 }
 
 pure def stepJoiningARunningAgentStartsNothing(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
@@ -716,8 +720,10 @@ pure def sometimesARebootEndsAnUnconfirmedStop(s: Resident): bool = s.phase == D
 ### Rechecking the phone keeps the current stop and retires a superseded retry
 
 If the phone did not answer on opening, Alpha checks again before
-starting or joining. A stop still waiting on this phone goes back to
-Retry stop. If another page confirmed it or the sign-in changed, Alpha
+starting or joining, including when a later report says the agent is
+running. An unreadable answer cannot establish that the agent is ready.
+A stop still waiting on this phone goes back to Retry stop.
+If another page confirmed it or the sign-in changed, Alpha
 takes up the phone's current state again. Losing a reply alone cannot
 confirm a stop. No pending change, update or erase is released this way.
 Android confirms a stop only after both the local and Cloud agents have
@@ -726,7 +732,7 @@ process. A missing provider key can hide their state in Settings.
 
 ```quint
 pure def canStopFound(s: Resident, ticket: int, why: Why): bool =
-  canStarted(s, ticket) and (why == Cancelled or why == ForChange or why == Erased)
+  (canStarted(s, ticket) or canJoinRunning(s, ticket)) and (why == Cancelled or why == ForChange or why == Erased)
 
 pure def stopFound(s: Resident, ticket: int, why: Why): Moved =
   { state: { ...s, phase: Unstopped, why: why, erasing: why == Erased, owned: false }, out: List(Unbind) }
