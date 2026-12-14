@@ -1764,6 +1764,11 @@ allowed. Maps checks Android's current grant without asking for access
 and starts just one fix for the same account, map and search. Changing
 the grant or opening Settings stays with the owner.
 
+Maps checks again before starting a location watch. If Android reports
+that location is no longer allowed, Maps retires that request without
+starting the watch or looking up a network position. A late check for
+an earlier session cannot cancel its replacement.
+
 Success requires that session's fix, the same canvas settled at the new
 location and the phone dot visible at its centre. An unconfirmed press
 is never repeated. The screen offer contains no coordinates.

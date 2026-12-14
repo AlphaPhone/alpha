@@ -407,7 +407,10 @@ export effect function recenterShown(current: (state: State) => boolean): (numbe
   const checked = try Effect.timeoutOption((try Location).permission(), "1 second")
   if (Option.isNone(checked)) return undefined
   const grant = allowedOf(checked.value)
-  if (grant !== "Granted" && grant !== "Limited") return undefined
+  if (grant !== "Granted" && grant !== "Limited") {
+    try ignore(screen.send({ type: "observeLocation", grant }, current))
+    return undefined
+  }
   const credits = try (try Credits.Machine).get()
   if (!credits.drawn || credits.infoOpen) return undefined
   const accepted = screen.send({ type: "useMyLocation" }, (state) =>
@@ -426,7 +429,13 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
     if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
     try ignore(location.clear())
     const began = try time.now()
-    const exact = (try location.permission()) === "precise"
+    const grant = allowedOf(try location.permission())
+    if (grant !== "Granted" && grant !== "Limited") {
+      try ignore(screen.send({ type: "observeLocation", grant }, currentSession))
+      return Stream.fromEffect(Effect.interrupt)
+    }
+    if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
+    const exact = grant === "Granted"
     let gps = false
     const fixes = location.watch()
       |> Stream.map(%, (heard): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => {

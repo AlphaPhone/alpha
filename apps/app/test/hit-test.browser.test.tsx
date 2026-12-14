@@ -7636,11 +7636,39 @@ describe("Browser hit-test", () => {
       expect(before()).toEqual(searchActivity);
       // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"
       await actThin("Back");
+      const maps = mapsArea.runtime(alpha);
+      const grantLocation = MapScreen.use((machine) => machine.send({ type: "observeLocation", grant: "Granted" }));
+      for (const revoke of ["before the press", "before the watch"]) {
+        await expect.poll(recenter).toBeDefined();
+        const request = recenter() ?? "";
+        const network = [...world.platform.network.asked];
+        if (revoke === "before the press") world.maps.allowed = "denied";
+        else world.maps.permissionRead = () => {
+          delete world.maps.permissionRead;
+          world.maps.allowed = "prompt";
+          return Promise.resolve();
+        };
+        expect(thinBridge()?.perform(request)).toBe("pending");
+        const grant = revoke === "before the press" ? "Denied" : "Unasked";
+        await expect.poll(() => maps.runPromise(MapScreen.use((machine) => machine.get()))).toMatchObject({
+          link: { locator: "Nobody", prompting: false, location: { grant } },
+        });
+        await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Recenter")).toBe(false);
+        await later(alpha, 5_000);
+        await expect.poll(() => thinBridge()?.status(request), { timeout: 5_000 }).toBe("uncertain");
+        expect(thinBridge()?.perform(request)).toBe("refused");
+        expect(recenter()).toBeUndefined();
+        expect(world.maps.watches.size).toBe(0);
+        expect(world.platform.network.asked).toEqual(network);
+        expect(world.settings.opened).not.toContain("location");
+        world.maps.allowed = "granted";
+        await maps.runPromise(grantLocation);
+      }
       await expect.poll(recenter).toBeDefined();
       const revoked = recenter() ?? "";
       expect(revoked).not.toBe("");
       world.maps.allowed = "denied";
-      await mapsArea.runtime(alpha).runPromise(MapScreen.use((machine) => machine.send({ type: "observeLocation", grant: "Denied" })));
+      await maps.runPromise(MapScreen.use((machine) => machine.send({ type: "observeLocation", grant: "Denied" })));
       await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Recenter")).toBe(false);
       expect(thinBridge()?.perform(revoked)).toBe("refused");
       expect(recenter()).toBeUndefined();
