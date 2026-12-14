@@ -837,7 +837,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
             setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry(
                 "claim", AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.TYPE,
-                SystemClock.uptimeMillis() + 5_000, null, null));
+                SystemClock.uptimeMillis() + 5_000, null, null, null));
             assertTrue(overlay.hasPendingAssistEntry());
             display.setIsInteractive(false);
             assertFalse(AlphaIpcContract.isInteractiveAndUnlocked(app));
@@ -1492,7 +1492,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
             var request = new AlphaFloatingOverlayController.AssistEntry("once",
                 AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.TALK,
-                SystemClock.uptimeMillis() + 1000L, null, null);
+                SystemClock.uptimeMillis() + 1000L, null, null, null);
             setField(overlay, "assistEntry", request);
             assertNull(overlay.takeAssistEntry("other"));
             assertEquals(AlphaFloatingOverlayController.PillAction.TALK, AlphaVoiceInteractionSession.activation(overlay.takeAssistEntry("once")));
@@ -1502,7 +1502,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNull(overlay.takeAssistEntry("once"));
             setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry("old",
                 AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.SEND,
-                SystemClock.uptimeMillis(), null, "stale"));
+                SystemClock.uptimeMillis(), null, "stale", null));
             assertNull(overlay.takeAssistEntry("old"));
         } finally {
             host.pause().stop().destroy();
@@ -1677,6 +1677,64 @@ public final class AlphaFloatingOverlayControllerTest {
         source.setClipData(null);
         assertNull(AlphaOverlayIntakeActivity.draftIntent(source));
         assertNull(AlphaOverlayIntakeActivity.draftIntent(source.setData(Uri.parse("file:///secret"))));
+    }
+
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test public void signedAppAskKeepsItsOriginalDeadlineAndSessionUntilTheSheetOpens() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var handler = shadowOf(Looper.getMainLooper());
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "owner");
+        var next = new ai.alphacompute.alphaphone.AlphaAgentService.Session(9L, "owner");
+        var current = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, current::get);
+        try {
+            overlay.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
+            handler.idleFor(java.time.Duration.ofSeconds(5));
+            var almostExpired = new AlphaFloatingOverlayService.AppAsk(SystemClock.elapsedRealtime() - 4_900L, owner);
+            setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry("request",
+                AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.SEND,
+                SystemClock.uptimeMillis() + 1_500L, null, "stale", almostExpired));
+            assertTrue(overlay.hasAssistEntry("request"));
+            handler.idleFor(java.time.Duration.ofMillis(101));
+            assertNull(overlay.takeAssistEntry("request"));
+            overlay.cancelAssistEntry();
+
+            var fresh = new AlphaFloatingOverlayService.AppAsk(SystemClock.elapsedRealtime(), owner);
+            overlay.askFromApp("queued", false, fresh);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.hasPendingExpand());
+            current.set(next);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertFalse(overlay.hasPendingExpand());
+            assertFalse(overlay.isSheetExpanded());
+            assertFalse(overlay.isTurnInFlight());
+
+            current.set(owner);
+            overlay.askFromApp("old account", false, fresh);
+            current.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "other"));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertFalse(overlay.isSheetExpanded());
+            assertFalse(overlay.isTurnInFlight());
+            current.set(owner);
+            overlay.askFromApp(null, false, fresh);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.isSheetExpanded());
+            EditText editor = getField(overlay, "inputField");
+            assertEquals("", editor.getText().toString());
+        } finally {
+            overlay.collapseToPill();
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.chatClientForTest().close();
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
     }
 
     @Test public void inboxPromptsCannotFollowAnAccountChangeOrAnAgentRestart() {

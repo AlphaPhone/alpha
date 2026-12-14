@@ -66,7 +66,7 @@ class InboxLogicTest {
             "labels":["INBOX","UNREAD"],"metadata":{"historyId":"123"}}"""
         val body = when {
             frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.manage"]}]"""
+                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.triage","google.gmail.manage"]}]"""
             frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[$card]}"""
             frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
                 """{"messages":[{"message":$card,"bodyText":"A sample with google_reauth_required"}]}"""
@@ -98,7 +98,9 @@ class InboxLogicTest {
         val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
         assertTrue(store.refreshAll())
         assertEquals(listOf("mail"), search)
-        for ((field, value) in listOf("configured" to false, "provider" to "other", "side" to "agent")) {
+        val nonRead = listOf("google.gmail.manage", "google.gmail.mailbox", "google.gmail.drafts", "google.gmail.send")
+        val denied = nonRead.map { "grantedCapabilities" to org.json.JSONArray().put(it) }
+        for ((field, value) in listOf("configured" to false, "provider" to "other", "side" to "agent") + denied) {
             val refused = org.json.JSONObject(owner.toString()).put(field, value)
             roster = "[$refused]"
             search.clear()
@@ -646,8 +648,8 @@ class InboxLogicTest {
         private val probe = FakeCloudProbe { frame ->
             val body = when {
                 frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.manage"]},
-                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.manage"]}]"""
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage","google.gmail.manage"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.triage","google.gmail.manage"]}]"""
                 frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
                     if (!list()) return@FakeCloudProbe CloudResponseFrame(frame.callId, 503, "{}")
                     """{"messages":[{"id":"same","threadId":"t","isUnread":$listedUnread}],"nextPageToken":"more"}"""
@@ -992,8 +994,8 @@ class InboxLogicTest {
             val grant = frame.queryParams["grantId"]
             val body = when (frame.path) {
                 AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.manage","google.gmail.drafts"]},
-                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.manage","google.gmail.drafts"]}]"""
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage","google.gmail.manage","google.gmail.drafts"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.triage","google.gmail.manage","google.gmail.drafts"]}]"""
                 AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[{"id":"$grant","subject":"$grant"}]}"""
                 AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS -> """{"drafts":[{"draftId":"d-$grant","messageId":"m-$grant"}]}"""
                 AlphaCloudBrokerContract.PATH_GMAIL_DRAFT -> {

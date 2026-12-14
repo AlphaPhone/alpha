@@ -586,7 +586,7 @@ public final class AlphaContextRegistryService extends Service {
         return !currentForegroundAppBarOwnerPackage().isEmpty();
     }
 
-    /** These signed visits affect the resting dock only. They grant no foreground observation. */
+    /** Signed visits manage the resting dock and prevent a duplicate editor. They grant no foreground observation. */
     private static boolean dockOnlyPackage(String owner) {
         return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner)
             || AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(owner)

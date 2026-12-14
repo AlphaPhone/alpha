@@ -2104,7 +2104,9 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const held = try session()
         const live = held !== undefined && (try current(held, approve))
         if (!board.snapshot().media.includes(card)) return
-        const deciding: MediaCard | undefined = spoken === undefined ? undefined : { ...card, decision: "Deciding" }
+        // spec/app/contacts/agent.md, "A text's review shows the recipient and body with separate Send and Decline controls"
+        const textReview = card.operation.type === "sms_send" || (card.operation.type === "sms_compose" && card.composeLine !== undefined)
+        const deciding: MediaCard | undefined = live && (spoken !== undefined || textReview) ? { ...card, decision: "Deciding" } : undefined
         if (deciding !== undefined) board.change({ media: board.snapshot().media.map((one) => one === card ? deciding : one) })
         const replace = (before: MediaCard, after?: MediaCard) => {
           const media = board.snapshot().media
@@ -2125,8 +2127,14 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           return
         }
         effect function finishDecision(opened: Session, confirmed = false): ("Settled" | "Pending" | "Unavailable")!! {
-          if (deciding === undefined || spoken === undefined) return "Settled"
+          if (deciding === undefined) return "Settled"
           if (!board.snapshot().media.includes(deciding)) return "Unavailable"
+          if (spoken === undefined) {
+            const belongs = try current(opened)
+            if (!board.snapshot().media.includes(deciding)) return "Unavailable"
+            replace(deciding)
+            return belongs ? "Settled" : "Unavailable"
+          }
           const answer = confirmed ? [] : try proposals(opened)
           const belongs = (try enrollmentIsCurrent(opened)) && isLatest(opened) && (try spoken.current)
             && card.conversation === (try chats.get()).chosen && (try reviewContext(card.revision, conversation))

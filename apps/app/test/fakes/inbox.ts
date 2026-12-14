@@ -75,6 +75,8 @@ export interface InboxScene {
   stalled?: boolean;
   /** How Gmail stands on a request the earlier Alpha sent, by its request id; one not here is unknown to the cloud. */
   readonly receipts: Map<string, MailOperation["receipt"]["state"]>;
+  /** Receipts belong to Gmail and survive a restart of the phone. */
+  readonly completedOperations: Map<string, MailOperation>;
   readonly receiptReads: string[];
   notices?: InboxNoticeScene;
   /** Google consent: the capabilities each initiate asked for, the return each named, and the pages opened. */
@@ -181,7 +183,7 @@ export function inboxScene(): InboxScene {
       letter(8, "Win a prize", ["SPAM"], "About Win a prize", "Prize Desk <win@prize.example>", today(7, 0, 2)),
       letter(9, "Notes from me", ["SENT"], "About Notes from me", "You <you@gmail.example>", today(17, 0, 2)),
     ],
-    history: 500, offline: false, revoked: false, changes: [], pageReads: [], bodyReads: [], threadReads: [], attached: [], attachmentReads: [], savedAttachments: new Map(), drafts: new Map(), receipts: new Map(), receiptReads: [],
+    history: 500, offline: false, revoked: false, changes: [], pageReads: [], bodyReads: [], threadReads: [], attached: [], attachmentReads: [], savedAttachments: new Map(), drafts: new Map(), receipts: new Map(), completedOperations: new Map(), receiptReads: [],
   };
 }
 
@@ -238,7 +240,7 @@ function relabel(stored: Stored, kind: string) {
 
 export function inboxRoutes(scene: InboxScene): Route[] {
   const asked = new Map<string, Proposal>();
-  const receipts = new Map<string, MailOperation>();
+  const receipts = scene.completedOperations;
   const forwarded = (source: Delivery["forwardAttachments"]) => {
     if (source === undefined) return [];
     const original = scene.mail.find(({ card }) => card.id === source.messageId && card.metadata.historyId === source.historyId);

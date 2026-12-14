@@ -836,15 +836,58 @@ describe("Account story specifications", () => {
     expect(declined.state.mode).toBe("OwnKey");
   });
 
+  it('keeps a provider change on the reviewed revision through the reply (spec/app/account/provider.md, "Story: Choose Cloud or my key")', () => {
+    const reading = Provider.askReport(Provider.initial).state;
+    const loaded = Provider.reported(reading, reading.report.ticket, true, "CloudAi", true, false, 1);
+    const offered = Provider.offer(loaded, "UseText", "ByOwner");
+    const checking = Provider.askReport(offered).state;
+    expect(Provider.canChoose(checking, false, "ByOwner", 1)).toBe(false);
+    const changed = Provider.reported(checking, checking.report.ticket, true, "CloudAi", true, false, 2);
+    expect(Provider.canChoose(changed, false, "ByOwner", 1)).toBe(false);
+    expect(Provider.canRemoveKey(Provider.askReport(loaded).state, "TextKey", false, "ByOwner", 1)).toBe(false);
+
+    const waiting = Provider.choose(offered, false, "ByOwner", 1).state;
+    expect(Provider.canAskReport(waiting)).toBe(false);
+    const selecting = Provider.agentHeld(waiting, 2);
+    expect(selecting.out).toEqual([{ tag: "SelectProvider", mode: "OwnKey", ticket: selecting.state.ticket, expected: 1 }]);
+    expect(Provider.canAskReport(selecting.state)).toBe(false);
+    const refused = Provider.selected(selecting.state, selecting.state.ticket, false, 2);
+    expect(refused.out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
+  });
+
+  async function chooseTextKey(started: Awaited<ReturnType<typeof startAccountRuntime>>, voice: boolean) {
+    const { runtime } = started;
+    await reportProvider(started, { mode: "CloudAi", text: true, voice, revision: 1 });
+    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseText", origin: "ByOwner" })));
+    return runtime.runPromise(
+      Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })),
+    );
+  }
+
+  it('releases a pending key hold when the stop is never confirmed (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const stopGate = deferred();
+    const started = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    const { wait, stepClock } = started;
+    try {
+      const waiting = await chooseTextKey(started, false);
+      await wait(Resident.Machine, (s) => s.forKey && s.phase === "Stopping");
+      const rollback = waiting.state.since - 1;
+      expect(Provider.canGiveUp(waiting.state, rollback)).toBe(true);
+      expect(Provider.giveUp(waiting.state, rollback).out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
+      await stepClock(Provider.holdLimit);
+      const ended = await wait(Provider.Machine, (s) => s.trouble === "Unconfirmed" && s.report.status === "Loaded");
+      expect(Provider.canAgentHeld(ended)).toBe(false);
+      await wait(Resident.Machine, (s) => !s.forKey);
+    } finally {
+      stopGate.release();
+    }
+  });
+
   it('resets provider to undecided and flags interrupted changes on restart, clearing keys on erase (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
     const stopGate = deferred();
     const started = await startAccountRuntime({ holdAgentStop: stopGate.promise });
     const { runtime, wait } = started;
-    await reportProvider(started, { mode: "CloudAi", text: true, voice: true, revision: 1 });
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseText", origin: "ByOwner" })));
-    const waiting = await runtime.runPromise(
-      Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })),
-    );
+    const waiting = await chooseTextKey(started, true);
     expect(waiting.state.work).toBe("Waiting");
 
     const restarted = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "restart" })));

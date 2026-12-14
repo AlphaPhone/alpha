@@ -1032,6 +1032,25 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void readsOnlyTheFixedInboxFolderOptionsFromTheSignedMenu() {
+        var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var other = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-folders","revision":12,"controls":[
+            {"role":"option","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        for (var label : List.of("Starred", "All mail", "Drafts", "Spam", "Trash")) {
+            var current = offered.formatted(label);
+            var result = ThinNotesObservation.offer(inbox, current);
+            assertNotNull(result);
+            assertTrue(ThinNotesObservation.readsInboxFolder(inbox, result.layer(), result.controls().get(0).role(), label));
+            assertNull(ThinNotesObservation.offer(other, current));
+            assertNull(ThinNotesObservation.offer(inbox, current.replace("\"option\"", "\"button\"")));
+            assertNull(ThinNotesObservation.offer(inbox, current.replace(",\"id\"", ",\"disabled\":true,\"id\"")));
+        }
+        assertNull(ThinNotesObservation.offer(inbox, offered.formatted("Personal folder")));
+    }
+
     @Test public void admitsOnlyRefreshInTheSignedInboxOptionsMenu() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
@@ -1082,6 +1101,28 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(profile, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"private\"")));
             assertNull(ThinNotesObservation.offer(profile, offered.replace(layer, view.equals("Files") ? "camera-access" : "files-access")));
             assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), offered));
+        }
+    }
+
+    @Test public void describesOnlyTheGmailCopyStatusWithoutAnyActionOrPrivateContent() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var other = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        for (var state : List.of("saving", "saved", "deleting", "unknown")) {
+            String offered = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-copy-%s","revision":12,"controls":[]}
+                """.formatted(state);
+            var receipt = ThinNotesObservation.offer(inbox, offered);
+            assertNotNull(receipt);
+            assertNotNull(receipt.publicTitle());
+            assertTrue(receipt.controls().isEmpty());
+            assertNull(ThinNotesObservation.offer(other, offered));
+            assertNull(ThinNotesObservation.offer(slack, offered.replace("\"view\":\"inbox\"", "\"view\":\"slack\"")));
+            assertNull(ThinNotesObservation.offer(inbox, offered.replace("[]", """
+                [{"role":"button","label":"Check Gmail copy","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]
+                """)));
+            assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"private draft\"")));
         }
     }
 
@@ -5200,6 +5241,27 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/auth/me"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
         String settings = "ai.alphacompute.os.settings";
+        // spec/app/calendar/link.md, "Story: Disconnect Google from Calendar without leaving sync running"
+        String sync = "/api/lifeops/calendar/sync-control";
+        assertFalse(policy.isAgentRouteAllowed(settings, sync));
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", sync, null, false));
+        for (String path : List.of(sync + "/destinations", sync + "?all=1", sync + "/")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", path, null, false));
+        }
+        for (boolean pause : List.of(true, false)) {
+            String body = AlphaSuitePolicy.calendarSyncBody(pause, 15);
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            assertTrue(policy.isAgentUnaryRequestAllowed(settings, "POST", sync, payload, false));
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", sync, payload, false));
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", sync, payload, true));
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "DELETE", sync, payload, false));
+            assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.native.inbox", "POST", sync, payload, false));
+            for (String bad : List.of(body.replace("pause", "select").replace("resume", "select"),
+                body.replace("15", "-1"), body.replace("15", "1.5"), body.replace("15", "9007199254740992"),
+                body.replace("15,", "16,"), body.replace("}", ",\"destination\":{}}"))) {
+                assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", sync, bad.getBytes(StandardCharsets.UTF_8), false));
+            }
+        }
         String pii = "/api/alpha/privacy/local-pii";
         byte[] choice = "{\"enabled\":false}".getBytes(StandardCharsets.UTF_8);
         assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, null, false));

@@ -164,9 +164,24 @@ public final class AlphaFloatingOverlayService extends Service {
         return () -> activeInstance != null && visit == voiceHostGeneration;
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    record AppAsk(long requested, AlphaAgentService.Session owner) {
+        boolean current(java.util.function.Supplier<AlphaAgentService.Session> serving) {
+            if (!freshRequest(requested, android.os.SystemClock.elapsedRealtime())) return false;
+            try {
+                return owner == null || owner.equals(serving.get());
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+    }
+
+    private static boolean freshRequest(long requested, long now) {
+        return requested >= 0L && requested <= now && now - requested <= AlphaAppAsk.MAX_AGE_MS;
+    }
+
     static boolean freshRequest(Intent intent, long now) {
-        long requested = intent.getLongExtra("requested_elapsed_ms", -1L);
-        return requested >= 0L && requested <= now && now - requested <= 5_000L;
+        return freshRequest(intent.getLongExtra(AlphaAppAsk.REQUESTED_AT, -1L), now);
     }
 
     static boolean acceptsAppAsk(Intent intent, AlphaAgentService.Session serving, long now) {
@@ -229,9 +244,12 @@ public final class AlphaFloatingOverlayService extends Service {
                 sameOwner
             );
         } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())
-            && AlphaIpcContract.isInteractiveAndUnlocked(this) && acceptsAppAsk(intent, AlphaAppAsk.requiresOwner(intent) ? AlphaAgentService.servingSession(this) : null,
-                android.os.SystemClock.elapsedRealtime())) {
-            controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false));
+            && AlphaIpcContract.isInteractiveAndUnlocked(this)) {
+            var serving = AlphaAgentService.servingSession(this);
+            if (acceptsAppAsk(intent, serving, android.os.SystemClock.elapsedRealtime())) {
+                controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false),
+                    new AppAsk(intent.getLongExtra(AlphaAppAsk.REQUESTED_AT, -1L), serving));
+            }
         }
         return START_STICKY;
     }

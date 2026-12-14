@@ -814,6 +814,15 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
+it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+  const { phone } = await preview("index");
+  await phone.getByRole("button", { name: "Maps", exact: true }).click();
+  const search = phone.getByRole("searchbox", { name: "Search Maps" });
+  await search.click();
+  await phone.getByRole("button", { name: "Gas", exact: true }).click();
+  expect(await search.inputValue()).toBe("gas station");
+});
+
 it('Maps opens a place number on the keypad for review (spec/app/maps/index.md, "Story: Search for a place")', async () => {
   const { phone, page } = await preview("index");
   await selectNativeBuild(page);

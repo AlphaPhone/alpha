@@ -1700,6 +1700,44 @@ describe("Account", () => {
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
   });
 
+  it('keeps a read-only mail request separate from mailbox changes (spec/app/account/google.md, "Story: Connect a Google account")', async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [] });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({
+      type: "connect", read: true, modify: false, send: false, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed,
+    })));
+    await vi.waitFor(() => expect(scene.googleConnectCapabilities).toEqual([[
+      "google.basic_identity", "google.calendar.read", "google.calendar.write", "google.gmail.triage",
+    ]]));
+  });
+
+  it('keeps draft consent without treating it as mailbox access (spec/app/account/google.md, "Story: See my Google accounts")', async () => {
+    const [row] = accountScene().googleAccounts;
+    const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [
+      { ...row, connectionId: "drafts", grantedCapabilities: ["google.gmail.drafts"] },
+      { ...row, connectionId: "reading", grantedCapabilities: ["google.gmail.triage", "google.gmail.drafts"] },
+      { ...row, connectionId: "mailbox", grantedCapabilities: ["google.gmail.triage", "google.gmail.mailbox"] },
+    ] });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 3);
+    const shelf = AccountShelf.use((s) => Effect.sync(() => s.snapshot()));
+    expect(runtime.runSync(shelf).googleAccounts).toMatchObject([
+      { grantId: "drafts", read: false, modify: false },
+      { grantId: "reading", read: true, modify: false },
+      { grantId: "mailbox", read: true, modify: true },
+    ]);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    scene.googleAccounts = [scene.googleAccounts[0]];
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await runtime.runPromise(Google.Machine.use((m) => m.send({
+      type: "connect", read: false, modify: false, send: false, driveRead: true, driveWrite: false, signIn, origin: "ByOwner", now: untimed,
+    })));
+    await vi.waitFor(() => expect(scene.googleConnectCapabilities).toEqual([[
+      "google.basic_identity", "google.calendar.read", "google.calendar.write", "google.gmail.drafts", "google.drive.read",
+    ]]));
+  });
+
   it("requests Drive-only OAuth scopes explicitly and never imports mail or Calendar into a fresh Drive request", async () => {
     const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [] });
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
@@ -1727,6 +1765,26 @@ describe("Account", () => {
     expect(shelf.googleAccounts).toHaveLength(1);
     expect(shelf.googleAccounts[0].driveWrite).toBe(false);
     expect(shelf.googleAccounts[0].email).toBe("owner@gmail.com");
+  });
+
+  it('forgets mail on each loss of a reconnected Google grant (spec/app/account/google.md, "Story: Disconnect a Google account")', async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    const id = (await runtime.runPromise(Google.Machine.use((m) => m.get()))).links[0].id;
+    const [row] = scene.googleAccounts;
+    const shelf = AccountShelf.use((s) => Effect.sync(() => s.snapshot()));
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: id })));
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+      await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
+      await vi.waitFor(() => expect(runtime.runSync(shelf)).toMatchObject({ pausedSyncAccounts: [id], forgottenMailAccounts: [id] }));
+      expect(scene.disconnectedGrantIds).toHaveLength(attempt);
+      scene.googleAccounts = [row];
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
+      await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && Google.mayRead(g, id));
+      expect(runtime.runSync(shelf)).toMatchObject({ pausedSyncAccounts: [], forgottenMailAccounts: [] });
+    }
   });
 
   it("does not disconnect a Google grant after a credential changes outside the current sheet", async () => {

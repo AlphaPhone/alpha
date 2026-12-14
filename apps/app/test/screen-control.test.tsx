@@ -27,6 +27,7 @@ import type { Alpha } from "../src/runtime/area.tsx";
 import wallet from "../src/wallet/index.tsx";
 import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
 import { type ControlAudit, verifiedSignInPrivacy, withheldDialog } from "./capture/flow.ts";
+import { privateCommsLayer, verifiedPrivateComms } from "./capture/private-comms.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { approveButtons, discardQuestion, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
@@ -80,6 +81,33 @@ function mountPage(html: string): HTMLDivElement {
 }
 
 describe("screen-dom and screen-control security hardening", () => {
+  it('requires a live empty bridge read and a contained private action (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+    const page = mountPage('<div data-alpha-messages-conversation data-screen-withheld><div role="menu" data-alpha-sms-actions><button role="menuitem">Copy</button></div></div>');
+    const layer = privateCommsLayer(page, "Messages");
+    const element = page.querySelector("button");
+    if (!layer || !element) throw new Error("Missing the message menu fixture");
+    const seen = seeScreen(document);
+    const touched = [{ element, kind: "protected" as const }];
+    expect(privateCommsLayer(page, "Contacts")).toBeNull();
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(true);
+    expect(verifiedPrivateComms(layer, page, null, seen, [])).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, undefined, touched)).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, { text: "leak", controls: [], root: page }, touched)).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, seen, [{ element, kind: "absent" }])).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, seen, [{ element: page, kind: "protected" }])).toBe(false);
+    for (const read of [undefined, {}, { labels: ["Back"] }, { offer: {} }, { reviewOffer: {} }]) {
+      expect(verifiedPrivateComms(layer, page, read, seen, touched)).toBe(false);
+    }
+    element.disabled = true;
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(false);
+    element.disabled = false;
+    element.setAttribute("data-alpha-thin-control", "");
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(false);
+    element.removeAttribute("data-alpha-thin-control");
+    element.removeAttribute("role");
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(false);
+  });
+
   it('strips hidden CSS text and secret fields inside same-origin iframes while preserving visible formatted text (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
     const page = mountPage('<main><h1>Invoice email</h1><iframe title="Formatted email"></iframe></main>');
     const frame = page.querySelector("iframe");
@@ -440,7 +468,7 @@ describe("screen-dom and screen-control security hardening", () => {
     let deleted = 0;
     const show = () => {
       act(() => {
-        root.render(<DeleteMessageDialog open container={container} onCancel={() => undefined} onDelete={() => { deleted += 1; }} onCloseAutoFocus={() => undefined} />);
+        root.render(<DeleteMessageDialog open canDelete container={container} onCancel={() => undefined} onDelete={() => { deleted += 1; }} onCloseAutoFocus={() => undefined} />);
       });
     };
     try {

@@ -243,6 +243,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Structured assistant turn error with retryability and optional Settings recovery action. */
     public record TurnError(String message, boolean retryable, ErrorAction action) {}
+    private static final TurnError APP_ASK_SESSION_CHANGED =
+        new TurnError("Agent session changed. Ask again from the app.", false, ErrorAction.NONE);
     private static final TurnError APPLIED_BEFORE_CUT_OFF = new TurnError("Done · reply cut off", false, ErrorAction.NONE);
     private static final TurnError UNCONFIRMED = new TurnError(
         "Alpha couldn’t confirm the result. Check the conversation before sending again.", false, ErrorAction.NONE);
@@ -1401,6 +1403,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         sendPrompt(rawPrompt, screen, seeScreen, speakReply, notes, coreScreen, List.of(), "", leaseSourceCurrent, reveal);
     }
 
+    void sendPrompt(String rawPrompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
+        CoreScreenAccess coreScreen, List<AlphaOverlayAttachments.AttachmentItem> userAttachments, String quotedText,
+        BooleanSupplier leaseSourceCurrent, Supplier<Runnable> reveal) {
+        sendPrompt(rawPrompt, screen, seeScreen, speakReply, notes, coreScreen, userAttachments, quotedText,
+            leaseSourceCurrent, reveal, null);
+    }
+
     void sendPrompt(
         String rawPrompt,
         ScreenSnapshot screen,
@@ -1411,7 +1420,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
         String quotedText,
         BooleanSupplier leaseSourceCurrent,
-        Supplier<Runnable> reveal
+        Supplier<Runnable> reveal,
+        AlphaAgentService.Session requestedBy
     ) {
         if (closed.get()) return;
         String prompt = rawPrompt == null ? "" : rawPrompt.trim();
@@ -1442,7 +1452,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         safeQuote,
                         current,
                         () -> current.getAsBoolean() && safeLeaseSource.getAsBoolean(),
-                        reveal
+                        reveal,
+                        requestedBy
                     );
                 }
             } finally {
@@ -1694,7 +1705,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         adoptConversation(conversation);
         VoiceCapture capture = new VoiceCapture(route, heardBefore);
-        if (finalWords != null) {
+        if (finalWords == null) {
+            capture.unverifiedPrefix = !capture.heardBefore.isEmpty();
+        } else {
             capture.prefix = new AlphaVoiceContinuation.Pending(finalWords, words -> {
                 if (!currentVoiceCapture(capture)) return;
                 capture.prefix = null;
@@ -2155,6 +2168,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             && capture.recordingId.equals(confirmedRecorder);
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    BooleanSupplier voiceDeliveryGuard() {
+        VoiceRoute source = lastVoiceRoute;
+        return () -> !closed.get() && source == lastVoiceRoute && (source == null || source.current());
+    }
+
     boolean handoffPending() {
         VoiceCapture capture = voiceCapture;
         return capture != null && capture.prefix != null;
@@ -2163,6 +2182,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     boolean handoffConfirmed() {
         VoiceCapture capture = voiceCapture;
         return capture != null && capture.finalWordsConfirmed;
+    }
+
+    boolean handoffHasWords() {
+        VoiceCapture capture = voiceCapture;
+        return capture != null && capture.finalWordsConfirmed && !capture.heardBefore.isEmpty();
     }
 
     boolean recorderReleased() {
@@ -2375,11 +2399,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String quotedText,
         BooleanSupplier turnCurrent,
         BooleanSupplier leaseSourceCurrent,
-        Supplier<Runnable> reveal
+        Supplier<Runnable> reveal,
+        AlphaAgentService.Session requestedBy
     ) {
         if (!turnCurrent.getAsBoolean()) return;
         var screenRead = AlphaIpcContract.screenRead(prompt);
         try {
+            if (requestedBy != null && !requestedBy.equals(servingSession.get())) {
+                if (turnCurrent.getAsBoolean()) notifyAssistantError(APP_ASK_SESSION_CHANGED);
+                return;
+            }
             var calendarRead = listener.captureCalendarRead();
             boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
             boolean readingScreen = screenRead != AlphaIpcContract.ScreenRead.NONE;
@@ -2440,6 +2469,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(channel);
             long epoch = origin.epoch();
+            if (requestedBy != null && (requestedBy.epoch() != epoch || !requestedBy.equals(servingSession.get()))) {
+                if (turnCurrent.getAsBoolean()) notifyAssistantError(APP_ASK_SESSION_CHANGED);
+                return;
+            }
             boolean readScreen = seeScreen && notes != null && !hasUserAttachments;
             JSONObject peer = readScreen || listener.chatHeight() != null
                 ? residentStatus(channel, epoch, readScreen ? CONTROL_TIMEOUT_MS : 750L) : null;

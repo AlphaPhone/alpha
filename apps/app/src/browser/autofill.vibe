@@ -1,9 +1,15 @@
 // spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"; spec/app/browser/autofill.md, "Browser probes only committed HTTPS normal tabs in front and ignores stale answers"
 import * as Tabs from "../../gen/app__browser.effect.vibe"
 import * as Autofill from "../../gen/app__browser__autofill.effect.vibe"
-import { SystemSettings, TabHost } from "../platform/index.vibe"
+import * as Reader from "../../gen/app__browser__reading.effect.vibe"
+import * as Share from "../../gen/app__browser__share.effect.vibe"
+import { Reviewing } from "./agent.vibe"
+import * as Address from "../../gen/app__browser__address.effect.vibe"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import * as Layers from "../../gen/app__shell__layers.effect.vibe"
+import { Device, SystemSettings, TabHost } from "../platform/index.vibe"
 import { answer, contained, reacting, started, together } from "../runtime/index.vibe"
-import { idOf } from "./browser.vibe"
+import { Pages, idOf, pageOf, showPasswordManager } from "./browser.vibe"
 
 function httpsOriginOf(raw: string | undefined): { readonly origin: string; readonly host: string } | undefined {
   if (raw === undefined || raw === "") return undefined
@@ -14,11 +20,47 @@ function httpsOriginOf(raw: string | undefined): { readonly origin: string; read
   return { origin: parsed.origin, host: parsed.hostname }
 }
 
-effect function probeOrigin(ticket: number, origin: string): Autofill.Event!!SystemSettings {
+type SyncPage = Extract<Autofill.Event, { type: "syncPage" }>
+
+function snapshot(host: TabHost.Shape, state: Tabs.Browser, page: Address.Page, view: Shell.Shell, layers: Layers.Layers, visible: boolean): SyncPage {
+  const tab = state.selected
+  const id = idOf(tab)
+  const uncovered = visible && Shell.showing(view, "Browser") && view.assistant === "Bar" && !Layers.pageInert(layers) && Tabs.pageShown(state)
+  const binding = uncovered && page.phase === "Shown" && page.secure ? host.session.pageBinding(id, { https: true }) : undefined
+  const privateTab = state.privates.includes(tab) || page.kind === "Private" || binding?.private === true
+  const parsed = !privateTab && binding !== undefined && (host.session.info(id)?.error ?? "") === "" ? httpsOriginOf(binding.url) : undefined
+  const httpsDocument = parsed !== undefined && binding !== undefined ? `${page.load}:${binding.navigation}:${binding.revision}` : ""
+  return { type: "syncPage", tab, privateTab, uncovered, httpsDocument, origin: parsed?.origin ?? "", host: parsed?.host ?? "" }
+}
+
+function changed(s: Autofill.AutofillState, p: SyncPage): boolean {
+  return Autofill.canSyncPage(s, p.tab, p.privateTab, p.httpsDocument, p.uncovered, p.origin, p.host)
+}
+
+effect function current(ticket: number) {
+  const tabs = try Tabs.Machine
+  const tab = (try tabs.get()).selected
+  const page = try pageOf(tab)
+  const state = try tabs.get()
+  if (state.selected !== tab || (try Reviewing).get() !== undefined
+    || Reader.busy(try (try Reader.Machine).get()) || Share.busy(try (try Share.Machine).get())) return undefined
+  const shown = snapshot(try TabHost, state, page, try (try Shell.Machine).get(), try (try Layers.Machine).get(), try (try Device).showing())
+  const held = try (try Autofill.Machine).get()
+  return held.ticket === ticket && !changed(held, shown) ? held : undefined
+}
+
+/** Only the owner can follow a live login offer to Password manager. */
+export effect function openSavedLogin(ticket: number) {
+  const held = try current(ticket)
+  if (held !== undefined && Autofill.offerOf(held).tag === "OfferLogin") try showPasswordManager
+}
+
+effect function probeOrigin(ticket: number, origin: string) {
   const matchingLogin = (try SystemSettings).passwordVault()?.matchingLogin
-  if (matchingLogin === undefined) return { type: "probeAnswered", ticket, matched: false }
-  const matched = tryPromise(() => matchingLogin(origin)) catch () => false
-  return { type: "probeAnswered", ticket, matched: matched === true }
+  const held = try current(ticket)
+  if (matchingLogin === undefined || !held?.probing || held.origin !== origin) return { type: "probeAnswered", ticket, matched: false } as const
+  const matched = timeout(tryPromise(() => matchingLogin(origin)), "10 seconds") catch () => false
+  return { type: "probeAnswered", ticket, matched: matched === true && (try current(ticket)) !== undefined } as const
 }
 
 function carry(fx: Autofill.AutofillEffect) {
@@ -31,33 +73,39 @@ function carry(fx: Autofill.AutofillEffect) {
   }
 }
 
-const pageSync = started(Effect.scoped(effect {
-  const tabs = try Tabs.Machine
+const pageSync = started(effect {
   const host = try TabHost
+  if (Option.isNone(host.plugin)) return
+  const tabs = try Tabs.Machine
+  const pages = try Pages
   const autofill = try Autofill.Machine
-  const sync = effect () => {
-    const state = try tabs.get()
-    const tab = state.selected
-    const privateTab = state.privates.includes(tab)
-    const uncovered = state.layer === "Uncovered"
-    const id = idOf(tab)
-    const binding = Option.isSome(host.plugin) ? host.session.pageBinding(id, { https: true }) : undefined
-    const info = Option.isSome(host.plugin) ? host.session.info(id) : undefined
-    const parsed = binding !== undefined && (info?.error ?? "") === "" ? httpsOriginOf(binding.url) : undefined
-    const committedHttps = parsed !== undefined
-    const origin = parsed?.origin ?? ""
-    const hostName = parsed?.host ?? ""
-    const current = try autofill.get()
-    if (Autofill.canSyncPage(current, tab, privateTab, committedHttps, uncovered, origin, hostName)) {
-      try contained(
-        autofill.send({ type: "syncPage", tab, privateTab, committedHttps, uncovered, origin, host: hostName }),
-        "sync browser autofill offer",
-      )
-    }
-  }
-  try sync()
-  const triggers = Stream.merge(Stream.map(tabs.changes, () => undefined), Stream.map(host.told, () => undefined))
-  try Stream.runForEach(triggers, sync)
-}), "browser autofill origin probe")
+  const device = try Device
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+  const updates = Stream.callback<void>((queue) => effect {
+    const stop = pages.subscribe(() => { Queue.offerUnsafe(queue, undefined) })
+    try Effect.addFinalizer(() => sync(stop))
+    Queue.offerUnsafe(queue, undefined)
+  })
+  const review = try Reviewing
+  const reviewing = Stream.callback<boolean>((queue) => effect {
+    const update = () => { Queue.offerUnsafe(queue, review.get() !== undefined) }
+    const stop = review.subscribe(update)
+    try Effect.addFinalizer(() => sync(stop))
+    update()
+  })
+  const clear = Stream.map(Stream.zipLatestAll(reviewing, (try Reader.Machine).changes, (try Share.Machine).changes),
+    ([held, reading, sharing]) => !held && !Reader.busy(reading) && !Share.busy(sharing))
+  const selected = Stream.changes(Stream.map(tabs.changes, (s) => s.selected))
+  const documents = Stream.switchMap(selected, (tab) => Stream.unwrap(effect {
+    const runtime = try pages.of(tab)
+    const changes = try promise(() => runtime.runPromise(Address.Machine.use((machine) => succeed(machine.changes))))
+    return Stream.map(changes, (page) => ({ tab, page }))
+  }))
+  const changes = Stream.zipLatestAll(tabs.changes, documents, (try Shell.Machine).changes, (try Layers.Machine).changes, visible, clear, updates)
+  try Stream.runForEach(changes, effect ([state, doc, view, layers, shown, available]) => {
+    const page = snapshot(host, state, doc.page, view, layers, shown && available && state.selected === doc.tab)
+    if (changed(try autofill.get(), page)) try contained(autofill.send(page), "sync browser autofill offer")
+  })
+}, "browser autofill origin probe")
 
 export const browserAutofill = together(reacting(Autofill, { carry }), pageSync)

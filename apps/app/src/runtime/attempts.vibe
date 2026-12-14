@@ -29,16 +29,22 @@ export effect function attemptKey(name: string): string!! {
 }
 
 const key = "alpha.install"
+const privateKey = "alpha.attempts.install"
 
 /**
- * The installation's name from the store, made the first time; a store that cannot keep it gives one per launch, and
- * one that cannot be read gives one for this launch and never writes over the name it may still keep.
+ * Only Core can name the shared installation. A standalone app opened before Core has done so keeps its own name
+ * with its attempts, even if Core starts later. A read failure never overwrites a name the store might still keep.
  */
 export const install = Layer.effect(Install, effect {
   const store = try KeyValueStore.KeyValueStore
+  const standalone = isStandaloneAppSurface()
+  if (standalone) {
+    const own = store.get(privateKey) catch () => null
+    if (own !== undefined) return { id: own ?? fresh(), launch: fresh() }
+  }
   const found = store.get(key) catch () => null
   const id = found ?? fresh()
-  if (found === undefined && !isStandaloneAppSurface()) try ignore(store.set(key, id))
+  if (found === undefined) try ignore(store.set(standalone ? privateKey : key, id))
   return { id, launch: fresh() }
 })
 

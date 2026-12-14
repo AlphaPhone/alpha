@@ -21,6 +21,8 @@ export type InboxFolderBarProps = {
   onChoose?: (folder: InboxFolder) => void;
   /** Binds a signed read of the primary folder on the actual chip. */
   thinChoose?: ((folder: InboxFolder) => RefCallback<HTMLButtonElement> | undefined) | undefined;
+  /** Binds a signed read to a different folder in the open menu. */
+  thinMenuChoice?: ((folder: InboxFolder) => RefCallback<HTMLDivElement>) | undefined;
 };
 
 /**
@@ -28,7 +30,7 @@ export type InboxFolderBarProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoose }: InboxFolderBarProps) {
+export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoose, thinMenuChoice }: InboxFolderBarProps) {
   const moreSelected = moreFolders.some((name) => name === folder);
   const moreLabel = moreSelected ? inboxFolders[folder] : "More";
   const pointerRef = useRef(false);
@@ -41,12 +43,13 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoo
         const navigate = name === folder || refused(name) ? undefined : thinChoose?.(name);
         return (
           <Chip key={name} ref={navigate} data-alpha-thin-control={navigate === undefined ? undefined : "inbox-list"}
+            aria-current={name === folder ? "page" : undefined}
             pressed={name === folder} disabled={refused(name)} onPressedChange={() => name !== folder && onChoose?.(name)} className="h-11 shrink-0 [&>button]:h-11 [&>button]:px-3">
             <span className="inline-flex items-center gap-1.5"><Icon size={16} aria-hidden />{inboxFolders[name]}</span>
           </Chip>
         );
       })}
-      <Menu modal={false}>
+      <Menu>
         <MenuTrigger asChild>
           <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"}
             data-alpha-thin-control={onChoose === undefined ? undefined : "inbox-folders"} disabled={!onChoose}
@@ -66,7 +69,9 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoo
             const Icon = icons[name];
             const current = name === folder;
             return (
-              <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)} data-alpha-thin-control="inbox-list" onSelect={() => !current && onChoose?.(name)}
+              <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)}
+                ref={current ? undefined : thinMenuChoice?.(name)} data-alpha-thin-control={current || !thinMenuChoice ? undefined : "inbox-list"}
+                onSelect={() => !current && onChoose?.(name)}
                 className={cn("min-h-12 rounded-option px-3 py-2.5 leading-row hover:bg-secondary data-highlighted:bg-secondary", current && "bg-secondary font-semibold")}>
                 <Icon aria-hidden className="size-5" /><span className="min-w-0 flex-1">{inboxFolders[name]}</span><Check aria-hidden className={cn("size-4.5", !current && "invisible")} />
               </MenuItem>

@@ -1,18 +1,18 @@
 // spec/app/settings/paymentCards.md, "Story: Manage saved payment cards from Password manager"; spec/app/settings/paymentCards.md, "Card metadata is loaded only while the vault is unlocked and in front, and every action binds to the current visit"
 import * as Facts from "../../gen/app__settings__facts.effect.vibe"
 import * as PaymentCards from "../../gen/app__settings__paymentCards.effect.vibe"
-import { SystemSettings } from "../platform/index.vibe"
-import { answer, contained, reacting, started, together } from "../runtime/index.vibe"
+import { SystemSettings, type SavedPaymentCardSummary } from "../platform/index.vibe"
+import { passwordPageVisible } from "./passwords.vibe"
+import { Time, answer, contained, reacting, started, together } from "../runtime/index.vibe"
 
-function toCardRow(card: {
-  readonly id: string
-  readonly revision: number
-  readonly label: string
-  readonly brand: string
-  readonly last4: string
-  readonly expiryMonth: number
-  readonly expiryYear: number
-}): PaymentCards.CardRow {
+effect function current(visit: number) {
+  if (!(try passwordPageVisible())) return false
+  const vault = try (try Facts.Machine).get()
+  const cards = try (try PaymentCards.Machine).get()
+  return cards.visit === visit && cards.unlocked && cards.front && Facts.canVaultCreate(vault, try (try Time).now())
+}
+
+function toCardRow(card: SavedPaymentCardSummary): PaymentCards.CardRow {
   return {
     id: card.id,
     revision: card.revision,
@@ -24,31 +24,31 @@ function toCardRow(card: {
   }
 }
 
-effect function loadCards(visit: number): PaymentCards.Event!!SystemSettings {
+effect function loadCards(visit: number) {
   const listCards = (try SystemSettings).passwordVault()?.listCards
-  if (listCards === undefined) return { type: "cardsLoaded", visit, rows: [], ok: true }
-  const cards = tryPromise(() => listCards()) catch () => undefined
-  if (cards === undefined) return { type: "cardsLoaded", visit, rows: [], ok: false }
-  const rows = cards.map(toCardRow)
-  return { type: "cardsLoaded", visit, rows, ok: true }
+  const failed: PaymentCards.Event = { type: "cardsLoaded", visit, rows: [], ok: false }
+  if (listCards === undefined || !(try current(visit))) return failed
+  const cards = timeout(tryPromise(() => listCards()), "10 seconds") catch () => undefined
+  if (cards === undefined || !(try current(visit)) || new Set(cards.map((card) => card.id)).size !== cards.length) return failed
+  return { type: "cardsLoaded", visit, rows: cards.map(toCardRow), ok: true } as const
 }
 
-effect function editCard(visit: number, input?: { readonly entryId: string; readonly expectedRevision: number }): PaymentCards.Event!!SystemSettings {
+effect function editCard(visit: number, input?: { readonly entryId: string; readonly expectedRevision: number }) {
   const openCardEditor = (try SystemSettings).passwordVault()?.openCardEditor
-  if (openCardEditor === undefined) return { type: "finishCardAction", visit, result: "OutcomeFailed" }
+  if (openCardEditor === undefined || !(try current(visit))) return { type: "finishCardAction", visit, result: "OutcomeFailed" } as const
   const editorResult = tryPromise(() => openCardEditor(input)) catch () => undefined
-  const result = editorResult === undefined ? "OutcomeFailed" : editorResult.status === "saved" ? "OutcomeSaved" : "OutcomeQuiet"
-  return { type: "finishCardAction", visit, result }
+  const result = editorResult === undefined || !(try current(visit)) ? "OutcomeFailed" : editorResult.status === "saved" ? "OutcomeSaved" : "OutcomeQuiet"
+  return { type: "finishCardAction", visit, result } as const
 }
 
-effect function deleteCard(visit: number, id: string, revision: number): PaymentCards.Event!!SystemSettings {
+effect function deleteCard(visit: number, id: string, revision: number) {
   const removeCard = (try SystemSettings).passwordVault()?.removeCard
-  if (removeCard === undefined) return { type: "finishCardAction", visit, result: "OutcomeFailed" }
+  if (removeCard === undefined || !(try current(visit))) return { type: "finishCardAction", visit, result: "OutcomeFailed" } as const
   const removed = effect {
     try tryPromise(() => removeCard(id, revision))
     return true
   } catch () => false
-  return { type: "finishCardAction", visit, result: removed ? "OutcomeRemoved" : "OutcomeFailed" }
+  return { type: "finishCardAction", visit, result: removed && (try current(visit)) ? "OutcomeRemoved" : "OutcomeFailed" } as const
 }
 
 function carry(fx: PaymentCards.CardEffect) {

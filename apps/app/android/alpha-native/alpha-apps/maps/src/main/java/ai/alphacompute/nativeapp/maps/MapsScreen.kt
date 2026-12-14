@@ -134,6 +134,7 @@ private val FloatingDarkSurface = Color(0xFF141414)
 @Composable
 internal fun MapsScreen(
     uiState: MapsUiState,
+    cloudWait: MapsCloudWait?,
     announceStatus: Boolean,
     tileLoader: AndroidMapsTileLoader,
     placements: MapsPlacements,
@@ -260,6 +261,17 @@ internal fun MapsScreen(
                 }
             }
 
+            if (cloudWait != null) {
+                MapsStatusCard(
+                    message = cloudWait.notice,
+                    cloudWait = cloudWait,
+                    announce = announceStatus && LocalWindowInfo.current.isWindowFocused,
+                    isLoading = false,
+                    surfaceColor = floatingSurface,
+                    onDismiss = null,
+                    onTryNetwork = null,
+                )
+            }
             if (uiState.statusMessage != null) {
                 MapsStatusCard(
                     message = uiState.statusMessage,
@@ -812,8 +824,9 @@ internal fun MapsStatusCard(
     announce: Boolean,
     isLoading: Boolean,
     surfaceColor: Color,
-    onDismiss: () -> Unit,
+    onDismiss: (() -> Unit)?,
     onTryNetwork: (() -> Unit)?,
+    cloudWait: MapsCloudWait? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -843,7 +856,7 @@ internal fun MapsStatusCard(
                 MapsStore.FINDING_LOCATION_MESSAGE, MapsStore.WAITING_FOR_GPS_MESSAGE,
                 MapsStore.DEVICE_LOCATION_OFF_MESSAGE, MapsStore.LOCATION_PERMISSION_NEEDED_MESSAGE,
                 MapsStore.PRECISE_GUIDANCE_MESSAGE, MapsStore.PREVIEW_ONLY_MESSAGE -> true
-                else -> false
+                else -> cloudWait?.notice == message
             }
             Text(
                 text = message,
@@ -856,7 +869,7 @@ internal fun MapsStatusCard(
             if (onTryNetwork != null) {
                 TextButton(onClick = onTryNetwork) { Text("Network options") }
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+            if (onDismiss != null) IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Dismiss",

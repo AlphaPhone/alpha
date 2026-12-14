@@ -396,9 +396,12 @@ public final class ThinNotesObservation {
         return "Inbox".equals(label) || "Sent".equals(label) || "Archive".equals(label);
     }
 
+    private static final Set<String> INBOX_MORE_FOLDERS = Set.of("Starred", "All mail", "Drafts", "Spam", "Trash");
+
     public static boolean readsInboxFolder(Profile profile, String layer, String role, String label) {
         return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "inbox-list".equals(layer) && "toggle".equals(role) && inboxPrimaryFolder(label);
+            && ("inbox-list".equals(layer) && "toggle".equals(role) && inboxPrimaryFolder(label)
+                || "inbox-folders".equals(layer) && "option".equals(role) && label != null && INBOX_MORE_FOLDERS.contains(label));
     }
 
     public static boolean refreshesInbox(Profile profile, String layer, String role, String label) {
@@ -689,6 +692,10 @@ public final class ThinNotesObservation {
                 case "calendar-reminder-draft" -> "Calendar reminder draft";
                 case "browser-loading" -> "Loading page";
                 case "camera-recording" -> "Recording video";
+                case "inbox-copy-saving" -> "Saving to Gmail";
+                case "inbox-copy-saved" -> "Saved to Gmail";
+                case "inbox-copy-deleting" -> "Deleting Gmail copy";
+                case "inbox-copy-unknown" -> "Alpha cannot confirm what happened to Gmail's copy";
                 default -> null;
             };
             if (status != null) {
@@ -826,6 +833,8 @@ public final class ThinNotesObservation {
                     ? new Offer(revision.longValue(), layer, List.of(), "Sign in to Alpha") : null;
             }
             boolean inboxList = "inbox-list".equals(layer);
+            boolean inboxFolders = "inbox-folders".equals(layer);
+            if (inboxFolders && (!inbox || controls.length() > INBOX_MORE_FOLDERS.size())) return null;
             boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
@@ -1443,6 +1452,7 @@ public final class ThinNotesObservation {
                         && (id == null || disabled || consequence != null || !loadsMoreInbox(profile, layer, role, label)))
                     || ("inbox".equals(profile.app().id()) && inboxPrimaryFolder(label)
                         && (id == null || disabled || consequence != null || !readsInboxFolder(profile, layer, role, label)))
+                    || (inboxFolders && (!readsInboxFolder(profile, layer, role, label) || consequence != null || (!disabled && id == null)))
                     || (inboxOptions && (id == null || disabled || consequence != null || !refreshesInbox(profile, layer, role, label)))
                     || (inboxFailedList && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !(refreshesInbox(profile, layer, role, label) || "Compose".equals(label) || "More folders".equals(label)

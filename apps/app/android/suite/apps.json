@@ -669,7 +669,7 @@
     {
       "id": "os_settings",
       "applicationId": "ai.alphacompute.os.settings",
-      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", "/api/alpha/privacy/local-pii"],
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", "/api/alpha/privacy/local-pii", "/api/lifeops/calendar/sync-control"],
       "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"]
     },
     { "id": "native_contacts", "applicationId": "ai.alphacompute.native.contacts", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
