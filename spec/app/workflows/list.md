@@ -94,6 +94,9 @@ order. The offer omits the routine's name, instructions and identity.
 A new reading, filter change or owner change retires the offer. Opening
 succeeds only when the same owner's routine and version are shown, with
 the history belonging to that routine. Opening never toggles or runs it.
+While the routine is running, Ask Alpha can still confirm that its
+details opened. The description omits run data and offers no editing
+or run controls.
 
 ```quint
 pure def canOpenRow(l: Listing, row: int): bool = l.place == ListingRows and not(l.sheet) and l.owner >= 1 and l.count >= 1 and row >= 1

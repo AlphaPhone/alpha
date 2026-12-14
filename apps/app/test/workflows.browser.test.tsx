@@ -635,12 +635,20 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
 
-it.each([{ olderExecutions: 0, layer: "workflows-detail" }, { olderExecutions: 1, layer: "workflows-run-history" }])(
-  'Edits saved steps in standalone Workflows from $layer (spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ olderExecutions, layer }) => {
+it.each([
+  { olderExecutions: 0, layer: "workflows-detail", running: false },
+  { olderExecutions: 1, layer: "workflows-run-history", running: false },
+  { olderExecutions: 1, layer: "workflows-detail", running: true },
+])(
+  'Open routine $layer running=$running (spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ olderExecutions, layer, running }) => {
   onTestFinished(closeAll);
   const world = { ...scene(), phone: true };
   world.workflows.statement.active = true;
   world.workflows.olderExecutions = olderExecutions;
+  if (running) {
+    world.workflows.run = true;
+    world.workflows.stage = "Running";
+  }
   const original = editableStatement(world.workflows);
   const { id, versionId } = world.workflows.statement;
   await page.viewport(390, 844);
@@ -656,8 +664,22 @@ it.each([{ olderExecutions: 0, layer: "workflows-detail" }, { olderExecutions: 1
   const open = `Open routine in position ${position}`;
   const previousRow = handle(open);
   for (const secret of [original.name, id, versionId]) expect(JSON.stringify(fields())).not.toContain(secret);
-  await routine.click();
   const edit = action("Edit steps");
+  if (running) {
+    await perform(open);
+    const history = page.getByRole("region", { name: "Run history", exact: true });
+    await expect.element(history.getByText("Running", { exact: true })).toBeVisible();
+    await expect.element(edit).not.toBeInTheDocument();
+    const detail = fields();
+    expect(detail).toMatchObject({ layer, controls: [] });
+    for (const secret of [original.name, id, versionId, "monthly-statement-r1"]) expect(JSON.stringify(detail)).not.toContain(secret);
+    await alpha.back();
+    await expect.element(routine).toBeVisible();
+    expect(bridge?.perform(previousRow)).toBe("refused");
+    expect(world.workflows.phoneWrites).toHaveLength(0);
+    return;
+  }
+  await routine.click();
   await expect.element(edit).toBeEnabled();
   await alpha.back();
   await expect.element(routine).toBeVisible();
