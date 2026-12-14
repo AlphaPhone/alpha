@@ -10797,7 +10797,7 @@ public final class AlphaFloatingOverlayController implements
         return shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             isSensitiveHidden(),
-            isAssistantSurfaceActive() && messageEntries.isEmpty(),
+            isAssistantSurfaceActive() && messageEntries.isEmpty() && !composerBusy(),
             controlActive,
             isVoiceSessionActive(),
             candidate

@@ -407,6 +407,52 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test public void openingAssistantHidesTheDockWithoutLosingAFirstUnsentVoiceDraft() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(5, "owner");
+        var overlay = new AlphaFloatingOverlayController(app, () -> owner);
+        var handler = shadowOf(Looper.getMainLooper());
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        try {
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.onVoiceDraft("check my calendar");
+            handler.idleFor(java.time.Duration.ofMillis(400));
+            assertTrue(overlay.isSheetExpanded());
+            EditText field = getField(overlay, "inputField");
+            assertEquals("check my calendar", field.getText().toString());
+            var route = overlay.chatClientForTest().draftRoute();
+            overlay.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE, "AssistantActivity", false, false);
+            handler.idleFor(java.time.Duration.ofMillis(400));
+            assertFalse(overlay.isSheetExpanded());
+            assertFalse(overlay.isRootVisible());
+            assertTrue((overlay.currentWindowFlags() & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            handler.idleFor(java.time.Duration.ofMillis(400));
+            assertTrue(overlay.isSheetExpanded());
+            assertSame(field, getField(overlay, "inputField"));
+            assertEquals("check my calendar", field.getText().toString());
+            assertEquals(route, overlay.chatClientForTest().draftRoute());
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            field.setText("");
+            overlay.collapseSheet();
+            handler.idleFor(java.time.Duration.ofMillis(400));
+            assertNull(getField(overlay, "rootView"));
+        } finally {
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            overlay.chatClientForTest().close();
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test public void volumePanelYieldsTouchesAndReturnsTheSameListeningSheetAndDraft() {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
