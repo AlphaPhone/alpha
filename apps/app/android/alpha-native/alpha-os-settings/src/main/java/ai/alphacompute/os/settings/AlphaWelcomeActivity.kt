@@ -1129,15 +1129,14 @@ private fun SignInStepContent(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = ComposeColor.White,
                                 )
-                                Text(
-                                    text = accountState.profile?.primaryContact
-                                        ?: accountState.signIn.userId
-                                        ?: "Active Alpha account",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MutedText,
-                                )
+                                accountState.profile?.primaryContact?.let { contact ->
+                                    Text(
+                                        text = contact,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MutedText,
+                                    )
+                                }
                             }
-                            StatusPill(label = "Active", tone = StatusTone.Ok)
                         }
                     }
                 }

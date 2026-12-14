@@ -287,8 +287,7 @@ fun AccountBillingScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when {
-                                        state.profile != null -> state.profile.name.ifBlank { state.profile.primaryContact }
-                                        state.isSignedIn -> "Alpha Cloud Account"
+                                        state.isSignedIn -> state.profile?.displayName ?: "Alpha Cloud"
                                         else -> "Sign in to Alpha Cloud"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
@@ -296,18 +295,20 @@ fun AccountBillingScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = when {
-                                        state.profile != null -> state.profile.primaryContact
-                                        state.signIn.userId != null -> "User ${state.signIn.userId}"
-                                        !state.platformConnected -> "Connect to Alpha to sign in and manage billing."
-                                        else -> "Sign in to see your plan and manage your account."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                val detail = when {
+                                    state.isSignedIn -> state.profile?.let { profile -> profile.primaryContact?.takeUnless { it == profile.displayName } }
+                                    !state.platformConnected -> "Connect to Alpha to sign in and manage billing."
+                                    else -> "Sign in to see your plan and manage your account."
+                                }
+                                if (detail != null) {
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             if (state.loading) {
                                 CircularProgressIndicator(
@@ -554,14 +555,12 @@ fun AccountBillingScreen(
                     )
                 }
                 if (state.isSignedIn) {
-                    val orgName = state.profile?.organizationName?.takeIf { it.isNotBlank() }
-                        ?: state.profile?.organizationId?.takeIf { it.isNotBlank() }
-                        ?: state.signIn.organizationId.orEmpty()
+                    val orgName = state.profile?.organizationLabel.orEmpty()
                     val expiry = formatShortDate(state.signIn.keyExpiresAtMs)
                     if (orgName.isNotBlank() || expiry.isNotBlank()) {
                         item {
                             val detail = buildList {
-                                if (orgName.isNotBlank()) add("Org: $orgName")
+                                if (orgName.isNotBlank()) add(orgName)
                                 if (expiry.isNotBlank()) add("Device key expires $expiry")
                             }.joinToString(" - ")
                             SettingsActionRow(

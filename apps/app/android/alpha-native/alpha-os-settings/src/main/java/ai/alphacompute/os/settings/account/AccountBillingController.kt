@@ -61,8 +61,14 @@ data class CloudUserProfile(
     val organizationId: String,
     val organizationName: String,
 ) {
-    val primaryContact: String
-        get() = email.ifBlank { phone }.ifBlank { id }
+    val displayName: String?
+        get() = name.takeIf { it.isNotBlank() && it != id }
+
+    val primaryContact: String?
+        get() = email.ifBlank { phone }.takeIf { it.isNotBlank() } ?: displayName
+
+    val organizationLabel: String?
+        get() = organizationName.takeIf { it.isNotBlank() && it != organizationId }
 }
 
 enum class SubscriptionControl(val wireName: String) {
@@ -391,11 +397,11 @@ data class AccountBillingUiState(
     val hubSummaryLine: String
         get() = when {
             profile != null && plan != null ->
-                "${profile.primaryContact} - ${plan.planDisplayName} (${plan.usageLabel})"
+                "${profile.primaryContact ?: "Alpha Cloud"} - ${plan.planDisplayName} (${plan.usageLabel})"
             profile != null -> {
                 val count = googleAccounts.size
                 val label = if (count == 1) "1 Google account" else "$count Google accounts"
-                "${profile.primaryContact} - $label"
+                "${profile.primaryContact ?: "Alpha Cloud"} - $label"
             }
             signIn.signedIn ->
                 "Alpha Cloud signed in - Billing, referrals & Google"
