@@ -9557,6 +9557,46 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/browser/library.md, "Story: Keep bookmarks"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Find in page"
+  it('Recovers a failed standalone Browser tab creation (spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    world.browser.saved = { history: [], tabs: [], cur: "" };
+    world.browser.refusing = ["create"];
+    await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, surface: { mode: "app", view: "Browser" } });
+    const address = page.getByRole("textbox", { name: "Address", exact: true });
+    const requested = "https://example.org/first";
+    await actThin("Edit address");
+    await address.fill(requested);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("status").filter({ hasText: "Page unavailable" })).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("browser-failed");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit address"]);
+    expect(JSON.stringify(thinOffer())).not.toContain("example.org");
+    const before = await actThin("Edit address");
+    await expect.element(address).toHaveValue(requested);
+    await actThin("Address", "https://example.org/owner");
+    await expect.element(address).toHaveValue("https://example.org/owner");
+    expect(world.browser.tabs.size).toBe(0);
+    await actThin("Cancel editing");
+    await actThin("Edit address");
+    await expect.element(address).toHaveValue(requested);
+    await address.fill("https://example.org/login");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("/login", { exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: /^Edit address .*example\.org/u }).click();
+    await address.fill(requested);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => thinOffer()?.layer).toBe("browser-failed");
+    expect(thinBridge()?.perform(before)).toBe("refused");
+    delete world.browser.refusing;
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("button", { name: "Reload page", exact: true }).click();
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("browser-page");
+    expect([...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([requested]);
+  });
+
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };

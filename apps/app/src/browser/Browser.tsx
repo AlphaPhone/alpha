@@ -1,6 +1,6 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 // spec/app/browser/library.md, "Story: Keep bookmarks"
-import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, type BrowserTabCard, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
+import { Button, EmptyState, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, type BrowserTabCard, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
 import { type BrowserPageBinding, type BrowserPageGuard, browserNavigationId, sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
 import { Effect, Exit, Option } from "effect";
@@ -137,7 +137,7 @@ function BrowserPagePlace({ runtime }: Pick<BrowserProps, "runtime">) {
   return <div key={assistant} data-alpha-browser-page="" aria-hidden ref={attach} className="absolute inset-x-0 top-0 bottom-0" />;
 }
 
-type FailedAddress = BrowserPageGuard & { readonly failure: string };
+type FailedAddress = Pick<BrowserPageGuard, "session" | "url"> & { readonly failure: string };
 type AddressPage = BrowserPageBinding | FailedAddress;
 type AddressDraft = { readonly text: string; readonly revision: number; readonly page: AddressPage | undefined };
 
@@ -317,17 +317,23 @@ function useBrowserThinBindings({
     && state.matches > 1 && state.position > 0 && state.position <= state.matches && finding !== "";
   const failureAt = (current: State, shown: BrowserThinInput["state"], sharing: BrowserThinInput["shareState"]): FailedAddress | undefined => {
     if (shown.phase !== "Failed" || shown.kind !== "Normal" || !standalone || !native || tabHost.web !== undefined
-      || !current.hydrated || current.erasing !== "Kept" || current.selected !== tab || !current.native.includes(tab)
+      || !current.hydrated || current.erasing !== "Kept" || current.selected !== tab
       || current.privates.includes(tab) || (current.layer !== "Uncovered" && current.layer !== "Address")
       || !sharing || sharingPage(sharing) || reviewed !== undefined || review.held !== undefined || screenWithheld) return;
     const { session } = tabHost;
     const info = session.info(tabId);
+    if (!current.native.includes(tab)) {
+      if (info || session.has(tabId) || session.creation(tabId) !== undefined) return;
+      const url = Option.getOrUndefined(runtime.runSync(pages.aimed(tab)));
+      if (!url?.startsWith("https://") || url !== shownAddress) return;
+      return { failure: JSON.stringify([tab, current.restore.ticket, shown.load, "unavailable"]), session: session.session, url };
+    }
     if (!info || !session.has(tabId) || session.isPrivate(tabId) || info.session !== session.session || info.id !== tabId
       || info.private !== false || info.loading !== false || info.committed !== false || !info.error
       || info.navigation === undefined || browserNavigationId(info.navigation) <= 0
       || !info.url?.startsWith("https://") || info.url !== shownAddress) return;
     const failure = JSON.stringify([tab, current.restore.ticket, shown.load, info.navigation, session.revision(tabId)]);
-    return { failure, session: session.session, id: tabId, url: info.url, navigation: info.navigation };
+    return { failure, session: session.session, url: info.url };
   };
   const failed = failureAt(tabs, state, shareState);
   const addressTarget = loadedPage ?? failed;
@@ -583,7 +589,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const tabHost = runtime.runSync(TabHost);
   const nativePage = tabHost.web === undefined ? tabHost.session.info(idOf(tab)) : undefined;
   const shown = nativePage ?? tabHost.web?.info(idOf(tab));
-  const shownAddress = shown?.url;
+  const unavailable = state.phase === "Failed" && !tabs.native.includes(tab) && shown === undefined;
+  const shownAddress = unavailable ? Option.getOrUndefined(runtime.runSync(pages.aimed(tab))) : shown?.url;
   const { host, path } = addressParts(shownAddress);
   const editing = tabs.layer === "Address";
   const native = Option.isSome(tabHost.plugin);
@@ -753,6 +760,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
               />
               {!privateTab && <SafariCopilotPanel runtime={runtime} />}
             </>
+          : unavailable ? <EmptyState role="status" title="Page unavailable" />
           : <BrowserPagePlace key={findShown ? "finding" : "page"} runtime={runtime} />}
       </div>
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32.5 bg-linear-to-b from-transparent to-background to-70%" />
