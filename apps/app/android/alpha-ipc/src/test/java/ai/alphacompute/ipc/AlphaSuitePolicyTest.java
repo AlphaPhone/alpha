@@ -3175,6 +3175,21 @@ public final class AlphaSuitePolicyTest {
         var browser = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(browser.app(), ThinNotesObservation.ACTION);
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String failure = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-failed","revision":8,
+             "controls":[{"role":"button","label":"Edit address","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var failed = ThinNotesObservation.offer(browser, failure);
+        assertNotNull(failed);
+        assertEquals("Page unavailable", failed.publicTitle());
+        assertEquals(List.of("Edit address"), failed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, failure));
+        assertNull(ThinNotesObservation.offer(files, failure.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(browser, failure.replace("Edit address", "Open in browser")));
+        assertNull(ThinNotesObservation.offer(browser, failure.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(browser, failure.replace("\"id\":", "\"value\":\"https://example.test/private\",\"id\":")));
+        assertNull(ThinNotesObservation.offer(browser, failure.replace("]}", ",{\"role\":\"button\",\"label\":\"Go\"}]}")));
+
         String offered = """
             {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-switcher","revision":8,
              "controls":[{"role":"button","label":"Back to page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
