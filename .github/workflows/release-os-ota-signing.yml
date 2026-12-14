@@ -50,7 +50,7 @@ jobs:
         with:
           job: release-os-ota
           verification: "false"
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -104,7 +104,7 @@ jobs:
             curl -fsS --proto '=https' --max-redirs 0 -H "Authorization: Bearer $TOKEN" -o "$inputs/$field.zip" \
               "$STORAGE/storage/v1/b/$bucket/o/$object?generation=$generation&alt=media"
           done
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
@@ -156,7 +156,7 @@ jobs:
             "$STORAGE/upload/storage/v1/b/$bucket/o?uploadType=media&name=$object&ifGenerationMatch=0"
           node -e 'const fs=require("node:fs");const [receipt,stored,out]=process.argv.slice(1);const r=JSON.parse(fs.readFileSync(receipt));const s=JSON.parse(fs.readFileSync(stored));if(s.name!==r.outputObject||Number(s.size)!==r.bytes)process.exit(1);fs.writeFileSync(out,JSON.stringify({...r,inputDefaultsTargetFilesSha256:process.env.PILOT_INPUT_TARGET_SHA256,privateStorage:{bucket:s.bucket,object:s.name,generation:s.generation,bytes:Number(s.size)}},null,2)+"\n")' \
             "$receipt" "$ALPHA_OS_WORK/private-storage.json" "$ALPHA_OS_WORK/private-storage-receipt.json"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: preserving-os-ota-delivery-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.ALPHA_OS_WORK }}/private-storage-receipt.json
