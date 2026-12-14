@@ -382,6 +382,88 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    private static final class CloudStarts extends ContextWrapper {
+        int starts;
+        boolean restricted;
+
+        CloudStarts(Context context) { super(context); }
+
+        @Override public Context getApplicationContext() { return this; }
+
+        @Override public android.content.ComponentName startForegroundService(Intent service) {
+            assertEquals(AgentService.ACTION_START, service.getAction());
+            assertEquals(AlphaAgentService.class.getName(), service.getComponent().getClassName());
+            starts++;
+            if (restricted) throw new IllegalStateException("Background start deferred");
+            return service.getComponent();
+        }
+    }
+
+    // spec/agent/index.md, "An unreadable credential store pauses startup and preserves the current account"
+    @Test
+    public void cloudRecoveryStartsOnceForTheForegroundOwnerAndHonorsAPersistedStop() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        try {
+            var unavailable = new AtomicBoolean(true);
+            var startup = new AlphaApplication.CredentialStartup(() -> {
+                if (unavailable.getAndSet(false)) throw new IllegalStateException("Journal unavailable");
+                return store;
+            }, reader -> assertEquals("alice", reader.current().account().userId()),
+                () -> AlphaApplication.resumeAfterCredentialRecovery(context, true));
+            startup.run();
+            assertEquals(0, context.starts);
+            startup.run();
+            startup.run();
+            assertEquals(1, context.starts);
+
+            AlphaApplication.resumeAfterCredentialRecovery(context, false);
+            setUserForeground(false);
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            setUserForeground(true);
+            RuntimeUpdatePause.configureStartAdmission(() -> false);
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            RuntimeUpdatePause.configureStartAdmission(() -> true);
+            assertEquals(1, context.starts);
+
+            AlphaAgentService.stopForOwner(context);
+            AlphaAgentService.resetAutoStartStateForTest();
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(1, context.starts);
+
+            store.signOut();
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            assertEquals(1, context.starts);
+            signIn(store, "bob", "second");
+            AlphaApplication.resumeAfterCredentialRecovery(context, true);
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            assertEquals(2, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/agent/index.md, "An unreadable credential store pauses startup and preserves the current account"
+    @Test
+    public void aDeferredCloudWakeDoesNotRepeatOrFailTheCredentialNotification() {
+        var context = new CloudStarts(app);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        try {
+            context.restricted = true;
+            AlphaAgentService.onCloudCredentialNotice(context, true);
+            assertEquals(1, context.starts);
+            assertEquals("alice", store.current().account().userId());
+            context.restricted = false;
+            AlphaAgentService.onCloudCredentialNotice(context, true);
+            assertEquals(2, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
     @Test
     public void corruptJournalAndMissingKeyNeverBecomeASignedOutDeviceBeforeRecovery() {
         Journal journal = new Journal();
