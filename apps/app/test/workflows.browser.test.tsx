@@ -778,6 +778,9 @@ it.each([
     expect(world.workflows.changes).toHaveLength(0);
     expect(world.workflows.phoneWrites).toHaveLength(0);
     expect(world.workflows.run).toBe(false);
+  } else {
+    await expect.element(action("Workflow actions")).toBeEnabled();
+    expect(fields()?.controls.some(({ label }) => label === "Workflow actions")).toBe(false);
   }
   await edit.click();
   const input = page.getByRole("textbox", { name: "Name", exact: true });
