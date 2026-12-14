@@ -32,6 +32,7 @@ import * as Timers from "../gen/app__clock__timers.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import { dictate } from "../src/assistant/dictation.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import assistant from "../src/assistant/index.tsx";
 import files from "../src/files/index.tsx";
 import maps from "../src/maps/index.tsx";
@@ -149,6 +150,28 @@ afterEach(async () => {
 });
 
 describe("Voice Bug 1 & Bug 3 journeys", () => {
+  it('Keeps both speech choices with the owner (spec/app/voice/route.md, "Story: Choose where speech is processed")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    localStorage.setItem("alpha/app/voice/index@2", JSON.stringify({
+      ...Voice.initial,
+      permission: { grant: "Granted", asked: true },
+      route: { ...Voice.initial.route, account: "OwnKey", key: 7 },
+    }));
+    const { alpha, area } = await talkingOnComposer(world, (state) => state.disclosing);
+    for (const label of ["Use on-device speech", "Use cloud speech"]) {
+      const words = `Press ${label}`;
+      const offer = screenShown("home", 1, false, true, false, words);
+      expect(offer?.description.controls.find((one) => one.label === label)).toMatchObject({ disabled: true });
+      const visit = screenVisit(offer, words);
+      for (const reviewed of [false, true]) {
+        expect(screenRunNow({ type: "screen_press", label }, reviewed, visit)).toBe("ControlNotRun");
+      }
+    }
+    expect(world.voice.startLiveCaptureCalls).toBe(0);
+    await press("Use on-device speech");
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.route.declined && !state.disclosing);
+  });
+
   // spec/app/voice/index.md, "After a restart only the account and the owner's answer to the disclosure remain"
   it("retains Voice settings from before the recorder kept its preparation state", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
