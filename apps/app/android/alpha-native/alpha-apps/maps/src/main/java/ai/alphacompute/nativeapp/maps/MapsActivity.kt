@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
@@ -518,13 +519,12 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     )
                 }
 
-                BackHandler(enabled = editor == null && (uiState.activeSheet != MapsSheet.NONE || uiState.isNavigating)) {
+                val focus = LocalFocusManager.current
+                BackHandler(enabled = editor == null && uiState.canGoBack) {
                     if (!active()) return@BackHandler
-                    when {
-                        uiState.isNavigating -> store.stopNavigation()
-                        uiState.activeSheet == MapsSheet.DIRECTIONS -> store.clearDirections()
-                        else -> store.setActiveSheet(MapsSheet.NONE)
-                    }
+                    focus.clearFocus()
+                    if (store.uiState.value.isLocatingUser) task.dismissStatus()
+                    store.goBack()
                 }
 
                 val activePlace = uiState.selectedPlace
@@ -573,7 +573,12 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     onSetMapStyle = { if (active()) store.setMapStyle(it) },
                     onRecenterGps = { if (active()) handleGpsRecenterTap(visit) },
                     onLongPressMap = { if (active()) store.dropPin(it) },
-                    onSelectPlace = { if (active()) store.selectPlace(it) },
+                    onSelectPlace = { place ->
+                        val current = store.uiState.value
+                        if (placeActions() && current.activeSheet == MapsSheet.SEARCH_RESULTS &&
+                            current.searchResults === shown.searchResults && current.searchResults.any { it === place }
+                        ) store.selectPlace(place)
+                    },
                     onSelectSavedPlace = {
                         if (placeActions() && store.uiState.value.offersSavedPlace(shown, it)) store.selectSavedPlace(it)
                     },

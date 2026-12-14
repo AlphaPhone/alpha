@@ -68,6 +68,9 @@ data class MapsUiState(
     val activeStepIndex: Int = 0,
     val statusMessage: String? = null,
 ) {
+    internal val canGoBack: Boolean
+        get() = isNavigating || activeSheet != MapsSheet.NONE || isSearching || searchQuery.isNotEmpty()
+
     val userLocation: GeoPoint? get() = userFix?.point
     val userAccuracyMeters: Float? get() = userFix?.accuracyMeters
 
@@ -206,11 +209,13 @@ class MapsStore(
     }
 
     fun updateSearchQuery(query: String) {
+        if (_uiState.value.isNavigating) return
         if (query != _uiState.value.searchQuery) retireRequest()
         _uiState.update { it.searchedText(query) }
     }
 
     fun clearSearch() {
+        if (_uiState.value.isNavigating) return
         retireRequest()
         _uiState.update { it.clearedSearch() }
     }
@@ -242,17 +247,39 @@ class MapsStore(
         statusMessage = null,
     )
 
+    private fun MapsUiState.withoutPlace(sheet: MapsSheet = MapsSheet.NONE) = copy(
+        activeSheet = sheet,
+        selectedPlace = null,
+        activeRoute = null,
+        routeFromFix = false,
+        beyondTurn = false,
+        activeStepIndex = 0,
+        isNavigating = false,
+        statusMessage = statusMessage?.takeUnless { it == TEMPORARY_NAME },
+    )
+
+    // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
+    internal fun openSearch(query: String, fetching: Boolean = false) {
+        _uiState.update {
+            if (it.isNavigating) it else it.withoutPlace().clearedSearch().copy(searchQuery = query.trim(), isSearching = fetching)
+        }
+    }
+
     suspend fun submitSearch(
         explicitQuery: String = _uiState.value.searchQuery,
         searchCenter: GeoPoint? = null,
-    ): List<MapPlace> = search(explicitQuery, retireRequest(), searchCenter)
+    ): List<MapPlace> {
+        if (uiState.value.isNavigating) return emptyList()
+        return search(explicitQuery, retireRequest(), searchCenter)
+    }
 
     internal suspend fun search(explicitQuery: String, request: Long, searchCenter: GeoPoint? = null): List<MapPlace> {
-        if (request != requestId) return emptyList()
+        if (request != requestId || uiState.value.isNavigating) return emptyList()
         val trimmed = explicitQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
 
         val directCoord = MapsProjection.parseCoordinateQuery(trimmed)
+        openSearch(if (directCoord == null) trimmed else "", fetching = directCoord == null)
         if (directCoord != null) {
             val pin = MapPlace(
                 id = "pin-${nowMs()}-${++idCounter}",
@@ -266,13 +293,6 @@ class MapsStore(
             return listOf(pin)
         }
 
-        _uiState.update {
-            it.clearedSearch().copy(
-                searchQuery = trimmed,
-                isSearching = true,
-                statusMessage = null,
-            )
-        }
         val outcome = try {
             val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
             val area = near?.let { MapsSearchArea(it, trimmed) }
@@ -312,7 +332,8 @@ class MapsStore(
     }
 
     fun selectPlace(place: MapPlace, centerCamera: Boolean = true) {
-        retireRequest()
+        if (uiState.value.isNavigating) return
+        if (uiState.value.isSearching) clearSearch() else retireRequest()
         showPlace(place, centerCamera)
     }
 
@@ -609,7 +630,7 @@ class MapsStore(
 
     fun startNavigation(shown: RoutePlan? = uiState.value.activeRoute): Boolean {
         val state = uiState.value
-        if (shown == null || state.activeRoute !== shown || state.isLoadingRoute || state.isNavigating ||
+        if (shown == null || state.activeRoute !== shown || state.isSearching || state.isLoadingRoute || state.isNavigating ||
             state.activeSheet != MapsSheet.DIRECTIONS || shown.mode != state.travelMode || state.selectedPlace == null
         ) return false
         if (!state.selectedPlace.canRequestDirections || !shown.supportsGuidance || !state.routeFromFix) {
@@ -625,7 +646,7 @@ class MapsStore(
             showStatusMessage("Your starting point changed. Request directions again.")
             return false
         }
-        return _uiState.compareAndSet(state, state.copy(
+        return replaceScreenState(state, state.copy(
             isNavigating = true,
             beyondTurn = false,
             activeStepIndex = 0,
@@ -634,7 +655,7 @@ class MapsStore(
             zoom = state.zoom.coerceAtLeast(16.0),
             isFollowingUser = true,
             statusMessage = null,
-        ))
+        )) != null
     }
 
     fun advanceNavigationStep() {
@@ -751,15 +772,28 @@ class MapsStore(
         }
     }
 
+    // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
+    internal fun goBack() {
+        val shown = uiState.value
+        when {
+            shown.isNavigating -> stopNavigation()
+            shown.activeSheet == MapsSheet.DIRECTIONS -> clearDirections()
+            shown.activeSheet == MapsSheet.PLACE_DETAIL && shown.searchResults.isNotEmpty() -> {
+                retireRequest()
+                _uiState.update { it.withoutPlace(MapsSheet.SEARCH_RESULTS) }
+            }
+            shown.activeSheet == MapsSheet.PLACE_DETAIL || shown.activeSheet == MapsSheet.SAVED_PLACES ->
+                setActiveSheet(MapsSheet.NONE)
+            shown.canGoBack -> clearSearch()
+        }
+    }
+
     fun setActiveSheet(sheet: MapsSheet) {
         retireRequest()
         _uiState.update { state ->
-            state.copy(
+            if (sheet == MapsSheet.NONE) state.withoutPlace() else state.copy(
                 activeSheet = sheet,
-                selectedPlace = if (sheet == MapsSheet.NONE) null else state.selectedPlace,
                 statusMessage = state.statusMessage?.takeUnless { it == TEMPORARY_NAME && sheet != MapsSheet.PLACE_DETAIL },
-                activeRoute = if (sheet == MapsSheet.NONE) null else state.activeRoute,
-                isNavigating = if (sheet == MapsSheet.NONE) false else state.isNavigating,
             )
         }
     }
@@ -1209,6 +1243,7 @@ object MapsAgentOpenHandler {
         suspend fun search(query: String, center: GeoPoint? = null): List<MapPlace>? {
             val request = store.retireRequest()
             if (center == null && store.currentLocation() == null) {
+                store.openSearch(query)
                 val fix = awaitLocation()
                 if (request != store.requestId) {
                     refuse()

@@ -31,11 +31,12 @@ class MapsGuidanceTest {
     private var response = route
     private var delay: CompletableDeferred<Unit>? = null
     private var requests = 0
+    private var results: CompletableDeferred<MapsSearchOutcome>? = null
     private val remote = object : MapsRemoteService {
         override fun connect() = Unit
         override fun disconnect() = Unit
         override suspend fun searchPlaces(query: String, near: GeoPoint?) =
-            MapsSearchOutcome(emptyList(), MapsDataSource.ALPHA_CLOUD, "")
+            results?.await() ?: MapsSearchOutcome(emptyList(), MapsDataSource.ALPHA_CLOUD, "")
 
         override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
             requests++
@@ -58,6 +59,90 @@ class MapsGuidanceTest {
     private fun owner(letter: Char, epoch: Long = 1) = requireNotNull(ResidentSession.read(
         """{"state":"running","ownerScope":"${letter.toString().repeat(64)}","epoch":$epoch}""",
     ))
+
+    // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
+    @Test
+    fun directionsSearchWithdrawsTheOldStartAndCannotReplaceANewerJourney() = runTest {
+        preview()
+        val old = requireNotNull(state.activeRoute)
+        val gate = CompletableDeferred<MapsSearchOutcome>()
+        results = gate
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.handleParsedIntent(ParsedMapsIntent(query = "Museum Square", startNavigation = true))
+        }
+        assertTrue(state.isSearching)
+        assertNull(state.activeRoute)
+        assertNull(state.selectedPlace)
+        assertFalse(store.startNavigation(old))
+        store.dropPin(end, "Chosen instead")
+        assertEquals("", state.searchQuery)
+        assertEquals(route, store.requestDirectionsToSelected())
+        assertTrue(store.startNavigation())
+        val guiding = state
+        val late = MapPlace("old", "Museum Square", point = GeoPoint(0.0, 0.02))
+        gate.complete(MapsSearchOutcome(listOf(late), MapsDataSource.ALPHA_CLOUD, ""))
+        pending.await()
+        assertTrue(store.submitSearch("0,0.02").isEmpty())
+        store.updateSearchQuery("Delayed keystroke")
+        store.clearSearch()
+        store.selectPlace(late)
+        assertTrue(state === guiding)
+        assertEquals(2, requests)
+    }
+
+    @Test
+    fun backDuringAnAgentLocationWaitRejectsTheDelayedSearchBeforeItCanRun() = runTest {
+        store.dropPin(end)
+        assertEquals(route, store.requestDirectionsToSelected(explicitOrigin = start))
+        val location = CompletableDeferred<GeoPoint?>()
+        val ask = VerifiedAgentOpen("alpha://maps/search?q=Monument", null, 0, null, null)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            MapsAgentOpenHandler.apply(store, ask) { location.await() }
+        }
+        assertNull(state.activeRoute)
+        assertEquals("Monument", state.searchQuery)
+        assertTrue(state.canGoBack)
+        store.goBack()
+        location.complete(start)
+        assertFalse(pending.await())
+        assertFalse(state.canGoBack)
+        assertEquals("", state.searchQuery)
+        assertNull(state.selectedPlace)
+    }
+
+    // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
+    @Test
+    fun backRestoresTheAnsweredSearchThenClearsItsMarkersAndAttribution() = runTest {
+        val place = MapPlace("museum", "Museum Square", point = end)
+        val answer = MapsSearchOutcome(listOf(place), MapsDataSource.ALPHA_CLOUD, "Source")
+        results = CompletableDeferred(answer)
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(start, 10f)
+        store.selectPlace(store.submitSearch("Museum Square").single())
+        assertEquals(route, store.requestDirectionsToSelected())
+        assertTrue(store.startNavigation())
+        store.goBack()
+        assertFalse(state.isNavigating)
+        assertEquals(MapsSheet.DIRECTIONS, state.activeSheet)
+        assertEquals(route, state.activeRoute)
+        store.goBack()
+        assertEquals(MapsSheet.PLACE_DETAIL, state.activeSheet)
+        assertEquals(place, state.selectedPlace)
+        assertNull(state.activeRoute)
+        store.goBack()
+        assertEquals(MapsSheet.SEARCH_RESULTS, state.activeSheet)
+        assertNull(state.selectedPlace)
+        assertEquals(answer.places, state.searchResults)
+        assertEquals("Museum Square", state.searchQuery)
+        assertEquals("Source", state.searchAttribution)
+        store.goBack()
+        assertEquals(MapsSheet.NONE, state.activeSheet)
+        assertFalse(state.canGoBack)
+        assertTrue(state.searchResults.isEmpty())
+        assertEquals("", state.searchQuery)
+        assertNull(state.searchSource)
+        assertEquals("", state.searchAttribution)
+    }
 
     @Test
     fun rotationPreservesGuidanceButAnotherOwnerClearsTheWholeVisitAndKeepsDevicePins() = runTest {
