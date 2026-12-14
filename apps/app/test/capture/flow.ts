@@ -11,6 +11,11 @@ export type Citation = `spec/${string}.md, "Story: ${string}"`;
 /** The page a flow runs: an Alpha image's, with the fake phone's plugins, or a plain browser's. */
 export type Device = "phone" | "browser";
 
+export type ControlGap =
+  | { readonly kind: "ambiguous" }
+  | { readonly kind: "absent"; readonly reason: "no-offer" | "not-seen" | "wrong-role" | "unbound" | "not-offered"
+    | "mismatch" | "disabled-offer" | "no-action" | "not-exposed" | "refused" };
+
 /** Ask Alpha's offer beside the touch targets in one settled frame. Only missing or ambiguous actions have viewport bounds. */
 export interface ControlAudit {
   readonly surface: AlphaSurface["mode"];
@@ -21,12 +26,11 @@ export interface ControlAudit {
   readonly truncated?: boolean;
   readonly namedOnly: number;
   readonly counts: Readonly<Record<"direct" | "answer" | "review" | "absent" | "ambiguous" | "ownerOnly" | "protected" | "selected" | "partial" | "disabled", number>>;
-  readonly gaps: readonly {
-    readonly kind: "absent" | "ambiguous";
+  readonly gaps: readonly (ControlGap & {
     readonly role: "press" | "fill";
     readonly behindMenu?: true;
     readonly bounds: readonly [x: number, y: number, width: number, height: number];
-  }[];
+  })[];
 }
 
 export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyof ControlAudit["counts"] };
