@@ -280,7 +280,7 @@ public class MainActivity extends BridgeActivity {
   if (isHome(getIntent())) SmsNoticeOpenRequest.clear();
   captureNavigationOpen(getIntent());
   registerPlugin(AlphaAgentPlugin.class);
-  registerPlugin(ai.eliza.plugins.signin.ElizaSignInPlugin.class);
+  registerPlugin(AlphaSignInPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaCloudPlugin.class);
   registerPlugin(ai.eliza.plugins.securestore.SecureStorePlugin.class);
   registerPlugin(AlphaSystemPlugin.class);
