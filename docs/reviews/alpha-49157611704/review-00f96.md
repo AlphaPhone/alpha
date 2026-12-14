@@ -1,0 +1,7 @@
+# [Alpha #3027](https://github.com/AlphaPhone/alpha/pull/3027) · Owner-only history addendum
+
+This supersedes the earlier completed-history menu recommendation. On 00f96f07ef the governing spec/app/assistant/context.md:1250–1252 allows Ask Alpha to open Workflow actions only on idle details. The owner keeps that menu on history. Preserve History.tsx’s idleDetail check including !describesHistory and renameTarget, plus the browser assertion that the enabled history menu is absent from offered controls. Omit the older renameSource and history-menu expansion.
+
+Keep the second commit’s e09c2f3144..266d908373 delta. Read-only three-way comparison shows no conflicts for that delta. For a full merge the two conflicting hunks take develop’s editable and rename definitions and its order of equivalent browser assertions. Retain the guarded draft clearing after successful review and disabled Review when no longer editable.
+
+Keep historyBusy separate from unfinished. Removal requires loaded history, matching run owner and workflow, loaded run status, and neither a running entry nor a kept Run now. Preserve disabled Remove and Send again during a pending run, and the deferred HTTP 409 case. Sync prototype/domains/notes-workflows.js:2111 with the Android delay warning already in Lifecycle.tsx. Verify idle detail rename, owner-only history, edited-draft approval, and pending-run removal together. Static review only.

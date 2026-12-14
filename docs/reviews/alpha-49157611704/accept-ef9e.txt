@@ -1,0 +1,22 @@
+Alpha integration ef9e71e86aeab7a7f63f86cc1a65d8c00b217d9c
+Acceptance a626c944463e45bebaec0ad5bb83945cabc2ad5b
+pnpm accept --timings
+Passed records {"model": 224, "always": 219, "replay": 219, "sometimes": 1741, "types": 5, "proof": 221, "traces": 1, "tests": 12, "explore": 2, "prototype": 1, "review": 224}
+✓ traces    apps/app: test/drivers/app__control.ts: 1 saved counterexamples, 17 model paths, 7 journeys, 150 walks of seed 1 (10/10 transitions accepted, 10/10 refused) agree with spec/app/control/index.md; effects checked where out is reported
+✓ tests     pass
+✓ tests     apps/agent: pass
+✓ tests     apps/app: pass
+✓ tests     apps/cloud: pass
+✓ tests     apps/site: pass
+✓ explore   apps/app: index.html: 556 actions in 60 s broke no property of test/bombadil.ts (pnpm run start)
+✓ explore   apps/site: index.html: 164 actions in 60 s broke no property of test/bombadil.ts (pnpm run start)
+next: all green
+
+timings:
+  generation   4.91s
+  simulation   4.10s
+  types        0.66s
+  proof        0.91s
+  explore      1204.43s
+  tests        1120.10s
+  traces       1.85s

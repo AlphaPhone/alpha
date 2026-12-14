@@ -1,0 +1,11 @@
+# Alpha story review through eb946292b5
+
+**Accept the transcript retry rule. Accept workflow rename once the completed-run fix is integrated.** From `34d3ef4c25` to `eb946292b5`, only the two prose passages in `spec/app/assistant/context.md` changed. The other spec diff records prior approvals in `spec/lock.json`. No Quint predicate or proof changed in this range.
+
+**Workflow rename.** The new approval rule matches the standalone editor. Owner input replaces the draft identity and selects `workflows-rename-edited`. An approved fill keeps that layer. The bridge and Android IPC require destructive review for the exact field replacement or Cancel. The overlay distinguishes these decisions. The browser and Android tests reject stale offers after typing and restoring a value, unreviewed actions, extra values and invalid carriers. Only the owner can submit or save. The unchanged workflow model still protects the reviewed request with `Q::canFile` and retains its name length on confirmation.
+
+**Outstanding on raw develop.** An idle editable routine with a completed run still loses Workflow actions in History.tsx and ThinNotesObservation.java. fix-add2.patch addresses this and extends the owner approval cases to both routine layers. None of its five target files changed between `add2b1bb59` and `eb946292b5`. The integrated revision needs the combined regression run.
+
+**Reviewed mail and voice-note transcript.** In assistant.vibe, a failed or unresolved support check now refuses before the transcript can be retired as stale. The refusal restores the held draft. Resending checks support, ownership, chat, selected note identity, revision and sensitivity. A changed note, visit or owner retires the chip separately. The existing Quint predicates require structured attachment support and the exact nonsensitive note. Draft retention is covered by implementation and tests. The new Notes case checks a failed status retry, zero outgoing text or metadata, intact chip and request, then one recovered send with only the original words and structured note flag. Existing Inbox tests cover unsupported peers and renewed support checks.
+
+Source review only. No tests, builds, acceptance or remote calls. No additional blockers found.
