@@ -73,6 +73,7 @@ export interface CalendarScene {
   /** While set, each read of `/api/lifeops/calendar/calendars` waits for its release, kept here in the order the reads came. */
   holdCalendars?: boolean;
   readonly heldCalendars: Array<() => void>;
+  onCalendarsHeld?: () => void;
   /** While set, each read of `/api/approvals` answers the list as it was when read, once released; the releases are kept here in the order the reads came, and how many answered. */
   holdApprovals?: boolean;
   readonly heldApprovals: Array<() => void>;
@@ -350,7 +351,9 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
         if (scene.down || scene.calendarsDown) return Response.json({ error: "starting" }, { status: 503 });
         return Response.json({ calendars: calendarsOf(scene) });
       };
-      return heldWhile(scene.holdCalendars, scene.heldCalendars, answer);
+      const pending = heldWhile(scene.holdCalendars, scene.heldCalendars, answer);
+      if (scene.holdCalendars) scene.onCalendarsHeld?.();
+      return pending;
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== `${base}/events`) return;

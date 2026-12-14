@@ -2236,9 +2236,12 @@ describe("on a phone", () => {
     const world = morning(true);
     world.calendar.summary = "Previous owner's private calendar";
     world.calendar.holdCalendars = true;
+    const listing = Promise.withResolvers<void>();
+    world.calendar.onCalendarsHeld = listing.resolve;
     const { alpha } = await open(world, only("view:Calendar"));
     await openCalendar(alpha);
-    await vi.waitFor(() => expect(world.calendar.heldCalendars.length).toBeGreaterThan(0));
+    await listing.promise;
+    expect(world.calendar.heldCalendars.length).toBeGreaterThan(0);
     const published: string[] = [];
     const stop = shown.subscribe(() => published.push(...shown.listedCalendars().map((entry) => entry.summary ?? "")));
     onTestFinished(stop);
