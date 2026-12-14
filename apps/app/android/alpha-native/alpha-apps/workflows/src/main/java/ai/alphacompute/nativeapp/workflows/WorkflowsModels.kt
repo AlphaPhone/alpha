@@ -161,7 +161,9 @@ enum class SchedulePreset(val label: String, val cronDays: String) {
     WEEKDAYS("Weekdays", "1-5"),
     WEEKENDS("Weekends", "0,6"),
     WEEKLY_MONDAY("Mondays", "1"),
-    ONCE("One-time", ""),
+    ONCE("One-time", "");
+
+    internal fun select(draft: ScheduledWorkflowDraft) = draft.copy(preset = this)
 }
 
 data class ScheduledWorkflowDraft(

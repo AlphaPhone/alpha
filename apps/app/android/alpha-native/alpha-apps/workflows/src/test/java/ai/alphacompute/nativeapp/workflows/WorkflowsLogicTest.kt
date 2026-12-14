@@ -420,7 +420,8 @@ class WorkflowsLogicTest {
         assertFalse(editContext.toBoundedSnapshotJson().contains("evening-wrap"))
         val frames = WorkflowsScreenFrames()
         val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
-        val visible = WorkflowEditorField.entries.map { it.label }.toSet() + setOf("Close editor", "Review workflow")
+        val visible = WorkflowEditorField.entries.map { it.label }.toSet() +
+            SchedulePreset.entries.map { it.label } + setOf("Close editor", "Cancel", "Review workflow")
         assertNull(actions.offer(Any(), frames.capture(store.uiState.value, visible)))
         store.updateEditorDraft {
             it.copy(
@@ -590,7 +591,23 @@ class WorkflowsLogicTest {
         store.updateEditorDraft { it.copy(timeInput = "08:30") }
         render(timing)
         assertEquals(false, actions.perform(assistant, frame(), staleTime, ScreenInput.Fill("18:00")))
-        store.updateEditorDraft { it.copy(preset = SchedulePreset.ONCE) }
+        val presets = setOf("Daily", "Weekdays", "Weekends", "Mondays", "One-time")
+        val scheduleControls = editor + time + presets + "Cancel"
+        render(scheduleControls)
+        assertEquals(setOf("Daily"), selected())
+        assertEquals(presets - "Daily" + setOf("Close editor", "Cancel"),
+            offer().targets.filter { it.role == "button" }.map { it.label }.toSet())
+        assertEquals(false, act("Daily").await())
+        val clippedOnce = offer().targets.single { it.label == "One-time" }.id
+        render(scheduleControls - "One-time")
+        assertEquals(false, actions.perform(assistant, frame(), clippedOnce, ScreenInput.Press))
+        render(scheduleControls)
+        val change = act("One-time")
+        render(scheduleControls - "One-time")
+        assertFalse(change.isCompleted)
+        render(scheduleControls)
+        assertEquals(true, change.await())
+        assertEquals(setOf("One-time"), selected())
         render(editor + time)
         assertFalse(offer().targets.any { it.label == date })
         render(timing)
@@ -604,6 +621,21 @@ class WorkflowsLogicTest {
         assertFalse(dated.isCompleted)
         render(timing)
         assertEquals(true, dated.await())
+        assertEquals(once.copy(onceDate = "2032-02-29"), store.uiState.value.editorDraft)
+        render(scheduleControls + date)
+        val staleDate = offer().targets.single { it.label == date }.id
+        val staleCancel = offer().targets.single { it.label == "Cancel" }.id
+        val weekdays = act("Weekdays")
+        render(scheduleControls + date)
+        assertEquals(true, weekdays.await())
+        assertEquals(setOf("Weekdays"), selected())
+        assertFalse(offer().targets.any { it.label == date })
+        assertEquals(false, actions.perform(assistant, frame(), staleDate, ScreenInput.Fill("2033-05-07")))
+        assertEquals(false, actions.perform(assistant, frame(), staleCancel, ScreenInput.Press))
+        assertEquals(once.copy(preset = SchedulePreset.WEEKDAYS, onceDate = "2032-02-29"), store.uiState.value.editorDraft)
+        val restoreOnce = act("One-time")
+        render(scheduleControls + date)
+        assertEquals(true, restoreOnce.await())
         assertEquals(once.copy(onceDate = "2032-02-29"), store.uiState.value.editorDraft)
         val interrupted = act(time, ScreenInput.Fill("18:45"))
         frames.leave()
@@ -619,6 +651,17 @@ class WorkflowsLogicTest {
         val discard = act("Close editor")
         render(home)
         assertEquals(true, discard.await())
+        assertNull(store.uiState.value.editorDraft)
+        val reopenAdd = act("Add to Workflows")
+        render(add)
+        assertEquals(true, reopenAdd.await())
+        val digest = act("Scheduled digest")
+        render(setOf("Cancel"))
+        assertEquals(true, digest.await())
+        val cancel = act("Cancel")
+        assertFalse(cancel.isCompleted)
+        render(home)
+        assertEquals(true, cancel.await())
         assertNull(store.uiState.value.editorDraft)
         assertTrue(probe.requests.isEmpty())
 
@@ -1323,7 +1366,7 @@ class WorkflowsLogicTest {
         store.updateEditorDraft { it.copy(preset = SchedulePreset.WEEKDAYS, timeInput = "9:45 PM") }
         val draft = requireNotNull(store.uiState.value.editorDraft)
         val frames = WorkflowsScreenFrames()
-        fun frame() = frames.capture(store.uiState.value, setOf("Name", "Instructions", "Review workflow"))
+        fun frame() = frames.capture(store.uiState.value, setOf("Name", "Instructions", "Weekdays", "One-time", "Cancel", "Review workflow"))
         val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames, this) }
         val assistant = Any()
         val target = requireNotNull(actions.offer(assistant, frame())).targets.single { it.label == "Review workflow" }

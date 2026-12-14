@@ -1682,7 +1682,9 @@ private fun OgScheduledWorkflowEditorOverlay(
                         SchedulePreset.entries.forEach { preset ->
                             val selected = draft.preset == preset
                             Surface(
-                                onClick = { onUpdateDraft { it.copy(preset = preset) } },
+                                selected = selected,
+                                onClick = { onUpdateDraft(preset::select) },
+                                modifier = Modifier.workflowControl(WorkflowLayer.EDITOR, preset.label),
                                 shape = CircleShape,
                                 color = if (selected) palette.foreground else palette.secondary,
                             ) {
@@ -1725,6 +1727,7 @@ private fun OgScheduledWorkflowEditorOverlay(
                         onClick = onCancel,
                         shape = CircleShape,
                         modifier = Modifier
+                            .workflowControl(WorkflowLayer.EDITOR, "Cancel")
                             .weight(1f)
                             .height(50.dp),
                     ) {

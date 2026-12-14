@@ -1331,6 +1331,22 @@ const schedulePresets = ["Daily", "Weekdays", "Weekends", "Mondays", "One-time"]
 const workflowDateLabel = "Date (YYYY-MM-DD)";
 const workflowTimeLabel = "Time (e.g. 09:00 or 8:30 AM)";
 
+P.workflowDraftReview = (label, value) => {
+  const scope = "It won’t save, schedule or run it.";
+  if (label === "Cancel") return "Workflows\n\nCancel discards the unsaved workflow.";
+  if (label === "Close editor") return "Workflows\n\nClosing the editor discards the unsaved workflow.";
+  if (schedulePresets.includes(label)) return `Workflows\n\nThis changes the schedule to “${label}” in the new draft. ${scope}`;
+  if (value !== undefined && ["Name", "Instructions", workflowDateLabel, workflowTimeLabel].includes(label)) {
+    return `${value}\n\nWorkflows\n\nThis edits the new draft. ${scope}`;
+  }
+};
+
+function workflowDraftAt(S, el) {
+  const draft = S.wf.nativeEditor;
+  if (P.nativeSuite && S.view === "Workflows" && S.wf.screen === "NativeEditor" &&
+      draft && el.dataset.nativeVisit === String(draft.revision)) return draft;
+}
+
 function workflowTime(value) {
   const parts = /^(\d{1,2})(?::([0-5]\d))? *(am|pm)?$/i.exec(value);
   if (!parts) return null;
@@ -1381,10 +1397,18 @@ function canReviewWorkflow(S) {
 function renderNativeWorkflowEditor(S) {
   const d = S.wf.nativeEditor;
   const ready = canReviewWorkflow(S);
+  const control = (label, review = true) => ({ ...ui.native(label, review), "data-native-visit": d.revision });
+  const scheduleChoice = (preset) => {
+    const selected = d.preset === preset;
+    return ui.chip({
+      label: preset, active: selected, act: "wf-editor-preset", id: "wf-editor-preset-" + preset.toLowerCase(),
+      attrs: { ...control(preset, !selected), "data-preset": preset, "aria-disabled": selected ? "true" : undefined },
+    });
+  };
   return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="wf-native-editor" data-native-title="New workflow">
     ${ui.header({
       title: "New workflow", detail: true, back: true, backLabel: "Close editor", backAct: "wf-close-editor",
-      backAttrs: { ...ui.native("Close editor", true), "data-native-visit": d.revision }, id: "wf-editor-header",
+      backAttrs: control("Close editor"), id: "wf-editor-header",
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
@@ -1397,10 +1421,7 @@ function renderNativeWorkflowEditor(S) {
             data-native-visit="${d.revision}" data-native-control="Instructions" data-native-review="true">${esc(d.instructions)}</textarea>
         </label>
         <div class="prod-field-label">Schedule</div>
-        <div class="prod-wrap">${schedulePresets.map((preset) => ui.chip({
-          label: preset, active: d.preset === preset, act: "wf-editor-preset", attrs: { "data-preset": preset },
-          id: "wf-editor-preset-" + preset.toLowerCase(),
-        })).join("")}</div>
+        <div class="prod-wrap">${schedulePresets.map(scheduleChoice).join("")}</div>
         ${d.preset === "One-time" ? `<label class="prod-field-group"><span class="prod-field-label">${workflowDateLabel}</span>
           <input class="field" value="${esc(d.date)}" data-input="wf-editor" data-field="date" data-proto-id="wf-editor-date"
             data-native-visit="${d.revision}" data-native-control="${workflowDateLabel}" data-native-review="true" />
@@ -1411,7 +1432,10 @@ function renderNativeWorkflowEditor(S) {
         </label>
         <div class="prod-meta">Time zone ${esc(d.timezone)}. New schedules start paused.</div>
         ${workflowTimingError(d) ? ui.alert({ variant: "warn", text: workflowTimingError(d), id: "wf-editor-error" }) : ""}
-        ${ui.button({ label: "Review workflow", act: "wf-review", disabled: !ready, attrs: ui.native(ready && "Review workflow"), id: "wf-review" })}
+        <div class="prod-row">
+          ${ui.button({ label: "Cancel", variant: "ghost", full: true, act: "wf-close-editor", attrs: control("Cancel"), id: "wf-editor-cancel" })}
+          ${ui.button({ label: "Review", ariaLabel: "Review workflow", full: true, act: "wf-review", disabled: !ready, attrs: control(ready && "Review workflow", false), id: "wf-review" })}
+        </div>
       </div>
     </div>
   </div>`;
@@ -1953,16 +1977,20 @@ P.registerDomain("notes-workflows", {
     },
     "wf-add-auto": (S) => startNativeWorkflow(S, false),
     "wf-add-digest": (S) => startNativeWorkflow(S, true),
-    "wf-close-editor": (S) => { S.wf.nativeEditor = null; S.wf.screen = "List"; },
+    "wf-close-editor": (S, el) => {
+      if (!workflowDraftAt(S, el)) return;
+      S.wf.nativeEditor = null;
+      S.wf.screen = "List";
+    },
     "wf-editor-preset": (S, el) => {
-      const draft = S.wf.nativeEditor;
+      const draft = workflowDraftAt(S, el);
       const preset = el.dataset.preset;
-      if (S.wf.screen !== "NativeEditor" || !draft || !schedulePresets.includes(preset)) return;
+      if (!draft || draft.preset === preset || !schedulePresets.includes(preset)) return;
       S.wf.nativeEditor = { ...draft, preset, revision: ++workflowRevision };
     },
-    "wf-review": (S, _el, ctx) => {
-      if (!canReviewWorkflow(S) || S.confirmDialog) return;
-      const draft = S.wf.nativeEditor;
+    "wf-review": (S, el, ctx) => {
+      const draft = workflowDraftAt(S, el);
+      if (!draft || !canReviewWorkflow(S) || S.confirmDialog) return;
       ctx.openConfirm({
         id: "wf-editor-review",
         title: "Save this workflow?",
@@ -2277,10 +2305,9 @@ P.registerDomain("notes-workflows", {
     "wf-bld": (S, el) => { if (S.wf.builder) S.wf.builder[el.dataset.field] = el.value; },
     "wf-search": (S, el) => { if (S.wf.filterSheetOpen) S.wf.searchQuery = el.value; },
     "wf-editor": (S, el) => {
-      const draft = S.wf.nativeEditor;
+      const draft = workflowDraftAt(S, el);
       const field = el.dataset.field;
-      if (S.wf.screen !== "NativeEditor" || !draft || !["name", "instructions", "time", "date"].includes(field) || (field === "date" && draft.preset !== "One-time")) return;
-      if (el.dataset.nativeVisit && el.dataset.nativeVisit !== String(draft.revision)) return;
+      if (!draft || !["name", "instructions", "time", "date"].includes(field) || (field === "date" && draft.preset !== "One-time")) return;
       S.wf.nativeEditor = { ...draft, [field]: el.value, revision: ++workflowRevision };
     },
     "wf-desc": (S, el) => { S.wf.describeInput = el.value; },

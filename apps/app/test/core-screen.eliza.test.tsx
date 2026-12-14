@@ -46,6 +46,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "slack", label: "Message", layer: "slack-composer", noun: "message" },
     { view: "telegram", label: "Message", layer: "telegram-composer", noun: "message" },
     { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
+    { view: "workflows", label: "Date (YYYY-MM-DD)", layer: "workflows-editor", noun: "workflow" },
     { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
     { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
     { view: "files", label: "Name", layer: "files-rename-draft", noun: "rename" },
@@ -58,7 +59,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "clock", label: "Timer label", layer: "clock-new-timer", noun: "timer" },
     { view: "wallet", label: "Pass title", layer: "wallet-add-pass", noun: "pass" },
   ] as const;
-  let view: (typeof draftThrough)[number]["view"] | "workflows" = "notes";
+  let view: (typeof draftThrough)[number]["view"] = "notes";
   let activeDraft: (typeof draftThrough)[number] | undefined;
   let draft: string;
   let prompts = false;
@@ -102,7 +103,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         return Promise.resolve({ screen: view === "files" && !activeDraft ? {
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
-        } : view === "workflows" ? {
+        } : view === "workflows" && !activeDraft ? {
           view: "workflows", layer: "workflows-filters",
           revision: actions.length + 1, lease, actionable: [0],
           controls: [
@@ -118,7 +119,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           ],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
-          controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
+          controls: [
+            { role: "field", label: activeDraft.label, consequence: "destructive", value: draft },
+            ...(view === "workflows" ? [{ role: "option", label: "One-time", value: "selected" }] : []),
+          ],
         } : notesPanel === "editor" ? {
           view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
@@ -326,6 +330,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const previous = `Private ${noun} draft`;
       draft = previous;
       const value = app === "messages" ? "Bring a jacket, then meet at the station"
+        : app === "workflows" ? "2032-02-29"
         : layer === "clock-edit-alarm" ? "Reviewed existing alarm" : `Reviewed ${app} ${noun}`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
@@ -343,6 +348,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
       expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
+      if (app === "workflows") {
+        const body: unknown = JSON.parse(turn?.asked ?? "{}");
+        expect(body).toMatchObject({ metadata: { screen: { controls: [
+          { role: "field", label },
+          { role: "option", label: "One-time", value: "selected" },
+        ] } } });
+      }
     }
   } finally {
     unplug();
