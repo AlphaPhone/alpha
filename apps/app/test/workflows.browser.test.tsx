@@ -64,6 +64,46 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
   });
 });
 
+// spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
+it.each([
+  { source: "Step 2", prefixAfter: "", suffixAfter: "" },
+  { source: "Step 1", prefixAfter: "Before", suffixAfter: "After" },
+])('Remove the last step while composing from $source (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async ({ source, prefixAfter, suffixAfter }) => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  await openOver(fakeWorld(world), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+  await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
+  for (const name of ["Add to Workflows", "More options", "Steps"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+  }
+  const text = page.getByRole("textbox", { name: "Text", exact: true });
+  for (const value of ["First input", "Second input"]) {
+    await text.fill(value);
+    await page.getByRole("button", { name: "Add step", exact: true }).click();
+    await expect.element(text).toHaveValue("");
+  }
+  await page.getByRole("combobox", { name: "Step", exact: true }).click();
+  await page.getByRole("option", { name: "Compose text", exact: true }).click();
+  const input = page.getByRole("combobox", { name: "Input from", exact: true });
+  await expect.element(input).toHaveTextContent("Step 2");
+  if (source === "Step 1") {
+    await input.click();
+    await page.getByRole("option", { name: source, exact: true }).click();
+    await expect.element(input).toHaveTextContent(source);
+  }
+  const prefix = page.getByRole("textbox", { name: "Prefix", exact: true });
+  const suffix = page.getByRole("textbox", { name: "Suffix", exact: true });
+  await prefix.fill("Before");
+  await suffix.fill("After");
+  await page.getByRole("button", { name: "Remove last step", exact: true }).click();
+  const steps = page.getByRole("list", { name: "Workflow steps", exact: true }).getByRole("listitem");
+  await expect.poll(() => steps.elements().length).toBe(1);
+  await expect.element(input).toHaveTextContent("Step 1");
+  await expect.element(prefix).toHaveValue(prefixAfter);
+  await expect.element(suffix).toHaveValue(suffixAfter);
+}, 30_000);
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Choose the date range in a launcher Calendar step (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
   onTestFinished(closeAll);

@@ -102,6 +102,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
 }) {
   const [operation, setOperation] = useState<DraftOperation>("supplied_text");
   const [source, setSource] = useState(0);
+  const [lastInput, setLastInput] = useState(0);
   const [text, setText] = useState("");
   const [suffix, setSuffix] = useState("");
   const [choices, setChoices] = useState<readonly string[]>([]);
@@ -117,6 +118,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   if (selected === undefined) return null;
   const from = prior.find((step) => step.id === source) ?? prior.at(-1);
   const first = selected === "supplied_text" || selected === "selected_notes" || selected === "selected_reminders" || selected === "calendar_range";
+  const inputId = first ? 0 : from?.id ?? 0;
   const asksForNoText = selected === "selected_reminders" || selected === "read_aloud";
   const resources = selected === "selected_notes" || selected === "calendar_range";
   const calendar = selected === "calendar_range";
@@ -126,7 +128,7 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
   const missing = resources ? choices.length === 0 || (calendar && (useRunDay ? dayCount === undefined : !text || !suffix || suffix <= text))
     : !asksForNoText && text.trim() === "" && selected !== "compose_draft";
   const submit = async () => {
-    const added = await onAdd(selected, first ? 0 : from?.id ?? 0, text, suffix, choices, useRunDay ? dayCount : undefined);
+    const added = await onAdd(selected, inputId, text, suffix, choices, useRunDay ? dayCount : undefined);
     setRejected(!added);
     if (added) {
       setText("");
@@ -159,11 +161,15 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     setText("");
     setSuffix("");
     setChoices([]);
-    setRelative(false);
-    setDays("1");
     revised();
   };
-  if (selected !== operation || (source !== 0 && from?.id !== source)) resetStep(selected);
+  // spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
+  if (lastInput !== inputId) setLastInput(inputId);
+  if (selected !== operation || (lastInput !== 0 && !prior.some((step) => step.id === lastInput))) {
+    resetStep(selected);
+    setRelative(false);
+    setDays("1");
+  }
   const chooseStep = (value: string) => {
     const chosen = options.find((item) => item === value);
     if (chosen !== undefined && chosen !== selected) resetStep(chosen);
