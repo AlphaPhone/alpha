@@ -292,6 +292,15 @@ Ask Alpha moves aside, the request cannot disclose the new window.
 A read for a virtual display cannot fall back to the phone's screen.
 A protected window can still report its protection state.
 
+After Ask Alpha moves aside, the phone checks that the session and
+acknowledged screen still match before sending input. On the phone's
+screen, gestures, scrolling, keys and global actions require the same
+focused window and observation. An interrupted launch stops before
+dispatch. If the phone loses authority while preparing a virtual display,
+it releases the unused display and leaves the previous session intact.
+An injected tap with an uncertain outcome is never replayed through
+accessibility.
+
 When **See screen** is on, Android's Assist visit or the opened pill binds
 Ask Alpha to the visible primary app window before the sheet takes focus.
 Turning sharing off or closing the sheet drops that capture. If the sheet
@@ -357,15 +366,31 @@ pure def lawFreshSharingCanDescribeAClearApp(grant: ScreenConsent, target: Snaps
   (grant.enabled and target.targetKind == AllowedApp and target.protection == ScreenClear)
     implies ambientBody(grant, grant, target) == ScreenContent
 
-pure def leasedTreeBody(c: ControlState, target: Snapshot, sameWindow: bool): ObservationBody =
-  if (c.pending.active and c.pending.op == OpReadTree and c.pending.boundSnapId == c.foreground.snapId
-      and c.pending.boundAppId == target.appId and sameWindow and target.targetKind == AllowedApp
-      and not(screenProtected(target.protection))) ScreenContent
+pure def stillBound(c: ControlState, target: Snapshot, sameWindow: bool, sameSession: bool): bool =
+  sameSession and c.pending.active and c.lease.status == LeaseActive
+    and not(c.killed) and not(c.needsReconcile) and c.takeover == TakeoverNone
+    and target.protection == ScreenClear and target.targetKind != BlockedApp
+    and (requiresSnapshot(c.pending.op) implies (
+      sameWindow and target == c.foreground and target.targetKind == AllowedApp
+        and c.pending.boundAppId == target.appId and c.pending.boundSnapId == target.snapId
+    ))
+
+pure def lawInputCannotFollowAReplacedView(c: ControlState, target: Snapshot, sameWindow: bool, sameSession: bool): bool =
+  stillBound(c, target, sameWindow, sameSession) implies (
+    sameSession and not(c.killed) and c.takeover == TakeoverNone and not(screenProtected(target.protection))
+      and (requiresSnapshot(c.pending.op) implies (
+        sameWindow and target.snapId == c.pending.boundSnapId and c.pending.boundAppId == target.appId
+          and c.foreground.snapId == c.pending.boundSnapId
+      ))
+  )
+
+pure def leasedTreeBody(c: ControlState, target: Snapshot, sameWindow: bool, sameSession: bool): ObservationBody =
+  if (c.pending.op == OpReadTree and stillBound(c, target, sameWindow, sameSession)) ScreenContent
   else TargetOnly
 
-pure def lawTreeReadCannotFollowAnotherWindow(c: ControlState, target: Snapshot, sameWindow: bool): bool =
-  leasedTreeBody(c, target, sameWindow) == ScreenContent implies (
-    sameWindow and c.pending.boundAppId == target.appId and c.pending.boundSnapId == c.foreground.snapId
+pure def lawTreeReadCannotFollowAnotherWindow(c: ControlState, target: Snapshot, sameWindow: bool, sameSession: bool): bool =
+  leasedTreeBody(c, target, sameWindow, sameSession) == ScreenContent implies (
+    sameSession and sameWindow and c.pending.boundAppId == target.appId and c.pending.boundSnapId == c.foreground.snapId
       and target.protection == ScreenClear and target.targetKind == AllowedApp
   )
 
@@ -397,6 +422,39 @@ pure def dispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId:
       displayId: c.lease.displayId,
     })),
   }
+```
+
+### Android keeps at most 64 entries per AppFunction result property and rejects nonfinite numbers in that prefix
+
+Before the phone includes an AppFunction result in a readback or receipt,
+it takes the first 64 entries of each repeated property in order. The same
+limit applies to text, numbers, booleans and nested documents. One value
+stays a scalar or a single document. If a retained number is NaN or either
+infinity, Android reports an invalid response and withholds the entire
+result. This does not determine whether the app performed the action.
+
+The position of the first nonfinite number counts from one, with zero
+meaning all values are finite.
+
+```quint
+pure val maxFunctionItems = 64
+pure val resultSizeValues = Set(0, 1, 2, 63, 64, 65, 4096)
+pure val firstNonFiniteValues = Set(0, 1, 63, 64, 65, 4096)
+
+pure def retainedFunctionItems(resultSize: int): int =
+  if (resultSize < 0) 0 else if (resultSize > maxFunctionItems) maxFunctionItems else resultSize
+
+pure def acceptsFunctionNumbers(resultSize: int, firstNonFinite: int): bool =
+  firstNonFinite >= 0 and firstNonFinite <= resultSize
+    and (firstNonFinite == 0 or firstNonFinite > retainedFunctionItems(resultSize))
+
+pure def lawFunctionResultPrefix(resultSize: int, firstNonFinite: int): bool =
+  val kept = retainedFunctionItems(resultSize)
+  kept >= 0 and kept <= maxFunctionItems
+    and ((resultSize >= 0 and resultSize <= maxFunctionItems) implies kept == resultSize)
+    and (resultSize > maxFunctionItems implies kept == maxFunctionItems)
+    and ((firstNonFinite >= 0 and firstNonFinite <= resultSize) implies
+      (acceptsFunctionNumbers(resultSize, firstNonFinite) == (firstNonFinite == 0 or firstNonFinite > maxFunctionItems)))
 ```
 
 ### The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry
