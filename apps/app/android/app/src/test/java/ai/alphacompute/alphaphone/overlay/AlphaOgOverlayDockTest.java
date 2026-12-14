@@ -493,6 +493,7 @@ public final class AlphaOgOverlayDockTest {
 
             controller.collapseSheet();
             assertEquals(View.VISIBLE, dockCancel.getVisibility());
+            assertFalse(controller.debugDockView().findViewById(R.id.alpha_overlay_chat_actions).isShown());
             assertTrue(controller.isTurnInFlight());
             assertTrue(controller.isPillShimmerActive());
 
@@ -1321,6 +1322,7 @@ public final class AlphaOgOverlayDockTest {
             View root = controller.debugRootView();
             View pill = root.findViewById(R.id.alpha_floating_pill);
             View kbBtn = root.findViewById(R.id.alpha_overlay_keyboard);
+            View actions = root.findViewById(R.id.alpha_overlay_chat_actions);
             View micBtn = root.findViewById(R.id.alpha_overlay_mic);
             View muteBtn = root.findViewById(R.id.alpha_overlay_mute);
             View pauseBtn = root.findViewById(R.id.alpha_overlay_pause);
@@ -1330,12 +1332,14 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
             assertEquals(View.GONE, kbBtn.getVisibility());
             assertEquals(View.VISIBLE, micBtn.getVisibility());
+            assertTrue(actions.isShown());
 
             controller.stowDockForTest();
             drainFrame();
             assertTrue(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
             assertEquals(View.GONE, kbBtn.getVisibility());
+            assertFalse(actions.isShown());
             assertEquals(View.GONE, micBtn.getVisibility());
             assertEquals("Show Ask Alpha", String.valueOf(root.findViewById(R.id.alpha_floating_pill).getContentDescription()));
 
@@ -1348,6 +1352,7 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(View.VISIBLE, cancelBtn.getVisibility());
             assertEquals(View.GONE, micBtn.getVisibility());
             assertEquals(View.GONE, kbBtn.getVisibility());
+            assertFalse(actions.isShown());
 
             controller.onVoicePausedChanged(true);
             controller.onVoiceState(false, "Paused");
@@ -1407,6 +1412,14 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+            assertTrue(actions.isShown());
+
+            controller.onControlState(true, "ai.alphacompute.native.notes", "Notes", 1, 2);
+            drainFrame();
+            assertFalse(actions.isShown());
+            controller.onControlState(false, "", "", 0, 0);
+            drainFrame();
+            assertTrue(actions.isShown());
 
             controller.onOverlayEnvironmentChanged(true, false, false);
             drainFrame();
@@ -1670,6 +1683,7 @@ public final class AlphaOgOverlayDockTest {
             controller.saveCustomPosition(new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 160));
             drainFrame();
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, controller.currentPlacement().placement());
+            assertFalse(pill.findViewById(R.id.alpha_overlay_chat_actions).isShown());
 
             long t3 = 7000L;
             MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 900f, 600f, 0);
@@ -2116,10 +2130,23 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
 
+            drainPlacementSettle();
+            pill.measure(
+                View.MeasureSpec.makeMeasureSpec(pill.getLayoutParams().width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.AT_MOST)
+            );
+            pill.layout(0, 0, pill.getMeasuredWidth(), pill.getMeasuredHeight());
+            View actions = pill.findViewById(R.id.alpha_overlay_chat_actions);
+            android.graphics.Rect target = new android.graphics.Rect();
+            actions.getDrawingRect(target);
+            ((ViewGroup) pill).offsetDescendantRectToMyCoords(actions, target);
+            assertFalse(target.isEmpty());
+            float x = target.exactCenterX();
+            float y = target.exactCenterY();
             long t3 = 9000L;
-            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 180f, micY, 0);
-            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 40L, MotionEvent.ACTION_MOVE, 210f, micY - 56f, 0);
-            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 80L, MotionEvent.ACTION_UP, 216f, micY - 64f, 0);
+            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 40L, MotionEvent.ACTION_MOVE, x + 30f, y - 56f, 0);
+            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 80L, MotionEvent.ACTION_UP, x + 36f, y - 64f, 0);
             pill.dispatchTouchEvent(d3);
             pill.dispatchTouchEvent(m3);
             pill.dispatchTouchEvent(u3);
@@ -2128,6 +2155,7 @@ public final class AlphaOgOverlayDockTest {
             u3.recycle();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertFalse(controller.debugRootView().findViewById(R.id.alpha_overlay_attach_sheet).isShown());
         } finally {
             controller.collapseToPill();
             controller.resetCustomPosition();

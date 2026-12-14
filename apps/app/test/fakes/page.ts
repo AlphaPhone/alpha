@@ -3,7 +3,7 @@ import { closedChoice } from "@repo/ui";
 import { currentSurface, parseView } from "../../src/surface.ts";
 import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
-import { type AuditedTarget, type ControlAudit, withheldDialog } from "../capture/flow.ts";
+import { type AuditedTarget, type ControlAudit, type ControlGap, withheldDialog } from "../capture/flow.ts";
 import { developedRecording } from "./notes.ts";
 import { plugIn, pressButton } from "./phone.ts";
 import type { EditPicture, PhotoEdit } from "./photos.ts";
@@ -32,6 +32,7 @@ function touchTarget(element: HTMLElement, overlay = false): DOMRect | undefined
   return hit(0.5, 0.5) || hit(0.1, 0.5) || hit(0.9, 0.5) || hit(0.5, 0.1) || hit(0.5, 0.9) ? box : undefined;
 }
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 /** Named requests on the front page, or one standalone read. No proposed action is dispatched. */
 async function auditControls(): Promise<ControlAudit> {
   const surface = currentSurface().mode;
@@ -106,7 +107,7 @@ async function auditControls(): Promise<ControlAudit> {
   const initial = standalone ? undefined : screenShown(name, 1, false, true, reviewWaits);
   const available = standalone ? thin?.offer?.view === name && thin.offer.layer !== `${name}-image-unavailable`
     : screenReadCommand("What am I looking at?", initial)?.kind === "describe";
-  function classify(element: HTMLElement, fill: boolean): keyof ControlAudit["counts"] {
+  function classify(element: HTMLElement, fill: boolean): Exclude<keyof ControlAudit["counts"], ControlGap["kind"]> | ControlGap {
     if (dom.isScreenTargetProtected(element)) return "protected";
     if (element.matches(":disabled") || element.closest("[aria-disabled=true]") || (fill && element.closest("[readonly],[aria-readonly=true]"))) return "disabled";
     if (dom.screenObserveOnly(element) || dom.screenControlVisit(element) === false) return "ownerOnly";
@@ -117,41 +118,45 @@ async function auditControls(): Promise<ControlAudit> {
       || (name === "drive" && !element.hasAttribute("data-alpha-drive-navigation")))) return "protected";
     const row = standalone && element.closest("[data-alpha-thin-row]");
     if (!dom.screenFullyVisible(element) || (row && !dom.screenFullyVisible(row))) return "partial";
-    if (!available || !seenControl) return "absent";
+    if (!available) return { kind: "absent", reason: "no-offer" };
+    if (!seenControl) return { kind: "absent", reason: "not-seen" };
     const role = !fill && closedChoice(element) ? "button" : seenControl.role;
-    if ((role === "field") !== fill) return "absent";
+    if ((role === "field") !== fill) return { kind: "absent", reason: "wrong-role" };
     const label = standalone && element instanceof HTMLTextAreaElement && element.placeholder === "Message"
       && (thin?.offer?.layer === "slack-composer" || thin?.offer?.layer === "telegram-composer") ? element.placeholder : seenControl.label;
     const words = fill ? `Fill ${label} with example` : `Press ${label}`;
     const captured = standalone ? undefined : screenShown(name, 1, false, true, reviewWaits, words);
     const offered = thin?.offer?.controls ?? captured?.description.controls ?? [];
     const [match, duplicate] = offered.filter((one) => (one.role === "field") === fill && one.label.toLowerCase() === label.toLowerCase());
-    if (duplicate) return "ambiguous";
-    if (!match || match.role !== role || match.label !== label || match.disabled) return "absent";
+    if (duplicate) return { kind: "ambiguous" };
+    if (standalone && !element.hasAttribute("data-alpha-thin-control")) return { kind: "absent", reason: "unbound" };
+    if (!match) return { kind: "absent", reason: "not-offered" };
+    if (match.role !== role || match.label !== label) return { kind: "absent", reason: "mismatch" };
+    if (match.disabled) return { kind: "absent", reason: "disabled-offer" };
     if (standalone) {
-      if (!element.hasAttribute("data-alpha-thin-control")) return "absent";
       if (match.role === "button" && thin?.reviewOffer?.controls.some((one) => one.label === label)) return "review";
-      if (!("id" in match && match.id)) return "absent";
+      if (!("id" in match && match.id)) return { kind: "absent", reason: "no-action" };
       return match.consequence ? "review" : "direct";
     }
-    if (captured?.place?.kind !== "dom" || !captured.place.exposed.has(element)) return "absent";
+    if (captured?.place?.kind !== "dom" || !captured.place.exposed.has(element)) return { kind: "absent", reason: "not-exposed" };
     const visit = screenVisit(captured, words);
     const run = screenRunNow(fill ? { type: "screen_fill", label, value: "example" } : { type: "screen_press", label }, false, visit);
-    return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : "absent";
+    return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : { kind: "absent", reason: "refused" };
   }
   const touched: AuditedTarget[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(targets)) {
     const box = touchTarget(element);
     if (!box) continue;
     for (const fill of closedChoice(element) ? [true, false] : [element.matches(fields) || element.isContentEditable]) {
-      const kind = classify(element, fill);
+      const outcome = classify(element, fill);
+      const kind = typeof outcome === "string" ? outcome : outcome.kind;
       counts[kind]++;
       if (!standalone && !available) touched.push({ element, kind });
       if (initial?.place?.kind === "dom" && (kind === "direct" || kind === "answer" || kind === "review")
         && !initial.place.exposed.has(element)) result.namedOnly++;
-      if (kind === "absent" || kind === "ambiguous") {
+      if (typeof outcome !== "string") {
         gaps.push({
-          kind, role: fill ? "fill" : "press",
+          ...outcome, role: fill ? "fill" : "press",
           ...(menu && page.contains(element) && !menu.contains(element) ? { behindMenu: true } : {}),
           bounds: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)],
         });

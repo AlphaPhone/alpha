@@ -735,7 +735,7 @@ export const assistant: AreaFlows = {
         await capture.shot("an empty conversation in the sheet");
         await control(page, "Minimize chat").click();
         await field(page).click();
-        await capture.shot("typing on the bar, raised above the keyboard");
+        await capture.shot("Ask Alpha focused on the Home bar in the browser");
         await field(page).fill("What's on my calendar this afternoon?");
         await capture.shot("a question written on the bar");
         await control(page, "Send").click();
@@ -2779,7 +2779,7 @@ export const assistant: AreaFlows = {
         await capture.shot("typing over Calendar");
         await page.setViewportSize({ width: 390, height: 520 });
         await page.waitForTimeout(800);
-        await capture.shot("the keyboard up: the page is the space above it, the composer still on top of it");
+        await capture.shot("Calendar and the composer in a browser viewport resized to 390 × 520");
         await page.setViewportSize({ width: 390, height: 844 });
         await page.waitForTimeout(800);
         const again = control(page, "Type");

@@ -625,6 +625,7 @@ async function askedOf(incoming: IncomingMessage): Promise<{ asked: Asked; filme
 const asked: Asked = { ...(flags.area === undefined ? {} : { area: flags.area }), ...(flags.flow === undefined ? {} : { flow: flags.flow }) };
 const suite = flags.controls ? loadSuiteRegistry().apps.filter(({ surface }) => surface === "app") : [];
 fs.mkdirSync(out, { recursive: true });
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 if (flags.controls) {
   if (flags.plan || flags.serve || flags.walkthrough) throw new Error("Control inventory needs a fresh phone walk");
   const shape = await walker("controls", Number(flags.workers ?? 2));
@@ -658,9 +659,12 @@ if (flags.controls) {
     const privateSignIns = flows.filter((one) => one.verifiedSignIn).length;
     const incomplete = flows.filter((one) => one.failed || (one.target === "overlay" ? !one.verifiedOverlay : !one.reached && !one.verifiedSignIn) || one.missing > 0);
     const readings = flows.flatMap(({ steps }) => steps.flatMap(({ controls }) => controls ? [controls] : []));
-    const gaps = readings.reduce((n, one) => n + one.gaps.length, 0);
+    const missingControls = readings.flatMap((reading) => reading.gaps);
+    const gaps = missingControls.length;
+    const grouped = Map.groupBy(missingControls, (gap) => gap.kind === "absent" ? gap.reason : gap.kind);
+    const gapsByReason = Object.fromEntries(Array.from(grouped, ([reason, entries]) => [reason, entries.length]));
     const namedOnly = readings.reduce((n, one) => n + one.namedOnly, 0);
-    const summary = { out, report, walks: flows.length, incomplete: incomplete.length, readings: readings.length, gaps, namedOnly, privateSignIns, launcherOnly, protectedOnly, unvisited, unmatched };
+    const summary = { out, report, walks: flows.length, incomplete: incomplete.length, readings: readings.length, gaps, gapsByReason, namedOnly, privateSignIns, launcherOnly, protectedOnly, unvisited, unmatched };
     process.stdout.write(flags.json ? `${JSON.stringify(summary)}\n` : `${readings.length} observations, ${gaps} missing or ambiguous controls, ${incomplete.length} incomplete walks, ${privateSignIns} verified private sign-ins, ${launcherOnly.length} launcher-only walks in ${report}\n`);
     if (!flows.length || incomplete.length || unvisited.length || unmatched.length) process.exitCode = 1;
   } finally {

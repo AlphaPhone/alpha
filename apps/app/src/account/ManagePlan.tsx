@@ -71,11 +71,15 @@ export function ManagePlan({ runtime, subscription, offers, refresh, manageBilli
         {eligibleChange && <Button variant="secondary" disabled={working} data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="reviewChange" onClick={() => act(target === "pro_monthly" ? "Upgrade" : "Downgrade")}>
           Switch to {next.name}
         </Button>}
-        {subscription.control.eligible && (subscription.control.action === "undo" || subscription.control.action === "cancel") &&
+        {subscription.control.eligible && subscription.control.action === "undo" &&
           <Button variant="secondary" disabled={working} consequence="outward"
-            data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint={subscription.control.action === "undo" ? "keepPlan" : "askCancel"}
-            onClick={() => act(subscription.control.action === "undo" ? "Keep" : "Cancel")}>
-            {subscription.control.action === "undo" ? "Keep plan" : "Cancel plan"}
+            data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="keepPlan" onClick={() => act("Keep")}>
+            Keep plan
+          </Button>}
+        {subscription.control.eligible && subscription.control.action === "cancel" &&
+          <Button variant="secondary" disabled={working} consequence="outward"
+            data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="askCancel" onClick={() => act("Cancel")}>
+            Cancel plan
           </Button>}
       </div>}
       {working && <Spinner label={state.step === "Quoting" ? "Reading plan quote" : "Checking your plan"} />}

@@ -3362,7 +3362,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(`Press ${back}`, {
           view: "workflows", displayed: [{ role: "button", label: back }], reading: { layer: "workflows-detail", text: "Workflow details" },
         })).toMatchObject(proposal({ type: "screen_press", label: back }));
-        for (const label of ["Raise the search", "Lower the search", "Show half the search"]) {
+        for (const label of ["Raise the search", "Lower the search", "Show half the search", "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"]) {
           expect(await ask(`Press ${label}`, {
             view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
           })).toMatchObject(proposal({ type: "screen_press", label }));
@@ -3371,6 +3371,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["notes", "notes-list", "Notes", "Open note in position 2"],
           ["files", "files-library", "", "Open volume in position 2"],
           ["camera", "camera-mode", "", "Focus at center"],
+          ["maps", "maps-search", "Map search", "Open result in position 2"],
           ["reminders", "reminders-lists", "", "Open list in position 2"],
           ["inbox", "inbox-search", "Search mail", "Clear search"],
           ["photos", "photos-still-viewer", "", "Photo actions"],

@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as TrashMachine } from "../gen/app__files__trash.effect.vibe";
+import { Machine as MapScreen } from "../gen/app__maps.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
@@ -21,6 +22,7 @@ import { draftContact } from "../src/contacts/contacts.vibe";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
 import { savedKey, written } from "../src/home/saved.vibe";
+import mapsArea from "../src/maps/index.tsx";
 import { Player } from "../src/phone/voicemail.vibe";
 import { From } from "../src/runtime/index.vibe";
 import { watchChrome } from "../src/shell/chrome.vibe";
@@ -33,12 +35,12 @@ import { countClockSheets } from "./bombadil/clock-sheets.ts";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
-import { cloudRoute } from "./fakes/maps.ts";
+import { cloudPlace, cloudRoute, gallery, harbour as cafe } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -6739,6 +6741,20 @@ describe("Browser hit-test", () => {
     return { mapsSearch, searchSheet, kinds };
   }
 
+  const privateMapDetails = /harbour|gallery|quai|monaco|grimaldi|private lookout|43\.73|7\.42|7\.4167|test-open/iu;
+
+  // spec/app/maps/index.md, "The agent's search shows its cards in the conversation and leaves the screen alone"
+  async function refreshMapResult({ alpha, world, next }: {
+    alpha: Awaited<ReturnType<typeof open>>["alpha"]; world: Scene; next: typeof gallery;
+  }) {
+    world.maps.places = world.maps.places.map((place) => place.id === next.id ? next : place);
+    const runtime = mapsArea.runtime(alpha);
+    await runtime.runPromise(Effect.flatMap(MapScreen, (machine) => machine.send({ type: "agentSearch", query: next.name })));
+    const refreshed = mapSearchControls().searchSheet.getByRole("button", { name: next.name, exact: true });
+    await expect.element(refreshed).toBeVisible();
+    return refreshed.element();
+  }
+
   async function openSavedMap(maps: ReturnType<typeof scene>) {
     const { savedKey, savedName, savedPlaces } = seedSavedPlace();
     const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
@@ -7002,6 +7018,7 @@ describe("Browser hit-test", () => {
   it('Clears a map search in place (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
+    maps.maps.places.push(cloudPlace("test:station", "Hill Gas Station", 43.7305, 7.422));
     const { savedKey, savedPlaces, mapsView } = await openSavedMap(maps);
     await actThin("Search");
     const { mapsSearch, searchSheet, kinds } = mapSearchControls();
@@ -7058,6 +7075,110 @@ describe("Browser hit-test", () => {
     await actThin("Clear search");
     await later(mapsView.alpha, 400);
     expect(searchActivity()).toEqual(beforeClear);
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const categories = ["Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"];
+    const chips = () => thinOffer()?.controls.filter(({ label }) => categories.includes(label));
+    await expect.poll(chips).toEqual(categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown })));
+    const gym = kinds.getByRole("button", { name: "Gym", exact: true }).element();
+    const port = gym.closest<HTMLElement>("[data-screen-scrollport]");
+    if (!port) throw new Error("The search sheet has no scrolling viewport");
+    const clipped = chips()?.find(({ label }) => label === "Gym")?.id ?? "";
+    expect(clipped).not.toBe("");
+    const { maxHeight, paddingBottom } = port.style;
+    const box = gym.getBoundingClientRect();
+    try {
+      port.style.paddingBottom = "0px";
+      port.style.maxHeight = `${box.top + box.height / 2 - port.getBoundingClientRect().top}px`;
+      const edge = port.getBoundingClientRect().bottom;
+      expect(gym.getBoundingClientRect().top).toBeLessThan(edge);
+      expect(gym.getBoundingClientRect().bottom).toBeGreaterThan(edge);
+      expect(thinBridge()?.perform(clipped)).toBe("refused");
+      const visible = chips()?.map(({ label }) => label);
+      expect(visible).toContain("Coffee");
+      expect(visible).not.toContain("Gym");
+    } finally {
+      port.style.maxHeight = maxHeight;
+      port.style.paddingBottom = paddingBottom;
+    }
+    const stale = chips()?.find(({ label }) => label === "Gas")?.id ?? "";
+    expect(stale).not.toBe("");
+    await mapsSearch.fill("private replacement");
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("private replacement");
+    expect(chips()).toEqual([]);
+    await actThin("Clear search");
+    await later(mapsView.alpha, 400);
+    expect(searchActivity()).toEqual(beforeClear);
+    const pressed = await actThin("Gas");
+    expect(thinBridge()?.perform(pressed)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("gas station");
+    await expect.element(searchSheet.getByRole("button", { name: "Hill Gas Station", exact: true })).toBeVisible();
+    const searches = maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search");
+    expect(searches.slice(beforeClear.provider)).toMatchObject([{ body: { query: "gas station" } }]);
+    expect(chips()).toEqual([]);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/station|harbour|private|43\.73/iu);
+    await actThin("Clear search");
+    await expect.element(kinds).toBeVisible();
+    expect(searchSheet.element()).toBe(openedSearch);
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    // spec/app/maps/index.md, "A result opens its place"
+    await searchSheet.getByRole("button", { name: "Search harbour", exact: true }).click();
+    await expect.element(harbour).toBeVisible();
+    const rows = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open result in position "));
+    const resultId = (position: number) => {
+      const id = rows()?.find(({ label }) => label === `Open result in position ${position}`)?.id;
+      if (!id) throw new Error(`Missing result in position ${position}`);
+      return id;
+    };
+    await expect.poll(rows).toEqual([1, 2].map((position) => ({
+      role: "button", label: `Open result in position ${position}`, id: expect.any(String) as unknown,
+    })));
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    const first = harbour.element();
+    expect(port.contains(first)).toBe(true);
+    const clippedResult = resultId(1);
+    try {
+      port.style.paddingBottom = `${port.clientHeight}px`;
+      port.scrollTop = first.getBoundingClientRect().height / 2;
+      const top = port.getBoundingClientRect().top;
+      expect(first.getBoundingClientRect().top).toBeLessThan(top);
+      expect(first.getBoundingClientRect().bottom).toBeGreaterThan(top);
+      expect(thinBridge()?.perform(clippedResult)).toBe("refused");
+      expect(rows()?.map(({ label }) => label)).toEqual(["Open result in position 2"]);
+    } finally {
+      port.scrollTop = 0;
+      port.style.paddingBottom = paddingBottom;
+    }
+    const edited = resultId(2);
+    await mapsSearch.fill("43.73, 7.42");
+    expect(thinBridge()?.perform(edited)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("43.73, 7.42");
+    await expect.element(harbour).toBeVisible();
+    expect(rows()).toEqual([]);
+    await mapsSearch.fill("harbour");
+    await later(mapsView.alpha, 400);
+    await expect.poll(() => rows()?.length).toBe(2);
+    const second = searchSheet.getByRole("button", { name: gallery.name, exact: true }).element();
+    const replaced = resultId(2);
+    const renamed = { ...gallery, name: "Harbour Art Gallery" };
+    expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: renamed })).toBe(second);
+    expect(thinBridge()?.perform(replaced)).toBe("refused");
+    expect(searchSheet.element()).toBe(openedSearch);
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    const current = resultId(2);
+    expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: { ...cafe, name: "Harbour Corner Cafe" } })).toBe(first);
+    const outcome = thinBridge()?.perform(current);
+    await expect.poll(() => outcome === "pending" ? thinBridge()?.status(current) : outcome).toBe("applied");
+    expect(thinBridge()?.perform(current)).toBe("refused");
+    const details = page.getByRole("region", { name: "Place details", exact: true });
+    await expect.element(details.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("maps-place");
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    await actThin("Close place");
+    await expect.element(mapsSearch).toHaveValue("harbour");
+    await expect.element(searchSheet.getByRole("button", { name: renamed.name, exact: true })).toBeVisible();
+    await actThin("Clear search");
+    await expect.element(kinds).toBeVisible();
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
     await actThin("Back");
     expect(thinOffer()?.layer).toBe("maps-browse");
@@ -7084,6 +7205,7 @@ describe("Browser hit-test", () => {
     await actThin("Clear search");
     await expect.element(mapsSearch).toHaveValue("");
     await expect.element(kinds).toBeVisible();
+    expect(thinOffer()?.controls.some(({ label }) => label === "Gas")).toBe(false);
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
 
     // spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -7148,6 +7270,7 @@ describe("Browser hit-test", () => {
   it('Works Launcher Map credits (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
+    world.maps.here = { latitude: 43.741, longitude: 7.431, accuracy: 8 };
     holdHomeRole(world);
     const operation = { type: "screen_press", label: "Map credits" } as const;
     const review = textReview(world.notes.owner, "launcher-map-credits-unused", operation);
@@ -7178,10 +7301,10 @@ describe("Browser hit-test", () => {
       await ask.getByRole("button", { name: "Open conversation" }).click();
       const composer = ask.getByRole("textbox", { name: "Message Alpha", exact: true });
       world.ask.metadata = [];
-      const request = async (id: string) => {
-        world.ask.nextReplyChunks = ["Working the credits on this map."];
-        world.ask.nextActions = () => { alsoPending(review, id, operation, lastOwnerTurn(world).messageId); return [directProposal(id)]; };
-        await composer.fill("Press Map credits");
+      const request = async (id: string, label: string = operation.label) => {
+        world.ask.nextReplyChunks = ["Working on this map."];
+        world.ask.nextActions = proposeDirect(world, review, id, { type: "screen_press", label });
+        await composer.fill(`Press ${label}`);
         await ask.getByRole("button", { name: "Send", exact: true }).click();
       };
       const mapActivity = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
@@ -7219,6 +7342,43 @@ describe("Browser hit-test", () => {
       expect(review.claims).not.toContain("launcher-map-credits-retired");
       expect(panel.element()).toBe(replacement);
       expect([map.element(), drawn.querySelector("canvas.maplibregl-canvas"), credits.element(), mapActivity()]).toEqual([drawn, canvas, trigger, activity]);
+      // spec/app/maps/index.md, "A result opens its place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+      await credits.click();
+      await expect.element(panel).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      const { mapsSearch, searchSheet } = mapSearchControls();
+      await mapsSearch.fill("harbour");
+      await userEvent.keyboard("{Enter}");
+      const row = searchSheet.getByRole("button", { name: gallery.name, exact: true });
+      await expect.element(row).toBeVisible();
+      const mounted = row.element();
+      const result = "Open result in position 2";
+      const renamed = { ...gallery, name: "Harbour City Gallery" };
+      const place = page.getByRole("region", { name: "Place details", exact: true });
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      const reads = review.pendingReads;
+      await withHeldProposals(alpha, review, async () => {
+        await request("launcher-map-replaced-result", result);
+        await expect.poll(() => review.pendingReads).toBeGreaterThan(reads);
+        expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { location: { latitude: 43.741, longitude: 7.431 } } });
+        expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", controls: expect.arrayContaining([
+          { role: "button", label: "Open result in position 1" }, { role: "button", label: result },
+        ]) as unknown } });
+        expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(privateMapDetails);
+        expect(await refreshMapResult({ alpha, world, next: renamed })).toBe(mounted);
+      });
+      expect(review.claims).not.toContain("launcher-map-replaced-result");
+      await expect.element(place).not.toBeInTheDocument();
+      await expect.element(mapsSearch).toHaveValue("harbour");
+      await request("launcher-map-current-result", result);
+      await deviceReceipts(alpha, review).toEqual([
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-open" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-current-result" }),
+      ]);
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
+      await expect.element(place.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
+      await expect.element(searchSheet).not.toBeInTheDocument();
     } finally {
       window.fetch = fetchFromPage;
     }

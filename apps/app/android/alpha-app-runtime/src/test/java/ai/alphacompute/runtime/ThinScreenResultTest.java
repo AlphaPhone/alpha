@@ -204,28 +204,30 @@ public final class ThinScreenResultTest {
     }
 
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
-    @Test public void onlyTheMapsResizeButtonsWaitForTheSameSheetWithoutRepeatingThePress() {
+    @Test public void mapsSearchAndResizeWaitForTheDestinationWithoutRepeatingThePress() {
         var maps = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
         var other = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
-        record Sheet(String layer, String resize, String ordinary) {}
+        record Sheet(String layer, String button, String ordinary) {}
         for (var sheet : List.of(
             new Sheet("maps-place", "Resize place sheet", "Close place"),
             new Sheet("maps-directions", "Resize directions sheet", "Steps"),
-            new Sheet("maps-search", "Raise the search", "Clear search")
+            new Sheet("maps-search", "Raise the search", "Clear search"),
+            new Sheet("maps-search", "Gas", "Back"),
+            new Sheet("maps-search", "Open result in position 2", "Clear search")
         )) {
             String layer = sheet.layer();
-            String resize = sheet.resize();
+            String button = sheet.button();
             var offer = ThinNotesObservation.offer(maps, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"%s","revision":1,
                  "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"%s"},
                              {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"%s"}]}
-                """.formatted(layer, resize, sheet.ordinary()));
+                """.formatted(layer, button, sheet.ordinary()));
             long expiry = AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getFirst(), false, false);
             assertEquals(ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getLast(), false, false));
-            assertFalse(ThinNotesObservation.resizesMapsSheet(other, layer, "button", resize));
-            assertFalse(ThinNotesObservation.resizesMapsSheet(maps, layer, "field", resize));
-            assertFalse(ThinNotesObservation.resizesMapsSheet(maps, "maps-browse", "button", resize));
+            assertFalse(ThinNotesObservation.waitsForMapsSheet(other, layer, "button", button));
+            assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, layer, "field", button));
+            assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, "maps-browse", "button", button));
             var pending = new WebViewBoundary();
             pending.start(expiry);
             pending.respond(0, "\"pending\"");

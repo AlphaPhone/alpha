@@ -534,7 +534,7 @@ public final class AlphaFloatingOverlayController implements
         CONTROL_ACTIVE
     }
 
-    enum PillAction { OPEN, TYPE, TALK, SEND }
+    enum PillAction { OPEN, ACTIONS, TYPE, TALK, SEND }
 
     enum AssistSource { PILL, QUICK_SETTINGS, TRUSTED }
 
@@ -651,6 +651,7 @@ public final class AlphaFloatingOverlayController implements
     private View pillActiveDot;
     private AlphaDockWaveformView pillWaveform;
     private AlphaShimmerLabelView pillLabel;
+    private ImageButton pillChatActions;
     private ImageButton pillKeyboardButton;
     private ImageButton pillMuteButton;
     private ImageButton pillPauseButton;
@@ -4744,6 +4745,7 @@ public final class AlphaFloatingOverlayController implements
         pillActiveDot = null;
         pillWaveform = null;
         pillLabel = null;
+        pillChatActions = null;
         pillKeyboardButton = null;
         pillMuteButton = null;
         pillPauseButton = null;
@@ -4940,6 +4942,16 @@ public final class AlphaFloatingOverlayController implements
         LinearLayout contentRow = new LinearLayout(hostContext);
         contentRow.setOrientation(LinearLayout.HORIZONTAL);
         contentRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        // spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"
+        pillChatActions = createDockIconButton(hostContext, R.id.alpha_overlay_chat_actions,
+            "Chat actions", R.drawable.ic_alpha_lucide_plus, 42);
+        pillChatActions.setOnClickListener(view -> {
+            if (view.isShown() && mode == Mode.PILL && canOpenPillActions()) openPill(PillAction.ACTIONS);
+        });
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        actionsLp.setMarginEnd(dp(4));
+        contentRow.addView(pillChatActions, actionsLp);
 
         View activeDot = new View(hostContext);
         activeDot.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(4)));
@@ -5144,6 +5156,7 @@ public final class AlphaFloatingOverlayController implements
             float y = event.getY();
             View[] buttons = new View[] {
                 pillMarkBadge,
+                pillChatActions,
                 pillKeyboardButton,
                 pillMuteButton,
                 pillPauseButton,
@@ -5523,7 +5536,7 @@ public final class AlphaFloatingOverlayController implements
         scrim.setClickable(true);
         scrim.setOnClickListener(view -> {
             if (sheetDismissing) return;
-            if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) {
+            if (isAttachMediaSheetOpen()) {
                 closeAttachMediaSheet();
                 return;
             }
@@ -5892,7 +5905,7 @@ public final class AlphaFloatingOverlayController implements
             40
         );
         attachBtn.setImageTintList(ColorStateList.valueOf(activePalette.ink()));
-        attachBtn.setOnClickListener(view -> toggleAttachMediaSheet());
+        attachBtn.setOnClickListener(view -> setAttachMediaSheetOpen(!isAttachMediaSheetOpen()));
         composer.addView(attachBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         attachButton = attachBtn;
 
@@ -7494,7 +7507,7 @@ public final class AlphaFloatingOverlayController implements
             closeSheetSearchBar(true);
             return;
         }
-        if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) {
+        if (isAttachMediaSheetOpen()) {
             closeAttachMediaSheet();
             return;
         }
@@ -7784,7 +7797,7 @@ public final class AlphaFloatingOverlayController implements
         updateSheetComposerMode();
         // Rendering the attachment and quote controls advances composerRevision, even when both are empty.
         if (!restoringDraft && (initialQuery == null || initialQuery.isBlank())
-            && (action == PillAction.OPEN || action == PillAction.TYPE)) restoreCompletedPair();
+            && (action == PillAction.OPEN || action == PillAction.TYPE || action == PillAction.ACTIONS)) restoreCompletedPair();
         // spec/app/voice/index.md, "What the owner says is shown as it is heard"
         if (mode == Mode.SHEET && voiceListening && !voiceConnecting && !voicePaused && !voiceTranscribing
             && !isSensitiveHidden() && !keyguardHidden && !isDeviceLocked() && voicePreview != null
@@ -7810,6 +7823,7 @@ public final class AlphaFloatingOverlayController implements
                 sheetCard.setFocusableInTouchMode(true);
                 sheetCard.requestFocus();
             }
+            if (action == PillAction.ACTIONS && mode == Mode.SHEET && canOpenPillActions()) setAttachMediaSheetOpen(true);
         }
     }
 
@@ -8260,9 +8274,12 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void toggleAttachMediaSheet() {
-        if (attachMediaSheet == null) return;
-        boolean opening = attachMediaSheet.getVisibility() != View.VISIBLE;
+    private boolean isAttachMediaSheetOpen() {
+        return attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE;
+    }
+
+    private void setAttachMediaSheetOpen(boolean opening) {
+        if (attachMediaSheet == null || opening == isAttachMediaSheetOpen()) return;
         if (opening) {
             hideSoftKeyboard();
             closeExpandedMessageActions();
@@ -8311,7 +8328,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void closeAttachMediaSheet() {
         hideScreenOptions();
-        boolean wasVisible = attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE;
+        boolean wasVisible = isAttachMediaSheetOpen();
         if (wasVisible) {
             attachMediaSheet.animate().cancel();
             attachMediaSheet.animate().setListener(null);
@@ -10123,6 +10140,10 @@ public final class AlphaFloatingOverlayController implements
         );
     }
 
+    private boolean canOpenPillActions() {
+        return activePlacement.wideBar() && !controlActive && !turnInFlight && !isVoiceSessionActive();
+    }
+
     private void updatePillAppearance() {
         updatePillAppearance(true);
     }
@@ -10137,6 +10158,8 @@ public final class AlphaFloatingOverlayController implements
         boolean verticalOnly = isVerticalOnlyShift(previousPlacement, activePlacement);
         boolean animateInPlace = allowMotion && (!anchorChanged || verticalOnly);
 
+        boolean showActions = canOpenPillActions();
+        pillChatActions.setVisibility(showActions ? View.VISIBLE : View.GONE);
         if (activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL) {
             applyStowedPillAppearance(animateInPlace, previousPlacement);
             return;
@@ -10201,7 +10224,7 @@ public final class AlphaFloatingOverlayController implements
             int markSize = cameraBubble ? dp(44) : dp(42);
             markLp.width = markSize;
             markLp.height = markSize;
-            markLp.setMarginEnd(cameraBubble ? 0 : ((compactCenter || edgeTucked) ? dp(4) : dp(10)));
+            markLp.setMarginEnd(cameraBubble ? 0 : ((compactCenter || edgeTucked || showActions) ? dp(4) : dp(10)));
             pillMarkBadge.setLayoutParams(markLp);
             pillMarkBadge.setAlpha(1f);
             pillMarkBadge.setVisibility(voiceBarMode ? View.GONE : View.VISIBLE);
@@ -10901,6 +10924,7 @@ public final class AlphaFloatingOverlayController implements
         if (pillActiveDot != null) {
             pillActiveDot.setBackground(roundedRect(palette.alphaBlue(), palette.alphaBlue(), 0, dp(4)));
         }
+        if (pillChatActions != null) pillChatActions.setImageTintList(ColorStateList.valueOf(palette.ink()));
         if (pillKeyboardButton != null) {
             pillKeyboardButton.setImageTintList(ColorStateList.valueOf(palette.ink()));
             pillKeyboardButton.setBackground(roundedRect(palette.subtle(), palette.border(), dp(1), dp(20)));
@@ -11036,7 +11060,7 @@ public final class AlphaFloatingOverlayController implements
     private void applySeeScreenPreference(boolean next) {
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
-        if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) hideScreenOptions();
+        if (isAttachMediaSheetOpen()) hideScreenOptions();
         if (!seeScreenEnabled) {
             screenConsent = new Object();
             chatClient.retireScreenSpeech();

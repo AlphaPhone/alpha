@@ -1702,7 +1702,7 @@ it('Previews the selected photo before and after sending (spec/app/assistant/att
   await previewPhoto("Sightglass_menu.jpg");
 });
 
-it('Closes each Android entry through its own action (spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/shell/index.md, "Story: Open text Ask Alpha from Android")', async () => {
+it('Closes each Android entry and searches chat from the Home bar (spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/shell/index.md, "Story: Open text Ask Alpha from Android"; spec/app/assistant/search.md, "Story: Search my conversations")', async () => {
   const { action, phone, scenario } = await preview("assistant");
   for (const [state, close, label] of [["assistant-only", "leave", "Close"], ["text-ask", "closeTextAsk", "Close Ask Alpha"]] as const) {
     await scenario(state);
@@ -1711,6 +1711,11 @@ it('Closes each Android entry through its own action (spec/app/startup/index.md,
     expect(await action("edit").count()).toBe(0);
     await phone.getByRole("navigation", { name: "Apps on Home" }).waitFor();
   }
+  await phone.getByRole("button", { name: "Chat actions", exact: true }).click();
+  await phone.getByRole("button", { name: /^Search chat/ }).click();
+  await phone.getByRole("searchbox", { name: "Search conversations" }).fill("Q2 design");
+  await phone.getByRole("button", { name: /^Q2 design review prep/ }).first().click();
+  await phone.getByRole("button", { name: "Themes", exact: true }).waitFor();
 });
 
 it('Dismisses a review only after a downward pull without deciding the request (spec/app/shell/gestures.md, "Story: Put a sheet away with a finger")', async () => {
