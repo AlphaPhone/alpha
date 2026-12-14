@@ -1282,6 +1282,17 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const pin = liveNode("Rename") + liveNode("Close place detail") + liveNode("Dropped Pin");
   expect(cancelName.after(mapView(pin + liveNode("Save")))).toBe(true);
   expect(cancelName.after(mapView(pin + liveNode("Saved")))).toBe(false);
+  const messages = (labels: string[], field: string, draft = "") => liveUi("ai.alphacompute.native.messages",
+    labels.map((text) => liveNode(text)).join("") + liveField(field, draft));
+  const older = liveStep("messages-inbox", 1);
+  const both = ["Start chat", "AlphaPage201", "AlphaPage0"];
+  expect(older.after(messages(both, "Search messages"))).toBe(true);
+  expect(older.after(messages(both.slice(0, 2), "Search messages"))).toBe(false);
+  const history = liveStep("messages-history", 1);
+  const beginning = ["Back", "AlphaPage1", "AlphaPage2"];
+  expect(history.after(messages(beginning, "Text message"))).toBe(true);
+  expect(history.after(messages([...beginning, "Load earlier messages"], "Text message"))).toBe(false);
+  expect(history.after(messages(beginning, "Text message", "Existing reply"))).toBe(false);
 
   const hud = (pane: "phone" | "digest" | "collapsed", extra = "") => liveUi("ai.alphacompute.os.overlay",
     liveNode("Phone Use - Idle") + liveNode("No active Phone Use lease") + liveNode("Close HUD")
@@ -1502,13 +1513,25 @@ test('the Assistant journey keeps the exact Runtime draft and Send above the sam
       + liveNode("", 'content-desc="Close voice input" enabled="true" clickable="true"', "Button")
       + liveNode("Send message", 'enabled="' + send + '" clickable="true"', "Button") + extra);
   const search = liveStep("assistant-search", 3);
-  const searching = (query: string, draft: string, focused = false) => liveUi(assistant,
+  const searching = (query: string, draft: string, focused = false, matches = "") => liveUi(assistant,
     liveNode(query, 'enabled="true" focused="' + focused + '" content-desc="Search messages"', "EditText")
     + liveNode(draft, 'enabled="true" focused="false" content-desc="Message Alpha"', "EditText")
-    + liveNode("Close search") + liveNode("Talk"));
+    + liveNode("Close search") + liveNode("Talk") + matches);
   expect(search.after(searching("Orchid", ""))).toBe(true);
   expect(search.after(searching("", "Orchid"))).toBe(false);
   expect(search.after(searching("Orchid", "", true))).toBe(false);
+  const result = (index: number, draft = "") => searching("Orchid", draft, false,
+    liveNode("Previous match") + liveNode("Next match") + liveNode(index + " of 2"));
+  const next = liveStep("assistant-matches", 2);
+  const matchList = liveStep("assistant-matches", 1).reply;
+  const controls = "The Assistant app is showing Search chat. Visible controls include Close search, Search messages, Previous match, Next match.";
+  expect(matchList.test(controls)).toBe(true);
+  expect(matchList.test(controls + " Orchid")).toBe(false);
+  expect(matchList.test(controls.replace("Previous match", "Next match"))).toBe(false);
+  expect(next.after(result(1))).toBe(false);
+  expect(next.after(result(2))).toBe(true);
+  expect(next.after(result(2, "Orchid"))).toBe(false);
+  expect(liveStep("assistant-matches", 3).after(result(1))).toBe(true);
   const emptyVoice = liveStep("assistant-voice-close", 0);
   const namedVoice = liveStep("assistant-voice-draft", 1);
   const afterVoice = liveStep("assistant-voice-draft", 2);

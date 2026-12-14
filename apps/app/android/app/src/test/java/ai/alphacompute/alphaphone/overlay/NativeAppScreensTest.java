@@ -107,9 +107,13 @@ public final class NativeAppScreensTest {
             assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(actions.get(0), pause), 1));
             actions.add(action(view, layer, button("Play")));
             assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(actions.get(0), actions.get(1), pause), 1));
-        } else if ("browser-find".equals(layer)) {
-            if (!"Find in page".equals(control.label())) actions.add(action(view, layer, field("Find in page")));
-            if (!"Close find in page".equals(control.label())) actions.add(action(view, layer, button("Close find in page")));
+        } else if ("browser-find".equals(layer) || ("assistant-search".equals(layer)
+            && Set.of("Previous match", "Next match").contains(control.label()))) {
+            boolean browser = "browser-find".equals(layer);
+            var query = field(browser ? "Find in page" : "Search messages");
+            var close = button(browser ? "Close find in page" : "Close search");
+            if (!query.equals(control)) actions.add(action(view, layer, query));
+            if (!close.equals(control)) actions.add(action(view, layer, close));
             if ("Previous match".equals(control.label())) actions.add(action(view, layer, button("Next match")));
             if ("Next match".equals(control.label())) actions.add(action(view, layer, button("Previous match")));
         } else if ("browser-library".equals(layer) && "Retry".equals(control.label())) {
