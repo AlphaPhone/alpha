@@ -2,12 +2,13 @@
 import { describe, expect, it } from "@effect/vitest"
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is used by schema Created
 import { ConversationRecord, TurnController, createRuntimeJsonClient } from "@elizaos/agent"
-import { type CloudLinkReply, type CloudLinkRequest, type CloudLinkService } from "@elizaos/agent-host"
+import { executeToolSearchWithDecision, type CloudLinkReply, type CloudLinkRequest, type CloudLinkService } from "@elizaos/agent-host"
 import { AgentRuntime, Service, stringToUuid, type Action, type ActionResult, type IAgentRuntime, type Memory, type State, type UUID } from "@elizaos/core"
 import { driveAccessProvider, drivePlugin, drivePluginName, driveRecentContextProvider, runApprovedDriveAction } from "@elizaos/plugin-drive"
 import { type Cloud, type Reply, qaGmail, said, scratch, startCloud } from "@repo/eliza-harness"
 import { allowedActions, bundledPlugins, corePlugins, driveChanges, googleAdmitted, launchViews, loadList, nativeDriveReview, packedPlugins } from "../gen/agent.effect.vibe"
 import { ALPHA_APP_GUIDE_SECTIONS, searchAlphaAppGuide, withDriveReviews } from "../src/plugins/index.ts"
+import { driveReviewRoute } from "../src/plugins/drive-review.vibe"
 import { type Running, call, launchFor, pinnedWorker, ready, socketBridge, startPhoneAgent, taskStorageKey } from "./phone.ts"
 
 module node {
@@ -147,6 +148,7 @@ class LiveCloudLinkService extends Service implements CloudLinkService {
   readonly #token: string
   #driveChangesEnabled: boolean
   requests = 0
+  deletes = 0
 
   constructor(origin: string, token: string, driveChangesEnabled: boolean) {
     super()
@@ -168,6 +170,7 @@ class LiveCloudLinkService extends Service implements CloudLinkService {
 
   request(request: CloudLinkRequest): Promise<CloudLinkReply> {
     this.requests += 1
+    if (request.method === "DELETE") this.deletes += 1
     if (request.method !== "GET" && request.path.startsWith("/api/v1/eliza/google/drive/") && !request.path.endsWith("/download") && !this.#driveChangesEnabled) {
       return Promise.resolve({ kind: "changes-off", operation: "drive_change" })
     }
@@ -291,6 +294,26 @@ describe("Alpha Drive plugin registration, consent policy, and app guide", () =>
       expect(searchAlphaAppGuide("google drive docs sheets slides", 2)[0]?.id).toBe("guide.drive")
       expect(searchAlphaAppGuide("connect google drive", 2).map((section) => section.id)).toContain("guide.drive")
     })
+  })
+
+  it('offers only individual Drive operations to the owner in private (spec/app/drive/agent.md, "Story: Classify every Drive agent action and enforce owner approval")', async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const owner = makeMessage("alpha-drive-search")
+    const actions = withDriveReviews(drivePlugin).actions ?? []
+    expect(actions).toHaveLength(expectedDriveActions.length + driveCategories.length)
+    for (const action of actions) {
+      const query = { query: action.name, kind: "actions" }
+      const search = (role: "OWNER" | "GUEST", group = false) =>
+        executeToolSearchWithDecision(runtime, owner, [action], query, [role], group)
+      const result = await search("OWNER")
+      if (driveCategories.some((name) => name === action.name)) {
+        expect(result.data?.results).toEqual([])
+      } else {
+        expect(result.data?.results).toMatchObject([{ name: action.name }])
+      }
+      expect((await search("GUEST")).data?.results).toEqual([])
+      expect((await search("OWNER", true)).data?.results).toEqual([])
+    }
   })
 })
 
@@ -531,6 +554,55 @@ describe("Google Drive agent providers, consent gating, and emulator execution",
       expect(afterCreate?.success).toBe(true)
       expect(afterCreate?.data?.count).toBe(1)
       expect(afterCreate?.text).toContain("Alpha Agent Folder")
+    })
+  }), 300_000)
+
+  it.live('reviews the current permission role and refuses stale revocations (spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds")', () => scoped(effect {
+    const env = try acquireDriveCloud()
+    const link = new LiveCloudLinkService(env.cloud.local, env.sessionToken, true)
+    const runtime = try buildDriveRuntime("alpha-drive-revoke", link)
+    const owner = makeMessage("alpha-drive-revoke")
+    const action = "DRIVE_REVOKE_PERMISSION"
+    const wrapped = try Effect.try(() => withDriveReviews(drivePlugin))
+    const revoke = wrapped.actions?.find((entry) => entry.name === action)
+    if (!revoke) throw new MissingDriveAction({ name: action })
+    try tryPromise(async () => {
+      const route = driveReviewRoute(runtime)
+      const target = { fileId: "qa-shared-roadmap", permissionId: "perm-writer-me" }
+      const message = (turn: string): Memory => ({ ...owner, content: { ...owner.content, metadata: { driveReviewTurn: turn } } })
+      const before = link.requests
+      const forged = await revoke.handler(runtime, message(newReviewTurn()), undefined, { parameters: { ...target, role: "reader" } })
+      expect(forged).toMatchObject({ success: false, data: { refusal: "invalid" } })
+      expect(link.requests).toBe(before)
+      for (const role of ["writer", "commenter"]) {
+        const turn = newReviewTurn()
+        const scope = { action, room: owner.roomId, turn }
+        const signal = AbortSignal.timeout(30_000)
+        const phone = (body: object) => route.handler({ body: { ...scope, ...body }, parameters: new Map(), query: new Map(), headers: new Map(), signal })
+        const pending = revoke.handler(runtime, message(turn), undefined, { parameters: target, abortSignal: signal })
+        const prepared = await phone({ phase: "prepare" })
+        expect(prepared.status).toBe(200)
+        const { card, digest } = prepared.body as { card: string; digest: string }
+        expect(reviewDigest(card)).toBe(digest)
+        const offered = JSON.parse(card) as { parameters: { accountId: string } }
+        expect(offered).toMatchObject({ ...scope, account: ownerEmail, parameters: { ...target, role, targetLabel: ownerEmail } })
+        if (role === "writer") {
+          const changed = await cloudForward(env.cloud.local, env.sessionToken, {
+            method: "PATCH", path: `/api/v1/eliza/google/drive/files/${target.fileId}/permissions/${target.permissionId}`,
+            body: { side: "owner", grantId: offered.parameters.accountId, role: "commenter", ownerConfirmed: true },
+          })
+          expect(changed).toMatchObject({ kind: "answered", status: 200 })
+        }
+        expect(await phone({ phase: "decide", digest, approved: true })).toMatchObject({ status: 200, body: { settled: true } })
+        const result = await pending
+        if (role === "writer") {
+          expect(result).toMatchObject({ success: false, data: { refusal: "unverified" } })
+          expect(link.deletes).toBe(0)
+        } else {
+          expect(result.success).toBe(true)
+          expect(link.deletes).toBe(1)
+        }
+      }
     })
   }), 300_000)
 

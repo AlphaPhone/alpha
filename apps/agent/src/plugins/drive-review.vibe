@@ -201,7 +201,7 @@ module node {
       ...params,
       ...(recipient ? { targetLabel: target } : {}),
       ...(review.fileName ? { fileName: review.fileName } : {}),
-      ...(review.role && !params.role ? { role: review.role } : {}),
+      ...(review.role ? { role: review.role } : {}),
       ...(review.publicBadge === true ? { publicBadge: true } : {}),
       ...(review.externalRecipient === true ? { externalRecipient: true } : {}),
     }
@@ -212,6 +212,8 @@ module node {
     if (categories.has(name)) {
       const category: AgentAction = {
         ...action,
+        private: true,
+        roleGate: { ...action.roleGate, noneOf: ["OWNER"] },
         description: "Drive category. Choose the specific Drive action to review on the phone.",
         validate: async () => false,
         handler: async () => refused("Choose a specific Drive action for review.", "operation-required"),
@@ -263,6 +265,7 @@ module node {
         || "acknowledgeAbuse" in input || "confirmed" in input || "ownerApproval" in input || "hostApproval" in input
         || ["approvalDigest", "approvalRequired", "targetLabel", "fileName", "publicBadge", "externalRecipient"].some((key) => key in input)
         || Object.keys(input).some((key) => !/^[a-zA-Z][a-zA-Z0-9]*$/.test(key))
+        || (operation === "REVOKE_PERMISSION" && "role" in input)
         || (operation === "EMPTY_TRASH" && input.driveId != null && !readString(input, "driveId"))
         || (input.accountId != null && readString(input, "accountId") === undefined)) {
         return refused("The requested operation cannot be reviewed safely. Open Drive to continue.", "invalid")

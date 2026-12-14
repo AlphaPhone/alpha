@@ -555,13 +555,16 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's resident actions.
 Eliza checks the Drive category and the individual action together.
 The phone and Mac grant `DRIVE_READ`, `DRIVE_EDIT`, `DRIVE_ORGANIZE`
-and `DRIVE_SHARE` for that check. Direct calls to those four categories
-cannot read or change Drive data.
+and `DRIVE_SHARE` for that check. Tool search offers only individual
+operations to the owner in a private conversation. Direct calls to
+the categories cannot read or change Drive data.
 The 30 promoted `DRIVE_*` actions cover navigation, eight reads and 21
 mutations. Copying as a shortcut uses `DRIVE_COPY_FILE`. Every data read
 or change requires an owner tap on the exact, current phone review card.
 `DECIDE_PENDING_REVIEW` cannot settle that card. A write also requires a
-writable grant and the owner's live Drive changes permission.
+writable grant and the owner's live Drive changes permission. When
+revoking access, the phone shows the recipient and role from the
+current permission. The agent cannot supply a role for a revocation.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
