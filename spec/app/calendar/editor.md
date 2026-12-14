@@ -758,9 +758,11 @@ In the launcher and standalone Calendar, I can ask Alpha to press
 new event follows the visible banner even when I have moved to a different
 day. It keeps my draft fields on the phone. The press belongs to this
 visit, owner and exact kept draft. A changed draft, another owner or a
-discard question cancels the offer. Alpha confirms only after the same
-draft opens with its title intact. Opening it closes Search and neither
-saves nor submits the event.
+discard question cancels the offer. A draft kept by an earlier build
+without a form number still matches form zero. Missing fields never
+count as that draft. Alpha confirms only when the same draft opens
+and its fully visible Title field shows the kept text. Opening it
+closes Search and neither saves nor submits the event.
 
 An existing event draft resumed over Calendar keeps its named screen
 controls while the current event still matches the draft. Back returns to
