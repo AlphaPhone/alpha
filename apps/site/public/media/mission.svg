@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 808" preserveAspectRatio="none">
+  <defs>
+    <pattern id="blocks" width="104" height="65" patternUnits="userSpaceOnUse" x="24" y="50">
+      <path fill="#1e2431" d="M0 0h104v65H0z"/>
+      <path d="M7 9h21v26H7zm24 0h14v16H31zm-24 29h18v18H7zm21-10h17v28H28zm31-19h13v34H59zm16 0h22v15H75zm0 18h22v16H75zM59 46h38v10H59z" fill="#2a303d"/>
+      <path d="M52 0v65" stroke="#363d4b" stroke-width="3"/>
+      <path d="M0 65V0h104v65Z" fill="none" stroke="#464d5c" stroke-width="6"/>
+    </pattern>
+    <filter id="glow" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="6"/></filter>
+    <path id="walk" d="M180 375v-59q0-6 6-6h46"/>
+  </defs>
+  <rect width="360" height="808" fill="#181c27"/>
+  <g transform="rotate(-8 180 375)">
+    <rect x="-70" y="-50" width="500" height="910" fill="url(#blocks)"/>
+    <path d="M-80 115H440M128-30v900M336-30v900M-70 310h490M-50 440h500M-60 570h500" fill="none" stroke="#4d576a" stroke-width="8"/>
+    <path d="M-80 115H440M128-30v900M336-30v900M-70 310h490M-50 440h500M-60 570h500" fill="none" stroke="#363f50" stroke-width="5"/>
+    <rect x="-77" y="185" width="95" height="187" rx="4" fill="#1a443b"/>
+    <path d="M-18 208 10 221v96l-49 34M-22 270h34" fill="none" stroke="#376458" stroke-width="3"/>
+    <rect x="237" y="119" width="95" height="58" rx="3" fill="#1a403b"/>
+    <rect x="243" y="124" width="83" height="45" rx="8" fill="#1c5141"/>
+    <path d="M284 124v45m-41-22h82" stroke="#397666" stroke-width="1.5"/>
+    <path d="M-85 734 365 94" stroke="#222736" stroke-width="18"/>
+    <path d="M-85 734 365 94" stroke="#454e5f" stroke-width="12"/>
+    <path d="M-85 734 365 94" stroke="#292e3d" stroke-width="2"/>
+    <g font-family="Arial, sans-serif" text-anchor="middle" fill="#b8c1d1" stroke="#191e2a" paint-order="stroke" stroke-width="3" font-size="11" font-weight="500">
+      <text x="160" y="120">16th St</text>
+      <text x="59" y="249">17th St</text>
+      <text x="183" y="249">Clarion Alley</text>
+      <text x="78" y="314">18th St</text>
+      <text x="180" y="444">19th St</text>
+      <text x="212" y="574">20th St</text>
+      <text transform="translate(132 183) rotate(-90)">Guerrero St</text>
+      <text transform="translate(236 196) rotate(-90)">Valencia St</text>
+      <text transform="translate(340 301) rotate(-90)">Mission St</text>
+      <text transform="translate(132 413) rotate(-90)">Guerrero St</text>
+      <text transform="translate(236 480) rotate(-90)">Valencia St</text>
+      <text x="39" y="219" font-size="12" fill="#8ddeaf">Dolores</text>
+      <text x="39" y="233" font-size="12" fill="#8ddeaf">Park</text>
+    </g>
+    <g stroke-linecap="round" fill="none">
+      <use href="#walk" stroke="#384bff" stroke-width="14" filter="url(#glow)"/>
+      <use href="#walk" stroke="#a1bfff" stroke-width="5.5" stroke-dasharray=".5 8.5"/>
+    </g>
+  </g>
+</svg>

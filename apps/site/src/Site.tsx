@@ -1,11 +1,12 @@
 // spec/site/index.md, "Story: Walk through what Alpha does"
-import { Button, Mark, cn } from "@repo/ui";
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, Mark, Switch, cn, focusRing } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { Archive, ArrowUp, Bell, Calendar, Camera, Check, CheckCheck, ChevronLeft, Clock, File, Folder, Footprints, Globe, Image, Inbox, Lock, Mail, MapPin, Mic, Plus, RefreshCw, Search, Send, Settings, Share2, Star, Workflow } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { Archive, ArrowDown, ArrowUp, ArrowUpRight, BatteryFull, Calendar, Check, CheckCheck, ChevronLeft, ChevronRight, CirclePlay, File, Footprints, Inbox, Lock, type LucideIcon, Mail, MapPin, Menu, Mic, Pause, Play, Plus, RefreshCw, Search, Send, Share2, Signal, Smartphone, Star, Wifi, X } from "lucide-react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import type { Machine } from "../gen/site.effect.vibe";
 import { useMachine } from "../gen/site.react.ts";
-import { type Demo, type Scene, during, initial, screen, shows, talking } from "../gen/site.ts";
+import { type Chapter, type Demo, type Scene, chapterFor, during, initial, screen, shows, talking } from "../gen/site.ts";
+import s from "./Showcase.module.css";
 
 export interface SiteProps {
   runtime: ManagedRuntime.ManagedRuntime<Machine, unknown>;
@@ -14,13 +15,12 @@ export interface SiteProps {
 type Talk = Extract<Scene, "Day" | "Coffee" | "Mail">;
 
 const source = "https://github.com/eliza-research/alpha";
-const gutter = "mx-auto w-full max-w-[80rem] px-[clamp(1.25rem,5vw,4rem)]";
 const enter = "motion-safe:animate-[enter_460ms_cubic-bezier(0.19,1,0.22,1)_both]";
 const grow = "motion-safe:animate-[grow_460ms_cubic-bezier(0.19,1,0.22,1)_both]";
 const fade = "motion-safe:animate-[fade_320ms_ease-out_both]";
 const reveal = "motion-safe:animate-[reveal_900ms_steps(22)_both]";
 const caps = "font-bold tracking-caps uppercase";
-const display = "font-display font-light [font-size:1.1em] [letter-spacing:-0.05em] not-italic";
+const cinema = "dark";
 const opened = "transition-[opacity,scale,visibility] duration-slow ease-standard motion-reduce:transition-none";
 const round = "grid size-44 shrink-0 place-items-center rounded-full bg-secondary";
 
@@ -33,24 +33,9 @@ const asked = {
   Mail: "What needs me?",
 };
 
-const apps = [
-  { name: "Inbox", icon: Mail, unread: true },
-  { name: "Calendar", icon: Calendar },
-  { name: "Browser", icon: Globe },
-  { name: "Camera", icon: Camera },
-  { name: "Photos", icon: Image },
-  { name: "Maps", icon: MapPin },
-  { name: "Notes", icon: File },
-  { name: "Files", icon: Folder },
-  { name: "Workflows", icon: Workflow },
-  { name: "Settings", icon: Settings },
-  { name: "Clock", icon: Clock },
-  { name: "Reminders", icon: Bell },
-];
-
 const events = [
-  { at: "13:00", time: "1:00 PM", title: "Lunch · Priya", where: "Guerrero St", from: 3, next: false },
-  { at: "15:00", time: "3:00 PM", title: "Design review", where: "Video call", from: 4, next: true },
+  { at: "13:00", time: "1:00 PM", title: "Lunch · Priya on Guerrero St", from: 3, next: false },
+  { at: "15:00", time: "3:00 PM", title: "Design review · Video call", from: 4, next: true },
 ];
 
 const places = [
@@ -59,14 +44,12 @@ const places = [
   { name: "Second Sun", walk: "5 min", from: 6, spot: "top-[55%] left-[84%]" },
 ];
 
-const roads = ["inset-x-[-10%] top-[18%] h-9 -rotate-7", "inset-x-[-10%] top-[34%] h-14 -rotate-7", "inset-x-[-10%] top-[52%] h-8 -rotate-7", "inset-x-[-10%] top-[68%] h-11 -rotate-7", "inset-y-[-20%] left-[12%] w-8 -rotate-7", "inset-y-[-20%] left-[38%] w-12 -rotate-7", "inset-y-[-20%] left-[70%] w-9 -rotate-7", "inset-y-[-20%] left-[90%] w-7 rotate-24"];
-
 const mail = [
-  { initials: "NP", sender: "Northpoint", subject: "Partner dinner", gist: "Wants a date for the partner dinner by Friday.", time: "1:12 PM", needs: 3 },
-  { initials: "MC", sender: "Maya Chen", subject: "Notes for the 3:00 review", gist: "Pages 6 to 9 are the ones to read first.", time: "12:48 PM" },
-  { initials: "DO", sender: "Dana Okafor", subject: "Contract redlines", gist: "Contract redlines, with two questions for you.", time: "11:20 AM", needs: 4 },
+  { initials: "DO", sender: "Dana Okafor", subject: "Tomorrow’s shoot", gist: "New studio and a later start. Both OK?", time: "10:02 AM", needs: 3 },
+  { initials: "MC", sender: "Maya Chen", subject: "Notes for the 3:00 review", gist: "Pages 6 to 9 are the ones to read first.", time: "9:55 AM" },
+  { initials: "NP", sender: "Northpoint", subject: "Partner dinner", gist: "Wants a date for the partner dinner by Friday.", time: "9:51 AM", needs: 4 },
   { initials: "SR", sender: "Sam Reyes", subject: "Standup notes", gist: "Build 0.9 goes to beta on Monday.", time: "9:48 AM" },
-  { initials: "BO", sender: "Building office", subject: "Water shut-off", gist: "Water is off Thursday from 9 to 11.", time: "9:05 AM", needs: 5 },
+  { initials: "BO", sender: "Building office", subject: "Water shut-off", gist: "Can you let the plumber in at 9 on Thursday?", time: "9:05 AM", needs: 5 },
   { initials: "CA", sender: "Coastline Air", subject: "Your trip to Portland", gist: "Saturday, 8:40 AM. Seat 7A.", time: "Mon" },
 ];
 
@@ -138,7 +121,7 @@ function Answer({ working, children }: { working?: string | false; children: Rea
 }
 
 function Chip({ go = false, className, children }: { go?: boolean; className?: string; children: ReactNode }) {
-  return <span className={cn("relative inline-flex h-40 items-center gap-6 rounded-full px-16 font-semibold transition-transform duration-base ease-standard [font-size:--spacing(14)]", go ? "bg-primary text-primary-foreground" : "bg-secondary", className)}>{children}</span>;
+  return <span className={cn("relative inline-flex h-40 items-center gap-6 rounded-full px-16 font-semibold transition-transform duration-base ease-standard [font-size:--spacing(14)]", go ? "bg-alpha text-alpha-foreground" : "bg-secondary", className)}>{children}</span>;
 }
 
 // spec/site/index.md, "A part of a scene shows from its beat on, a part of a kept scene whole, and what passes only during its beats"
@@ -153,12 +136,9 @@ function Turn({ demo, scene }: { demo: Demo; scene: Talk }) {
           {at(1) && <Answer working={passing(1, 2) && "Checking your calendar"}>Two things this afternoon.</Answer>}
           {events.filter((event) => at(event.from)).map((event) => (
             <Part key={event.at}>
-              <div className={cn("flex min-h-58 items-center gap-12 px-14 py-9 [border-radius:--spacing(16)] [font-size:--spacing(14.5)]", event.next ? "bg-primary text-primary-foreground" : "bg-secondary")}>
-                <time dateTime={event.at} className={cn("w-60 shrink-0 tabular-nums [font-size:--spacing(12.5)]", event.next ? "text-primary-foreground/80" : "text-muted-foreground")}>{event.time}</time>
-                <span>
-                  <strong className="block font-semibold">{event.title}</strong>
-                  <small className={cn("block [font-size:--spacing(12.5)]", event.next ? "text-primary-foreground/80" : "text-muted-foreground")}>{event.where}</small>
-                </span>
+              <div className={cn("flex min-h-58 items-center gap-12 px-14 py-9 [border-radius:--spacing(16)] [font-size:--spacing(14.5)]", event.next ? "bg-alpha text-alpha-foreground" : "bg-secondary")}>
+                <time dateTime={event.at} className={cn("w-60 shrink-0 tabular-nums [font-size:--spacing(12.5)]", event.next ? "text-alpha-foreground/80" : "text-muted-foreground")}>{event.time}</time>
+                <strong className="font-semibold text-balance">{event.title}</strong>
               </div>
             </Part>
           ))}
@@ -172,7 +152,7 @@ function Turn({ demo, scene }: { demo: Demo; scene: Talk }) {
           {places.filter((place) => at(place.from)).map((place, index) => (
             <Part key={place.name}>
               <div className={cn("relative flex items-center gap-11 px-12 py-10 transition-colors duration-base ease-standard [border-radius:--spacing(16)] [font-size:--spacing(14.5)]", index === 0 && passing(7, 8) ? "bg-accent" : "bg-secondary")}>
-                <b className={cn("grid size-22 shrink-0 place-items-center rounded-full font-bold [font-size:--spacing(11.5)]", index === 0 ? "bg-primary text-primary-foreground" : "bg-foreground text-background")}>{index + 1}</b>
+                <b className={cn("grid size-22 shrink-0 place-items-center rounded-full font-bold [font-size:--spacing(11.5)]", index === 0 ? "bg-alpha text-alpha-foreground" : "bg-foreground text-background")}>{index + 1}</b>
                 <strong className="flex-1 font-semibold">{place.name}</strong>
                 <span className="text-muted-foreground [font-size:--spacing(13)]">{place.walk}</span>
                 {index === 0 && passing(7, 8) && <Touch />}
@@ -208,7 +188,7 @@ function Turn({ demo, scene }: { demo: Demo; scene: Talk }) {
               </div>
             </Part>
           )}
-          {at(7) && <Answer working={passing(7, 8) && "Drafting three replies"}>Here’s the first. Send it?</Answer>}
+          {at(7) && <Answer working={passing(7, 8) && "Drafting three replies"}>{at(10) ? "Two more drafts are ready." : "Here’s the first. Send it?"}</Answer>}
           {at(8) && (
             <Part>
               <div className="border border-border bg-background p-14 [border-radius:--spacing(22)]">
@@ -217,7 +197,7 @@ function Turn({ demo, scene }: { demo: Demo; scene: Talk }) {
                   Reply
                 </div>
                 <p className="mt-12 font-semibold"><span className="mr-6 font-normal text-muted-foreground">To</span>Dana Okafor</p>
-                <p className="mt-8 bg-secondary px-13 py-11 [border-radius:--spacing(14)]">Both changes work for me. I’ll sign today.</p>
+                <p className="mt-8 bg-secondary px-13 py-11 [border-radius:--spacing(14)]">Both changes work for me. See you there!</p>
                 <div className="mt-12 flex h-40 items-center justify-end gap-8">
                   {at(10)
                     ? <span data-sent className={cn("flex items-center gap-6 font-semibold text-ok [font-size:--spacing(14)]", fade)}><CheckCheck className="size-18" />Sent</span>
@@ -250,7 +230,7 @@ function App({ on, className, children }: { on: boolean; className?: string; chi
 
 function Bar({ title }: { title: string }) {
   return (
-    <div className="flex h-56 items-center gap-12 px-16 pt-30">
+    <div className="flex h-76 items-center gap-12 px-16 pt-40">
       <ChevronLeft className="size-22" />
       <strong className="flex-1 font-semibold [font-size:--spacing(19)]">{title}</strong>
     </div>
@@ -262,30 +242,18 @@ function Screens({ demo }: { demo: Demo }) {
   const on = screen(demo.scene);
   return (
     <div className={cn("absolute inset-0 transition-[scale,opacity] duration-slow ease-standard motion-reduce:transition-none", talking(demo) && "scale-97 opacity-60")}>
-      <App on={on === "Home"} className="px-16 pt-64">
-        <ul className="grid grid-cols-4 gap-y-22 text-center text-muted-foreground [font-size:--spacing(11.5)]">
-          {apps.map(({ name, icon: Icon, unread }) => (
-            <li key={name} className="grid justify-items-center gap-8">
-              <span className={cn("relative grid size-58 place-items-center bg-secondary text-foreground transition-transform duration-base ease-standard [border-radius:--spacing(19)]", name === "Inbox" && during(demo, "Apps", 1, 2) && "scale-90")}>
-                <Icon className="size-25" />
-                {unread && <i className="absolute top-10 right-10 size-8 rounded-full bg-primary" />}
-                {name === "Inbox" && during(demo, "Apps", 1, 2) && <Touch />}
-              </span>
-              {name}
-            </li>
-          ))}
-        </ul>
+      <App on={on === "Home"}>
+        <img className="absolute inset-0 size-full" src="/media/launcher.webp" loading="lazy" width="720" height="1616" alt="" />
+        {during(demo, "Apps", 1, 2) && <Touch className="top-[24%]" />}
       </App>
 
       <App on={on === "Maps"} className="overflow-hidden bg-accent">
-        {roads.map((road) => <i key={road} className={cn("absolute bg-background", road)} />)}
-        <i className="absolute top-[42%] left-[-4%] h-[9%] w-[13%] -rotate-7 bg-ok/20 [border-radius:--spacing(6)]" />
-        <i className="absolute top-[22%] left-[46%] h-[9%] w-[20%] -rotate-7 bg-ok/20 [border-radius:--spacing(6)]" />
+        <img src="/media/mission.svg" width="360" height="808" alt="" loading="lazy" className="absolute inset-0 size-full" />
         <b className="absolute top-[47%] left-[50%] grid size-34 -translate-1/2 place-items-center rounded-full bg-primary/15">
           <i className="size-14 rounded-full border-background bg-primary [border-style:solid] [border-width:--spacing(3)]" />
         </b>
         {shows(demo, "Maps", 0) && places.map((place, index) => (
-          <b key={place.name} className={cn("absolute -mt-14 -ml-14 grid size-28 place-items-center rounded-full font-bold shadow-sm motion-safe:animate-[drop_520ms_cubic-bezier(0.19,1,0.22,1)_both] [font-size:--spacing(13)]", index === 0 ? "bg-primary text-primary-foreground" : "bg-foreground text-background", place.spot)} style={{ animationDelay: `${260 + index * 140}ms` }}>{index + 1}</b>
+          <b key={place.name} className={cn("absolute -mt-14 -ml-14 grid size-28 place-items-center rounded-full font-bold shadow-sm motion-safe:animate-[drop_520ms_cubic-bezier(0.19,1,0.22,1)_both] [font-size:--spacing(13)]", index === 0 ? "bg-alpha text-alpha-foreground" : "bg-foreground text-background", place.spot)} style={{ animationDelay: `${260 + index * 140}ms` }}>{index + 1}</b>
         ))}
         <div className="absolute inset-x-12 top-36 flex h-52 items-center gap-12 rounded-full bg-background px-18 shadow-lg">
           <ChevronLeft className="size-22" />
@@ -313,7 +281,7 @@ function Screens({ demo }: { demo: Demo }) {
         </div>
         {shows(demo, "Menu", 1) && (
           <div className={cn("px-20 pt-22", fade)}>
-            <div className="grid h-132 place-items-center bg-accent [border-radius:--spacing(20)]"><span className={cn("text-muted-foreground [font-size:--spacing(11)]", caps)}>Guerrero St · Since 2014</span></div>
+            <img src="/media/espresso.webp" width="940" height="558" loading="lazy" alt="" className="h-132 w-full object-cover [border-radius:--spacing(20)]" />
             <strong className="mt-20 block font-display leading-none font-light [font-size:--spacing(34)] [letter-spacing:-0.03em]">Fog &amp; Filter</strong>
             <span className={cn("mt-18 block text-muted-foreground [font-size:--spacing(11)]", caps)}>Menu</span>
             <ul className="mt-6">
@@ -329,7 +297,7 @@ function Screens({ demo }: { demo: Demo }) {
       </App>
 
       <App on={on === "Inbox"}>
-        <div className="flex h-56 items-center gap-12 px-16 pt-30">
+        <div className="flex h-76 items-center gap-12 px-16 pt-40">
           <ChevronLeft className="size-22" />
           <strong className="flex-1 font-semibold [font-size:--spacing(19)]">Inbox</strong>
           <RefreshCw className="size-19" />
@@ -400,15 +368,16 @@ function Phone({ demo }: { demo: Demo }) {
   return (
     <div
       role="img"
-      aria-label="An Alpha phone playing what Alpha does, over and over: it answers a question about the day, finds coffee and opens it in Maps, opens the menu in the Browser, sums up the Inbox, asks before it sends a reply and takes a spoken note."
+      aria-label="An Alpha phone in a staged demo. It answers a question about the day, finds coffee and opens it in Maps, opens the menu in the Browser, sums up the Inbox, asks before it sends a reply and takes a spoken note."
       data-scene={demo.scene}
       data-screen={screen(demo.scene)}
-      className="relative aspect-[372/792] w-[min(72vw,20rem)] max-w-full bg-foreground p-[1.55%] shadow-lg [border-radius:13.5%/6.4%] md:h-[min(calc(100svh-11.5rem),46rem)] md:w-auto"
+      className={cn(cinema, s.phone)}
     >
-      <div className="@container relative size-full overflow-hidden bg-background select-none [border-radius:12.4%/5.8%]">
+      <div className="@container relative size-full overflow-hidden bg-background text-foreground select-none [border-radius:12.4%/5.8%]">
         <div aria-hidden className="absolute inset-0 leading-snug [--spacing:calc(100cqw/360)] [font-size:--spacing(15)]">
-          <span className="absolute top-13 left-1/2 z-10 size-11 -translate-x-1/2 rounded-full bg-foreground" />
+          <span className="absolute top-13 left-1/2 z-10 size-11 -translate-x-1/2 rounded-full bg-background ring-1 ring-border" />
           <Screens demo={demo} />
+          {screen(demo.scene) !== "Home" && <div className={s.indicators}>10:08 <span><Signal /><Wifi /><BatteryFull /></span></div>}
           <Dock demo={demo} />
 
           <div className={cn("absolute inset-0 flex flex-col items-center bg-background px-26 pt-84 pb-36 transition-opacity duration-slow ease-standard motion-reduce:transition-none", heard(1) ? "opacity-100" : "invisible opacity-0")}>
@@ -441,45 +410,413 @@ function Phone({ demo }: { demo: Demo }) {
   );
 }
 
+// spec/site/index.md, "Choosing a chapter starts its first scene and plays from the first beat"
+const chapters = [
+  { part: "Schedule", label: "Calendar", question: asked.Day, detail: "Two plans this afternoon. Lunch with Priya at one, then a design review at three.", icon: Calendar },
+  { part: "Nearby", label: "Nearby", question: asked.Coffee, detail: "Alpha finds three cafés near lunch on Guerrero Street, then opens the closest one in Maps and pulls up its menu.", icon: MapPin },
+  { part: "Replies", label: "Inbox", question: asked.Mail, detail: "Out of 44 messages, three need a reply. Alpha drafts the first one and waits for you to send it.", icon: Mail },
+  { part: "Dictation", label: "Notes", question: spoken[0], detail: "Say the gate code while you’re in another app. Alpha saves it in Notes, ready for your next visit.", icon: Mic },
+] satisfies readonly { part: Chapter; label: string; question: string; detail: string; icon: LucideIcon }[];
+
+// spec/site/index.md, "Story: Walk through what Alpha does"
+function Walkthrough({ runtime }: SiteProps) {
+  const { state, can, send } = useMachine(runtime);
+  const demo = state ?? initial;
+  const selected = chapterFor(demo.scene);
+  const pause = { type: "pause", now: 0 } as const;
+  const resume = { type: "resume", now: 0 } as const;
+  return (
+    <section id="ask" className={s.walkthrough} aria-labelledby="ask-heading" data-paused={demo.paused}>
+      <div className={cn(s.page, s.showcase)}>
+        <div className={s.intro}>
+          <h2 id="ask-heading" className={s.title}>Ask <em className="font-display">Alpha.</em></h2>
+          <p className={s.lead}>Start with your calendar. Find a coffee spot near lunch. Keep the conversation going across apps.</p>
+        </div>
+        <div className={s.options} role="group" aria-label="Choose a demo">
+          {chapters.map(({ part, label, question, detail, icon: Icon }) => {
+            const active = selected === part;
+            const action = { type: "choose", part, now: 0 } as const;
+            return (
+              <button
+                key={part}
+                type="button"
+                className={cn(s.chapter, focusRing)}
+                data-story='spec/site/index.md, "Story: Walk through what Alpha does"'
+                data-quint="choose"
+                aria-label={`${label} — ${question}`}
+                aria-description={detail}
+                aria-pressed={active}
+                aria-controls="walkthrough"
+                disabled={state !== undefined && !can(action)}
+                onClick={() => void send(action)}
+              >
+                <Icon aria-hidden strokeWidth={1.65} />
+                <span className={s.topic}>{label}</span>
+                <span className={s.question}>{question}</span>
+                <ChevronRight aria-hidden className={s.more} />
+                <span className={s.expand}><span>{detail}</span></span>
+              </button>
+            );
+          })}
+        </div>
+        <div id="walkthrough" className={s.handset} data-part={selected}>
+          <div className={s.glow} aria-hidden />
+          <Phone demo={demo} />
+          <div className={s.playback}>
+            {demo.paused ? (
+              <Button
+                size="icon"
+                variant="outline"
+                data-story='spec/site/index.md, "Story: Walk through what Alpha does"'
+                data-quint="resume"
+                aria-label="Resume demo"
+                disabled={state !== undefined && !can(resume)}
+                onClick={() => void send(resume)}
+              ><Play aria-hidden fill="currentColor" /></Button>
+            ) : (
+              <Button
+                size="icon"
+                variant="outline"
+                data-story='spec/site/index.md, "Story: Walk through what Alpha does"'
+                data-quint="pause"
+                aria-label="Pause demo"
+                disabled={state !== undefined && !can(pause)}
+                onClick={() => void send(pause)}
+              ><Pause aria-hidden fill="currentColor" /></Button>
+            )}
+          </div>
+        </div>
+        <div className={s.summary} aria-hidden>
+          {chapters.map(({ part, question, detail }) => (
+            <div hidden={selected !== part} key={part}>
+              <strong>{question}</strong>
+              <p>{detail}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// spec/site/index.md, "Story: Walk through what Alpha does"
+const navigation = [
+  { href: "#ask", label: "Ask Alpha" },
+  { href: "#films", label: "Films" },
+  { href: "#system", label: "Inside the OS" },
+  { href: "#source", label: "Open source" },
+  { href: "#faq", label: "FAQ" },
+];
+
+const releases = "https://github.com/AlphaPhone/alpha/releases/latest";
+const clockSource = "https://github.com/AlphaPhone/alpha/blob/develop/apps/app/android/alpha-native/alpha-apps/clock/src/main/java/ai/alphacompute/nativeapp/clock/ClockScreen.kt#L312-L321";
+
+function Brand() {
+  return <a href="#overview" aria-label="Alpha home" className={cn(s.brand, focusRing)}><Mark aria-hidden />Alpha</a>;
+}
+
+function Header() {
+  const [expanded, setExpanded] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  return (
+    <header
+      className={cn(cinema, "bg-background text-foreground", s.header)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && expanded) {
+          setExpanded(false);
+          menuRef.current?.focus();
+        }
+      }}
+    >
+      <div className={cn(s.page, s.navbar)} onClick={(event) => {
+        if (event.target instanceof Element && event.target.closest("a")) setExpanded(false);
+      }}>
+        <Brand />
+        <Button
+          ref={menuRef}
+          className={s.toggle}
+          size="icon"
+          variant="ghost"
+          aria-expanded={expanded}
+          aria-controls="sections"
+          aria-label={expanded ? "Close menu" : "Open menu"}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? <X aria-hidden /> : <Menu aria-hidden />}
+        </Button>
+        <nav id="sections" aria-label="Sections" data-expanded={expanded} className={s.links}>
+          {navigation.map(({ href, label }) => <a href={href} key={href} className={focusRing}>{label}</a>)}
+        </nav>
+        <Button asChild size="sm" variant="secondary" className={s.github}>
+          <a href={source} aria-label="Alpha source on GitHub"><GitHub />GitHub<ArrowUpRight aria-hidden /></a>
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+const coffee = { id: "coffee", image: "espresso", title: "Before the Coffee’s Done", length: "0:46", prompt: "Get me ready for today." };
+const films = [
+  coffee,
+  { id: "replay", image: "liveball", title: "No Spoilers", length: "0:29", prompt: "Find last night’s game. Don’t tell me who won." },
+  { id: "jam", image: "shred", title: "Paper Jam", length: "0:21", prompt: "Find the receipt for my shredder." },
+];
+
+type FilmProps = { film: (typeof films)[number]; feature?: boolean };
+
+function Film({ film, feature = false }: FilmProps) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const src = `/media/${film.id}.mp4`;
+  const player = (play: boolean) => (
+    <video autoPlay={play} controls playsInline preload="none" src={src} aria-label={film.title} poster={play ? undefined : `/media/${film.image}.webp`}>
+      <track src={`/media/${film.id}.vtt`} srcLang="en" kind="captions" label="English" />
+      <a href={src}>Open the film</a>
+    </video>
+  );
+  return (
+    <div className={feature ? s.trailer : s.short}>
+      <Dialog>
+        <DialogTrigger asChild>
+          {feature ? (
+            <Button variant="ghost" className={s.play} ref={ref}>
+              <CirclePlay aria-hidden strokeWidth={1.6} />Watch the film
+            </Button>
+          ) : (
+            <button ref={ref} type="button" className={cn(s.poster, focusRing)} aria-label={`Play ${film.title}`} aria-describedby={`${film.id}-quote ${film.id}-length`}>
+              <span className={s.still}>
+                <img src={`/media/${film.image}.webp`} loading="lazy" decoding="async" width="960" height="960" alt="" />
+                <span className={s.watch}><Play aria-hidden fill="currentColor" /></span>
+                <span id={`${film.id}-length`} className={s.length}>{film.length}</span>
+              </span>
+              <strong>{film.title}</strong>
+              <span id={`${film.id}-quote`} className={s.quote}>“{film.prompt}”</span>
+            </button>
+          )}
+        </DialogTrigger>
+        <DialogContent
+          closeLabel="Close film"
+          className={cn(cinema, s.theater)}
+          overlayClassName={s.scrim}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            ref.current?.focus({ preventScroll: true });
+          }}
+        >
+          <DialogTitle>{film.title}</DialogTitle>
+          <DialogDescription>Concept film · {film.length}</DialogDescription>
+          {player(true)}
+        </DialogContent>
+      </Dialog>
+      <noscript>
+        {feature ? <a className={s.fallback} href="#films">Watch the film</a> : (
+          <figure className={s.fallback}>
+            {player(false)}
+            <figcaption>{film.title} · Concept film</figcaption>
+          </figure>
+        )}
+      </noscript>
+    </div>
+  );
+}
+
+function Screening() {
+  return (
+    <section id="films" className={cn(s.page, s.screening)} aria-labelledby="films-heading">
+      <h2 id="films-heading" className={s.title}>Alpha <em className="font-display">shorts.</em></h2>
+      <div className={s.films}>
+        {films.map((film) => <Film key={film.id} film={film} />)}
+      </div>
+    </section>
+  );
+}
+
+// spec/site/index.md, "Choosing a chapter starts its first scene and plays from the first beat"
+function DemoLink({ runtime, part, ...props }: SiteProps & { part: Chapter } & ComponentProps<"a">) {
+  const { can, send } = useMachine(runtime, (demo) => demo?.started);
+  return (
+    <a
+      {...props}
+      href="#ask"
+      data-story='spec/site/index.md, "Story: Walk through what Alpha does"'
+      data-quint="choose"
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const action = { type: "choose", part, now: 0 } as const;
+        if (can(action)) void send(action);
+      }}
+    />
+  );
+}
+
+function Introduction({ runtime }: SiteProps) {
+  return (
+    <section className={cn(cinema, "bg-background text-foreground", s.stage)} aria-labelledby="intro-heading">
+      <div className={cn(s.page, s.hero)}>
+        <div className={s.pitch}>
+          <h1 id="intro-heading" className={s.headline}>Your phone.<br /><em className="font-display">Your agent.</em></h1>
+          <p>An open-source mobile OS with a personal AI agent that works across your apps.</p>
+          <div className={s.actions}>
+            <Button asChild size="lg" className={s.explore}>
+              <DemoLink runtime={runtime} part="Schedule">Try the demo<ArrowDown aria-hidden /></DemoLink>
+            </Button>
+            <Film film={coffee} feature />
+          </div>
+        </div>
+        <div className={s.product} aria-hidden>
+          <picture>
+            <source srcSet="/media/handset.webp" media="(prefers-reduced-motion: reduce)" />
+            <img src="/media/first.webp" width="1440" height="1440" alt="" fetchPriority="high" />
+          </picture>
+          <video width="1440" height="1440" muted autoPlay playsInline disablePictureInPicture preload="none" tabIndex={-1}>
+            <source src="/media/wake-small.mp4" type="video/mp4" media="(prefers-reduced-motion: no-preference) and (max-width: 740px)" />
+            <source src="/media/wake.mp4" type="video/mp4" media="(prefers-reduced-motion: no-preference)" />
+          </video>
+        </div>
+        <a href={releases} className={cn(s.status, focusRing)}>
+          <Smartphone aria-hidden strokeWidth={1.5} />
+          Pixel 10a <span aria-hidden>·</span> Installation status
+          <ArrowUpRight aria-hidden />
+        </a>
+      </div>
+    </section>
+  );
+}
+
+const layers = [
+  { id: "apps", title: "Native apps", detail: "Ask Alpha from Calendar, Messages, Inbox or Files. The agent can use what’s on screen to understand what you mean." },
+  { id: "agent", title: "The personal agent", detail: "The agent runs on your phone. Its memory and conversation history live there, too. Cloud models can help with reasoning and speech." },
+  { id: "android", title: "Android at the core", detail: "Alpha builds on the Android Open Source Project, from the system image to the home screen that greets you." },
+];
+
+function System() {
+  return (
+    <section id="system" className={cn(cinema, "bg-background text-foreground", s.system)} aria-labelledby="system-heading">
+      <div className={cn(s.page, s.inside)}>
+        <h2 className={s.title} id="system-heading">A whole OS. <br /><em className="font-display">Built around AI.</em></h2>
+        <div className={s.layers}>
+          {layers.map(({ id, title, detail }) => (
+            <details key={id} name="software" className={s.layer} data-layer={id}>
+              <summary className={focusRing}>{title}<Plus aria-hidden strokeWidth={1.6} /></summary>
+              <p>{detail}</p>
+            </details>
+          ))}
+        </div>
+        <figure className={s.stack} role="img" aria-label="The native app surface, resident agent and Android system shown as separate layers.">
+          {layers.map(({ id }) => (
+            <img key={id} loading="lazy" decoding="async" src={`/media/${id}.webp`} alt="" data-plate={id} width="1600" height="800" />
+          ))}
+        </figure>
+      </div>
+    </section>
+  );
+}
+
+function Source() {
+  const [nap, setNap] = useState(true);
+  return (
+    <section id="source" className={s.source} aria-labelledby="source-heading">
+      <div className={cn(s.page, s.workbench)}>
+        <div className={s.edit}>
+          <h2 className={s.title} id="source-heading">Make it <br /><em className="font-display">yours.</em></h2>
+          <p className={s.lead}>Want a 20-minute nap button? Add one line to Clock.<span className={s.prompt}> Flip the switch to try it.</span></p>
+          <div className={s.example} data-nap={nap}>
+            <code><span aria-hidden>+</span> "Nap" to 1200L,</code>
+            <Switch checked={nap} onCheckedChange={setNap} aria-label="Preview the nap preset" aria-controls="clock-preview" />
+          </div>
+          <a className={cn(s.link, focusRing)} href={clockSource}>View Clock source<ArrowUpRight aria-hidden /></a>
+        </div>
+        <div id="clock-preview" className={s.studio}>
+          <div className={cn(cinema, s.clock)}>
+            <div className={s.glass}>
+              <span className={s.statusbar} aria-hidden>
+                2:00 <span><Signal /><Wifi /><BatteryFull /></span>
+              </span>
+              <img loading="lazy" src="/media/clock.webp" alt="Original Clock with minute presets and no timers" width="2160" height="1810" aria-hidden={nap} />
+              <img loading="lazy" src="/media/nap.webp" alt="Modified Clock with a Nap preset and a timer set to 20 minutes" width="2160" height="1810" aria-hidden={!nap} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const questions = (runtime: SiteProps["runtime"]) => [
+  {
+    title: "Is Alpha an app or an operating system?",
+    answer: <>Alpha is an operating system built on Android. It includes the launcher, native apps and a resident AI agent. The launcher can also be updated separately.</>,
+  },
+  {
+    title: "Can I install Alpha on my phone?",
+    answer: <>Alpha OS targets Pixel 10a. Pixel 10 needs a different build. Check the <a href={releases}>latest installation notice</a> for availability and supported devices before you install.</>,
+  },
+  {
+    title: "What stays on my device?",
+    answer: <>The agent, its memory and its main conversation database run on the phone. Features that use cloud models, speech or connected accounts send the information needed to those services.</>,
+  },
+  {
+    title: "Can Alpha send messages for me?",
+    answer: <>Alpha can prepare a text or email for review. In the <DemoLink runtime={runtime} part="Replies">inbox demo</DemoLink>, you see the recipient and the reply before the Send step. The walkthrough uses sample data and never sends a real message.</>,
+  },
+  {
+    title: "Can I build my own version?",
+    answer: <>Yes. You can inspect the source, change the apps and build your own version. Start with the <a href={source}>Alpha repository</a> for the setup instructions and license.</>,
+  },
+];
+
+function Questions({ runtime }: SiteProps) {
+  return (
+    <section id="faq" aria-labelledby="faq-heading" className={cn(s.page, s.faq)}>
+      <h2 className={s.title} id="faq-heading">Questions <br /><em className="font-display">answered.</em></h2>
+      <div className={s.questions}>
+        {questions(runtime).map(({ title, answer }) => (
+          <details key={title}>
+            <summary className={focusRing}>{title}<Plus aria-hidden strokeWidth={1.65} /></summary>
+            <p>{answer}</p>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Footer() {
+  return (
+    <footer className={cn(cinema, "bg-background text-foreground", s.footer)}>
+      <div className={s.page}>
+        <div className={s.signoff}>
+          <Brand />
+          <Button asChild size="lg" className={s.explore}>
+            <a href={source}><GitHub />Get Alpha on GitHub<ArrowUpRight aria-hidden /></a>
+          </Button>
+        </div>
+        <div className={s.byline}>
+          <a className={focusRing} href="https://alphacompute.ai/">Built by Alpha Compute</a>
+          <a className={focusRing} href="/media/credits.txt">Film credits</a>
+          <a className={focusRing} href="#overview">Back to top <ArrowUp aria-hidden /></a>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
 /** @model spec/site/index.md */
 export function Site({ runtime }: SiteProps) {
-  const { state } = useMachine(runtime);
-  const demo = state ?? initial;
   return (
-    <div className="flex min-h-svh flex-col overflow-x-clip">
-      <header className={cn("flex h-18 shrink-0 items-center justify-between gap-4", gutter)}>
-        <a href="/" className="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
-          <Mark aria-hidden className="text-alpha" />
-          Alpha
-        </a>
-        <Button asChild variant="outline" size="sm">
-          <a href={source}><GitHub className="size-4.5" />GitHub</a>
-        </Button>
-      </header>
-      <main className={cn("grid flex-1 items-center gap-y-10 pt-4 pb-8 md:grid-cols-[minmax(0,1fr)_minmax(19rem,0.82fr)] md:gap-x-[clamp(2rem,6vw,6rem)] md:py-4", gutter)}>
-        <section className="flex flex-col items-start gap-7">
-          <h1 className="font-semibold [font-size:clamp(3.25rem,6.4vw,6.5rem)] leading-none [letter-spacing:-0.062em] [word-spacing:0.045em]">
-            Your phone.
-            <br />
-            <em className={cn("text-primary", display)}>Your agent.</em>
-          </h1>
-          <p className="max-w-[31rem] text-pretty text-muted-foreground [font-size:clamp(1.125rem,1.5vw,1.3125rem)]">
-            Alpha is an open-source phone with a personal agent built in. Ask for something, and it works across your mail, calendar, maps and messages to get it done.
-          </p>
-          <div className="hidden flex-wrap items-center gap-x-6 gap-y-4 md:flex">
-            <Button asChild size="lg">
-              <a href={source}><GitHub className="size-5" />Get Alpha on GitHub</a>
-            </Button>
-            <p className="text-base text-muted-foreground">Available now for <strong className="font-semibold text-foreground">Pixel 10</strong> and <strong className="font-semibold text-foreground">Pixel 10a</strong></p>
-          </div>
-        </section>
-        <div className="grid place-items-center">
-          <Phone demo={demo} />
-        </div>
+    <div className={s.home} id="overview">
+      <Header />
+      <main>
+        <Introduction runtime={runtime} />
+        <Walkthrough runtime={runtime} />
+        <Screening />
+        <System />
+        <Source />
+        <Questions runtime={runtime} />
       </main>
-      <footer className={cn("flex shrink-0 justify-center py-5 text-base", gutter)}>
-        <a className="text-muted-foreground hover:text-primary" href="https://alphacompute.ai/">Built by <strong className="font-semibold text-foreground">Alpha Compute</strong></a>
-      </footer>
+      <Footer />
     </div>
   );
 }

@@ -12,7 +12,7 @@ export const policyPages = [
 type PolicyPage = (typeof policyPages)[number];
 
 export function policyAt(pathname: string): PolicyPage | undefined {
-  return policyPages.find(({ path }) => path === pathname || `${path}/` === pathname);
+  return policyPages.find(({ path }) => path === pathname || `${path}/` === pathname || `${path}.html` === pathname);
 }
 
 function policyParagraph(paragraph: string): ReactNode[] {

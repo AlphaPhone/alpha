@@ -1,21 +1,21 @@
 # Site
 
-Alpha's public page at alphaphone.dev, in `apps/site`: what Alpha is, that
-it is available for Pixel 10 and Pixel 10a, a link to its source on GitHub
-as the primary action, and one phone beside them that plays what Alpha
-does, over and over, moving between Home, the conversation and the apps as
-a person would: a question about the day, coffee found and opened in Maps,
-a menu opened in the Browser, the Inbox summed up and a reply sent, and a
-spoken note. The page is that one view, with nothing under it to scroll to.
-Everything the phone shows is staged on the page; it asks no service
-anything. Alpha Cloud's Terms of Service and Privacy Policy are published
-at addresses of their own.
+Alpha's public page at alphaphone.dev, in `apps/site`, presents an
+open-source mobile operating system with a personal agent. An opening
+product view leads to short concept films, a phone walkthrough, a view of the software
+layers, an editable Clock example and answers about access and privacy.
+Visitors can open the source on GitHub at any width. The Pixel 10a link
+goes to the installation status on GitHub, which can be a hold notice.
+A separate Pixel 10 image is not promised. The films are captioned scenarios
+that play on request. The walkthrough runs on sample data in
+the page and contacts no service. Alpha Cloud's Terms of Service and
+Privacy Policy are published at addresses of their own.
 
 ## Story: Walk through what Alpha does
 
 > As a visitor, I want the phone to play through what Alpha does while I
-> look at the page, moving between its apps and its conversation, so that I
-> see it at work without reading a list of features.
+> look at the page and pick an example to watch at my pace, so I can see
+> how Alpha follows a request from one app to another.
 
 ### The phone plays nine scenes, each staged in beats
 
@@ -30,15 +30,16 @@ and Alpha is asked what needs an answer. The conversation opens over the
 Inbox: three messages need one, a touch lands on Draft replies, Alpha shows
 the first reply, a touch lands on Send, and only then is it sent. The
 conversation closes, a touch lands on the microphone, and Alpha hears a
-note and saves it. The phone plays for every visitor and offers no control;
-one who asks for less motion sees each part appear in its place, without
-the movement.
+note and saves it. The phone starts automatically. A visitor can pause,
+resume or choose a chapter. With reduced motion each part appears in
+place and the opening product image stays still.
 
 ```quint
 type Scene = Home | Day | Coffee | Maps | Menu | Apps | Inbox | Mail | Note
-type Demo = { started: bool, scene: Scene, beat: int, due: int }
+type Chapter = Schedule | Nearby | Replies | Dictation
+type Demo = { started: bool, paused: bool, closingMail: bool, scene: Scene, beat: int, due: int }
 
-pure val initial: Demo = { started: false, scene: Home, beat: 0, due: 0 }
+pure val initial: Demo = { started: false, paused: false, closingMail: false, scene: Home, beat: 0, due: 0 }
 
 pure def beats(scene: Scene): List[int] =
   if (scene == Home) List(1400, 1300)
@@ -65,12 +66,54 @@ pure val weight_tick = 8
 pure def canStart(d: Demo): bool = not(d.started)
 
 pure def start(d: Demo, now: int): Demo =
-  begun(now, { ...d, started: true, scene: Home, beat: 0 })
+  begun(now, { ...d, started: true, paused: false, closingMail: false, scene: Home, beat: 0 })
+```
+
+### Choosing a chapter starts its first scene and plays from the first beat
+
+The schedule starts on Home. Nearby starts with a follow-up about coffee
+after the calendar answer. Replies starts with opening Inbox. Dictation
+starts at the microphone. Each choice starts its own clock, even on replay.
+
+```quint
+pure def chapterFor(scene: Scene): Chapter =
+  if (scene == Home or scene == Day) Schedule
+  else if (scene == Coffee or scene == Maps or scene == Menu) Nearby
+  else if (scene == Note) Dictation
+  else Replies
+
+pure def firstScene(part: Chapter): Scene =
+  if (part == Schedule) Home
+  else if (part == Nearby) Coffee
+  else if (part == Replies) Apps
+  else Note
+
+pure def canChoose(d: Demo): bool = d.started
+
+pure def choose(d: Demo, part: Chapter, now: int): Demo =
+  begun(now, { ...d, paused: false, closingMail: false, scene: firstScene(part), beat: 0 })
+
+pure def lawChosenChapter(part: Chapter): bool =
+  chapterFor(firstScene(part)) == part
+```
+
+### Pausing holds the current beat and resuming gives that beat its full time again
+
+```quint
+pure def canPause(d: Demo): bool = d.started and not(d.paused)
+
+pure def pause(d: Demo, now: int): Demo = { ...d, paused: true, due: now }
+
+pure def canResume(d: Demo): bool = d.started and d.paused
+
+pure def resume(d: Demo, now: int): Demo = begun(now, { ...d, paused: false })
+
+pure def sometimesPaused(d: Demo): bool = d.paused
 ```
 
 ### A beat moves on once its time has come, and a scene's last beat leads to the next scene, the spoken note back to Home
 
-The next beat is due when this one was, plus its own time, so the phone
+While playing, the next beat is due when this one was, plus its own time, so the phone
 keeps its pace however late a beat is told. A beat told so late that the
 next would already be due, after the page stalled, has its full time from
 then, so the phone never runs through several beats at once.
@@ -87,13 +130,13 @@ pure def after(scene: Scene): Scene =
   else if (scene == Mail) Note
   else Home
 
-pure def ticking(d: Demo): bool = d.started
+pure def ticking(d: Demo): bool = d.started and not(d.paused)
 
 pure def canTick(d: Demo, now: int): bool = ticking(d) and now >= d.due
 
 pure def tick(d: Demo, now: int): Demo =
   val ends = d.beat + 1 >= beats(d.scene).length()
-  val ahead = { ...d, scene: if (ends) after(d.scene) else d.scene, beat: if (ends) 0 else d.beat + 1 }
+  val ahead = { ...d, closingMail: if (ends) d.scene == Mail else d.closingMail, scene: if (ends) after(d.scene) else d.scene, beat: if (ends) 0 else d.beat + 1 }
   val paced = d.due + hold(ahead)
   { ...ahead, due: if (paced > now) paced else now + hold(ahead) }
 ```
@@ -115,16 +158,17 @@ pure def screen(scene: Scene): Scene =
 ### The conversation is open for the day, the coffee and the mail, and keeps what was said while it is open and as it closes
 
 The day stays above the coffee. As Maps opens the conversation closes with
-both still in it, and as the note begins it closes with the mail in it. A
-conversation that opens again starts empty.
+both still in it. The completed email exchange stays in the sheet as it
+closes behind the spoken note. Jumping to Notes skips that transition.
+An interrupted draft must never appear sent.
 
 ```quint
 pure def talking(d: Demo): bool = d.scene == Day or d.scene == Coffee or d.scene == Mail
 
-pure def kept(scene: Scene, past: Scene): bool =
-  (past == Day and (scene == Coffee or scene == Maps))
-  or (past == Coffee and scene == Maps)
-  or (past == Mail and scene == Note)
+pure def kept(d: Demo, past: Scene): bool =
+  (past == Day and (d.scene == Coffee or d.scene == Maps))
+  or (past == Coffee and d.scene == Maps)
+  or (past == Mail and d.closingMail)
 ```
 
 ### A part of a scene shows from its beat on, a part of a kept scene whole, and what passes only during its beats
@@ -134,7 +178,10 @@ choice not yet made.
 
 ```quint
 pure def shows(d: Demo, scene: Scene, from: int): bool =
-  if (scene == d.scene) d.beat >= from else kept(d.scene, scene)
+  if (scene == d.scene) d.beat >= from else kept(d, scene)
+
+pure def lawChoosingNeverSends(part: Chapter): bool =
+  not(shows(choose(start(initial, 0), part, 1), Mail, 10))
 
 pure def during(d: Demo, scene: Scene, from: int, until: int): bool =
   scene == d.scene and d.beat >= from and d.beat < until
@@ -145,6 +192,9 @@ pure def during(d: Demo, scene: Scene, from: int, until: int): bool =
 ```quint
 pure def alwaysOnABeatOfTheScene(d: Demo): bool =
   d.beat >= 0 and d.beat < beats(d.scene).length()
+
+pure def alwaysCloseAfterMail(d: Demo): bool =
+  d.closingMail implies d.scene == Note
 ```
 
 ### Before the page has opened the phone rests on Home

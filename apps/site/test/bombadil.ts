@@ -15,7 +15,7 @@ const phone = extract(({ document, window }) => {
     sheet: shown?.querySelector("[data-sheet]")?.getAttribute("data-sheet") ?? "closed",
     typing: shown?.querySelector("[data-sheet] [data-typing]") != null && shown.querySelector("[data-sheet]")?.getAttribute("data-sheet") === "open",
     text,
-    offered: text.includes("Cancel"),
+    offered: text.includes("Cancel") || text.includes("Send it?"),
     sent: shown?.querySelector("[data-sent]") != null,
   };
 });

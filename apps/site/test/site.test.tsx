@@ -38,6 +38,7 @@ describe(`Read Alpha Cloud policies (spec/site/index.md, "Story: Read Alpha Clou
     ]) {
       const policy = policyAt(path);
       if (!policy) throw new Error(`No public policy at ${path}`);
+      expect([policyAt(`${path}/`), policyAt(`${path}.html`)]).toEqual([policy, policy]);
       const opened = document.createElement("div");
       opened.innerHTML = renderToString(<LegalPage page={policy} />);
       const article = opened.querySelector("article");
@@ -86,7 +87,13 @@ async function open() {
     }
     return shown;
   };
-  return { state, through };
+  const press = async (label: string) => {
+    const control = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"], button[aria-label$=" — ${label}"]`);
+    if (!control || control.disabled) throw new Error(`Unavailable control: ${label}`);
+    act(() => control.click());
+    await settled();
+  };
+  return { state, through, later, press, settled };
 }
 
 const phone = () => document.querySelector('[role="img"][aria-label^="An Alpha phone"]')!;
@@ -175,6 +182,7 @@ describe('Walk through what Alpha does (spec/site/index.md, "Story: Walk through
   it('saves a spoken note as the conversation closes and comes round to Home with the conversation empty (spec/site/index.md, "A beat moves on once its time has come, and a scene\'s last beat leads to the next scene, the spoken note back to Home")', async () => {
     const { state, through } = await open();
     for (const scene of ["Home", "Day", "Coffee", "Maps", "Menu", "Apps", "Inbox", "Mail"] as const) await through(scene);
+    expect([has("sent"), says("Send it?"), says("Two more drafts are ready.")]).toEqual([true, false, true]);
     const note = await through("Note", () => [on(), sheet(), has("touch"), says("Listening"), says("is 4417."), says("Saved to Notes"), says("Three need you.")]);
     expect([note[0], note[1], note.at(-1)]).toEqual([
       ["Inbox", "closed", true, false, false, false, true],
@@ -182,6 +190,69 @@ describe('Walk through what Alpha does (spec/site/index.md, "Story: Walk through
       ["Inbox", "closed", false, true, true, true, true],
     ]);
     expect([at(await state()), on(), sheet(), says("Ask Alpha"), says("Three need you."), says("Saved to Notes")]).toEqual([["Home", 0], "Home", "closed", true, false, false]);
+  });
+
+  it('jumps between examples and drops the old conversation and wake-up (spec/site/index.md, "Choosing a chapter starts its first scene and plays from the first beat")', async () => {
+    const { press, state, later } = await open();
+    await press("What needs me?");
+    expect(at(await state())).toEqual(["Apps", 0]);
+    await later(1000);
+    expect(has("touch")).toBe(true);
+    await press("Coffee near lunch?");
+    expect([at(await state()), sheet(), says("Lunch · Priya")]).toEqual([["Coffee", 0], "open", true]);
+    await later(700);
+    expect(typed()).toBe("Coffee near lunch?");
+    await press("Take a note.");
+    expect([at(await state()), on(), says("Lunch · Priya")]).toEqual([["Note", 0], "Inbox", false]);
+    await later(900);
+    expect(says("Listening")).toBe(true);
+    await press("What’s on today?");
+    expect([at(await state()), on(), sheet(), typed()]).toEqual([["Home", 0], "Home", "closed", ""]);
+  });
+
+  it('leaves an interrupted draft unsent when jumping to Notes (spec/site/index.md, "Choosing a chapter starts its first scene and plays from the first beat")', async () => {
+    const { through, press, later, state } = await open();
+    await press("What needs me?");
+    await through("Apps");
+    await through("Inbox");
+    for (const ms of beats("Mail").slice(0, 8)) await later(ms);
+    await press("Pause demo");
+    expect([at(await state()), says("Cancel"), has("sent")]).toEqual([["Mail", 8], true, false]);
+    await press("Take a note.");
+    expect([at(await state()), says("Cancel"), has("sent"), says("Three need you.")]).toEqual([["Note", 0], false, false, false]);
+  });
+
+  it('starts the chapter named by each demo link even after pausing another example (spec/site/index.md, "Choosing a chapter starts its first scene and plays from the first beat")', async () => {
+    const { state, press, settled } = await open();
+    await press("Take a note.");
+    await press("Pause demo");
+    const choose = async (section: string) => {
+      const link = document.querySelector<HTMLAnchorElement>(`${section} a[href="#ask"][data-quint="choose"]`);
+      if (!link) throw new Error(`Missing demo link in ${section}`);
+      act(() => link.click());
+      await settled();
+      const result = await state();
+      return [result.scene, result.beat, result.paused];
+    };
+    expect(await choose("#faq")).toEqual(["Apps", 0, false]);
+    expect(await choose("main > section:first-child")).toEqual(["Home", 0, false]);
+  });
+
+  it('holds the phone through a pause and resumes the full beat with one running timer (spec/site/index.md, "Pausing holds the current beat and resuming gives that beat its full time again")', async () => {
+    const { press, state, later } = await open();
+    await later(1400);
+    await press("Pause demo");
+    await later(60_000);
+    expect([at(await state()), typed()]).toEqual([["Home", 1], "What’s on today?"]);
+    await press("Resume demo");
+    await later(1299);
+    expect(sheet()).toBe("closed");
+    await later(1);
+    expect([at(await state()), sheet()]).toEqual([["Day", 0], "open"]);
+    await press("Pause demo");
+    await press("What needs me?");
+    await later(1000);
+    expect([at(await state()), has("touch")]).toEqual([["Apps", 1], true]);
   });
 
   it('draws the page whole in its HTML, with Home on the phone and the way to GitHub, so it reads without its script (spec/site/index.md, "Before the page has opened the phone rests on Home")', async () => {

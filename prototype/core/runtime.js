@@ -93,6 +93,7 @@ const PAGES = [
   ["workflows.html", "Workflows"],
   ["account.html", "Account"],
   ["apps.html", "Apps"],
+  ["site.html", "Website"],
 ];
 
 const SCENARIOS = [

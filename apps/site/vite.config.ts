@@ -19,7 +19,7 @@ const head: Plugin = {
   name: "alpha-site-head",
   transformIndexHtml: {
     order: "post",
-    handler: () => [{ tag: "meta", attrs: { name: "theme-color", content: tokens.color.light.background }, injectTo: "head" }],
+    handler: () => [{ tag: "meta", attrs: { name: "theme-color", content: tokens.color.dark.background }, injectTo: "head" }],
   },
 };
 
@@ -60,6 +60,8 @@ function prerender(): Plugin {
         const title = policy.document.title;
         const canonical = `https://alphaphone.dev${policy.path}`;
         const policyShell = shell
+          .replace(/<link rel="preload" as="image"[^>]*>/g, "")
+          .replace(/<meta name="theme-color"[^>]*>/, () => renderToStaticMarkup(createElement("meta", { name: "theme-color", content: tokens.color.light.background })))
           .replace(/<title>[^<]*<\/title>/, () => renderToStaticMarkup(createElement("title", null, title)))
           .replace(/<meta name="description"[^>]*>/, () => renderToStaticMarkup(createElement("meta", { name: "description", content: title })))
           .replace(/<meta property="og:description"[^>]*>/, () => renderToStaticMarkup(createElement("meta", { property: "og:description", content: title })))
@@ -74,4 +76,18 @@ function prerender(): Plugin {
   };
 }
 
-export default defineConfig({ plugins: [vibelang(), react(), tailwindcss(), head, prerender()] });
+export default defineConfig(({ isSsrBuild }) => ({
+  plugins: [vibelang(), react(), tailwindcss(), head, prerender()],
+  build: isSsrBuild ? {} : {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: "effect", test: /[\\/]node_modules[\\/]effect[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
+}));

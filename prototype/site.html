@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask Alpha · Website</title>
+  <link rel="stylesheet" href="tokens.css">
+  <style>
+    * { box-sizing: border-box }
+    body { background: var(--background); color: var(--foreground); margin: 0; font: 440 1rem/1.43 "Public Sans", sans-serif; letter-spacing: -.026em }
+    main { min-height: 100svh; max-width: 88rem; margin: auto; padding: 3rem 6%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 7% }
+    nav { position: absolute; top: 1rem; left: 5% }
+    a { color: var(--muted-foreground); text-decoration: none; padding-block: .75rem; font-size: .9rem }
+    h1 { font-size: clamp(3rem, 6.5vw, 6rem); font-weight: 540; margin: 0; line-height: 1; letter-spacing: -.075em }
+    em { color: var(--primary); font: 330 1.08em/1 Denton, serif; letter-spacing: -.055em }
+    p { font-size: clamp(1.1rem, 1.62vw, 1.5rem); text-wrap: pretty; min-height: 3lh; margin: 1.35rem 0; max-width: 20em }
+    button { display: block; cursor: pointer; text-align: left; font: 530 clamp(1rem, 2.2vw, 1.72rem)/1.1 "Public Sans", sans-serif; letter-spacing: -.05em; color: inherit; background: none; padding: .88em 0; border: 0; border-bottom: 1px solid var(--border); width: 100% }
+    button[aria-pressed]::after { content: "›"; float: right }
+    button[aria-pressed=true], button:hover, a:hover { color: var(--primary) }
+    button[aria-pressed=true]::after { transform: rotate(90deg) }
+    figure { position: relative; grid-area: 1 / 1; padding: 0; margin: 0; display: grid; justify-items: center; background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--alpha) 17%, transparent), transparent) }
+    img { width: clamp(12rem, min(34svh, 30vw), 20rem); height: auto; aspect-ratio: 476/1034; border-radius: 14% / 6.7%; box-shadow: 0 0 0 3px var(--muted-foreground), var(--shadow-panel) }
+    .playback { position: absolute; right: 0; bottom: 1%; padding: .55rem 1.2rem; border: 0; font-size: 1rem; text-align: center; min-height: 44px; background: var(--secondary); width: fit-content; border-radius: 3rem; box-shadow: var(--shadow-md) }
+    main[data-running=true] #resume, main[data-running=false] #pause { display: none }
+    .progress { margin: 1rem auto 0; width: 12rem; height: 2px; background: var(--border); overflow: hidden }
+    .progress span { display: block; height: 100%; background: var(--primary); transform-origin: left; animation: read linear both }
+    main[data-running=false] .progress span { animation-play-state: paused }
+    @keyframes read { from { transform: scaleX(0) } }
+    @media (prefers-reduced-motion: reduce) {
+      .progress { visibility: hidden }
+      .progress span { animation-duration: var(--hold) !important }
+    }
+    @media (max-width: 680px) {
+      main { grid-template-columns: 100%; padding: 4rem 5% 2.5rem; gap: 1.5rem; text-align: center; align-content: start }
+      figure { grid-area: 2 / 1 }
+      p { min-height: 3lh; margin: 1rem auto; font-size: 1rem }
+      .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1em }
+      button[aria-pressed] { text-align: center; font-size: .95rem }
+      button[aria-pressed]::after { content: none }
+      img { width: min(56%, 28svh) }
+    }
+  </style>
+</head>
+<body>
+  <nav><a href="index.html" data-proto-id="launcher">‹ Alpha Home</a></nav>
+  <main data-running="true" data-proto-id="site">
+    <section aria-labelledby="ask-heading">
+      <h1 id="ask-heading">Ask <em>Alpha.</em></h1>
+      <p id="detail">Two plans this afternoon. Lunch with Priya at one, then a design review at three.</p>
+      <div class="choices" role="group" aria-label="Choose a demo">
+        <button data-proto-id="demo-day" data-story='spec/site/index.md, "Story: Walk through what Alpha does"' data-quint="choose" aria-pressed="true" data-first="0">What’s on today?</button>
+        <button data-proto-id="demo-coffee" data-story='spec/site/index.md, "Story: Walk through what Alpha does"' data-quint="choose" aria-pressed="false" data-first="2">Coffee near lunch?</button>
+        <button data-proto-id="demo-reply" data-story='spec/site/index.md, "Story: Walk through what Alpha does"' data-quint="choose" aria-pressed="false" data-first="5">What needs me?</button>
+        <button data-proto-id="demo-note" data-story='spec/site/index.md, "Story: Walk through what Alpha does"' data-quint="choose" aria-pressed="false" data-first="9">Take a note.</button>
+      </div>
+    </section>
+    <figure data-proto-id="phone">
+      <img src="site/home.webp" width="476" height="1034" alt="Alpha Home">
+      <div class="progress" aria-hidden="true"></div>
+      <button id="pause" class="playback" data-proto-id="demo-pause" data-story='spec/site/index.md, "Story: Walk through what Alpha does"' data-quint="pause">Pause</button>
+      <button id="resume" class="playback" data-proto-id="demo-resume" data-story='spec/site/index.md, "Story: Walk through what Alpha does"' data-quint="resume">Resume</button>
+    </figure>
+  </main>
+  <script>
+    const scenes = [
+      ["home", "Ask Alpha on Home", 2700, 0],
+      ["day", "Lunch with Priya at one and a design review at three", 4210, 0],
+      ["coffee", "Three coffee shops near Guerrero Street", 5490, 1],
+      ["maps", "Three minutes to Fog & Filter", 4900, 1],
+      ["menu", "Fog & Filter’s menu in Browser", 3400, 1],
+      ["home", "Open Inbox from Home", 1700, 2],
+      ["inbox", "Inbox with six recent messages", 3500, 2],
+      ["mail", "An email draft addressed to Dana awaits approval", 7620, 2],
+      ["sent", "The approved message has been sent", 2200, 2],
+      ["note", "The studio gate code is saved in Notes", 6350, 3],
+    ];
+    const find = (selector) => document.querySelector(selector);
+    const descriptions = [
+      find("#detail").textContent,
+      "Alpha finds three cafés near lunch on Guerrero Street, then opens the closest one in Maps and pulls up its menu.",
+      "Out of 44 messages, three need a reply. Alpha drafts the first one and waits for you to send it.",
+      "Say the gate code while you’re in another app. Alpha saves it in Notes, ready for your next visit.",
+    ];
+    const choices = [...document.querySelectorAll(".choices button")];
+    function play(index) {
+      const [frame, label, duration, selected] = scenes[index];
+      find("main").dataset.running = "true";
+      find("img").src = "site/" + frame + ".webp";
+      find("img").alt = label;
+      find("#detail").textContent = descriptions[selected];
+      choices.forEach((item, position) => item.setAttribute("aria-pressed", String(position === selected)));
+      const progress = document.createElement("span");
+      progress.style.setProperty("--hold", duration + "ms");
+      progress.style.animationDuration = "var(--hold)";
+      progress.dataset.scene = String(index);
+      progress.onanimationend = () => play((index + 1) % scenes.length);
+      find(".progress").replaceChildren(progress);
+    }
+    for (const item of choices) item.onclick = () => play(Number(item.dataset.first));
+    find("#pause").onclick = () => {
+      find("main").dataset.running = "false";
+      find("#resume").focus({ preventScroll: true });
+    };
+    find("#resume").onclick = () => {
+      play(Number(find(".progress span").dataset.scene));
+      find("#pause").focus({ preventScroll: true });
+    };
+    play(0);
+  </script>
+</body>
+</html>

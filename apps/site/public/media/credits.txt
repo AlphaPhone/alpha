@@ -1,0 +1,32 @@
+Alpha shorts
+Before the Coffee’s Done  /  No Spoilers  /  Paper Jam
+
+The films use fictional accounts and staged interactions. Alpha's native
+Android views were rendered with test data. The sports broadcast and the
+products in Paper Jam were created for the films.
+
+Artwork and typography
+Alpha · https://github.com/AlphaPhone/alpha
+Public Sans, Denton and IBM Plex Mono
+Edited with HyperFrames by HeyGen · https://github.com/heygen-com/hyperframes
+
+Before the Coffee’s Done
+Espresso footage from Mixkit, Stock Video Free License
+https://mixkit.co/free-stock-video/coffee-maker-serving-an-espresso-3571/
+https://mixkit.co/license/#videoFree
+
+No Spoilers
+Court and crowd effects from Mixkit, Sound Effects Free License
+https://mixkit.co/free-sound-effects/basketball/
+https://mixkit.co/free-sound-effects/sport/
+https://mixkit.co/license/#sfxFree
+
+Dialogue
+The campaign uses synthetic voices from Qwen3-TTS and Kyutai Pocket TTS
+via MLX Audio. These web editions use edited readings and sound effects.
+https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16
+
+Kyutai Pocket TTS and its MLX conversion, credited under CC BY 4.0
+https://huggingface.co/kyutai/pocket-tts
+https://huggingface.co/mlx-community/pocket-tts
+https://creativecommons.org/licenses/by/4.0/
