@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Effect, Schema } from "effect";
-import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run, runWithEnv } from "./checkout.ts";
+import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, installPinned, repository, run } from "./checkout.ts";
 
 /**
  * A private clone of the pinned eliza that the agent pack is built from, as Alpha's old phone build prepared its own
@@ -69,16 +69,6 @@ function workspace(root: string): Map<string, string> {
   return found;
 }
 
-async function install(root: string, skipPrepare = false) {
-  const args = ["install", "--frozen-lockfile", "--package-import-method=copy"];
-  const env = skipPrepare ? { VIBESTACK_SKIP_PREPARE: "1" } : {};
-  try {
-    await runWithEnv(root, env, "pnpm", ...args, "--offline");
-  } catch {
-    await runWithEnv(root, env, "pnpm", ...args, "--prefer-offline");
-  }
-}
-
 function copyTreeIfPresent(from: string, to: string): boolean {
   if (!fs.existsSync(from)) return false;
   fs.rmSync(to, { recursive: true, force: true });
@@ -137,7 +127,7 @@ async function prepare(root: string, commit: string, plugins: readonly string[])
   if (before.commit !== commit) {
     const seeded = seedPreparedArtifacts(shared, root, commit);
     if (!seeded) seedSpecCache(shared, root);
-    await install(root, seeded);
+    await installPinned(root, seeded ? "seeded-pack" : "pack");
   }
   const names = workspace(root);
   const unknown = plugins.filter((name) => !names.has(name));

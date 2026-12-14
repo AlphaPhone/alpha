@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
+import { alone, checkout, checkoutSource, installPinned, pinBranchMembership, prepared } from "../src/checkout.ts";
 import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry, workflowWorkers } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
@@ -498,6 +498,33 @@ describe("the eliza harness", () => {
       expect(() => workers.read()).toThrow("manifest differs");
     } finally {
       fs.rmSync(root, { force: true, recursive: true });
+    }
+  }, 60_000);
+
+  it('requires current generated modules after a best-effort install in each cold checkout (spec/agent/index.md, "Story: Build the pack only from the pinned eliza")', async () => {
+    const root = scratch();
+    try {
+      const scripts = {
+        prepare: "node -e \"if (!process.env.VIBESTACK_SKIP_PREPARE) fs.copyFileSync('model', 'input')\"",
+        gen: "node -e \"fs.writeFileSync('adapter.cjs', 'module.exports = ' + JSON.parse(fs.readFileSync('input', 'utf8')))\"",
+      };
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "pinned-generation", private: true, scripts }));
+      fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n");
+      const model = path.join(root, "model");
+      const value = () => Number(execFileSync(process.execPath, ["-p", "require('./adapter.cjs')"], { cwd: root, encoding: "utf8" }));
+      fs.writeFileSync(model, "1");
+      await installPinned(root, "shared");
+      expect(value()).toBe(1);
+      fs.writeFileSync(model, "2");
+      await installPinned(root, "pack");
+      expect(value()).toBe(2);
+      fs.writeFileSync(model, "invalid");
+      await expect(installPinned(root, "pack")).rejects.toThrow("pnpm gen failed");
+      fs.rmSync(model);
+      await installPinned(root, "seeded-pack");
+      expect(value()).toBe(2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
 
