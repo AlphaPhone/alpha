@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import static ai.alphacompute.ipc.AlphaIpcContract.SHEET_SUFFIX;
+
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayDraftStore.Slot;
 import android.os.ResultReceiver;
@@ -127,7 +129,6 @@ public final class AlphaFloatingOverlayController implements
     private static final float COMPOSER_SP = 15f;
     private static final int COMPOSER_LINES = 4;
     private static final float SEARCH_SP = 14f;
-    private static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final String VOICE_DICTATION = "Voice dictation";
     private static final long ENV_RESTORE_DEBOUNCE_MS = 80L;
     private static final long PLACEMENT_SETTLE_DEBOUNCE_MS = 110L;
@@ -9006,7 +9007,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean handleLocalSheetFill(String request, boolean typed) {
-        String literal = AlphaIpcContract.localDraft(request, "Message Alpha");
+        String literal = AlphaIpcContract.localComposerDraft(request);
         boolean search = literal == null;
         if (search) literal = AlphaIpcContract.localDraft(request, "Search messages" + SHEET_SUFFIX);
         if (literal == null) {

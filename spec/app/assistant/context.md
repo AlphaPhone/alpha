@@ -1374,9 +1374,10 @@ a timeout, connection loss or missing route cannot authorize another post.
 Only a refusal known to precede delivery can allow a single retry for the
 same destination while the same owner and screen context remain current.
 
-When the owner types **Fill Message Alpha with** and a value into the eligible Core
-sheet and submits it, the phone replaces that exact command in the same
-composer with the literal value. It confirms only after reading that value
+When the owner types **Fill Message Alpha with** or **Fill Message Alpha on
+the Ask Alpha sheet with** followed by a value into the eligible Core sheet
+and submits it, the phone replaces that exact command in the same composer
+with the literal value. It confirms only after reading that value
 back from the mounted composer. Turning off See screen, covering or retiring
 the sheet, or starting a review withholds the fill. The value remains a
 draft in the owner's field and the local confirmation does not repeat it.
@@ -1393,9 +1394,10 @@ the draft to chat. In the native Browser, a fill addressed to a local
 field that fails the single-line command format stays on the phone.
 Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
-composer on Android 12 or later. The sheet accepts **Fill Message Alpha
-with** followed by a literal from an owner edit in its current unlocked,
-focused composer.
+composer on Android 12 or later. With See screen on, the sheet accepts both
+forms of **Fill Message Alpha** from an owner edit in its current unlocked,
+focused composer. A pending approval, open attachment panel or active
+voice session keeps the draft unchanged.
 Submitting that command replaces it with the literal in the same field and
 leaves it as a draft. A retired edit or an unavailable field leaves the
 draft unchanged. The fill sends no turn and uses no attachments or screen
