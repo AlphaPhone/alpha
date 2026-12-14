@@ -1183,6 +1183,34 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, discard, review.replace("revision\":8", "revision\":9")));
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, discard, review.replace(reviewId, "d1222868-ee84-4b79-8f3b-85504961a3b0")));
 
+        String labelId = "883506fc-3dd5-40b9-97f7-f53fb55cd3a0";
+        String labelField = "\"role\":\"field\",\"label\":\"Alarm label\",\"id\":\"" + labelId + "\",\"consequence\":\"destructive\"";
+        String rename = template.formatted("{" + dirtyCancel + "},{" + labelField + "}");
+        var draft = ThinNotesObservation.offer(clock, rename);
+        assertNotNull(draft);
+        assertEquals(new ThinNotesObservation.Control(labelId, "field", "Alarm label", "destructive", false), draft.controls().get(1));
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(clock, draft.layer(), "field", "Alarm label"));
+        assertEquals(Map.of("Cancel", reviewId), ThinNotesObservation.reviewOffer(clock, draft, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, draft, review.replace("Cancel", "Alarm label")));
+        var visible = new ArrayList<>(List.of(cancel, vibrate, step, labelField));
+        for (String action : List.of("Decrease minute", "Increase hour", "Decrease hour", "Toggle AM or PM")) {
+            visible.add("\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"".formatted(action, new UUID(0L, visible.size())));
+        }
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted("{" + String.join("},{", visible) + "}")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, rename));
+        assertNull(ThinNotesObservation.offer(clock, rename.replace(labelField, labelField + ",\"value\":\"Private label\"")));
+        assertNull(ThinNotesObservation.offer(clock, rename.replace(labelField, labelField.replace("field", "button"))));
+        assertNull(ThinNotesObservation.offer(clock, rename.replace("Alarm label", "Alarm sound")));
+        assertNull(ThinNotesObservation.offer(clock, rename.replace(",\"id\":\"" + labelId + "\"", "")));
+        assertNull(ThinNotesObservation.offer(clock, rename.replace(labelField, labelField.replace(",\"consequence\":\"destructive\"", ""))));
+        assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, draft.layer(), "field", "Alarm label", "Wake up"));
+        for (String value : List.of("", "Wake up", "🔔".repeat(100))) {
+            assertTrue(ThinNotesObservation.acceptsInput(clock, draft.layer(), "field", "Alarm label", value));
+        }
+        for (String value : List.of("x".repeat(201), "two\nlines", "\t", "\u2028", "\u2029", "\uD800")) {
+            assertFalse(ThinNotesObservation.acceptsInput(clock, draft.layer(), "field", "Alarm label", value));
+        }
+
         String title = "Discard alarm changes?";
         String detail = "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.";
         String prepared = """

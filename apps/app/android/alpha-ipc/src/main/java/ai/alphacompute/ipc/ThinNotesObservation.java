@@ -867,7 +867,7 @@ public final class ThinNotesObservation {
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
             if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
-            if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 2) return null;
+            if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 3) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
             if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
@@ -1371,7 +1371,8 @@ public final class ThinNotesObservation {
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
                     || (savedAlarm && !alarmReview && (id == null || !("button".equals(role)
-                        && ("Cancel".equals(label) || CLOCK_ALARM_TIME_STEPS.contains(label)) || "toggle".equals(role) && "Vibrate".equals(label))))
+                        && ("Cancel".equals(label) || CLOCK_ALARM_TIME_STEPS.contains(label)) || "toggle".equals(role) && "Vibrate".equals(label)
+                        || savedAlarmLabel(profile, layer, role, label))))
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
                         && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
@@ -1435,6 +1436,7 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
             boolean field = "field".equals(role) && label != null && ("Time".equals(label) || AUTOMATION_TEXT_LIMITS.containsKey(label));
             return signedWorkflowsApp(profile) && (field || ("button".equals(role) && "Cancel".equals(label))) ? "destructive" : null;
@@ -1560,6 +1562,10 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if (CLOCK_ALARM_EDIT.equals(layer)) {
+            return savedAlarmLabel(profile, layer, role, label) && value.length() <= 200 && value.codePoints().noneMatch(code ->
+                Character.isISOControl(code) || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
+        }
         if ("photos-clip-viewer".equals(layer) || VIDEO_POSITION.equalsIgnoreCase(label)) {
             return videoPositionField(profile, layer, role, label) && isClipSeconds(value);
         }
@@ -1906,6 +1912,10 @@ public final class ThinNotesObservation {
 
     private static boolean clockAlarmEditor(Profile profile, String layer) {
         return CLOCK_ALARM_EDIT.equals(layer) && profile != null && "clock".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+    }
+
+    private static boolean savedAlarmLabel(Profile profile, String layer, String role, String label) {
+        return clockAlarmEditor(profile, layer) && "field".equals(role) && "Alarm label".equals(label);
     }
 
     private static boolean isClockAlarmReview(Control control) {

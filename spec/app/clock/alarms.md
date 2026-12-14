@@ -70,6 +70,17 @@ retires the approval. Clock confirms the return to Alarms with the same
 saved alarm unchanged. The signed offer and the approval card keep the
 alarm's title and field values private.
 
+In the launcher and packaged Clock, Ask Alpha can fill **Alarm label**
+on a loaded, idle saved alarm after the owner reviews the replacement.
+The screen description leaves out both the saved label and the draft text.
+The replacement must fit the single-line field's 200-character limit.
+Approval covers the exact draft in that opening of the saved alarm.
+Editing a field, even to change it back, or reopening the editor retires
+the approval. Clock confirms the replacement only when the same field
+and draft show the new text and the saved revision is unchanged. The
+edit leaves every other setting, the saved alarm and its schedule alone.
+The owner chooses whether to save a label change.
+
 In the launcher and the packaged Clock renderer, Ask Alpha can save a
 change to the time alone after the owner approves. The alarm must be off
 and idle with no missed ring. Approval covers one exact draft and saved

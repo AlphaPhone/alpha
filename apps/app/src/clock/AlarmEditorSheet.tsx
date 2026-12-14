@@ -11,7 +11,7 @@ import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alar
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
-import { bindScreenControlVisit, claimScreenPress, layerVisit, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, layerVisit, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
@@ -90,6 +90,11 @@ function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
     : { ...time, minute: (time.minute + offset + 60) % 60 };
 }
 
+function matchesSavedAlarm(runtime: AlarmEditorFormProps["runtime"], alarm: Alarm, meta: AlarmMeta) {
+  const live = runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === alarm.id);
+  return sameSavedAlarm(live, alarm) && sameSavedAlarmMeta(runtime.runSync(activeClockRecords()).alarm(alarm.id), meta);
+}
+
 function captureSavedAlarmDiscard(
   runtime: AlarmEditorFormProps["runtime"],
   mountedForm: RefObject<MountedAlarmForm | null>,
@@ -106,13 +111,7 @@ function captureSavedAlarmDiscard(
   if (savedEditor === undefined || existing === undefined || existingMeta === undefined || !editor || !tabs) return undefined;
   const visit = layerVisit(editor);
   if (visit === undefined) return undefined;
-  const record = () => runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === existing.id);
-  const records = runtime.runSync(activeClockRecords());
-  const saved = () => {
-    const live = record();
-    const meta = records.alarm(existing.id);
-    return sameSavedAlarm(live, existing) && sameSavedAlarmMeta(meta, existingMeta);
-  };
+  const saved = () => matchesSavedAlarm(runtime, existing, existingMeta);
   const current = (latest: ClockView) => mountedForm.current?.root === editor && layerVisit(editor) === visit && returnTabs?.current === tabs
     && latest.tab === "Alarms" && latest.sheet.tag === "EditAlarm" && latest.sheet.alarmId === existing.id && saved()
     && editor.contains(button) && !button.disabled && screenFullyVisible(button) && screenControlVisit(button) === draft
@@ -157,12 +156,7 @@ function captureSavedAlarmSave(
       const saved = await runtime.runPromise(updateAlarm(existing.id, draft, { original: existing, meta: existingMeta, current }));
       if (typeof saved === "string") return saved;
       const revision = shownSavedAlarm(saved.alarm);
-      const savedNow = () => {
-        const records = runtime.runSync(activeClockRecords());
-        const meta = records.alarm(existing.id);
-        const live = runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === existing.id);
-        return sameSavedAlarm(live, saved.alarm) && sameSavedAlarmMeta(meta, saved.meta);
-      };
+      const savedNow = () => matchesSavedAlarm(runtime, saved.alarm, saved.meta);
       const closeSaved = (where: ClockView) => {
         const mounted = mountedForm.current;
         return sameEditor(where) && mounted !== null && savedNow() && seeScreen(button.ownerDocument)?.root === mounted.root
@@ -302,13 +296,15 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const [time, setTime] = useState<DraftTime>(() => ({ hour: existing?.hour ?? 7, minute: existing?.minute ?? 0 }));
   const { hour, minute } = time;
   const [daysMask, setDaysMask] = useState<number>(() => existing?.daysMask ?? 0);
-  const [label, setLabel] = useState<string>(() => existingMeta?.label ?? "");
+  const [{ label, typing }, setLabel] = useState(() => ({ label: existingMeta?.label ?? "", typing: {} }));
   const [sound, setSound] = useState<ClockSound>(() => existingMeta?.sound ?? "radar");
   const [snoozeMinutes, setSnoozeMinutes] = useState<number>(() => existing?.snoozeMinutes ?? defaultSnooze);
   const [vibrate, setVibrate] = useState<boolean>(() => existing?.vibrate ?? true);
   const [saving, setSaving] = useState(false);
-  const draft = useMemo<AlarmDraft>(() => ({ hour, minute, daysMask, label, sound, snoozeMinutes, vibrate }),
-    [hour, minute, daysMask, label, sound, snoozeMinutes, vibrate]);
+  const settings = useMemo(() => ({ hour, minute, daysMask, sound, snoozeMinutes, vibrate }),
+    [hour, minute, daysMask, sound, snoozeMinutes, vibrate]);
+  const draft = useMemo<AlarmDraft>(() => ({ ...settings, label }), [settings, label]);
+  const labelVisit = useMemo(() => ({ existing, existingMeta, settings, typing }), [existing, existingMeta, settings, typing]);
 
   const display = formatAlarmTime(hour, minute, hour24);
   const countdownText = useClockReading(runtime, (now) => {
@@ -329,12 +325,37 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
     ? shownSavedAlarm(existing) : undefined;
   const savedVisit = standalone ? savedEditor : undefined;
+  const bindSavedLabel = (input: HTMLInputElement | null) => {
+    if (!input || !existing) return;
+    if (!existingMeta || !savedEditor) return bindScreenControlVisit(input, false);
+    const release = bindScreenControlVisit(input, labelVisit);
+    const unbind = bindScreenFill(input, (value) => {
+      if (value.length > input.maxLength || !value.isWellFormed() || /[\p{Cc}\u2028\u2029]/u.test(value)) return;
+      const editor = mountedForm.current?.root;
+      if (!editor || mountedForm.current?.draft !== draft) return;
+      const visit = layerVisit(editor);
+      const current = (text: string) => {
+        const mounted = mountedForm.current;
+        const live = runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+        return mounted?.root === editor && visit !== undefined && layerVisit(editor) === visit && mounted.revision === savedEditor
+          && live.tab === "Alarms" && live.sheet.tag === "EditAlarm" && live.sheet.alarmId === existing.id
+          && !savingAlarm.current && matchesSavedAlarm(runtime, existing, existingMeta)
+          && editor.contains(input) && !input.disabled && !input.readOnly && screenControlVisit(input) === labelVisit
+          && input.value === text && mounted.draft.label === text && seeScreen(input.ownerDocument)?.root === editor
+          && screenFullyVisible(input);
+      };
+      if (!current(label)) return;
+      return { apply: () => setLabel({ label: value, typing }), waitForReadback: true, confirmed: () => current(value) };
+    });
+    return () => { unbind(); release(); };
+  };
   const vibrateUnchanged = vibrate === existing?.vibrate;
   const pristine = fieldsUnchanged && timeUnchanged && vibrateUnchanged;
   const offersDiscard = savedEditor !== undefined && !pristine;
   const offersSave = savedEditor !== undefined && canSave && existing !== undefined && existingMeta !== undefined
     && reviewsAlarmTime(existing, existingMeta, draft);
-  const bindOpening = (root: HTMLElement | null) => {
+  const bindForm = (body: HTMLDivElement | null) => {
+    const root = body?.closest<HTMLElement>("[data-alpha-clock-sheet]") ?? null;
     mountedForm.current = root === null ? null : { root, draft, revision: savedEditor, pristine };
     const receipt = opening?.current;
     if (root === null || receipt === undefined || receipt.mounted !== undefined || savedVisit === undefined
@@ -404,7 +425,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
-        ref={bindOpening}
         data-alpha-clock-sheet=""
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
@@ -455,7 +475,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
           </>
         }
       >
-        <div className="flex flex-col gap-3 py-1">
+        <div ref={bindForm} className="flex flex-col gap-3 py-1">
           <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary px-4 py-2.5"
             data-alpha-clock-draft-time={timeVisit === undefined ? undefined : ""} data-alpha-draft-revision={timeVisit}>
             <div className="flex flex-col items-center gap-0.5">
@@ -512,13 +532,17 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
           <Input
             id="alarm-label-input"
             aria-label="Alarm label"
-            data-alpha-thin-control={thinDraft === undefined ? undefined : ""}
+            ref={bindSavedLabel}
+            data-alpha-thin-control={thinDraft !== undefined || savedVisit !== undefined ? "" : undefined}
+            data-alpha-thin-row={savedVisit === undefined ? undefined : ""}
+            data-screen-value-withheld={existing === undefined ? undefined : ""}
+            data-consequence={existing === undefined ? undefined : "destructive"}
             placeholder="Label"
             maxLength={200}
             value={label}
             className="scroll-mb-24"
             onFocus={(event) => { event.currentTarget.scrollIntoView?.({ block: "center" }); }}
-            onChange={(event) => setLabel(event.target.value)}
+            onChange={(event) => setLabel({ label: event.currentTarget.value, typing: {} })}
           />
 
           <div className="flex flex-col gap-2.5 rounded-tile bg-secondary p-3">

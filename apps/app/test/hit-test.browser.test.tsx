@@ -588,31 +588,48 @@ describe("Browser hit-test", () => {
     const savedLabel = savedDraft.getByRole("textbox", { name: "Alarm label", exact: true });
     const savedDock = savedDraft.getByRole("region", { name: "Ask Alpha", exact: true });
     await expect.element(savedLabel).toHaveValue(saved.label);
-    await savedLabel.fill("A different walk");
     await setAskFirst(alpha, false);
-    const approveDiscard = savedDock.getByRole("button", { name: "Approve", exact: true });
-    const reviewDiscard = async (id: string) => {
+    const approveChange = savedDock.getByRole("button", { name: "Approve", exact: true });
+    const reviewSaved = async (id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_fill" | "screen_press" }>) => {
       await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
       const open = savedDock.getByRole("button", { name: "Open conversation" });
       if (open.query() !== null) await open.click();
-      const discard = textReview(world.notes.owner, id, { type: "screen_press", label: "Cancel" });
-      world.telephony.textReview = discard;
-      world.ask.nextReplyChunks = ["Review discarding the draft."];
-      world.ask.nextActions = () => bindDirect(world, discard);
-      await savedDock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Cancel");
+      const pending = textReview(world.notes.owner, id, operation);
+      world.telephony.textReview = pending;
+      world.ask.nextReplyChunks = ["Review the alarm draft change."];
+      world.ask.nextActions = () => bindDirect(world, pending);
+      const prompt = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      await savedDock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
       await savedDock.getByRole("button", { name: "Send", exact: true }).click();
-      await expect.element(approveDiscard).toBeVisible();
+      await expect.element(approveChange).toBeVisible();
+      return pending;
+    };
+    savedLabel.element().scrollIntoView({ block: "center" });
+    const relabel = await reviewSaved("fill-saved-alarm-label", { type: "screen_fill", label: "Alarm label", value: "A different walk" });
+    const offeredLabel = world.ask.metadata.at(-1);
+    expect(offeredLabel).toMatchObject({ screen: { view: "clock", layer: "Edit alarm", controls: expect.arrayContaining([
+      { role: "field", label: "Alarm label", consequence: "destructive" },
+    ]) as unknown } });
+    expect(JSON.stringify(offeredLabel)).not.toContain(saved.label);
+    await expect.element(savedLabel).toHaveValue(saved.label);
+    await approveChange.click();
+    await deviceReceipts(alpha, relabel).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-saved-alarm-label" }) as unknown]);
+    await expect.element(savedLabel).toHaveValue("A different walk");
+    expect(world.clock.alarms).toEqual([saved]);
+    const reviewDiscard = async (id: string) => {
+      const discard = await reviewSaved(id, { type: "screen_press", label: "Cancel" });
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain("A different walk");
       await expect.element(savedDock.getByText("Discard alarm changes?", { exact: true })).toBeVisible();
       await expect.element(savedLabel).toHaveValue("A different walk");
       return discard;
     };
     const declined = await reviewDiscard("decline-alarm-discard");
     await savedDock.getByRole("button", { name: "Decline", exact: true }).click();
-    await expect.element(approveDiscard).not.toBeInTheDocument();
+    await expect.element(approveChange).not.toBeInTheDocument();
     await expect.element(savedLabel).toHaveValue("A different walk");
     expect(declined.claims).toEqual([]);
     const approved = await reviewDiscard("approve-alarm-discard");
-    await approveDiscard.click();
+    await approveChange.click();
     await deviceReceipts(alpha, approved).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-discard" }) as unknown]);
     await expect.element(savedDraft).not.toBeInTheDocument();
     await openSavedAlarm();
@@ -620,19 +637,10 @@ describe("Browser hit-test", () => {
     await savedDraft.getByRole("button", { name: "Increase minute", exact: true }).click();
     const savedMinute = savedDraft.getByLabelText("Selected minute", { exact: true });
     await expect.element(savedMinute).toHaveTextContent("16");
-    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
-    const openSavedDock = savedDock.getByRole("button", { name: "Open conversation" });
-    if (openSavedDock.query() !== null) await openSavedDock.click();
-    const reviewedSave = textReview(world.notes.owner, "approve-alarm-save", { type: "screen_press", label: "Save" });
-    world.telephony.textReview = reviewedSave;
-    world.ask.nextReplyChunks = ["Review saving the edited time."];
-    world.ask.nextActions = () => bindDirect(world, reviewedSave);
-    await savedDock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Save");
-    await savedDock.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.element(approveDiscard).toBeVisible();
+    const reviewedSave = await reviewSaved("approve-alarm-save", { type: "screen_press", label: "Save" });
     await expect.element(savedDock.getByText("Save this alarm's edited time. It will stay off.", { exact: true })).toBeVisible();
     expect(world.clock.alarms).toEqual([saved]);
-    await approveDiscard.click();
+    await approveChange.click();
     await deviceReceipts(alpha, reviewedSave).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-save" }) as unknown]);
     await expect.element(savedDraft).not.toBeInTheDocument();
     await openSavedAlarm();
@@ -1446,11 +1454,13 @@ describe("Browser hit-test", () => {
     await expect.element(savedVibrate).toHaveAttribute("aria-checked", "false");
     expect([savedDraft.element(), savedVibrate.element()]).toEqual([mountedSaved, mountedVibrate]);
     expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
+    savedLabel.element().scrollIntoView({ block: "center" });
+    const reviewedLabel = { role: "field", label: "Alarm label", consequence: "destructive", id: expect.any(String) as unknown };
     const changedSaved = thinOffer();
     expect(changedSaved?.controls).toEqual(expect.arrayContaining([
-      reviewOnlyCancel, { role: "toggle", label: "Vibrate", id: expect.any(String) as unknown },
+      reviewOnlyCancel, reviewedLabel, { role: "toggle", label: "Vibrate", id: expect.any(String) as unknown },
     ]));
-    expect(changedSaved?.controls).toHaveLength(2);
+    expect(changedSaved?.controls).toHaveLength(3);
     const closedVibrate = changedSaved?.controls.find(({ label }) => label === "Vibrate")?.id ?? "";
     await cancelSaved.click();
     await expect.element(savedDraft).not.toBeInTheDocument();
@@ -1458,20 +1468,36 @@ describe("Browser hit-test", () => {
     await firstSaved.click();
     await expect.element(savedVibrate).toHaveAttribute("aria-checked", "true");
     expect(thinBridge()?.perform(closedVibrate)).toBe("refused");
-    const staleCancel = thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
-    expect(staleCancel).not.toBe("");
-    const dirty = "Owner alarm draft kept private";
-    await savedLabel.fill(dirty);
-    await expect.element(savedLabel).toHaveValue(dirty);
-    expect(thinBridge()?.perform(staleCancel)).toBe("refused");
+    savedLabel.element().scrollIntoView({ block: "center" });
     const bridge = thinBridge();
     if (!bridge) throw new Error("The Clock activity has no signed screen bridge");
+    const offeredLabel = () => {
+      const field = bridge.read()?.offer?.controls.find(({ label }) => label === "Alarm label");
+      if (!field?.id) throw new Error("The saved alarm has no label control");
+      expect(field).toEqual(reviewedLabel);
+      return field.id;
+    };
+    const staleLabel = offeredLabel();
+    await savedLabel.fill("Temporary edit");
+    await savedLabel.fill(savedAlarm.label);
+    expect(bridge.perform(staleLabel, "Outdated edit", true)).toBe("refused");
+    expect(bridge.perform(offeredLabel(), "x".repeat(201), true)).toBe("refused");
+    await expect.element(savedLabel).toHaveValue(savedAlarm.label);
+    const staleCancel = thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
+    expect(staleCancel).not.toBe("");
+    await savedLabel.fill("Unfinished owner edit");
+    expect(bridge.perform(staleCancel)).toBe("refused");
+    const dirty = "Owner alarm draft kept private";
+    await actThin("Alarm label", dirty, true);
+    await expect.element(savedLabel).toHaveValue(dirty);
+    expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
     const prepareDiscard = async () => {
-      cancelSaved.element().scrollIntoView({ block: "nearest" });
+      savedLabel.element().scrollIntoView({ block: "center" });
       const observed = bridge.read();
       const id = observed?.reviewOffer?.controls[0]?.id;
       if (!observed?.offer || !id) throw new Error("The dirty alarm editor has no owner review");
-      expect(observed.offer.controls).toEqual([reviewOnlyCancel]);
+      expect(observed.offer.controls).toEqual(expect.arrayContaining([reviewOnlyCancel, reviewedLabel]));
+      expect(observed.offer.controls).toHaveLength(2);
       expect(observed.reviewOffer).toEqual({ layer: "clock-alarm-edit", revision: observed.offer.revision, controls: [{ label: "Cancel", id }] });
       expect(JSON.stringify(observed)).not.toMatch(/Private saved alarm|Owner alarm draft|pristine-alarm|09:15/u);
       expect(bridge.perform(id, undefined, true)).toBe("refused");
@@ -1593,7 +1619,7 @@ describe("Browser hit-test", () => {
     await expect.element(shownLabel).toHaveValue(savedAlarm.label);
     expect(savedDraft.element().querySelector("[aria-label='Selected minute']")?.textContent?.trim()).toBe("15");
     expect(thinOffer()?.controls.map(({ label }) => label).sort()).toEqual([
-      "Cancel", "Decrease hour", "Decrease minute", "Increase hour", "Increase minute", "Toggle AM or PM",
+      "Alarm label", "Cancel", "Decrease hour", "Decrease minute", "Increase hour", "Increase minute", "Toggle AM or PM",
     ]);
     savedDraft.getByRole("switch", { name: "Vibrate", exact: true }).element().scrollIntoView({ block: "nearest" });
     await expect.poll(() => thinOffer()?.controls.find(({ label }) => label === "Vibrate")).toMatchObject({

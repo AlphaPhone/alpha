@@ -57,6 +57,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "reminders", label: "List name", layer: "reminders-new-list", noun: "list" },
     { view: "clock", label: "Alarm label", layer: "clock-new-alarm", noun: "alarm" },
     { view: "clock", label: "Alarm label", layer: "clock-edit-alarm", noun: "alarm" },
+    { view: "clock", label: "Alarm label", layer: "clock-alarm-edit", noun: "alarm" },
     { view: "clock", label: "Timer label", layer: "clock-new-timer", noun: "timer" },
     { view: "wallet", label: "Pass title", layer: "wallet-add-pass", noun: "pass" },
   ] as const;
@@ -333,7 +334,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const value = app === "messages" ? "Bring a jacket, then meet at the station"
         : layer === "workflows-editor" ? "2032-02-29"
         : layer === "workflows-automation-draft" ? "17:31"
-        : layer === "clock-edit-alarm" ? "Reviewed existing alarm" : `Reviewed ${app} ${noun}`;
+        : layer === "clock-edit-alarm" ? "Reviewed existing alarm"
+        : layer === "clock-alarm-edit" ? "Reviewed morning alarm" : `Reviewed ${app} ${noun}`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
       await prompt(layer, request, { type: "screen_fill", label, value });

@@ -222,6 +222,7 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "clock" && layer === "clock-alarm-edit" && role === "field" && label === "Alarm label") return "destructive";
   if (view === "workflows" && layer === automationDraftLayer
     && ((role === "field" && (label === "Name" || label === "Instructions" || label === "Time"))
       || (role === "button" && label === "Cancel"))) return "destructive";
