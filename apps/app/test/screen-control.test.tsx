@@ -556,6 +556,10 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(timer.value).toBe("Tea");
       expect(await runtime.runPromise(screenAction(timerFill, owner, false, timerVisit))).toEqual({ kind: "applied" });
       expect(timer.value).toBe("🚀🚀");
+      timer.addEventListener("input", () => { void Promise.resolve().then(() => { timer.value = "Tea"; }); }, { once: true });
+      const replaced = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
+      expect(await runtime.runPromise(screenAction({ ...timerFill, value: "Time" }, owner, false, replaced))).toBeUndefined();
+      expect(timer.value).toBe("Tea");
       timer.remove();
 
       const cities = document.createElement("select");

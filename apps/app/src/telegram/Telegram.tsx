@@ -52,7 +52,7 @@ import { Effect, type ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, Terminal, UserPen, X } from "lucide-react";
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
-import { bindScreenControlVisit, bindScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, screenControlVisit } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenMenu } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
@@ -536,6 +536,33 @@ function telegramListVisit(shown: TelegramShown): string | undefined {
     : undefined;
 }
 
+function editNewChat(draft: NewChatDraft, name: string): NewChatDraft {
+  return { ...draft, name, revision: draft.revision + 1 };
+}
+
+function bindLauncherNewChat(element: HTMLElement | null, draft: NewChatDraft | false, desk: Desk, edit: (next: NewChatDraft) => void) {
+  if (!element) return undefined;
+  const unbind = bindScreenControlVisit(element, draft);
+  if (!draft || !(element instanceof HTMLInputElement)) return unbind;
+  const sheet = element.closest("[data-alpha-telegram-new-chat]");
+  const current = (expected: NewChatDraft) => {
+    const latest = desk.shown.get();
+    return sheet !== null && sheet.isConnected && sheet.getAttribute("data-state") === "open" && sheet.contains(element)
+      && screenControlVisit(element) === expected && element.value === expected.name
+      && JSON.stringify(telegramListIdentity(latest)) === expected.listOwner && latest.proposal === undefined;
+  };
+  const unfill = bindScreenFill(element, (value) => {
+    if (!current(draft) || /[\r\n]/u.test(value) || (element.maxLength >= 0 && value.length > element.maxLength)) return undefined;
+    const nextVisit = editNewChat(draft, value);
+    return {
+      nextVisit,
+      apply: () => { element.focus({ preventScroll: true }); edit(nextVisit); },
+      confirmed: () => current(nextVisit),
+    };
+  });
+  return () => { unfill(); unbind(); };
+}
+
 function telegramChatVisit({ status, conversation: { state }, proposal }: TelegramShown): string | undefined {
   return status?.auth.stage === "Authenticated" && status.user !== undefined && state.signedIn && state.chat !== ""
     && state.read.status === "Loaded" && state.replyTo === 0 && state.op.outcome !== "Sent" && !state.deleteReview.showing && proposal === undefined
@@ -764,11 +791,11 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
     && query === "" && !searching && state.cursor !== "" && chats.length > 0;
   const name = newChat?.name ?? "";
   const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
-  const typeNewChat = (next: string) => setNewChat((draft) => draft && { ...draft, name: next, revision: draft.revision + 1 });
+  const typeNewChat = (next: string) => setNewChat((draft) => draft && editNewChat(draft, next));
   const ownsDraft = listOwner !== undefined && newChat !== undefined && newChat.listOwner === listOwner;
   const launcherDraft = !standalone && ownsDraft && shown.proposal === undefined ? newChat : false;
   const bindLauncherDraft: RefCallback<HTMLElement> | undefined = standalone ? undefined
-    : (element) => element ? bindScreenControlVisit(element, launcherDraft) : undefined;
+    : (element) => bindLauncherNewChat(element, launcherDraft, desk, (next) => setNewChat((held) => held === launcherDraft ? next : held));
   const finderVisit = standalone && thinList !== undefined && query === "" && listOwner !== undefined
     && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
   const finderRevision = ownsDraft && finderVisit !== undefined

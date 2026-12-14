@@ -526,6 +526,8 @@ the ones described; the first heading; and the visible text beside the
 controls, with the visible words of a frame Alpha draws itself but no
 control in it. A control with
 no name is not described, so a view names each control it wants reachable.
+When I ask to name the view and list controls, the answer keeps the
+view name even when a tab is selected or a section is open.
 Controls that would share a name (two “New note” buttons, or two fields
 both labeled “Name”) are told apart by their order on the screen: the
 first keeps its name and the next gets an unused number, such as “New
@@ -790,7 +792,10 @@ From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
 open New message, fill Find a person and close the same sheet. The
 field searches the workspace directory. A fill confirms the local
 edit only. The search text, directory matches and workspace identity
-stay out of the offer. Only the owner can choose a recipient.
+stay out of the offer. Only the owner can choose a recipient. If only
+private directory results arrive, the original Close button still
+works on that same sheet. Editing the query, even to restore the
+original text, or leaving the sheet retires the button.
 An ordinary loaded Slack thread with an empty reply draft offers Back to
 channel. The same workspace's conversation confirms the return when it is
 drawn again. A thread visit and its reply draft stay on the phone.
@@ -1982,7 +1987,12 @@ ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, and never into a read-only field,
 so the view's own handlers, and every guard of its machine, decide what
-happens. While Ask Alpha stands at full height over the view, where no tap
+happens. Before reporting a fill as applied, the phone checks what the
+field kept after the view updated. For an ordinary text field the same
+visible field must still hold the requested text. If the editor assigns
+a new draft to each edit, only that exact edit can confirm the fill.
+Replacing it and restoring the same text does not confirm the original.
+While Ask Alpha stands at full height over the view, where no tap
 of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
 Back does, once it has found the control and that it may run, then finds
 it again and presses or fills it; a step that may not run leaves Ask Alpha

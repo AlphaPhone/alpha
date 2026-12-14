@@ -9286,6 +9286,28 @@ describe("Browser hit-test", () => {
     await actThin("Close new message");
     await expect.element(newMessage).not.toBeInTheDocument();
     await expect.element(channel).toBeVisible();
+    await actThin("New message");
+    const unchangedClose = thinOffer()?.controls.find(({ label }) => label === "Close new message")?.id;
+    if (!unchangedClose) throw new Error("Expected Close for the empty finder");
+    await person.fill("owner");
+    await person.fill("");
+    expect(thinBridge()?.perform(unchangedClose)).toBe("refused");
+    const lookup = Promise.withResolvers<void>();
+    slack.slack.holdUsers = new Map([["ben", lookup.promise]]);
+    let waitingClose: string | undefined;
+    try {
+      await actThin("Find a person", "ben");
+      await expect.poll(() => slack.slack.holdUsers?.has("ben")).toBe(false);
+      waitingClose = thinOffer()?.controls.find(({ label }) => label === "Close new message")?.id;
+    } finally {
+      lookup.resolve();
+    }
+    await expect.element(newMessage.getByRole("button", { name: /Ben Ito/ })).toBeVisible();
+    if (!waitingClose) throw new Error("Expected Close while the directory search was pending");
+    const closing = thinBridge()?.perform(waitingClose);
+    await expect.poll(() => closing === "pending" ? thinBridge()?.status(waitingClose) : closing).toBe("applied");
+    await expect.element(channel).toBeVisible();
+    expect(thinBridge()?.perform(waitingClose)).toBe("refused");
     expect(slack.slack.posted).toEqual([]);
     const unreadSection = page.getByRole("tab", { name: /^Unread\s*1$/u });
     const mentionsSection = page.getByRole("tab", { name: /^Mentions\s*1$/u });

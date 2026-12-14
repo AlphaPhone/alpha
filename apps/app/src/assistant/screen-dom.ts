@@ -762,6 +762,7 @@ function sameWords(one: string, other: string): boolean {
 export interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
+  readonly nextVisit?: object;
   readonly waitForReadback?: true;
   readonly retainedField?: true;
   readonly destinationLayer?: string;
@@ -807,22 +808,40 @@ function fieldValue(element: HTMLElement, value: string): string | undefined {
   return element.isContentEditable ? text : undefined;
 }
 
-/** Types `value` into `element` in place of what it held, as typing does, and tells whether the field took it: its own input handlers decide what is kept, and nothing is submitted. @throws {never} */
-export function fillElement(element: HTMLElement, value: string): boolean {
+/** Resolves the field value before typing and checks what the same input retains. @throws {never} */
+export function prepareHtmlScreenFill(element: HTMLElement, value: string): OwnedScreenFill | undefined {
   const view = element.ownerDocument.defaultView;
   const next = fieldValue(element, value);
-  if (view === null || next === undefined) return false;
-  element.focus({ preventScroll: true });
+  if (view === null || next === undefined) return undefined;
   if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
       : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, next);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    return element.value === next;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (!descriptor?.set) return undefined;
+    return {
+      apply: () => {
+        element.focus({ preventScroll: true });
+        descriptor.set?.call(element, next);
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      confirmed: () => element.value === next,
+    };
   }
-  if (!element.isContentEditable) return false;
-  element.textContent = next;
-  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
-  return element.textContent === next;
+  return {
+    apply: () => {
+      element.focus({ preventScroll: true });
+      element.textContent = next;
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
+    },
+    confirmed: () => element.isContentEditable && element.textContent === next,
+  };
+}
+
+/** Types into the field through its input handlers without submitting it. @throws {never} */
+export function fillElement(element: HTMLElement, value: string): boolean {
+  const fill = prepareHtmlScreenFill(element, value);
+  if (!fill) return false;
+  fill.apply();
+  return fill.confirmed();
 }

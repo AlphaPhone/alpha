@@ -497,10 +497,10 @@ function NewMessage({ runtime, shown, draft, currentList, onChange, onClose }: {
   const thin = standalone && currentList !== undefined;
   const launcherDraft = !standalone && currentList && draft ? draft : false;
   const bindLauncher = (element: HTMLElement | null) => element ? bindScreenControlVisit(element, launcherDraft) : undefined;
-  const change = (next: string) => {
-    if (!draft) return;
-    onChange({ ...draft, query: next, revision: draft.revision + 1 });
-    run(runtime, (desk) => desk.findPeople(next));
+  const edit = (current: PersonSearch, next: string) => ({ ...current, query: next, revision: current.revision + 1 });
+  const change = (next: PersonSearch) => {
+    onChange(next);
+    run(runtime, (desk) => desk.findPeople(next.query));
   };
   const close = () => {
     run(runtime, (desk) => desk.findPeople(""));
@@ -520,10 +520,12 @@ function NewMessage({ runtime, shown, draft, currentList, onChange, onClose }: {
     const unfill = bindScreenFill(input, (next) => {
       const held = currentFinder(input);
       if (!held || input.value !== query || next.length > 4_000) return undefined;
+      const nextVisit = edit(draft, next);
       return {
-        apply: () => change(next),
+        nextVisit,
+        apply: () => change(nextVisit),
         confirmed: () => currentList?.() === held.list && held.sheet.contains(input) && input.value === next
-          && held.sheet.getAttribute("data-alpha-draft-revision") === String(draft.revision + 1),
+          && screenControlVisit(input) === nextVisit && held.sheet.getAttribute("data-alpha-draft-revision") === String(nextVisit.revision),
       };
     });
     return () => { unfill(); unbind(); };
@@ -565,30 +567,32 @@ function NewMessage({ runtime, shown, draft, currentList, onChange, onClose }: {
           placeholder="Name"
           clearLabel="Clear search"
           value={query}
-          ref={thin ? bindPerson : bindLauncher}
+          ref={thin || launcherDraft ? bindPerson : bindLauncher}
           clearButtonProps={{ ref: bindLauncher }}
           data-alpha-thin-control={thin ? "" : undefined}
           data-screen-value-withheld=""
-          onValueChange={change}
+          onValueChange={(next) => { if (draft) change(edit(draft, next)); }}
         />
-        {query.trim() === "" || shown.people.length === 0 ? (
-          <EmptyState title={query.trim() === "" ? "Search your workspace" : "No people found"} icon={<MessageSquare />} />
-        ) : (
-          <ListGroup data-screen-withheld="">
-            {shown.people.map((person) => (
-              <ListRow
-                key={person.id}
-                leading={<Avatar size="sm" shape="rounded" name={personName(person)} src={pictureOf(person)} aria-hidden />}
-                title={personName(person)}
-                detail={person.realName ? `@${person.name}` : undefined}
-                onClick={() => {
-                  onClose();
-                  run(runtime, (desk) => desk.openDirect(person.id));
-                }}
-              />
-            ))}
-          </ListGroup>
-        )}
+        <div className="contents" data-alpha-slack-people="" data-screen-withheld="">
+          {query.trim() === "" || shown.people.length === 0 ? (
+            <EmptyState title={query.trim() === "" ? "Search your workspace" : "No people found"} icon={<MessageSquare />} />
+          ) : (
+            <ListGroup>
+              {shown.people.map((person) => (
+                <ListRow
+                  key={person.id}
+                  leading={<Avatar size="sm" shape="rounded" name={personName(person)} src={pictureOf(person)} aria-hidden />}
+                  title={personName(person)}
+                  detail={person.realName ? `@${person.name}` : undefined}
+                  onClick={() => {
+                    onClose();
+                    run(runtime, (desk) => desk.openDirect(person.id));
+                  }}
+                />
+              ))}
+            </ListGroup>
+          )}
+        </div>
       </SheetContent>
     </Sheet>
   );

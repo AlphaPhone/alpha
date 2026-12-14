@@ -7,7 +7,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { type Agent, performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, frontDocument, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -508,7 +508,7 @@ interface Named {
   readonly target: OfferedControl
 }
 
-function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Named | undefined {
+function named(operation: ScreenOperation, visit: ScreenVisit | undefined, nextVisit?: object): Named | undefined {
   const page = frontDocument()
   if (page === undefined || visit?.place.kind !== "dom") return undefined
   const seen = seeScreen(page)
@@ -529,7 +529,7 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
   return !target.control.disabled && exposed?.control.label === label && exposed.control.role === role
-    && exposed.controlVisit === controlVisit && exposed.choiceOwner === target.choice?.owner
+    && (nextVisit ?? exposed.controlVisit) === controlVisit && exposed.choiceOwner === target.choice?.owner
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen: { ...seen, controls }, target: { ...target, control: answering(target.control, exposed.control.answers === true) } } : undefined
 }
@@ -638,37 +638,35 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
-    const owned = prepareOwnedScreenFill(target.element, operation.value)
-    if (owned === null) return refused
-    if (owned !== undefined) {
-      const noteEditor = Effect.try(() => view === "notes" && owned.retainedField
-        ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-thin-layer="notes-checklist-draft"]') : null) catch () => null
-      const noteVisit = noteEditor === null ? undefined : layerVisit(noteEditor)
-      const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
-      const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
-      if (!dispatched) return undefined
-      const place = visit.place
-      const checks = owned.waitForReadback ? 8 : 1
-      for (let check = 0; check < checks; check++) {
-        try sleep(Duration.millis(settleMillis))
-        const after = try conversation.get()
-        const insideNoteEditor = Effect.try(() => noteEditor?.contains(target.element) === true) catch () => false
-        const sameNoteEditor = noteEditor !== null && noteRoute !== undefined && (try (try Shell).get()).route === noteRoute
-          && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
-        const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
-        if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
-        const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
-        if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
-          const latest = seeScreen(target.element.ownerDocument)
-          const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
-          if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
-        } else if (named(operation, visit)?.target.element !== target.element) return undefined
-        const confirmed = Effect.try(() => owned.confirmed()) catch () => false
-        if (confirmed) return { kind: "applied" } as const
-      }
-      return undefined
+    const registered = prepareOwnedScreenFill(target.element, operation.value)
+    const owned = registered === undefined ? prepareHtmlScreenFill(target.element, operation.value) : registered
+    if (!owned) return refused
+    const noteEditor = Effect.try(() => view === "notes" && owned.retainedField
+      ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-thin-layer="notes-checklist-draft"]') : null) catch () => null
+    const noteVisit = noteEditor === null ? undefined : layerVisit(noteEditor)
+    const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
+    const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
+    if (!dispatched) return undefined
+    const place = visit.place
+    const checks = owned.waitForReadback ? 8 : 1
+    for (let check = 0; check < checks; check++) {
+      try sleep(Duration.millis(settleMillis))
+      const after = try conversation.get()
+      const insideNoteEditor = Effect.try(() => noteEditor?.contains(target.element) === true) catch () => false
+      const sameNoteEditor = noteEditor !== null && noteRoute !== undefined && (try (try Shell).get()).route === noteRoute
+        && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
+      const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
+      if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
+      if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
+        const latest = seeScreen(target.element.ownerDocument)
+        const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
+        if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
+      } else if (named(operation, visit, owned.nextVisit)?.target.element !== target.element || isScreenTargetProtected(target.element)) return undefined
+      const confirmed = Effect.try(() => owned.confirmed()) catch () => false
+      if (confirmed) return { kind: "applied" } as const
     }
-    if (!fillElement(target.element, operation.value)) return refused
+    return undefined
   } else if (setting !== null) {
     if (confirmPress === undefined) return refused
     const press = () => {
