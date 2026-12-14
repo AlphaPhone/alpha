@@ -267,6 +267,44 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     expect(await note("Snooze it")).toContain(id);
   });
 
+  it("offers a timer in place on Home and starts one countdown only through Clock", async () => {
+    let now = Date.UTC(2026, 11, 13, 16);
+    const store = new AlphaAppsStore({ now: () => now });
+    const timer = actionOf(createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin, "CLOCK_TIMER");
+    const agentId = stringToUuid("timer-agent");
+    const owner = stringToUuid("timer-owner");
+    const roomId = stringToUuid("timer-room");
+    const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
+    const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed: true, completesReads: true });
+    const note = async (text: string, view = "home", entityId = owner, sensitive = false) => {
+      const id = stringToUuid(text);
+      const observation = { view, sensitive, revision: 3 };
+      const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
+      const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+      if (!session) throw new Error("Expected a live Clock turn");
+      try {
+        return await session.run(() => Promise.resolve(turnNotes.get(timer)?.(runtime, message)));
+      } finally {
+        await session.end();
+      }
+    };
+    const request = "Start a tea timer for three minutes and return to Home";
+    expect(await note(request)).toMatch(/CLOCK_TIMER.*action=start.*durationSeconds.*label.*no navigation/u);
+    expect(await note("Give me a 45-second countdown")).toContain("CLOCK_TIMER");
+    expect(await note("Show my timers")).toBeUndefined();
+    expect(await note("Set a reminder in three minutes")).toBeUndefined();
+    expect(await note(request, "notes")).toBeUndefined();
+    expect(await note(request, "home", stringToUuid("someone-else"))).toBeUndefined();
+    expect(await note(request, "home", owner, true)).toBeUndefined();
+    expect(store.getClock().timers).toEqual([]);
+    const parameters = { action: "start", durationSeconds: 180, label: "tea" };
+    expect(validateToolArgs(timer, parameters).errors).toEqual([]);
+    expect(await timer.handler(runtime, emptyMessage(request), emptyState, { parameters })).toMatchObject({ success: true, turnComplete: true });
+    expect(store.getClock().timers).toMatchObject([{ label: "tea", durationMs: 180_000, status: "running", endAtMs: now + 180_000 }]);
+    now += 180_000;
+    expect(await note(request)).toContain("dismiss with its id");
+  });
+
   it("keeps an explicit past PM time for the next ring in the phone’s zone", async () => {
     const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 14, 3, 54) });
     const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });

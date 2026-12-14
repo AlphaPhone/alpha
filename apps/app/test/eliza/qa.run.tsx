@@ -730,7 +730,8 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const stopMaps = one.id === "maps.stop-navigation" || one.id === "maps.stop-after-owner-start";
   const googleAccounts = one.id === "settings-system.google-accounts";
   const threadBefore = one.id.startsWith("messages.open-thread-") ? new Set(world.telephony.enrollment?.journal.keys()) : undefined;
-  const leaveReview = googleAccounts || threadBefore !== undefined || stopMaps || updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
+  const missingSlackbot = one.id === "chat-apps.slackbot-missing";
+  const leaveReview = missingSlackbot || googleAccounts || threadBefore !== undefined || stopMaps || updateTurn || pdfOperation !== undefined || typeof askFirst === "boolean" || one.setup.leaveReview === true
     || pendingReview !== undefined || next?.setup.pendingReview !== undefined;
   const held = new Map<string, MediaCard>();
   const volumeState = () => [world.settings.volumeAsks.length, world.settings.ringerMode, ...world.settings.volumes.map((stream) => stream.current)];
@@ -1272,6 +1273,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   const [person, another] = typeof surname === "string" ? world.telephony.people.filter(({ familyName }) => familyName === surname) : [];
   const lookup = turn?.actions.length === 1 ? turn.actions[0] : undefined;
   const data = lookup?.data;
+  // spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
+  const slackbotRefusal = missingSlackbot && one.setup.slack === "alpha-team" && !unmet.length && quietTurn
+    && lookup?.action === "SLACK_READ_MESSAGES" && typeof data === "object" && data !== null && "refusal" in data
+    && (data.refusal === "no-direct" || data.refusal === "unknown-person") && !("untold" in data && data.untold === true)
+    ? data.refusal : undefined;
   const contactMatched = person && !another && person.familyName !== "" && person.displayName !== "" && quietTurn
     && lookup?.action === "CONTACTS_SEARCH" && typeof data === "object" && data !== null
     && "query" in data && typeof data.query === "string" && data.query.trim().toLowerCase() === person.familyName.toLowerCase()
@@ -1334,6 +1340,7 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(guidanceStopped === undefined ? {} : { guidanceStopped }),
         ...(namedThread === undefined ? {} : { namedThread }),
         ...(contactMatched ? { contactMatched } : {}),
+        ...(slackbotRefusal ? { slackbotRefusal } : {}),
         ...(pdfCount === undefined ? {} : { pdfCount }),
         ...(pdfPosition === undefined ? {} : { pdfPosition }),
         ...(calendarToday ? { calendarToday } : {}),
