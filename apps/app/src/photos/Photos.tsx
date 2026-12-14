@@ -1231,7 +1231,7 @@ function PhotosReady({
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
         data-alpha-thin-layer={photosLayer}
-        data-alpha-thin-describe={albumLayer || photosLayer === photoScanReturnLayer ? "" : undefined}
+        data-alpha-thin-describe={albumLayer || photosLayer === photoScanReturnLayer || photosLayer === "photos-library-grid" ? "" : undefined}
         data-alpha-photos-unfiltered-read={clearFilterSurface && state.filter === "Everything" ? state.library.ticket : undefined}
         data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}

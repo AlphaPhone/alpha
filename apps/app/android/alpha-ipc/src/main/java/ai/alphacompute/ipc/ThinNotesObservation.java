@@ -827,6 +827,7 @@ public final class ThinNotesObservation {
             if (photoAlbum && !photos) return null;
             if (photoSections && (!photos || controls.length() > 7)) return null;
             if (photoLibrary && (!photos || controls.length() > 2)) return null;
+            if (photoLibrary && controls.length() == 0) return new Offer(revision.longValue(), layer, List.of(), "Photos");
             if ((photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
