@@ -233,6 +233,81 @@ class CrossAppNotificationsControllerTest {
         }
     }
 
+    // spec/app/settings/android.md, "Story: Change what only Android can change"
+    @Test
+    fun failedAndroidPageCannotDropAQueuedRequestToStopCollection() = runTest {
+        val adapter = FakeAdapter().apply {
+            enabled = true
+            history = true
+            openSettingsResult = false
+        }
+        val controller = CrossAppNotificationsController(adapter, StandardTestDispatcher(testScheduler))
+        try {
+            controller.refresh()
+            advanceUntilIdle()
+            controller.choose(controller.state.value, NotificationChange.Collection(false))
+            assertTrue(controller.state.value.loading)
+            assertFalse(controller.openNotificationAccessSettings())
+            advanceUntilIdle()
+            assertFalse(adapter.enabled)
+            assertFalse(adapter.history)
+            val state = controller.state.value
+            assertTrue(state.ready)
+            assertEquals("rev-2", state.revision)
+            assertFalse(state.enabled)
+            assertFalse(state.historyEnabled)
+            assertTrue(state.statusMessage?.contains("Notification access") == true)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun failedAndroidPageAllowsTheSameReadToFinish() = runTest {
+        val wait = CompletableDeferred<Unit>()
+        val adapter = FakeAdapter().apply {
+            delayedRead = wait
+            openSettingsResult = false
+        }
+        val controller = CrossAppNotificationsController(adapter, StandardTestDispatcher(testScheduler))
+        try {
+            controller.refresh()
+            runCurrent()
+            assertTrue(controller.state.value.loading)
+            assertFalse(controller.openNotificationAccessSettings())
+            wait.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(controller.state.value.ready)
+            assertTrue(controller.state.value.statusMessage?.contains("Notification access") == true)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun failedAndroidPageDoesNotLeaveItsMessageOnAnotherVisit() = runTest {
+        lateinit var controller: CrossAppNotificationsController
+        val adapter = object : CrossAppNotificationsAdapter by FakeAdapter() {
+            override fun openNotificationAccessSettings(): Boolean {
+                controller.retire()
+                controller.refresh()
+                return false
+            }
+        }
+        controller = CrossAppNotificationsController(adapter, StandardTestDispatcher(testScheduler))
+        try {
+            controller.refresh()
+            advanceUntilIdle()
+            assertFalse(controller.openNotificationAccessSettings())
+            assertNull(controller.state.value.statusMessage)
+            advanceUntilIdle()
+            assertTrue(controller.state.value.ready)
+            assertNull(controller.state.value.statusMessage)
+        } finally {
+            controller.close()
+        }
+    }
+
     @Test
     fun surfacesHonestStatusWhenSignedOutOrSettingsUnavailable() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
