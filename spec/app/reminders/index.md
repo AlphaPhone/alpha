@@ -198,7 +198,17 @@ In standalone Reminders, Ask Alpha can open Today, Scheduled, All, Overdue
 or Completed from the overview and press Back to return. It confirms the
 requested view on the same mounted Reminders screen. The offer shares the
 fixed names of smart lists and omits their counts, custom list names and
-task details. In a custom list or All, Ask Alpha can open Sort and filter
+task details.
+
+On the loaded standalone overview with an empty search, Ask Alpha can
+press **Open list in position N** for a fully visible row in My Lists.
+Positions count from the first row, including the default list. The press
+checks the same overview, search revision, list and position and confirms
+that the chosen list opened on that screen. Leaving the overview, changing
+the search or replacing the lists retires the offer. Names, identifiers,
+counts and the Manage buttons stay on the phone.
+
+In a custom list or All, Ask Alpha can open Sort and filter
 and pick a different sort by due date, priority, title or creation time, or
 press Show completed or Hide completed. It can also choose a different
 priority filter or return to All priorities. Each press confirms the changed

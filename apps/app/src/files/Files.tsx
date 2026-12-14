@@ -167,8 +167,10 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 
 type FilesMachine = ReturnType<typeof useMachine>;
 type LibraryMove = Extract<FilesEvent, { type: "openCategory" | "openVolume" | "openTop" | "openCrumb" }>;
-type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
+type StorageRow = { readonly kind: "volume"; readonly move: Extract<LibraryMove, { type: "openVolume" }>; readonly index: number; readonly ticket: number };
+type BindLibraryMove = (move: LibraryMove | StorageRow) => RefCallback<HTMLButtonElement>;
 type LibraryMoveSource = { readonly kind: "library"; readonly move: LibraryMove }
+  | StorageRow
   | { readonly kind: "folderPath"; readonly move: Extract<LibraryMove, { type: "openCrumb" }>; readonly path: HTMLElement; readonly handle: number }
   | { readonly kind: "storageMenu"; readonly move: Extract<LibraryMove, { type: "openTop" }>; readonly trigger: () => HTMLButtonElement | null; readonly ticket: number };
 type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; readonly ticket: number };
@@ -248,7 +250,17 @@ function filesOptionsMenu(item: HTMLElement, library: HTMLElement, trigger: HTML
     && trigger.getAttribute("aria-controls") === menu.id ? menu : undefined;
 }
 
-const breadcrumbPresses = new WeakMap<HTMLButtonElement, () => void>();
+const libraryRowPresses = new WeakMap<HTMLButtonElement, () => void>();
+
+function libraryRowClick(move: LibraryMove, tell: FileLayersProps["tell"]): ComponentProps<"button">["onClick"] {
+  return (event) => {
+    const button = event.currentTarget;
+    const prepared = event.isTrusted ? undefined : libraryRowPresses.get(button);
+    libraryRowPresses.delete(button);
+    if (prepared === undefined) tell(move);
+    else prepared();
+  };
+}
 
 function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }: {
   element: HTMLElement;
@@ -270,15 +282,21 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
     let accepted = false;
     if (from.kind === "library") {
       if (!source.contains(element) || !takesLibraryMove(before, move)) return undefined;
-    } else if (from.kind === "folderPath") {
-      const { depth } = from.move;
-      if (!(element instanceof HTMLButtonElement)) return undefined;
-      const current = (live: FilesState) => keepsSource(live) && from.path.parentElement === source
-        && element.parentElement === from.path && !element.disabled && !live.inCategory && !live.handed && !live.partial
-        && settledLibrary(live) && live.trail[depth - 1] === from.handle && enabled(live, move, "Owner")
-        && thinScreenRowAt(from.path, element, depth - 1);
+    } else if (from.kind === "folderPath" || from.kind === "volume") {
+      const group = element.parentElement;
+      if (!(element instanceof HTMLButtonElement) || !group) return undefined;
+      const current = (live: FilesState) => {
+        if (!keepsSource(live) || element.parentElement !== group || element.disabled
+          || !settledLibrary(live) || !enabled(live, move, "Owner")) return false;
+        if (from.kind === "volume") return source.contains(group) && group.matches('[role="group"][aria-label="Storage"]')
+          && !isScreenTargetProtected(element) && browse(live) === "AtTop" && live.storage.ticket === from.ticket
+          && live.volumes[from.index]?.id === from.move.target && thinScreenRowAt(group, element, from.index);
+        const { depth } = from.move;
+        return group === from.path && group.parentElement === source && !live.inCategory && !live.handed && !live.partial
+          && live.trail[depth - 1] === from.handle && thinScreenRowAt(group, element, depth - 1);
+      };
       if (!current(before)) return undefined;
-      breadcrumbPresses.set(element, () => {
+      libraryRowPresses.set(element, () => {
         void runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(move, From.owner, current)))
           .then((result) => { accepted = Exit.isSuccess(result); });
       });
@@ -292,11 +310,15 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
       if (!settledLibrary(after) || libraryVisit(after) !== destination) return false;
       if (from.kind === "folderPath") return accepted && anchor === source && from.path.parentElement === anchor
         && from.path.querySelector(":scope > [aria-current='location']") !== null;
+      if (from.kind === "volume") return accepted && anchor.parentElement === frame && !source.isConnected
+        && after.storage.ticket === from.ticket && after.volumes[from.index]?.id === from.move.target
+        && !after.inCategory && after.trail.length === 1 && after.trail[0] === from.move.target
+        && anchor.querySelector('nav[aria-label="Folder path"] > [aria-current="location"]') !== null;
       return from.kind === "library" || (anchor.parentElement === frame && !source.isConnected && !menu?.isConnected
         && after.storage.ticket === from.ticket && anchor.querySelector('[role="group"][aria-label="Categories"]') !== null);
     };
-  }, JSON.stringify([sourceVisit, from.kind, move, from.kind === "storageMenu" ? from.ticket : undefined]),
-  from.kind === "folderPath" ? "read" : undefined);
+  }, JSON.stringify([sourceVisit, from.kind, move, "ticket" in from ? from.ticket : undefined, from.kind === "volume" ? from.index : undefined]),
+  from.kind === "folderPath" || from.kind === "volume" ? "read" : undefined);
 }
 
 function bindTrashNavigation({ element, move, runtime, homeVisit }: {
@@ -1309,7 +1331,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const folderNavigation = useMemo(() => listPositionVisit === undefined ? undefined
     : { library: libraryRef, visit: listPositionVisit, standalone }, [listPositionVisit, standalone]);
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
-    : bindLibraryMove({ element, from: { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
+    : bindLibraryMove({ element, from: "move" in move ? move : { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
   const back = <AppBack alpha={alpha} thinDestination={parent !== undefined && navigationVisit !== undefined ? "files-library" : undefined}
     ref={parent === undefined ? undefined : navigationRef?.(parent)} />;
@@ -1435,13 +1457,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
               const canReturn = owner(crumb);
               const crumbVisit = canReturn && crumb.depth <= maxListedPosition ? folderVisit : undefined;
               return at < state.trail.length - 1
-                ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!canReturn} onClick={(event) => {
-                    const button = event.currentTarget;
-                    const prepared = event.isTrusted ? undefined : breadcrumbPresses.get(button);
-                    breadcrumbPresses.delete(button);
-                    if (prepared === undefined) tell(crumb);
-                    else prepared();
-                  }}
+                ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!canReturn} onClick={libraryRowClick(crumb, tell)}
                     data-alpha-thin-row={folderVisit === undefined ? undefined : ""}
                     data-alpha-thin-control={crumbVisit === undefined ? undefined : "files-library"}
                     data-screen-label={crumbVisit === undefined ? undefined : `Go to folder in path position ${crumb.depth}`}
@@ -1521,6 +1537,7 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
   readonly openTrashRef?: RefCallback<HTMLButtonElement>;
   readonly retryRef?: RefCallback<HTMLButtonElement>;
 }) {
+  const standalone = useStandaloneAppSurface();
   const primary = state.volumes[0];
   const allFiles = primary && { type: "openVolume", target: primary.id } satisfies LibraryMove;
   const destination = navigationRef === undefined ? undefined : "files-library";
@@ -1544,21 +1561,33 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
           })}
         </div>
         <h2 className="mx-2 mt-3.5 mb-1 text-caption font-semibold text-muted-foreground">Storage</h2>
-        {state.volumes.map((volume) => {
-          const name = label(volume.id);
-          return (
-            <FilesRow
-              key={volume.id}
-              size="place"
-              aria-label={name}
-              name={name}
-              icon={<HardDrive />}
-              detail={volume.total > 0 && <><span className="block">{`${sized(Math.max(0, volume.total - volume.used))} free of ${sized(volume.total)}`}</span><Progress className="mt-2 h-1.5" aria-label={`${name} used`} value={filled(volume.used, volume.total)} /></>}
-              disabled={!owner({ type: "openVolume", target: volume.id })}
-              onClick={() => tell({ type: "openVolume", target: volume.id })}
-            />
-          );
-        })}
+        <div role="group" aria-label="Storage">
+          {state.volumes.map((volume, index) => {
+            const name = label(volume.id);
+            const open = { type: "openVolume", target: volume.id } satisfies LibraryMove;
+            const canOpen = owner(open);
+            const row = standalone && canOpen && index < maxListedPosition
+              ? navigationRef?.({ kind: "volume", move: open, index, ticket: state.storage.ticket }) : undefined;
+            return (
+              <FilesRow
+                key={volume.id}
+                size="place"
+                aria-label={name}
+                name={name}
+                icon={<HardDrive />}
+                detail={volume.total > 0 && <><span className="block">{`${sized(Math.max(0, volume.total - volume.used))} free of ${sized(volume.total)}`}</span><Progress className="mt-2 h-1.5" aria-label={`${name} used`} value={filled(volume.used, volume.total)} /></>}
+                withholdDetails={standalone}
+                data-alpha-thin-row={standalone ? "" : undefined}
+                data-alpha-thin-control={row === undefined ? undefined : destination}
+                data-screen-label={row === undefined ? undefined : `Open volume in position ${index + 1}`}
+                data-screen-fully-visible={row === undefined ? undefined : ""}
+                ref={row}
+                disabled={!canOpen}
+                onClick={libraryRowClick(open, tell)}
+              />
+            );
+          })}
+        </div>
         {owner({ type: "openTrash" }) && <FilesRow size="place" aria-label="Trash" name="Trash" icon={<Trash2 />} count={state.tally.trashed || undefined}
           data-consequence="none" data-alpha-thin-control={destination === undefined ? undefined : "files-trash"} ref={openTrashRef} onClick={() => tell({ type: "openTrash" })} />}
       </>

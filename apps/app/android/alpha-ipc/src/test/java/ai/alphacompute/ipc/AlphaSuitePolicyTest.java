@@ -2008,8 +2008,8 @@ public final class AlphaSuitePolicyTest {
         var wrongFilePackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
             "com.example.files", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
             ThinNotesObservation.APP_ACTION);
-        for (String label : List.of("Open folder in position 2", "Open PDF in position 2", "Open image in position 2", "Open audio in position 2",
-            "Open video in position 2", "Go to folder in path position 2")) {
+        for (String label : List.of("Open volume in position 2", "Open folder in position 2", "Open PDF in position 2",
+            "Open image in position 2", "Open audio in position 2", "Open video in position 2", "Go to folder in path position 2")) {
             String position = retry.replace("Retry", label);
             var positionOffer = ThinNotesObservation.offer(files, position);
             assertNotNull(positionOffer);
@@ -3751,6 +3751,20 @@ public final class AlphaSuitePolicyTest {
             new ThinNotesObservation.Control(lastId, "button", last, null, false)), offer.controls());
         assertTrue(ThinNotesObservation.opensReminderPosition(reminders, offer.layer(), "button", title));
         assertFalse(ThinNotesObservation.opensReminderPosition(reminders, offer.layer(), "button", "Save"));
+        String lists = displayed.replace("reminders-items", "reminders-lists")
+            .replace("Open reminder in position", "Open list in position").replace("999999999", "32");
+        var overview = ThinNotesObservation.offer(reminders, lists);
+        assertNotNull(overview);
+        assertTrue(ThinNotesObservation.opensReminderPosition(reminders, overview.layer(), "button", "Open list in position 32"));
+        assertNull(ThinNotesObservation.offer(otherCarrier, lists));
+        assertNull(ThinNotesObservation.offer(mislabeled, lists));
+        assertNull(ThinNotesObservation.offer(reminders, lists.replace("reminders-lists", "reminders-items")));
+        assertNull(ThinNotesObservation.offer(reminders, lists.replace("reminders-lists", "reminders-search")));
+        assertNull(ThinNotesObservation.offer(reminders, lists.replace("\"button\",\"label\":\"Open list", "\"field\",\"label\":\"Open list")));
+        assertNull(ThinNotesObservation.offer(reminders, lists.replace("\"" + id + "\"}", "\"" + id + "\",\"value\":\"private\"}")));
+        for (String invalid : List.of("0", "01", "1", "33", "32 Shopping", "32 ")) {
+            assertNull(ThinNotesObservation.offer(reminders, lists.replace("position 32", "position " + invalid)));
+        }
         assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
         assertNull(ThinNotesObservation.offer(mislabeled, displayed));
         assertNull(ThinNotesObservation.offer(otherApp, displayed.replace("\"view\":\"reminders\"", "\"view\":\"browser\"")));

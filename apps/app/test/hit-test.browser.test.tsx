@@ -3709,6 +3709,49 @@ describe("Browser hit-test", () => {
       library, paths, original, filesApp, unindexedName, folderName, sections, browseRows, pressBeforeRead, ownerSortFolderRows,
       ownerCancel, ownerSelect, ownerSelectAll, checkDraft, trashedName, discarded,
     } = await openThinFiles();
+    const storage = page.getByRole("group", { name: "Storage", exact: true });
+    const card = storage.getByRole("button", { name: "SD card", exact: true });
+    await expect.element(card).toBeEnabled();
+    const volumeRows = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open volume in position "));
+    const primaryVolume = "Open volume in position 1";
+    const secondVolume = "Open volume in position 2";
+    expect(volumeRows()?.map(({ label }) => label)).toEqual([primaryVolume, secondVolume]);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Internal storage|SD card|primary|free of|song\.mp3/u);
+    const clippedCard = volumeRows()?.[1]?.id ?? "";
+    expect(clippedCard).not.toBe("");
+    const beforeClip = library.files.calls.length;
+    const storagePort = storage.element().closest<HTMLElement>("[data-screen-scrollport]");
+    if (storagePort === null) throw new Error("Storage rows need their scrolling viewport");
+    const storageHeight = storagePort.style.maxHeight;
+    const cardBox = card.element().getBoundingClientRect();
+    try {
+      storagePort.style.maxHeight = `${cardBox.top + cardBox.height / 2 - storagePort.getBoundingClientRect().top}px`;
+      const clip = storagePort.getBoundingClientRect().bottom;
+      expect(card.element().getBoundingClientRect().top).toBeLessThan(clip);
+      expect(card.element().getBoundingClientRect().bottom).toBeGreaterThan(clip);
+      expect(thinBridge()?.perform(clippedCard)).toBe("refused");
+      expect(volumeRows()?.map(({ label }) => label)).toEqual([primaryVolume]);
+      expect(library.files.calls.slice(beforeClip)).not.toContain("storageList");
+    } finally {
+      storagePort.style.maxHeight = storageHeight;
+    }
+    const previousCard = volumeRows()?.[1]?.id ?? "";
+    expect(previousCard).not.toBe("");
+    const storageRuntime = files.runtime(filesApp.alpha);
+    await storageRuntime.runPromise(Effect.flatMap(Storage, (machine) => machine.send({ type: "refresh" }, From.owner)));
+    await until(filesApp.alpha, storageRuntime, Storage, (state) => state.storage.status === "Loaded");
+    expect(thinBridge()?.perform(previousCard)).toBe("refused");
+    await pressBeforeRead(secondVolume);
+    const folderPath = page.getByRole("navigation", { name: "Folder path", exact: true });
+    await expect.element(folderPath.getByText("SD card", { exact: true })).toHaveAttribute("aria-current", "location");
+    await expect.element(browseRows.getByRole("button", { name: "song.mp3", exact: true })).toBeVisible();
+    expect(JSON.stringify(thinOffer())).not.toMatch(/SD card|song\.mp3/u);
+    await actThin("Back");
+    await expect.element(card).toBeEnabled();
+    await pressBeforeRead(primaryVolume);
+    await expect.element(browseRows.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+    await actThin("Back");
+    expect(paths()).toEqual(original);
     const trash = page.getByRole("button", { name: "Trash", exact: true });
     trash.element().scrollIntoView({ block: "center" });
     await expect.element(trash).toBeVisible();
@@ -4286,6 +4329,7 @@ describe("Browser hit-test", () => {
     await expect.element(retryStorage).toBeEnabled();
     const retryOffer = thinOffer();
     expect(retryOffer?.controls.find(({ label }) => label === "Retry")).toEqual({ role: "button", label: "Retry", id: expect.any(String) as unknown });
+    expect(volumeRows()).toEqual([]);
     expect(JSON.stringify(retryOffer)).not.toMatch(/Internal storage|Private download folder|Unindexed download/u);
     await failFilesRead("storageState", unreadableStorage, () => retryStorage.click());
     await expect.element(retryStorage).toBeEnabled();
@@ -4754,6 +4798,41 @@ describe("Browser hit-test", () => {
     const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
     const home = search.element().closest("[data-alpha-thin-layer='reminders-lists']");
     const schedules = [...world.reminders.scheduled];
+    const listRows = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open list in position "));
+    await expect.poll(listRows).toHaveLength(2);
+    const listed = listRows();
+    expect(listed).toEqual([1, 2].map((position) => ({
+      role: "button", label: `Open list in position ${position}`, id: expect.any(String) as unknown,
+    })));
+    const staleList = listed?.[1]?.id ?? "";
+    await search.fill(" ");
+    await search.fill("");
+    await expect.element(overview).toBeVisible();
+    expect(thinBridge()?.perform(staleList)).toBe("refused");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/private|Confidential packing|Manage|Alphabetical errand|Zipper repair/u);
+    const panel = overview.element().parentElement;
+    if (!panel) throw new Error("The Reminders overview has no scrolling panel");
+    const firstList = page.getByRole("button", { name: "Reminders 0", exact: true }).element();
+    const rowHeight = firstList.getBoundingClientRect().height;
+    await page.viewport(412, Math.ceil(innerHeight - panel.clientHeight + rowHeight * 2.5));
+    panel.scrollTop += Math.floor(firstList.getBoundingClientRect().top - panel.getBoundingClientRect().top);
+    await expect.poll(listRows).toHaveLength(2);
+    const beforeScroll = listRows()?.[0]?.id ?? "";
+    expect(beforeScroll).not.toBe("");
+    panel.scrollTop += Math.floor(rowHeight / 4);
+    const clippedList = firstList.getBoundingClientRect();
+    expect(clippedList.top).toBeGreaterThan(0);
+    expect(clippedList.top).toBeLessThan(panel.getBoundingClientRect().top);
+    expect(clippedList.bottom).toBeGreaterThan(panel.getBoundingClientRect().top);
+    expect(thinBridge()?.perform(beforeScroll)).toBe("refused");
+    expect(listRows()?.map(({ label }) => label)).toEqual(["Open list in position 2"]);
+    panel.scrollTop = 0;
+    await page.viewport(412, 915);
+    await actThin("Open list in position 1");
+    await expect.element(page.getByRole("heading", { name: "Reminders", exact: true })).toBeVisible();
+    await expect.element(page.getByText(alphabetical.title, { exact: true })).not.toBeInTheDocument();
+    await actThin("Back");
+    await expect.element(overview).toBeVisible();
     await actThin("Search reminders", "Zipper repair");
     await expect.element(search).toHaveValue("Zipper repair");
     await expect.element(page.getByText("Zipper repair", { exact: true })).toBeVisible();
@@ -4852,8 +4931,11 @@ describe("Browser hit-test", () => {
     await actThin("Back");
     await expect.element(openDraft).toBeVisible();
 
-    await page.getByRole("button", { name: `${privateList} 2`, exact: true }).click();
+    await expect.element(page.getByRole("button", { name: `${privateList} 2`, exact: true })).toBeVisible();
+    await actThin("Open list in position 2");
     await expect.poll(() => thinOffer()?.layer).toBe("reminders-items");
+    await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
+    await expect.element(page.getByText(alphabetical.title, { exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain(privateList);
     await actThin("New reminder");
     await expect.element(titleField).toHaveValue("");

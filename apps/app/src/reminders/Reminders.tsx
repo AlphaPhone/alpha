@@ -38,7 +38,7 @@ import {
 } from "lucide-react";
 import { Effect } from "effect";
 import { memo, type RefCallback, use, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
-import { canOpenItem, type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type Reminders as RemindersState, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
+import { canOpenItem, canSelectCustomList, type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type Reminders as RemindersState, selectCustomList, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { Machine as RemindersMachine } from "../../gen/app__reminders.effect.vibe";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
@@ -467,6 +467,7 @@ function RemindersOverview({
   canRenameList,
   canDeleteList,
   thinSmartList,
+  thinCustomList,
   onOpenSmart,
   onOpenCustomList,
   onNewList,
@@ -481,6 +482,7 @@ function RemindersOverview({
   readonly canRenameList: (list: ReminderListRecord) => boolean;
   readonly canDeleteList: (list: ReminderListRecord) => boolean;
   readonly thinSmartList: (view: SmartView) => { readonly "data-alpha-thin-control": "reminders-items"; readonly "data-alpha-thin-ready": string } | undefined;
+  readonly thinCustomList?: ReturnType<typeof overviewListBindings>;
   readonly onOpenSmart: (view: SmartView) => void;
   readonly onOpenCustomList: (list: ReminderListRecord) => void;
   readonly onNewList: () => void;
@@ -521,15 +523,18 @@ function RemindersOverview({
         </Button>
       </div>
 
-      <ListGroup>
-        {lists.map((list) => {
+      <ListGroup data-alpha-reminders-lists={thinCustomList ? "" : undefined}>
+        {lists.map((list, index) => {
           const count = listActiveCount(snapshot, hiddenIds, list.id);
+          const open = thinCustomList?.(list, index);
           return (
-            <div key={list.id} data-alpha-reminders-list={list.id} className="flex items-center">
+            <div key={list.id} data-alpha-reminders-list={list.id} data-alpha-thin-row={thinCustomList ? "" : undefined} className="flex items-center">
               <div className="min-w-0 flex-1">
                 <ListRow
                   title={list.name}
-                  data-screen-label={list.name}
+                  data-screen-label={open ? `Open list in position ${index + 1}` : list.name}
+                  data-screen-value-withheld={open ? "" : undefined}
+                  {...open}
                   leading={(
                     <span className={cn("flex size-8 items-center justify-center rounded-full", listColorBadgeClass(list.color))}>
                       <ListIcon icon={list.icon} />
@@ -957,6 +962,33 @@ function drawnReminderSearch(root: Element, { query, revision }: SearchDraft) {
   return { panel, input };
 }
 
+function overviewListBindings(source: {
+  readonly state: RemindersState;
+  readonly storeView: ReturnType<typeof useRemindersShelves>["storeView"];
+  readonly draft: SearchDraft;
+}, current: (mark: string) => boolean) {
+  const { state, storeView, draft } = source;
+  const overview = listMark(state);
+  return (list: ReminderListRecord, index: number) => {
+    const listId = storeView.listSpecIds.get(list.id);
+    if (listId === undefined || !canSelectCustomList(state, listId)) return undefined;
+    const expected = listMark(selectCustomList(state, listId));
+    const ref: RefCallback<HTMLButtonElement> = (button) => {
+      if (!button) return undefined;
+      return thinScreenDestination(button, () => {
+        const row = button.closest<HTMLElement>("[data-alpha-reminders-list]");
+        const group = row?.closest("[data-alpha-reminders-lists]");
+        const root = group?.closest<HTMLElement>(`[data-alpha-thin-layer='${remindersLists}']`);
+        if (!row || !group || !root || root.dataset.alphaThinReady !== overview || row.dataset.alphaRemindersList !== list.id
+          || !drawnReminderSearch(root, draft)?.panel.contains(group) || !thinScreenRowAt(group, row, index)
+          || storeView.snapshot.lists[index] !== list || !current(overview)) return undefined;
+        return (anchor) => anchor === root && !row.isConnected && root.hasAttribute("data-alpha-reminders-row-visit") && current(expected);
+      }, source);
+    };
+    return { ref, "data-alpha-thin-control": remindersItems, "data-alpha-thin-ready": expected };
+  };
+}
+
 function overviewSearchBindings(source: SearchDraft, current: (searching: boolean) => boolean, change: (query: string) => void, visit: string) {
   const capture = (input: HTMLInputElement) => {
     const root = input.closest(`[data-alpha-thin-layer='${remindersLists}'],[data-alpha-thin-layer='${remindersSearch}']`);
@@ -1121,6 +1153,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const { store, storeView, nowShelf, nowMs } = useRemindersShelves(runtime);
   const standalone = use(StandaloneView) === "Reminders";
   const [searchDraft, setSearchDraft] = useState<SearchDraft>({ query: "", revision: 0 });
+  const listSource = useMemo(() => standalone && state ? { state, storeView, draft: searchDraft } : undefined, [standalone, state, storeView, searchDraft]);
   const shownSearch = useDeferredValue(searchDraft);
   const searchQuery = searchDraft.query;
   const shownQuery = shownSearch.query;
@@ -1187,12 +1220,15 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     && !listDialog.open && deletingList === null && !confirmClear;
   const settledSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen;
   const retainedSearch = settledSearch && searching ? { draft: shownSearch, mark: JSON.stringify([marker, state.sync.ticket, snapshot.version, shownSearch.revision]) } : undefined;
+  const currentView = (mark: string, open = false) => {
+    const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+    return live.front && live.searchOpen === open && live.selectedId === 0 && live.sync.status === "Loaded"
+      && live.sync.ticket === state.sync.ticket && listMark(live) === mark && store.snapshot() === storeView;
+  };
   const searchBindings = settledSearch && state.selectedId === 0
-    ? overviewSearchBindings(searchDraft, (open) => {
-      const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
-      return live.front && live.searchOpen === open && live.selectedId === 0 && live.sync.status === "Loaded"
-        && live.sync.ticket === state.sync.ticket && listMark(live) === listMark(state) && store.snapshot() === storeView;
-    }, changeSearch, JSON.stringify([listMark(state), state.sync.ticket])) : undefined;
+    ? overviewSearchBindings(searchDraft, (open) => currentView(marker, open), changeSearch, JSON.stringify([marker, state.sync.ticket])) : undefined;
+  const thinCustomList = listSource && searchBindings !== undefined && searchQuery === "" && state.write.outcome !== "Sent"
+    ? overviewListBindings(listSource, currentView) : undefined;
   const { thinSortFilter, thinSmartList } = buildRemindersThinOffers(
     state, can, readiness, sortableList, drilledIn, completedCriteria, toggleCompleted, changePriority,
   );
@@ -1272,7 +1308,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           onNewReminder={openNewEditor}
         />
 
-        <div data-reminders-search-ready={searchScoped ? shownSearch.revision : undefined} data-screen-scrollport={rowVisit === undefined ? undefined : ""}
+        <div data-reminders-search-ready={searchScoped ? shownSearch.revision : undefined} data-screen-scrollport={rowVisit !== undefined || thinCustomList !== undefined ? "" : undefined}
           className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3.5 overflow-y-auto px-4 pt-2", dockClearance)}>
           {!drilledIn || searching ? (
             <SearchField
@@ -1310,6 +1346,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
               canRenameList={canRenameListRecord}
               canDeleteList={canDeleteListRecord}
               thinSmartList={thinSmartList}
+              thinCustomList={thinCustomList}
               onOpenSmart={openSmart}
               onOpenCustomList={openCustomList}
               onNewList={() => setListDialog({ open: true, editing: null })}

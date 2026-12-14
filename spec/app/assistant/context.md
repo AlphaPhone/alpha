@@ -983,6 +983,10 @@ folder has no button. The offer omits folder names and paths. Changing
 the listing or scrolling the button out of view retires it. A press
 clears the filter and succeeds once that ancestor's listing is drawn
 in the same visit.
+In the standalone Files app, **Open volume in position 2** opens the
+second Storage row. The row must still be fully visible in the same
+storage listing. Alpha confirms the root of that volume without sharing
+the volume name, path or identifier.
 The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
@@ -993,6 +997,10 @@ The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
 In the launcher, a Reminders list is offered under its name. Its count
 is a separate value, so a change in count does not rename the control.
+The standalone WebView instead offers **Open list in position 2** for
+the second fully drawn row in My Lists, counting from the start of the
+list even when scrolled. Alpha confirms the same list opened and leaves
+its name and count out of the offer. Manage stays with the owner.
 On the native overview, typing in Ask Alpha leaves an idle **Search
 reminders** field unfocused. Minimizing chat keeps the default list
 visible for **Press Reminders**. If the owner was searching, the field

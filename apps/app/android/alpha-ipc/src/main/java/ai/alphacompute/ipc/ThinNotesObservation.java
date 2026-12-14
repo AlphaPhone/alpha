@@ -74,13 +74,15 @@ public final class ThinNotesObservation {
         "Save", new ClockAlarmReview("outward", "Save alarm changes?",
             "Save this alarm's edited time. It will stay off."));
     private static final String FILES_FOLDER_POSITION = "Open folder in position";
+    private static final String FILES_VOLUME_POSITION = "Open volume in position";
     private static final String FILES_PDF_POSITION = "Open PDF in position";
     private static final String FILES_IMAGE_POSITION = "Open image in position";
     private static final String FILES_AUDIO_POSITION = "Open audio in position";
     private static final String FILES_VIDEO_POSITION = "Open video in position";
     private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
     private static final List<String> FILES_LIBRARY_POSITION_PREFIXES = List.of(
-        FILES_FOLDER_POSITION, FILES_PDF_POSITION, FILES_IMAGE_POSITION, FILES_AUDIO_POSITION, FILES_VIDEO_POSITION, FILES_ANCESTOR_POSITION);
+        FILES_VOLUME_POSITION, FILES_FOLDER_POSITION, FILES_PDF_POSITION, FILES_IMAGE_POSITION, FILES_AUDIO_POSITION,
+        FILES_VIDEO_POSITION, FILES_ANCESTOR_POSITION);
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + String.join("|", FILES_LIBRARY_POSITION_PREFIXES) + ") [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
@@ -140,6 +142,8 @@ public final class ThinNotesObservation {
     private static final String REMINDERS_SEARCH = "reminders-search";
     private static final String SEARCH_REMINDERS = "Search reminders";
     private static final String REMINDER_POSITION = "Open reminder in position";
+    private static final String REMINDER_LIST_POSITION = "Open list in position";
+    private static final Pattern REMINDER_LIST_LABEL = Pattern.compile(REMINDER_LIST_POSITION + " (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Pattern REMINDER_POSITION_LABEL = Pattern.compile(REMINDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> MAPS_SEARCH_RESIZES = Set.of("Raise the search", "Lower the search", "Show half the search");
@@ -535,8 +539,11 @@ public final class ThinNotesObservation {
     }
 
     public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
-        return signedRemindersApp(profile) && ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer))
-            && isReminderPosition(role, label);
+        if (!signedRemindersApp(profile)) return false;
+        if ("reminders-lists".equals(layer)) {
+            return "button".equals(role) && label != null && REMINDER_LIST_LABEL.matcher(label).matches();
+        }
+        return ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer)) && isReminderPosition(role, label);
     }
 
     public static boolean isCalendarEventPosition(String role, String label) {
@@ -1142,7 +1149,8 @@ public final class ThinNotesObservation {
                 if (label.stripLeading().regionMatches(true, 0, RESUME_EVENT_DRAFT, 0, RESUME_EVENT_DRAFT.length())
                     && (!resumesCalendarEventDraft(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
-                if (label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
+                if ((label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
+                    || label.stripLeading().regionMatches(true, 0, REMINDER_LIST_POSITION, 0, REMINDER_LIST_POSITION.length()))
                     && (!reminderPosition || control.length() != 3 || id == null)) return null;
                 if (remindersSearch && (control.length() != 3 || id == null || disabled || consequence != null
                     || !(reminderPosition || remindersSearchField(role, label)

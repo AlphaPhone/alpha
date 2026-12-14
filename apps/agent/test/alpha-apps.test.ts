@@ -3366,6 +3366,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         for (const [view, layer, text, label] of [
           ["notes", "notes-list", "Notes", "Open note in position 2"],
+          ["files", "files-library", "", "Open volume in position 2"],
+          ["reminders", "reminders-lists", "", "Open list in position 2"],
           ["inbox", "inbox-search", "Search mail", "Clear search"],
           ["photos", "photos-still-viewer", "", "Photo actions"],
           ["slack", "slack-sections", "", "Slack options"],

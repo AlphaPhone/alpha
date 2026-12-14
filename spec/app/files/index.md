@@ -379,6 +379,14 @@ own listing to settle, or for the start page to be mounted again. The
 screen offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
+On that start page, Open volume in position N presses a fully visible
+Storage row. Positions start at one and count every volume in Storage
+order, including rows outside the visible area. All files still opens the
+primary volume. The same row must represent the same volume at that
+position in the same storage read when the press is accepted. Ask Alpha
+confirms only when that volume's root and its own listing are ready.
+Volume names, identifiers and space measurements stay private.
+
 In an ordinary loaded standalone folder, Go to folder in path position N
 presses a fully visible ancestor in the breadcrumb path. Positions count
 from the storage root, including ancestors outside the visible part of the
