@@ -49,6 +49,8 @@ data class TextPreviewLoaded(
     val truncated: Boolean,
 )
 
+internal class FilesPreviewChanged : IllegalStateException("File changed. Reopen it before renaming.")
+
 object AndroidFilesRepository {
     private const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
 
@@ -328,7 +330,13 @@ object AndroidFilesRepository {
                 if (target.exists()) {
                     return@withContext Result.failure(IllegalStateException("A file with that name already exists"))
                 }
+                // spec/app/files/preview.md, "Rename, Move to and Move to Trash act on the storage-backed preview still showing"
+                // A reviewed draft can stay open after the last screen-control check.
+                if (entry.previewIdentity != null && previewIdentity(filePath) != entry.previewIdentity) {
+                    return@withContext Result.failure(FilesPreviewChanged())
+                }
                 if (source.renameTo(target)) {
+                    if (entry.previewIdentity != null) return@withContext Result.success(fileToEntry(target))
                     val mime = FilesOrganizer.inferMimeType(cleanName, if (target.isDirectory) "inode/directory" else null)
                     return@withContext Result.success(
                         entry.copy(

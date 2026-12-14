@@ -340,7 +340,7 @@ class FilesLogicTest {
     }
 
     @Test
-    fun intentParserAndRenameDeleteStateTransitionsWork() {
+    fun intentParserAndRenameDeleteStateTransitionsWork() = runTest {
         val pdfView = FilesIntentParser.parse(
             FilesIntentParser.ACTION_VIEW,
             "content://provider/doc/9",
@@ -355,7 +355,8 @@ class FilesLogicTest {
         val store = FilesStore()
         store.replaceEntries(sampleEntries)
         val renamed = sampleEntries[2].copy(id = "file:guide", name = "guide.md")
-        store.applyRenamedEntry("file:notes", renamed)
+        val draft = RenameDraft(sampleEntries[2], null, renamed.name)
+        assertTrue(store.applyRenamedEntry(store.uiState.value, draft, renamed, { true }) { error("No preview") })
         assertTrue(store.uiState.value.entries.any { it.name == "guide.md" })
         assertFalse(store.uiState.value.entries.any { it.name == "readme.md" })
         assertNull(store.uiState.value.statusMessage)
@@ -363,6 +364,73 @@ class FilesLogicTest {
         store.removeEntry("file:guide")
         assertFalse(store.uiState.value.entries.any { it.id == "file:guide" })
         assertNull(store.uiState.value.statusMessage)
+    }
+
+    // spec/app/files/preview.md, "Rename, Move to and Move to Trash act on the storage-backed preview still showing"
+    @Test
+    fun ownerRenameKeepsOnlyTheSameVerifiedLocalPageAndRevision() = runTest {
+        val folder = "/storage/emulated/0/Projects"
+        val identity = FilesEntryIdentity(1, 2, 800, 3, 4, 5, 6)
+        val pdf = FileEntry("file:$folder/old.pdf", "old.pdf", "$folder/old.pdf", null, false, 800, 3000,
+            "application/pdf", previewIdentity = identity)
+        val updated = pdf.copy(id = "file:$folder/new.pdf", name = "new.pdf", path = "$folder/new.pdf",
+            previewIdentity = identity.copy(changedNs = 7))
+        val page = QuickPreviewState.Pdf(pdf, 2, 4)
+        val shown = FilesUiState(section = FilesSection.BROWSE, currentDirectoryPath = folder, isHomeScreen = false,
+            hasAllFilesAccess = true, entries = listOf(pdf), previewState = page)
+        val draft = RenameDraft(pdf, requireNotNull(RenameListing.capture(shown, pdf)), updated.name)
+        var cleared = false
+        val store = FilesStore(shown) { cleared = true }
+        assertTrue(store.applyRenamedEntry(shown, draft, updated, { true }) { assertEquals(updated.path, it); updated })
+        val renamed = store.uiState.value
+        assertEquals(page.copy(entry = updated), renamed.previewState)
+        assertFalse(cleared)
+        assertTrue(renamed.entries.single() === renamed.previewState?.entry)
+        assertNotNull(RenameListing.capture(renamed, updated))
+        assertTrue(FilesContextBuilder.fromState(renamed).metadata.isEmpty())
+        assertFalse(requireNotNull(draft.listing).matches(renamed))
+
+        val image = pdf.copy(kind = FileKind.IMAGE, mimeType = "image/png", name = "old.png",
+            path = "$folder/old.png", id = "file:$folder/old.png")
+        val photo = QuickPreviewState.Image(image, 400, 300)
+        val imageShown = shown.copy(entries = listOf(image), previewState = photo)
+        val imageDraft = RenameDraft(image, RenameListing.capture(imageShown, image), "new.png")
+        val named = image.copy(id = "file:$folder/new.png", name = "new.png", path = "$folder/new.png")
+        assertEquals(photo.copy(entry = named), imageDraft.renamedPreview(imageShown, named))
+
+        for (other in listOf(
+            updated.copy(previewIdentity = identity.copy(inode = 9)),
+            updated.copy(previewIdentity = identity.copy(modifiedNs = 9)),
+            updated.copy(previewIdentity = null), updated.copy(path = "/storage/emulated/0/new.pdf"),
+            updated.copy(uriString = "content://provider/doc/9"), updated.copy(isMediaStore = true),
+            updated.copy(kind = FileKind.IMAGE),
+        )) assertNull(draft.renamedPreview(shown, other))
+        assertNull(RenameDraft(pdf, null, updated.name).renamedPreview(shown, updated))
+        assertNull(draft.renamedPreview(shown.copy(isOpenDocumentMode = true), updated))
+        val changed = FilesStore(shown) { cleared = true }
+        assertTrue(changed.applyRenamedEntry(shown, draft, updated, { true }) { updated.copy(previewIdentity = identity) })
+        assertTrue(cleared)
+        assertNull(changed.uiState.value.previewState)
+
+        val uri = pdf.copy(uriString = "content://provider/doc/9")
+        val picked = shown.copy(previewState = page.copy(entry = uri), entries = emptyList())
+        val provider = FilesStore(picked)
+        val providerDraft = RenameDraft(uri, RenameListing.capture(picked, uri), updated.name)
+        assertNull(providerDraft.listing)
+        assertTrue(provider.applyRenamedEntry(picked, providerDraft, uri.copy(name = updated.name), { true }) {
+            error("A content URI must never be reread as a local path")
+        })
+        assertNull(provider.uiState.value.previewState)
+        assertTrue(provider.uiState.value.entries.isEmpty())
+
+        val later = FilesStore(shown)
+        var current = true
+        assertFalse(later.applyRenamedEntry(shown, draft, updated, { current }) { current = false; updated })
+        assertTrue(later.uiState.value === shown)
+        val next = page.copy(pageIndex = 3)
+        assertFalse(later.applyRenamedEntry(shown, draft, updated, { true }) { later.setPreviewState(next); updated })
+        assertTrue(later.uiState.value.previewState === next)
+        assertTrue(later.uiState.value.entries.single() === pdf)
     }
 
     @Test
