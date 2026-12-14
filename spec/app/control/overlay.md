@@ -122,7 +122,8 @@ pure def dismiss(o: Overlay): Overlay =
 
 ### Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for
 
-Approval names the app and the time of the request the owner saw. A changed
+This is the web overlay's approval. Native Phone Use offers the shorter
+lease below. Approval names the app and the time of the request the owner saw. A changed
 request cannot use that approval, including one changed before it reaches
 the agent. What was said of an earlier stop is cleared, unless that stop is
 still under way.
@@ -145,6 +146,27 @@ pure def approve(o: Overlay, app: str, askedAt: int): Moved =
     },
     out: List(Grant({ id: id, app: app, askedAt: askedAt, maxOps: approvedOps, durationMs: approvedMs })),
   }
+```
+
+### Native Phone Use limits approval to six steps for one minute
+
+The phone's native prompt and its accessibility label tell the owner the
+same limits. The request carries those limits for the app and request
+time the owner reviewed. Core confirms the returned lease only for that
+app on the foreground display, with no steps spent, the approved step
+count and a positive remaining lifetime of at most one minute. A wider,
+expired or otherwise mismatched receipt leaves approval unconfirmed.
+
+```quint
+pure val nativeApprovedOps = 6
+pure val nativeApprovedMs = 60000
+
+pure def nativeLimitsMatch(ops: int, remainingMs: int): bool =
+  ops == nativeApprovedOps and remainingMs > 0 and remainingMs <= nativeApprovedMs
+
+pure def lawNativeApprovalCannotUseTheLongerWebLease(ops: int, remainingMs: int): bool =
+  nativeLimitsMatch(ops, remainingMs) implies
+    ops == 6 and remainingMs <= 60000 and ops < approvedOps and remainingMs < approvedMs
 ```
 
 ### The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once

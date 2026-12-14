@@ -305,6 +305,7 @@ public final class AlphaBrokerTurnBridge {
             JSONObject metadata = payload.optJSONObject("metadata");
             sensitive = isMetadataSensitive(metadata) || sensitiveCheck.test(metadata);
             boolean modified = metadata != null && metadata.remove("pendingReviews") != null;
+            if (metadata != null && metadata.remove("driveReviewTurn") != null) modified = true;
             if (reviewCoordinator != null && !sensitive && live.getAsBoolean()) {
                 preTurnReviews = reviewCoordinator.captureSnapshot(false);
                 if (preTurnReviews != null && !preTurnReviews.isEmpty()) {

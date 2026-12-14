@@ -1112,7 +1112,8 @@ public final class AlphaFloatingOverlayController implements
                 + " screenPublished=" + (current && screen.browserPage != null && screen.browserPage.publication() > 0)
                 + " screenFollowing=" + (sheetPresentation != null && followingPresentation == sheetPresentation));
             out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased()
-                + " handoffConfirmed=" + chatClient.handoffConfirmed() + " voiceGeneration=" + chatClient.voiceGeneration());
+                + " handoffConfirmed=" + chatClient.handoffConfirmed() + " voiceGeneration=" + chatClient.voiceGeneration()
+                + " handoffPending=" + chatClient.handoffPending() + " turnGeneration=" + uiTurnEpoch.get());
             var visit = coreAssistVisit;
             out.println("assistVisit=" + (visit != null) + " admitted=" + (visit != null && visit.hasAdmittedOwnedApp())
                 + " refreshing=" + (pendingScreenRefresh != null));
@@ -4012,12 +4013,15 @@ public final class AlphaFloatingOverlayController implements
             detailView.setText(request.detail());
             detailView.setTextColor(activePalette.secondary());
             detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            ScrollView details = new ScrollView(hostContext);
+            details.addView(detailView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
             LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             );
             detailLp.topMargin = dp(8);
-            card.addView(detailView, detailLp);
+            card.addView(details, detailLp);
         }
 
         LinearLayout choices = new LinearLayout(hostContext);
@@ -4411,7 +4415,8 @@ public final class AlphaFloatingOverlayController implements
             updateReplyChoices();
             Object presentation = sheetPresentation;
             String label = appLabel == null || appLabel.isBlank() ? consent.request().packageName() : appLabel;
-            String detail = "Alpha up to 6 steps in " + label + " for 1 minute";
+            String detail = "Alpha up to " + AlphaOverlayChatClient.APPROVED_CONTROL_OPS + " steps in " + label
+                + " for " + AlphaOverlayChatClient.APPROVED_LEASE_MINUTES + " minute";
             leasePromptText.setText("Allow " + detail + "?");
             Button deny = decisionButton(leaseBar.getContext(), "Deny", false);
             Button allow = decisionButton(leaseBar.getContext(), "Allow", true);
