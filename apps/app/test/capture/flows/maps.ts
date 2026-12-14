@@ -89,7 +89,7 @@ async function waitNamed({ page, world }: Capture) {
   const origin = page.locator('input[aria-label="Starting point"]');
   await origin.fill("gallery");
   await origin.press("Enter");
-  await page.getByText(/Maps request limit reached/).first().waitFor();
+  await page.getByText("Limit reached · retry in 2m", { exact: true }).waitFor();
   await page.waitForTimeout(800);
 }
 

@@ -273,9 +273,10 @@ function planNoticeFor(S) {
 /** Matches packages/ui/src/components/home/HomeScreen.tsx & HomeEditBar.tsx 1:1 */
 function renderHomeView(S, ctx) {
   const notice = planNoticeFor(S);
-  const showPlan = !P.nativeSuite && notice && S.account.billing?.dismissed !== notice && S.view === "Home"
-    && !S.home.editing && !S.drawerOpen && !S.home.addSheetOpen && S.assistantDetent === "Bar"
-    && !S.confirmDialog && !S.shadeOpen && !S.sharePanel && !S.account.sheetOpen;
+  const bareHome = !P.nativeSuite && S.view === "Home" && !S.home.editing && !S.drawerOpen
+    && !S.home.addSheetOpen && S.assistantDetent === "Bar" && !S.confirmDialog && !S.shadeOpen
+    && !S.sharePanel && !S.account.sheetOpen;
+  const showPlan = bareHome && notice && S.account.billing?.dismissed !== notice;
   const cardsHtml = P.nativeSuite
     ? S.home.editing ? "" : `<section class="home-native-widgets" aria-label="Widgets" data-proto-id="home-native-widgets">
         ${clockWidget(S)}${commsWidget(S)}
@@ -323,6 +324,10 @@ function renderHomeView(S, ctx) {
       <nav class="home-grid" aria-label="Apps on Home" data-proto-id="home-tile-grid">
         ${tiles.map((t) => renderHomeTile(S, t)).join("")}
       </nav>
+      ${bareHome && tiles.length === 0 && S.scenario !== "loading" ? ui.button({
+        label: "Edit Home", variant: "secondary", act: "home-edit-start", id: "home-edit-empty", cls: "home-edit-empty",
+        attrs: { "data-hold-act": "home-edit-start", "data-quint": "beginEditing", "data-story": 'spec/app/home/index.md, "Story: Edit Home"' },
+      }) : ""}
       <div aria-hidden="true" class="home-flex-spacer"></div>
     </div>
     ${renderAddToHomeSheet(S)}

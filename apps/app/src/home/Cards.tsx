@@ -79,12 +79,10 @@ function mailShown(status: MailStatus, notUpdated: boolean): { readonly meta?: H
   }
 }
 
-/** Why the lead item may not be up to date: its calendar's last read failed, or it was read on an earlier day. */
-function readLineOf(state: Cards.Cards, item: Cards.Item, now: number): string {
+/** A new read sets since to its start time even while Home still shows the previous day's items. */
+function readLineOf(state: Cards.Cards, item: Cards.Item): string {
   const feeds = item.origin === "PhoneCalendar" ? [state.calendar] : item.origin === "AgentCalendar" ? [state.agent] : [state.calendar, state.agent];
-  const behind = feeds.find((feed) => feed.source !== "Unanswered" && (feed.source !== "Ready" || feed.day < state.today));
-  if (behind === undefined) return "";
-  return behind.source === "Ready" ? `Updated ${whenLabel(behind.since, now)}` : "Not up to date";
+  return feeds.some((feed) => Cards.behind(feed, state.today) && Cards.loading(feed)) ? "Updating…" : "Not up to date";
 }
 
 /** Home's day cards: the row, and whether the row's place above the tiles is known yet. */
@@ -138,7 +136,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         const lead = shown(first, now, titles);
         const next = first.overdue ? Cards.following(items, now)[0] : undefined;
         const overdueCount = items.filter((item) => item.overdue).length;
-        const readLine = !first.overdue && Cards.agendaCard(state, now, told) === "NotUpdated" ? readLineOf(state, first, now) || "Not up to date" : undefined;
+        const readLine = Cards.agendaCard(state, now, told) === "NotUpdated" ? readLineOf(state, first) : undefined;
         return (
           <HomeAgendaCard
             key="agenda"

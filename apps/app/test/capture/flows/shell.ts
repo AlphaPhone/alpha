@@ -1,6 +1,9 @@
 import type { Locator, Page } from "playwright";
 import { note, prepared } from "../../fakes/notes.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
+import { launch } from "../steps.ts";
+
+export const askSheet = (page: Page) => page.locator('section[data-alpha-detent="sheet"]');
 
 /** Home's own layer, as a person can reach it. */
 export const homeOf = (page: Page) => page.locator("[data-alpha-home-layer]:not([inert])");
@@ -10,11 +13,39 @@ export async function homeAgain(page: Page, press: Capture["press"]) {
   await homeOf(page).first().waitFor();
 }
 
-export async function openApps(page: Page, wait = true) {
-  await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-  const drawer = page.getByRole("dialog", { name: "Apps" });
-  if (wait) await drawer.waitFor();
-  return drawer;
+export async function homeWithoutDrawer(page: Page) {
+  const home = homeOf(page);
+  await home.locator("[data-home-tile]").first().waitFor();
+  if (await home.getByRole("button", { name: "Apps", exact: true, includeHidden: true }).count()
+    || await page.locator('[data-focus-key="home-apps"], [data-alpha-apps-drawer], [aria-label="Search apps"]').count()) {
+    throw new Error("Home exposed its suppressed Apps drawer");
+  }
+}
+
+export async function closeAskOverEdit(page: Page) {
+  const close = page.getByRole("button", { name: "Close Ask Alpha" });
+  await close.click();
+  await close.waitFor({ state: "hidden" });
+  await homeWithoutDrawer(page);
+  await page.getByRole("button", { name: "Done" }).waitFor({ state: "hidden" });
+}
+
+async function addBesideAsk(page: Page) {
+  await homeWithoutDrawer(page);
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  await askSheet(page).waitFor();
+  await page.waitForTimeout(800);
+  return openAddSheet(page);
+}
+
+export async function openAddSheet(page: Page) {
+  const tile = homeOf(page).locator("[data-home-tile]").first();
+  await tile.scrollIntoViewIfNeeded();
+  await hold(page, tile);
+  await page.getByRole("button", { name: "Add to Home", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Add to Home" });
+  await sheet.waitFor();
+  return sheet;
 }
 
 export async function raiseTextAsk(page: Page, onPhone: Capture["onPhone"], pause: number) {
@@ -90,7 +121,7 @@ async function androidDouble(page: Page, open: Capture["open"]) {
 }
 
 async function deleteReview(page: Page) {
-  await page.getByRole("button", { name: /Design review/ }).first().click();
+  await page.locator('[data-alpha-subview="calendar-list"]').getByRole("button", { name: /(^|, )Design review(,|$)/ }).click();
   await page.getByRole("button", { name: "Event actions" }).click();
   await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Keep it" }).waitFor();
@@ -218,12 +249,13 @@ export const shell: AreaFlows = {
         await press("back");
         await page.waitForTimeout(600);
         await shot("Back again: Ask Alpha at rest");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("dialog", { name: "Apps" }).waitFor();
-        await shot("the Apps drawer over Home");
+        await homeWithoutDrawer(page);
+        const sheet = await openAddSheet(page);
+        await shot("Add to Home over the tiles");
         await press("back");
-        await page.waitForTimeout(600);
-        await shot("Back again closes Apps");
+        await sheet.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Done" }).waitFor();
+        await shot("Back closed Add to Home, still editing");
       },
     },
     {
@@ -232,18 +264,12 @@ export const shell: AreaFlows = {
       stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"'],
       phone: asLauncher,
       async run({ page, shot, open, press }) {
-        for (const app of ["Settings", "Workflows", "Notes", "Phone"]) {
-          await page.locator(`[data-home-tile="view:${app}"]`).click();
+        for (const app of ["Settings", "Workflows", "Notes", "Phone", "Inbox", "Calendar", "Files", "Photos", "Messages", "Contacts"]) {
+          await launch(page, app);
+          await page.locator(`[data-alpha-view="${app}"]`).waitFor();
           await page.waitForTimeout(1000);
-          if (await page.getByRole("button", { name: "Back", exact: true }).isVisible()) throw new Error(`${app} draws Back: Alpha was not taken for the launcher`);
+          if (await page.getByRole("button", { name: "Back", exact: true }).first().isVisible()) throw new Error(`${app} draws Back on the launcher`);
           await shot(`${app} on the launcher, no Back drawn`);
-          await homeAgain(page, press);
-        }
-        for (const app of ["Inbox", "Calendar", "Files", "Photos", "Messages", "Contacts"]) {
-          await page.locator(`[data-home-tile="view:${app}"]`).click();
-          await page.waitForTimeout(1500);
-          const drawn = await page.getByRole("button", { name: "Back", exact: true }).first().isVisible();
-          await shot(`${app} on the launcher, ${drawn ? "Back drawn" : "no Back drawn"}`);
           await homeAgain(page, press);
         }
         await openNote(page, open);
@@ -376,16 +402,20 @@ export const shell: AreaFlows = {
         await page.waitForTimeout(1000);
         await shot("the new screen's title takes focus");
         await homeAgain(page, press);
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).focus();
+        await homeWithoutDrawer(page);
+        await hold(page, homeOf(page).locator("[data-home-tile]").first());
+        const add = page.getByRole("button", { name: "Add to Home", exact: true });
+        await add.focus();
         await page.keyboard.press("Enter");
-        await page.getByRole("dialog", { name: "Apps" }).waitFor();
-        await page.waitForTimeout(500);
-        await shot(`Apps opened, focus on ${await focused()}`);
-        await page.getByRole("searchbox", { name: "Search apps" }).click();
-        await shot(`a field touched, focus on ${await focused()}`);
+        const sheet = page.getByRole("dialog", { name: "Add to Home" });
+        await sheet.waitFor();
+        await shot(`Add to Home opened, focus on ${await focused()}`);
+        await sheet.getByRole("button", { name: "Wallet", exact: true }).focus();
+        await shot(`Focus on ${await focused()}`);
         await page.keyboard.press("Escape");
-        await page.waitForTimeout(800);
-        await shot("Apps closed: focus back on its tile");
+        await sheet.waitFor({ state: "hidden" });
+        await shot(`Add to Home closed, focus on ${await focused()}`);
+        await page.getByRole("button", { name: "Done" }).click();
         await page.mouse.click(200, 700);
         await shot("a touch ends keyboard rings");
       },
@@ -575,16 +605,17 @@ export const shell: AreaFlows = {
       title: "Every other app's header at 200%",
       stories: ['spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"'],
       phone: (world) => {
-        localStorage.setItem("alpha.home.tiles", JSON.stringify({ version: 1, tiles: ["Inbox", "Files", "Photos", "Contacts", "Phone", "Messages", "Maps", "Workflows", "Clock", "Reminders", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) }));
+        localStorage.setItem("alpha.home.tiles", JSON.stringify({ version: 1, tiles: ["Inbox", "Files", "Photos", "Phone", "Messages", "Maps", "Workflows", "Clock", "Reminders", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) }));
         world.photos.access = { scope: "full", images: "full", videos: "full" };
       },
       async run({ page, shot, press }) {
         await androidLarger(page, 2);
         await scaled(page, "2");
         for (const app of ["Inbox", "Files", "Photos", "Contacts", "Phone", "Messages", "Maps", "Workflows", "Clock", "Reminders", "Telegram", "Slack"]) {
-          const tile = page.locator(`[data-home-tile="view:${app}"]`);
-          await tile.focus();
-          await page.keyboard.press("Enter");
+          const tile = app === "Contacts" ? "Phone" : app;
+          await homeOf(page).locator(`[data-home-tile="view:${tile}"]`).press("Enter");
+          if (app === "Contacts") await page.getByRole("tab", { name: "Contacts", exact: true }).press("Enter");
+          await page.locator(`[data-alpha-view="${app}"]`).waitFor();
           await page.waitForTimeout(1800);
           await shot(`${app} at 200%`);
           await homeAgain(page, press);
@@ -774,10 +805,10 @@ export const shell: AreaFlows = {
         await tell(page, "Open Maps");
         await shot("Maps opened beside the sheet, which stays");
         await homeAgain(page, press);
-        await page.getByRole("button", { name: "Open conversation" }).click();
-        await page.waitForTimeout(600);
+        await askSheet(page).waitFor();
         agentOpens(capture, "home", "You are Home.");
         await tell(page, "Go home");
+        await page.locator('[data-alpha-detent="bar"]').waitFor();
         await shot("asked for Home with the sheet over it: the sheet lowered");
       },
     },
@@ -815,18 +846,19 @@ export const shell: AreaFlows = {
     },
     {
       id: "drawer-ask",
-      title: "Ask Alpha raised above the Apps drawer in portrait",
-      stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"'],
+      title: "Android's Ask Alpha above Home in portrait",
+      stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"', 'spec/app/home/index.md, "Story: Edit Home"'],
       phone: asksAlpha,
       async run({ page, shot, onPhone }) {
-        await openApps(page);
-        await page.waitForTimeout(600);
-        await shot("Apps in portrait, over Home and Ask Alpha at rest");
+        await homeWithoutDrawer(page);
+        await hold(page, homeOf(page).locator("[data-home-tile]").first());
+        const done = page.getByRole("button", { name: "Done" });
+        await done.waitFor();
+        await shot("Editing Home in portrait");
         await raiseTextAsk(page, onPhone, 1000);
-        await shot("Android's Ask Alpha raised: Apps is still drawn over it");
-        await page.getByRole("button", { name: "Close Ask Alpha" }).click();
-        await page.waitForTimeout(1000);
-        await shot("closed: Apps as it was");
+        await shot("Android's Ask Alpha raised over Home");
+        await closeAskOverEdit(page);
+        await shot("Closed: Home is no longer editing");
       },
     },
     {
@@ -886,60 +918,54 @@ export const shell: AreaFlows = {
     },
     {
       id: "landscape-apps",
-      title: "Apps beside the landscape Ask sheet: Escape, and a rotation",
+      title: "Add to Home beside the landscape Ask sheet: Escape and rotation",
       viewport: { width: 844, height: 390 },
       stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"', 'spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"'],
       async run({ page, shot }) {
-        const drawer = page.getByRole("dialog", { name: "Apps" });
-        const openApps = async () => {
-          await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-          await drawer.waitFor();
-          await page.waitForTimeout(600);
-        };
-        await page.getByRole("button", { name: "Open conversation" }).click();
-        await page.waitForTimeout(800);
-        await openApps();
-        await shot("Apps in the left pane, Ask Alpha open beside it");
-        await drawer.getByRole("heading", { name: "Apps" }).first().focus();
+        const sheet = await addBesideAsk(page);
+        await shot("Add to Home in the left pane, Ask Alpha beside it");
+        await sheet.getByRole("button", { name: "Wallet", exact: true }).focus();
         await page.keyboard.press("Escape");
-        await drawer.waitFor({ state: "hidden" });
-        await page.waitForTimeout(400);
-        await shot("Escape closed only Apps");
-        await openApps();
+        await sheet.waitFor({ state: "hidden" });
+        await askSheet(page).waitFor();
+        await shot("Escape closed only Add to Home");
+        const add = page.getByRole("button", { name: "Add to Home", exact: true });
+        await add.click();
+        await sheet.waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
-        await page.waitForTimeout(1200);
-        const under = await drawer.evaluate((node) => node.hasAttribute("inert"));
-        await shot(under ? "turned to portrait: Apps takes no input, and is drawn over the sheet that does" : "turned to portrait: Apps over the sheet");
-        await page.mouse.click(356, 78);
-        await page.waitForTimeout(1200);
-        await shot("Close tapped there");
+        await sheet.waitFor({ state: "hidden" });
+        await askSheet(page).waitFor();
+        await shot("Portrait closes the landscape sheet, leaving Ask and the edit bar");
+        await add.click();
+        await sheet.waitFor();
+        await shot("The edit bar opens a fresh portrait sheet");
       },
     },
     {
       id: "landscape-apps-turned",
-      title: "Apps beside the landscape Ask sheet, turned to portrait and back, and Back's order",
+      title: "Editing beside Ask, rotating to portrait and back, then leaving each layer in turn",
       viewport: { width: 844, height: 390 },
       stories: ['spec/app/shell/index.md, "Story: Move between Home and the apps"'],
       async run({ page, shot, press }) {
-        const drawer = page.getByRole("dialog", { name: "Apps" });
-        await page.getByRole("button", { name: "Open conversation" }).click();
-        await page.waitForTimeout(800);
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await drawer.waitFor();
-        await page.waitForTimeout(800);
-        await shot("Apps and Ask Alpha's sheet beside each other");
+        const sheet = await addBesideAsk(page);
+        const done = page.getByRole("button", { name: "Done" });
+        await shot("Add to Home beside Ask Alpha");
         await page.setViewportSize({ width: 390, height: 844 });
-        await page.waitForTimeout(1500);
-        await shot("turned to portrait");
+        await sheet.waitFor({ state: "hidden" });
+        await done.waitFor();
+        await shot("Portrait closes Add to Home and keeps the edit bar");
         await page.setViewportSize({ width: 844, height: 390 });
-        await page.waitForTimeout(1500);
-        await shot("turned back, nothing tapped between");
+        await page.getByRole("button", { name: /^Remove / }).first().waitFor();
+        await askSheet(page).waitFor();
+        await shot("Turned back without touching anything");
         await press("back");
-        await page.waitForTimeout(1200);
-        await shot("Back once");
+        await page.locator('[data-alpha-detent="bar"]').waitFor();
+        await done.waitFor();
+        await shot("Back lowers Ask and leaves editing in place");
         await press("back");
-        await page.waitForTimeout(1200);
-        await shot("Back twice");
+        await done.waitFor({ state: "hidden" });
+        await homeWithoutDrawer(page);
+        await shot("Back again ends editing");
       },
     },
     {
