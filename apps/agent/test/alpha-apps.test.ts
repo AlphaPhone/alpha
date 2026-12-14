@@ -259,6 +259,12 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
       expect(await note(words), words).toBeUndefined();
     }
     expect(store.getClock().alarms).toHaveLength(0);
+    const { id } = store.createAlarm({ hour: 6, minute: 0, timeZone: "UTC" });
+    store.updateAlarm(id, { phase: "ringing", timeZone: "UTC" });
+    const next = await note("Set an alarm for 7:15 AM");
+    expect(next).toContain("hour=7, minute=15");
+    expect(next).toContain(id);
+    expect(await note("Snooze it")).toContain(id);
   });
 
   it("keeps an explicit past PM time for the next ring in the phone’s zone", async () => {
@@ -926,11 +932,13 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
       const provider = plugin.providers!.find((p) => p.name === "ALPHA_REMINDERS_SUMMARY")!;
       const routes = plugin.routes!;
 
+      const beforeList = store.getReminders();
       const listCreated = await action.handler(runtime, emptyMessage("Create Work list"), emptyState, {
         parameters: { op: "create_list", name: "Work", color: "blue", icon: "work" },
       });
       expect(listCreated?.success).toBe(true);
       const workListId = ((listCreated?.data as { list: { id: string } }).list).id;
+      expect(store.getReminders()).toMatchObject({ items: beforeList.items, lists: [...beforeList.lists, { id: workListId }] });
 
       const created = await action.handler(runtime, emptyMessage("Add weekly report"), emptyState, {
         parameters: { op: "create", title: "Weekly report", listId: workListId, dueDate: "2026-11-24", dueMinute: 960, recurrence: "weekly", priority: "high", flagged: true, subtasks: ["Collect metrics"] },

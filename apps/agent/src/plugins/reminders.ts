@@ -589,8 +589,8 @@ async function handleRemindersManage(
   store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string,
   params: Record<string, unknown>, message: Memory, gate: DestructiveActionGate,
 ) {
-  await reconcileScheduledTasks(store, runtime, timeZone);
   const op = (readString(params, "op") ?? readString(params, "action") ?? "list").toLowerCase();
+  if (op !== "create_list") await reconcileScheduledTasks(store, runtime, timeZone);
   if (op === "create_list" || op === "rename_list" || op === "delete_list") return handleListOp(store, runtime, timeZone, op, params, message, gate);
   if (op === "list" || op === "query") {
     const listFilter = readString(params, "listId") ?? readString(params, "list") ?? readString(params, "listName");
