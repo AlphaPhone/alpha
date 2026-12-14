@@ -3,10 +3,13 @@ import { NOT_DISPATCHED } from "@elizaos/agent";
 import { expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import reminders from "../src/reminders/index.tsx";
+import { syncRemindersNow } from "../src/reminders/reminders.vibe";
 import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import { fakeWorld } from "./fakes/world.vibe";
 import { textReview } from "./fakes/text-review.ts";
@@ -552,6 +555,11 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
     ...first, id: `other-${index}`, title: `Other ${index}`, dueDate: null, dueMinute: null,
   })));
   const atCapacity = await openRemindersOnHome(full, "watch-app");
+  const runtime = reminders.runtime(atCapacity.alpha);
+  await until(atCapacity.alpha, runtime, Reminders, (state) => state.front);
+  await runtime.runPromise(syncRemindersNow());
+  await until(atCapacity.alpha, runtime, Reminders,
+    (state) => state.sync.status === "Loaded" && !state.again && state.items.length === full.reminders.items.length);
   await press("Search reminders", "Private future");
   await expect.element(page.getByRole("button", { name: "New reminder", exact: true })).toBeDisabled();
   await expect.poll(() => offer()?.controls.map(({ label, id }) => [label, Boolean(id)]))
