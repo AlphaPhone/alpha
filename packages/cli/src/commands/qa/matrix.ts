@@ -157,6 +157,7 @@ const drafts = new Map<string, readonly [string, string]>([
   ["Messages", ['[role="group"][aria-label="Recipients"]:not(:has(button))', "To"]],
   ["Inbox", ['form[role="search"][aria-label="Search Gmail"]', "Search mail"]],
   ["Maps", ['[data-alpha-thin-layer="maps-search"]', "Search Maps"]],
+  ["Workflows", ['section[aria-label="Automation"] form', "Name"]],
   ["Telegram", ['[data-alpha-telegram-new-chat][data-state="open"]', "Username or phone number"]],
 ]);
 
