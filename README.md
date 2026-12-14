@@ -14,6 +14,14 @@ If it shows a pause notice, wait for a signed factory image there. The nine
 images through v1532 have automatic OS updates disabled and are kept for recovery.
 If you already use Alpha OS, keep your installation. Launcher updates arrive separately.
 
+## Get involved
+
+- [Good first issues](https://github.com/AlphaPhone/alpha/issues?q=is%3Aopen+label%3A%22good+first+issue%22) — starter tasks across docs, site, and tooling
+- [Discussions](https://github.com/AlphaPhone/alpha/discussions) — ask questions or propose ideas
+- [Contributing guide](CONTRIBUTING.md) — repository layout, conventions, and checks
+- [Security policy](SECURITY.md) — how to report vulnerabilities privately
+- [New issue](https://github.com/AlphaPhone/alpha/issues/new/choose) — file a bug report or device report
+
 ## This branch
 
 `vibestack` rebuilds Alpha on the [Vibestack](vibestack/README.md)
