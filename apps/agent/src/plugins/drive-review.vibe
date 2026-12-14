@@ -2,17 +2,18 @@
 module node {
   import { createHash, randomUUID } from "node:crypto"
   import { Effect, Result } from "effect"
-  import { showsApp, type AgentPlugin } from "@elizaos/agent-host"
+  import { offeredOnlyWhere, showsApp, type AgentPlugin } from "@elizaos/agent-host"
   import { findViewActionHandoff, hasRoleAccess, type ActionResult, type HandlerOptions } from "@elizaos/core"
   import {
     agentDriveClient, cloudLinkOf, driveAccountIsWritable, driveChangesAdmitted, driveContext,
     DRIVE_MAX_LIST_ITEMS, DRIVE_MAX_TEXT_BYTES, DriveProtocolFailed, isOwnerAloneTurn, matchDriveAccount, type ManagedDriveClient,
-    observeDriveGrants, utf8ByteLength, wrapUntrustedDriveData,
+    observeDriveGrants, runApprovedDriveAction, utf8ByteLength, wrapUntrustedDriveData,
   } from "@elizaos/plugin-drive"
   import { nativeDriveReview, nativeDriveReviewLimit } from "../../gen/agent.effect.vibe"
   import { askBeforeActingOf } from "./ask-first.ts"
   import { asRecord, readString, type AgentAction, type AgentRoute, type AgentRuntimeLike } from "./types.ts"
 
+  const categories = new Set(["DRIVE_READ", "DRIVE_EDIT", "DRIVE_ORGANIZE", "DRIVE_SHARE"])
   const reads = new Set([
     "LIST_FILES", "SEARCH_FILES", "GET_FILE_METADATA", "READ_FILE", "LIST_COMMENTS",
     "LIST_PERMISSIONS", "LIST_ACCESS_PROPOSALS", "STORAGE_QUOTA",
@@ -186,8 +187,38 @@ module node {
     }
   }
 
+  /** Only the SDK can resolve the recipient of a permission or access proposal. */
+  function reviewParameters(operation: string, params: Record<string, unknown>, card: ActionResult) {
+    const review = asRecord(card.data)
+    const digest = readString(review, "approvalDigest")
+    const shortcut = operation === "COPY_FILE" && params.targetMimeType === "application/vnd.google-apps.shortcut"
+    if (!card.success || review.approvalRequired !== true || !digest || !/^[0-9a-f]{64}$/.test(digest)
+      || review.operation !== (shortcut ? "add_shortcut" : operation.toLowerCase())) return undefined
+    const recipient = operation === "UPDATE_PERMISSION" || operation === "REVOKE_PERMISSION" || operation === "RESOLVE_ACCESS_PROPOSAL"
+    const target = readString(review, "targetLabel")
+    if (recipient && !target) return undefined
+    return {
+      ...params,
+      ...(recipient ? { targetLabel: target } : {}),
+      ...(review.fileName ? { fileName: review.fileName } : {}),
+      ...(review.role && !params.role ? { role: review.role } : {}),
+      ...(review.publicBadge === true ? { publicBadge: true } : {}),
+      ...(review.externalRecipient === true ? { externalRecipient: true } : {}),
+    }
+  }
+
   function guarded(action: AgentAction): AgentAction {
     const name = action.name
+    if (categories.has(name)) {
+      const category: AgentAction = {
+        ...action,
+        description: "Drive category. Choose the specific Drive action to review on the phone.",
+        validate: async () => false,
+        handler: async () => refused("Choose a specific Drive action for review.", "operation-required"),
+      }
+      offeredOnlyWhere(category, () => false)
+      return category
+    }
     const operation = name.slice("DRIVE_".length)
     const show = name === "DRIVE_SHOW_DRIVE"
     const write = changes.has(operation) || highRisk.has(operation) || makes.has(operation)
@@ -230,6 +261,7 @@ module node {
       if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > DRIVE_MAX_LIST_ITEMS
         || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 256 || bytes > DRIVE_MAX_TEXT_BYTES
         || "acknowledgeAbuse" in input || "confirmed" in input || "ownerApproval" in input || "hostApproval" in input
+        || ["approvalDigest", "approvalRequired", "targetLabel", "fileName", "publicBadge", "externalRecipient"].some((key) => key in input)
         || Object.keys(input).some((key) => !/^[a-zA-Z][a-zA-Z0-9]*$/.test(key))
         || (operation === "EMPTY_TRASH" && input.driveId != null && !readString(input, "driveId"))
         || (input.accountId != null && readString(input, "accountId") === undefined)) {
@@ -264,27 +296,31 @@ module node {
           const now = await grant()
           return now?.connectionId === account.connectionId && now.email === account.email && now.label === account.label && await mayDeleteChildren() && live()
         }
-        const approved = await host.confirm({ turn, room, action: name, account: account.email || account.label || account.connectionId, parameters: params }, live, signal)
-        if (!approved) return refused("The Drive request was not approved. Nothing was done.", "unconfirmed")
-        if (!(await same())) return refused(withheld, "withdrawn")
         const args: HandlerOptions = { parameters: params as HandlerOptions["parameters"], abortSignal: signal }
         const cleanMessage = { ...message, metadata: message.metadata && { ...message.metadata } }
         const metadata = asRecord(cleanMessage.metadata)
         delete metadata.ownerApproval
         delete metadata.hostApproval
         const cleanState = { values: {}, text: "", ...state, data: { ...state?.data, ownerApproval: undefined, hostApproval: undefined } }
-        const result = await action.handler(runtime, cleanMessage, cleanState, args)
+        const card = write ? await action.handler(runtime, cleanMessage, cleanState, args) : undefined
+        const parameters = card ? reviewParameters(operation, params, card) : params
+        if (!parameters || (write && !card)) return refused("Drive could not validate that change. Check it in Drive.", "unverified")
+        if (write && !(await same())) return refused(withheld, "withdrawn")
+        const approved = await host.confirm({ turn, room, action: name, account: account.email || account.label || account.connectionId, parameters }, live, signal)
+        if (!approved) return refused("The Drive request was not approved. Nothing was done.", "unconfirmed")
         if (!(await same())) return refused(withheld, "withdrawn")
-        if (!write) return result.success ? boundedRead(result, operation, limit) : refused("Drive could not read that item. Check the request in Drive.", "read-failed")
-        const review = asRecord(result.data)
-        const approvalDigest = readString(review, "approvalDigest")
-        if (review.approvalRequired !== true || !approvalDigest || !/^[0-9a-f]{64}$/.test(approvalDigest)) {
-          return refused("Drive could not validate that change. Check it in Drive.", "unverified")
+        if (!card) {
+          const result = await action.handler(runtime, cleanMessage, cleanState, args)
+          if (!(await same())) return refused(withheld, "withdrawn")
+          return result.success ? boundedRead(result, operation, limit) : refused("Drive could not read that item. Check the request in Drive.", "read-failed")
         }
-        dispatched = true
-        const receipt = await action.handler(runtime, cleanMessage, {
-          ...cleanState, data: { ...cleanState.data, ownerApproval: { verified: true, approved: true, approvalDigest } },
-        }, args)
+        const receipt = await runApprovedDriveAction(card, cleanMessage, async (confirmed) => {
+          dispatched = true
+          return action.handler(runtime, confirmed, cleanState, args)
+        })
+        if (!receipt || receipt.data?.approvalRequired === true) {
+          return refused("The Drive review changed. Review the request again.", "unverified")
+        }
         if (!(await same())) return refused(uncertain, "withdrawn")
         if (!receipt.success) {
           if (receipt.data?.failure === "revision-conflict") return refused("The file changed. Refresh it in Drive before editing.", "revision-conflict")
