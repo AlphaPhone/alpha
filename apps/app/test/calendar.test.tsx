@@ -3259,13 +3259,14 @@ describe("the agent on a phone", () => {
       executeMedia(alpha, { type: "calendar_edit_local", event: { title: "Gym", date: "2026-11-24" }, change },
         { proposalId: "edit-gym", operationId: "edit-gym", attemptId: 1 }, { current: () => Promise.resolve(true) });
     const refused = { kind: "refused", code: NOT_DISPATCHED };
+    const readDraft = Editor.use((editor) => editor.get());
     for (const change of [
       { date: "2027-03-14", time: "02:30" },
       { date: "2027-11-07", time: "01:30" },
       { date: "2027-11-07", time: "00:30", durationMinutes: 60 },
     ]) {
       expect(await proposal(change)).toEqual(refused);
-      expect(await runtime.runPromise(Editor.use((editor) => editor.get()))).toMatchObject({ form: "NoForm", kept: false });
+      expect(await runtime.runPromise(readDraft)).toMatchObject({ form: "NoForm", kept: false });
     }
 
     vi.stubEnv("TZ", "Antarctica/Troll");
