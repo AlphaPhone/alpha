@@ -13,15 +13,19 @@ public final class AlphaMapsTransportPlugin extends Plugin {
  private volatile boolean destroyed;
  private final AlphaNavigationService.StopListener navigationStops=(session,reason)->{if(destroyed)return;JSObject event=new JSObject();event.put("sessionId",session);event.put("reason",reason);notifyListeners("navigationStopped",event);};
  private static String text(PluginCall call,String name){String value=call.getString(name,"");return value==null?"":value.length()>200?value.substring(0,200):value;}
- @PluginMethod public void consumeNavigationOpen(PluginCall call){
-  Activity activity=getActivity();JSObject result=new JSObject();
-  String session=!destroyed&&activity instanceof MainActivity main&&!main.isAssistantSurface()&&!main.isFinishing()&&!main.isDestroyed()
+ private String takeNavigationOpen(){
+  Activity activity=getActivity();
+  return !destroyed&&activity instanceof MainActivity main&&!main.isAssistantSurface()&&!main.isFinishing()&&!main.isDestroyed()
    ?AlphaNavigationService.consumeShowMaps(navigationStops):null;
+ }
+ @PluginMethod public void consumeNavigationOpen(PluginCall call){
+  String session=takeNavigationOpen();
+  JSObject result=new JSObject();
   result.put("open",session!=null);
   if(session!=null)result.put("sessionId",session);
   call.resolve(result);
  }
- @PluginMethod public void clearNavigationOpen(PluginCall call){Activity activity=getActivity();if(activity instanceof MainActivity)((MainActivity)activity).clearNavigationOpen();call.resolve();}
+ @PluginMethod public void clearNavigationOpen(PluginCall call){takeNavigationOpen();call.resolve();}
  @PluginMethod public void navigationAvailability(PluginCall call){JSObject result=new JSObject();result.put("background",AlphaNavigationService.declared(getContext()));result.put("activeSessionId",AlphaNavigationService.activeSession());call.resolve(result);}
  @PluginMethod public void startNavigation(PluginCall call){
   String session=call.getString("sessionId");

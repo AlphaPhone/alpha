@@ -36,9 +36,13 @@ public final class ThinMapsTransportPlugin extends Plugin {
         if (open && getBridge() != null) getBridge().triggerWindowJSEvent("alpha:maps-open");
     }
 
-    @PluginMethod public void consumeNavigationOpen(PluginCall call) {
+    private boolean canReadOpen() {
         Activity activity = getActivity();
-        String session = !destroyed && activity != null && !activity.isFinishing() && !activity.isDestroyed()
+        return !destroyed && activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    @PluginMethod public void consumeNavigationOpen(PluginCall call) {
+        String session = canReadOpen()
             ? ThinNavigationService.consumeShowMaps(navigationStops) : null;
         JSObject result = new JSObject().put("open", session != null);
         if (session != null) result.put("sessionId", session);
@@ -46,7 +50,7 @@ public final class ThinMapsTransportPlugin extends Plugin {
     }
 
     @PluginMethod public void clearNavigationOpen(PluginCall call) {
-        ThinNavigationService.clearShowMaps();
+        if (canReadOpen()) ThinNavigationService.clearShowMaps(navigationStops);
         call.resolve();
     }
 
