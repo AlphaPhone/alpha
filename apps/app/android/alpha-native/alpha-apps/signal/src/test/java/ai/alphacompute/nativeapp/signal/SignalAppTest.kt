@@ -52,6 +52,10 @@ class SignalAppTest {
         assertEquals(phone, numbered.safeLabel())
         assertEquals(phone, numbered.nameLookupNumber())
         assertEquals(phone, numbered.copy(title = "ACI:$id").safeLabel())
+        val legacy = numbered.copy(title = "ACI: $id")
+        assertEquals(phone, legacy.safeLabel())
+        assertEquals(phone, legacy.nameLookupNumber())
+        assertEquals("Signal contact", unknown.copy(title = "PNI: $id").safeLabel())
         assertEquals("aci:$id", numbered.id)
         assertEquals(id, numbered.title)
         assertEquals("Mina", numbered.copy(title = "Mina").safeLabel())
@@ -66,6 +70,7 @@ class SignalAppTest {
         assertNull(exactSignalName(phone, listOf(row, row.copy(name = "Someone else"))))
         assertNull(exactSignalName(phone, listOf(row.copy(number = "+44155550101"))))
         assertNull(exactSignalName(phone, listOf(row.copy(name = id))))
+        assertNull(exactSignalName(phone, listOf(row.copy(name = "UUID: $id"))))
         assertNull(exactSignalName(phone, emptyList()))
     }
 
