@@ -9,6 +9,7 @@ import {
   type KnownSecretRedactionResult,
   type KnownSecretRedactorService,
   type KnownSecretSpan,
+  type ServiceClass,
 } from "@elizaos/core";
 import { Effect } from "effect";
 import { asRecord, readNumber, readString } from "./types.ts";
@@ -503,7 +504,17 @@ function applySecretMatches(
   return { redacted: out, spans, replacementCount: spans.length };
 }
 
-export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedactorBackend) {
+interface AlphaRedactor extends Service, KnownSecretRedactorService {
+  getRedactor(): KnownSecretRedactor;
+  redactKnownSecrets(text: string, mintPlaceholder?: (value: string, kind?: string) => string): Promise<KnownSecretRedactionOutcome>;
+}
+
+interface AlphaRedactorClass extends ServiceClass {
+  new(runtime?: IAgentRuntime): AlphaRedactor;
+  start(runtime: IAgentRuntime): Promise<AlphaRedactor>;
+}
+
+export function createAlphaKnownSecretRedactorService(backend: KnownSecretRedactorBackend): AlphaRedactorClass {
   return class AlphaKnownSecretRedactorService extends Service implements KnownSecretRedactorService {
     static serviceType = KNOWN_SECRET_REDACTOR_SERVICE_NAME;
     capabilityDescription = "Redacts known Alpha vault passwords and payment cards via native Android bridge";
