@@ -91,7 +91,7 @@ export interface AccountScene {
   agentResidentStarts: (boolean | undefined)[];
   agentStopCalls: number;
   pendingAgentStop?: "Cancelled" | "Erased" | "ForChange";
-  loseStopRead?: boolean;
+  lostStopReads?: number;
   maskStoppedAgent?: boolean;
   settlingStop?: boolean;
   agentStopRefused: boolean;
@@ -703,8 +703,8 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         return Promise.resolve(answered);
       },
       checkStop: ({ confirm, inspect }: { confirm: boolean; inspect: boolean }) => {
-        if (scene.loseStopRead) {
-          delete scene.loseStopRead;
+        if (scene.lostStopReads) {
+          if (--scene.lostStopReads === 0) delete scene.lostStopReads;
           return Promise.reject(rejection("Stop read unavailable"));
         }
         if (inspect) return Promise.resolve({ purpose: scene.pendingAgentStop !== reviewedStop ? "retired" : "" });

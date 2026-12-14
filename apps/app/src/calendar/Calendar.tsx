@@ -1387,7 +1387,7 @@ function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Cale
         accepted = await runtime.runPromise(resumeDraft(owner, draftId, revision, current));
         return accepted;
       },
-      arrived(form: Element) {
+      arrived: (form: Element) => {
         const calendar = readView();
         const after = readEditor();
         return accepted && root.contains(form) && !button.isConnected && calendar.front && !calendar.covered && !calendar.review
@@ -1399,18 +1399,18 @@ function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Cale
       },
     };
   };
-  const pending = useRef<ReturnType<typeof capture>>(undefined);
+  const pendingRef = useRef<ReturnType<typeof capture>>(undefined);
   const bind = (button: HTMLButtonElement | null) => {
     if (!button || draft.form !== "NewEvent") return;
     if (!standalone) return bindScreenControlVisit(button, visit ?? false);
     if (visit) return thinScreenDestination(button, () => {
-      pending.current = capture(button);
-      return pending.current?.arrived;
+      pendingRef.current = capture(button);
+      return pendingRef.current?.arrived;
     }, visit, "read");
   };
   const press = ({ currentTarget: button }: ReactMouseEvent<HTMLButtonElement>) => {
-    const requested = pending.current;
-    pending.current = undefined;
+    const requested = pendingRef.current;
+    pendingRef.current = undefined;
     if (requested) { void requested.press(); return; }
     if (claimScreenPress(button, async () => {
       const active = capture(button);
