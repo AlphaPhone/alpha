@@ -2353,7 +2353,7 @@ describe("on a phone", () => {
    * signed in in A's place, how the card ended, whether Approve shows, what was written, how many toasts B was shown and whether
    * B is shown that nothing changed.
    */
-  async function approvedAcrossOwnerChange(held: "approvals" | "feed", filed: (world: ReturnType<typeof morning>) => ReturnType<typeof agentRequest>) {
+  async function approvedAcrossOwnerChange(held: "approvals" | "feed", filed: (world: ReturnType<typeof morning>) => ReturnType<typeof agentRequest>, returnToFirst = false) {
     const { world, alpha, runtime, reread } = await onPhoneCalendar();
     world.calendar.approvals.push(filed(world));
     await reread();
@@ -2376,6 +2376,13 @@ describe("on a phone", () => {
     Object.assign(account, { id: "user-b" });
     await openCalendar(alpha);
     await until(alpha, runtime, View, (s) => s.front && s.owner > 0 && s.owner !== a);
+    if (returnToFirst) {
+      await hardware("home");
+      await until(alpha, runtime, View, (s) => !s.front);
+      Object.assign(account, { id: before });
+      await openCalendar(alpha);
+      await until(alpha, runtime, View, (s) => s.front && s.owner === a);
+    }
     const issued = async () => (await alpha.runtime.runPromise(Effect.flatMap(Toasts, (machine) => machine.get()))).issued;
     const shown = await issued();
     await drawn(() => tapped.forEach((release) => release()));
@@ -2385,6 +2392,37 @@ describe("on a phone", () => {
     const card = await runtime.runPromise(Effect.flatMap(Changes, (machine) => machine.get()));
     return [b > 0 && b !== a, card.result, Boolean(button("Approve")), world.calendar.writes, await issued() - shown, document.body.textContent?.includes("Nothing changed")];
   }
+
+  it('Returning to the first owner never revives an approval held through another sign-in (spec/app/calendar/agent.md, "The request is read again at the tap; a newer revision is shown as updated, and nothing is sent")', async () => {
+    const ended = await approvedAcrossOwnerChange("approvals", (at) => maybeTo("Team lunch", at.at(0, 12)), true);
+    expect(ended).toEqual([false, "Withdrawn", false, [], 0, false]);
+  });
+
+  it(`Calendar withholds approvals until the first owner check succeeds, including after a timeout (spec/app/calendar/agent.md, "The status follows the request's state and whether its owner was verified")`, async () => {
+    const world = morning(true);
+    const held = Promise.withResolvers<void>();
+    world.accountAnswer = held.promise;
+    world.calendar.approvals.push(maybeTo("Team lunch", world.at(0, 12)));
+    const { alpha, runtime } = await onCalendar(world);
+    try {
+      await vi.waitFor(() => expect(world.accountReads).toBeGreaterThan(0));
+      await later(alpha, 5_100);
+      await drawn(() => runtime.runPromise(relistRequests));
+      expect((await runtime.runPromise(Changes.use((m) => m.get()))).stage).toBe("Idle");
+      expect(button("Approve")).toBeUndefined();
+      expect(world.calendar.writes).toEqual([]);
+    } finally {
+      held.resolve();
+    }
+    await seen(false);
+    await until(alpha, runtime, View, (s) => !s.front);
+    await seen(true);
+    await until(alpha, runtime, View, (s) => s.front && s.owner > 0 && s.googleRows === 2);
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.complete);
+    await press("Approve");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Idle");
+    expect(world.calendar.writes).toEqual(["approve approval-ev-team-lunch", "answer ev-team-lunch tentative"]);
+  });
 
   it("Approve tapped for one owner sends nothing once another owner signed in while the tap read the agent's list again (spec/app/calendar/agent.md, \"The request is read again at the tap; a newer revision is shown as updated, and nothing is sent\"; spec/app/calendar/agent.md, \"The agent proposes one change at a time, for the revision of the event it selected, and the card shows it\")", async () => {
     const ended = await approvedAcrossOwnerChange("approvals", (at) => maybeTo("Team lunch", at.at(0, 12)));
@@ -2559,6 +2597,7 @@ describe("on a phone", () => {
   it("How a request ended stays at the foot when the reply that filed it draws no row (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
     const world = morning(true);
     const { alpha, agent, request, send } = await askingCalendar(world);
+    await until(alpha, agent, View, (s) => s.owner > 0 && !isolatedOwner(s.owner));
     world.ask.nextReplyChunks = [""];
     world.ask.nextActions = () => {
       world.calendar.approvals.push(request("approval-blank", "camera setup", 9));
@@ -2568,10 +2607,15 @@ describe("on a phone", () => {
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
     world.calendar.syncedEvents = [...world.calendar.events];
     await vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false));
+    const proposal = await agent.runPromise(Changes.use((m) => m.get()));
+    expect(proposal).toMatchObject({ stage: "Awaiting", complete: true });
     await press("Approve");
-    await until(alpha, agent, Changes, (a) => a.result === "NotFound");
+    await until(alpha, agent, Changes, (a) => a.stage === "Idle" || a.filing !== proposal.filing);
+    const ended = await agent.runPromise(Changes.use((m) => m.get()));
+    expect(ended).toMatchObject({ stage: "Idle", filing: proposal.filing, result: "NotFound" });
     expect(world.calendar.writes).toEqual(["approve approval-blank", "create ev-camera-setup"]);
     await waitForApprovalOutcomeRows((rows) => {
+      expect(document.querySelector('[data-alpha-message-id="m1a"]')).toBeNull();
       expect(rows.at(-1)).toContain("Sent, not yet visible");
     });
   });

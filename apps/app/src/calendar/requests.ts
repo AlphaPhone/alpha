@@ -190,6 +190,8 @@ export interface RequestsStore {
   readonly lastResult: (filing: number) => Result | undefined;
   /** The owner Calendar last read, signed out counting as one, which the requests held are for: a read of the list or a tap begun under another is refused. @throws {never} */
   readonly owner: () => number;
+  /** Changes even when a previous owner returns to their saved number. @throws {never} */
+  readonly ownerRevision: () => number;
   /** Drop all pending requests when the signed-in owner changes to `owner`. @throws {never} */
   readonly clear: (owner: number) => void;
   /** Reset all state when the runtime scope closes. @throws {never} */
@@ -205,6 +207,7 @@ export function createRequestsStore(): RequestsStore {
   const version = createShelf(0);
   let next = 0;
   let current = 0;
+  let ownerRevision = 0;
 
   /** @throws {never} */
   function told(): void {
@@ -263,8 +266,10 @@ export function createRequestsStore(): RequestsStore {
     },
     lastResult: (filing) => reported.get(filing),
     owner: () => current,
+    ownerRevision: () => ownerRevision,
     clear(owner) {
       current = owner;
+      ownerRevision += 1;
       numbers.clear();
       held.clear();
       expired.clear();
@@ -279,6 +284,7 @@ export function createRequestsStore(): RequestsStore {
       reported.clear();
       next = 0;
       current = 0;
+      ownerRevision += 1;
       version.reset();
     },
   };
