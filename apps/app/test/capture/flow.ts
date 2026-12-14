@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { View } from "../../gen/app__shell.ts";
+import type { SeenScreen } from "../../src/assistant/screen-dom.ts";
 import type { AlphaSurface } from "../../src/surface.ts";
 import type { pressButton } from "../fakes/phone.ts";
 import type { Scene } from "../fakes/scene.ts";
@@ -25,6 +26,15 @@ export interface ControlAudit {
     readonly behindMenu?: true;
     readonly bounds: readonly [x: number, y: number, width: number, height: number];
   }[];
+}
+
+export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyof ControlAudit["counts"] };
+
+/** A blank read explains a private dialog only if all live targets belong to that one explicitly withheld layer. */
+export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[]): boolean {
+  if (!seen || seen.root || seen.text !== "" || seen.controls.length !== 0) return false;
+  const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"])');
+  return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
 }
 
 /** The fake phone's own world, which the page holds: the server's world as `test/fakes/page.ts` extends it. */

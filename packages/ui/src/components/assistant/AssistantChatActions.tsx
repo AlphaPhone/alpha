@@ -20,6 +20,7 @@ interface ChatActionsSheetProps {
   title: string;
   closeLabel: string;
   sheetDataAttr: string;
+  screen?: "withheld";
   triggerId?: string;
   disabled?: boolean;
   tiles: readonly AttachSheetTile[];
@@ -35,6 +36,7 @@ function ChatActionsSheet({
   title,
   closeLabel,
   sheetDataAttr,
+  screen,
   triggerId,
   disabled,
   tiles,
@@ -83,6 +85,7 @@ function ChatActionsSheet({
         title={title}
         closeLabel={closeLabel}
         sheetDataAttr={sheetDataAttr}
+        screen={screen}
         menuRole
         menuLabel={label}
         tiles={wrap(tiles)}
@@ -109,6 +112,7 @@ export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }
       title="Ask Alpha"
       closeLabel="Close chat actions"
       sheetDataAttr="assistant"
+      screen="withheld"
       triggerId={triggerId}
       disabled={disabled || tiles.length === 0}
       tiles={tiles}

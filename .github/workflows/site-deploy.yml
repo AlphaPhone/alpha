@@ -53,6 +53,18 @@ jobs:
           pnpm --filter @repo/ui gen
           pnpm --filter @repo/deployment build
           pnpm --filter @repo/site build
+      - name: Verify the Enterprise release
+        working-directory: apps/site/dist
+        run: |
+          grep -Fq 'id="roles"' index.html
+          grep -Fq 'action="/api/inquiries"' index.html
+          grep -Fq 'mailto:inquiries@alphaphone.dev' index.html
+          grep -Fq 'property="og:image" content="https://alphaphone.dev/og.png' index.html
+          test -s og.png
+          test -s terms.html
+          test -s privacy.html
+          test -s _worker.js
+          jq -e '.include == ["/api/inquiries"]' _routes.json
       - name: Deploy to Cloudflare Pages
         working-directory: apps/site
         env:
