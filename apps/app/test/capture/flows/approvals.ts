@@ -3,7 +3,8 @@ import type { Page } from "playwright";
 import { alsoPending, askedPage, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { agentActivity, control, openChat, send, sendLost } from "./assistant.ts";
+import { agentActivity, control, field, openChat, send, sendLost, write } from "./assistant.ts";
+import { askSheet, homeAgain } from "./shell.ts";
 import { reviewCopy, said, talkingInChat } from "./voice.ts";
 
 type Reviewed = Parameters<typeof textReview>[2];
@@ -43,22 +44,27 @@ const keptJournal = (world: PhoneWorld) => {
   for (const [id, record] of JSON.parse(sessionStorage.getItem("capture-sent") ?? "[]") as [string, never][]) world.telephony.journal.set(id, record);
 };
 
+async function bareHome({ page, press }: Capture) {
+  await homeAgain(page, press);
+  if (await askSheet(page).isVisible()) await press("home");
+  await control(page, "Open conversation").waitFor();
+}
+
 /** The history of phone actions: Settings, About, Agent activity. */
-async function phoneActions({ page, open, press }: Capture) {
-  await press("home");
-  await page.waitForTimeout(1200);
-  await open("Settings");
+async function phoneActions(capture: Capture) {
+  const { page } = capture;
+  await bareHome(capture);
+  await capture.open("Settings");
   await control(page, "About").click();
   await control(page, /Agent activity/).click();
   await page.waitForTimeout(2500);
 }
 
 /** Ask Alpha raised again over Home. */
-async function backToChat({ page, press }: Capture) {
-  await press("home");
-  await page.waitForTimeout(1200);
-  await openChat(page);
-  await page.waitForTimeout(1500);
+async function backToChat(capture: Capture) {
+  await bareHome(capture);
+  await openChat(capture.page);
+  await capture.page.waitForTimeout(1500);
 }
 
 /** The last visible decision named `name`, pressed. */
@@ -93,8 +99,19 @@ const hourLate = { ...sms, body: "Running an hour late, start without me." };
 /** A call or a text for a contact the owner named, whom the phone finds. */
 const maya = { kind: "contact", query: "Maya" } as const;
 
+const mayaNumbers = (phone: PhoneWorld) => {
+  const person = phone.telephony.people.find((one) => one.displayName === "Maya Chen");
+  if (!person) throw new Error("Missing Maya in Contacts");
+  person.phoneNumbers = [{ number: "+14155550132", type: "mobile" }, { number: "+14155550195", type: "work" }];
+};
+
 /** The number of Maya's that the card offers, chosen. */
-const choseMaya = (page: Page) => page.getByRole("button", { name: /^Maya Chen · / }).filter({ visible: true }).last().click();
+const choseMaya = (page: Page, number = "(415) 555-0132") => page.getByRole("group", { name: "Choose a phone number" })
+  .getByRole("button", { name: /^Maya Chen/ }).filter({ hasText: number }).click();
+
+const noCalls = (phone: PhoneWorld) => {
+  if (phone.telephony.placed.length || phone.telephony.dialed.length) throw new Error("A refused call reached the phone");
+};
 
 /** The agent's answer to a latest-sender read, which eliza words from the phone's receipt (`latestSenderReply`, packages/agent/src/device-actions/latest-sender.vibe). */
 async function answersRead({ page, world }: Capture) {
@@ -205,14 +222,15 @@ async function answerHeld(capture: Capture) {
 }
 
 /** A protected screen: Settings' password manager. */
-async function protectedScreen({ page, open, press }: Capture) {
-  await press("home");
-  await page.waitForTimeout(1200);
-  await open("Settings");
+async function protectedScreen(capture: Capture) {
+  const { page } = capture;
+  await bareHome(capture);
+  await capture.open("Settings");
   const settings = page.getByRole("region", { name: "Settings" });
-  await settings.getByRole("button", { name: "Apps", exact: true }).click();
-  await settings.getByRole("button", { name: "Passwords", exact: true }).click();
-  await page.waitForTimeout(1500);
+  await settings.getByRole("button", { name: "Privacy", exact: true }).click();
+  await settings.getByRole("button", { name: "Password manager", exact: true }).click();
+  await settings.locator('[data-settings-page="Password manager"]').waitFor();
+  await page.locator('[data-alpha-unavailable="sensitive"]').waitFor({ state: "attached" });
 }
 
 /** Settings' Privacy, with Ask before Alpha acts switched on. */
@@ -466,8 +484,11 @@ export const approvals: AreaFlows = {
         await page.waitForTimeout(2000);
         await control(page, "Open conversation").click();
         await page.waitForTimeout(1500);
+        const answer = page.getByText(/^Your latest incoming SMS came from the number ending in /);
+        if (await answer.isVisible()) throw new Error("A read answer was shown over the password manager");
         await capture.shot("Ask Alpha over the protected screen: no answer shown");
         await backToChat(capture);
+        if (await answer.isVisible()) throw new Error("An abandoned read answer reappeared after leaving the password manager");
         await capture.shot("back on Home: the answer was given up, nothing says so");
       },
     },
@@ -528,6 +549,39 @@ export const approvals: AreaFlows = {
         await capture.shot("after the restart: no card and no outcome shown in the chat");
         await phoneActions(capture);
         await capture.shot("the history of phone actions after the restart: read back on the phone, nothing sent");
+      },
+    },
+    {
+      id: "restart-pending-history",
+      title: "A pending text after restart stays in Agent activity until I decline",
+      stories: [
+        'spec/app/approvals/proposal.md, "Story: Decide"',
+        'spec/app/settings/activity.md, "Story: Answer for what the agent did on the phone"',
+      ],
+      world: proposing("pending-text", sms),
+      async run(capture) {
+        const { page, world } = capture;
+        const review = reviewed(world);
+        await proposed(capture, asksFor(sms), ["pending-text"]);
+        await control(page, "Send this text").waitFor();
+        await capture.shot("a text awaiting my decision");
+        await page.reload();
+        await capture.home();
+        await openChat(page);
+        await capture.shot("the restarted chat offers no stale Send action");
+        if (await control(page, "Send this text").isVisible()) throw new Error("The restarted chat offered the old Send action");
+        await phoneActions(capture);
+        const actions = page.locator('[data-settings-page="Agent activity"]');
+        await actions.getByText(/^Waiting for approval( · |$)/).waitFor();
+        const decline = actions.getByRole("button", { name: "Decline", exact: true });
+        await decline.waitFor();
+        await capture.shot("the pending request in Agent activity");
+        await decline.click();
+        await decline.waitFor({ state: "hidden" });
+        await actions.getByText(/^Declined( · |$)/).waitFor();
+        await capture.shot("declined once after restart");
+        if (review.rejections.join() !== review.proposal.id || review.decisions.length || review.claims.length) throw new Error("Unexpected decision after restart");
+        await capture.onPhone((phone) => { if (phone.telephony.sent.length) throw new Error("The pending text was sent"); });
       },
     },
     {
@@ -633,6 +687,7 @@ export const approvals: AreaFlows = {
       id: "outcome-failed",
       title: "An approved call the phone could not place",
       stories: ['spec/app/approvals/proposal.md, "Story: Have it done once"', 'spec/app/approvals/operation.md, "Story: Know what the agent is asking for"'],
+      phone: mayaNumbers,
       world: proposing("failed-call", { type: "phone_call", target: maya }),
       async run(capture) {
         const { page } = capture;
@@ -644,6 +699,7 @@ export const approvals: AreaFlows = {
         await capture.onPhone((phone) => { phone.telephony.dialer = false; });
         await control(page, "Approve").click();
         await page.waitForTimeout(4000);
+        await capture.onPhone(noCalls);
         await capture.shot("the phone could not place it: nothing changed");
       },
     },
@@ -762,13 +818,14 @@ export const approvals: AreaFlows = {
         'spec/app/approvals/proposal.md, "Story: Decide"',
         'spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts"',
       ],
+      phone: mayaNumbers,
       world: proposing("call-maya", { type: "phone_call", target: maya }, [["call-maya-again", { type: "phone_call", target: maya }]]),
       async run(capture) {
         const { page } = capture;
         const moved = (number: string) => capture.onPhone((phone, next) => {
           const person = phone.telephony.people.find((one) => one.displayName === "Maya Chen");
-          if (person === undefined) return;
-          person.phoneNumbers = [{ number: typeof next === "string" ? next : "", type: "mobile" }];
+          if (!person || typeof next !== "string") throw new Error("Cannot change Maya's number");
+          person.phoneNumbers = [{ number: next, type: "mobile" }, ...person.phoneNumbers.slice(1)];
           person.revision += 1;
         }, number);
         await proposed(capture, "Call Maya", ["call-maya"]);
@@ -780,12 +837,16 @@ export const approvals: AreaFlows = {
         await capture.shot("her number changed in Contacts: the card still shows the one before");
         await control(page, "Approve").click();
         await page.waitForTimeout(4000);
+        await capture.onPhone(noCalls);
         await capture.shot("approving the outdated card: nothing called");
         await proposed(capture, "Call Maya again", ["call-maya-again"]);
         await capture.shot("asked again: the card offers her number as it now is");
         await moved("+14155550188");
-        await choseMaya(page);
-        await page.waitForTimeout(1500);
+        await choseMaya(page, "(415) 555-0177");
+        await page.getByText("This contact changed. Ask again to review its current number.", { exact: true }).waitFor();
+        await control(page, "Decline").waitFor();
+        if (await control(page, "Approve").isVisible()) throw new Error("A changed number can still be approved");
+        await capture.onPhone(noCalls);
         await capture.shot("changed again before I picked it: the card says so and only Decline is offered");
       },
     },
@@ -797,6 +858,7 @@ export const approvals: AreaFlows = {
         'spec/app/approvals/proposal.md, "Story: Decide"',
         'spec/app/approvals/operation.md, "Story: Know what the agent is asking for"',
       ],
+      phone: mayaNumbers,
       world: proposing("named-text", { type: "sms_compose", target: maya, body: "Running ten minutes late, save me a seat!" }),
       async run(capture) {
         const { page } = capture;
@@ -807,6 +869,10 @@ export const approvals: AreaFlows = {
         await capture.shot("the text's card: Maya, her number, the words, Send and Decline");
         await control(page, "Send this text").click();
         await page.waitForTimeout(4000);
+        await capture.onPhone((phone) => {
+          const [text] = phone.telephony.sent;
+          if (phone.telephony.sent.length !== 1 || text?.recipients.join() !== "+14155550132") throw new Error("Expected one text to the selected number");
+        });
         await capture.shot("sent once by my tap");
       },
     },
@@ -899,6 +965,7 @@ export const approvals: AreaFlows = {
         await protectedScreen(capture);
         await control(page, "Open conversation").click();
         await page.waitForTimeout(1500);
+        if (await control(page, "Send this text").isVisible()) throw new Error("A text review was shown over the password manager");
         await capture.shot("Ask Alpha over the password manager: the card is not shown");
         await backToChat(capture);
         await capture.shot("back on Home: whether the pending card is shown again");
@@ -1097,9 +1164,19 @@ export const approvals: AreaFlows = {
         await openChat(page);
         asksPage(world, "Opening alphacompute.ai.");
         await capture.shot("Ask Alpha over the password manager");
-        await send(page, "Open https://www.alphacompute.ai/").catch(() => undefined);
-        await page.waitForTimeout(4000);
+        const before = world.ask.said.length;
+        await write(page, "Open https://www.alphacompute.ai/");
+        const sendButton = control(page, "Send");
+        await sendButton.waitFor();
+        if (await sendButton.isEnabled()) throw new Error("Send is enabled on a protected screen");
+        await field(page).press("Enter");
+        await page.locator('[data-alpha-unavailable="sensitive"]').waitFor({ state: "attached" });
+        if (await page.locator('[data-alpha-view="Browser"]').isVisible()) throw new Error("A protected request opened Browser");
         await capture.shot("on a protected screen Send is dimmed: nothing is asked or opened");
+        await field(page).fill("");
+        await bareHome(capture);
+        await capture.shot("back on Home after leaving the protected screen");
+        if (world.ask.said.length !== before) throw new Error("A protected request reached the agent");
       },
     },
     kind("keypad", "Open the keypad", { type: "phone_keypad", number: "+14155550132" }, "Open the keypad with +1 415 555 0132", "Approve"),
@@ -1172,7 +1249,7 @@ export const approvals: AreaFlows = {
   unreachable: [
     {
       story: 'spec/app/approvals/index.md, "Story: Pick up the cards after a restart"',
-      why: "Chat draws a card only from the live reply's actions (reviewFromReply, apps/app/src/assistant/media-review.vibe:299-301), so after a restart no card comes back, and the approvals desk that lists the agent's waiting proposals and marks a missing one unavailable is never fed: submitProposal, fetchPendingApprovals and recoverPending (apps/app/src/approvals/approvals.vibe:328, 404, 411) have no caller in apps/app/src, only test/approvals.test.tsx.",
+      why: "Chat builds review cards from actions in a live reply (reviewFromReply in apps/app/src/assistant/media-review.vibe). The approvals coordinator calls recoverPending on interrupted proposals, but fetchPendingApprovals in apps/app/src/approvals/approvals.vibe has no app caller to refresh the waiting list after restart.",
     },
   ],
 };
