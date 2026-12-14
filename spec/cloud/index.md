@@ -225,9 +225,11 @@ holds it (`spec/os/signIn/cloudRequests.md`): the device key; for Google
 status and accounts and the Gmail, calendar and Drive reads (`Mail`), the device
 lease, never the key; and for connecting or disconnecting Google and the
 managed Gmail client's operations (`Session`), the account session the
-phone holds after the owner signs in again. A request the phone holds back
-for want of the lease or that session reads as a sign-in
-(`spec/app/platform/index.md`). Alpha never asks for a fresh or stepped-up
+phone holds after the owner signs in again. A missing mail lease prompts
+another sign-in for mail without ending the current account session. The
+phone distinguishes that refusal from a missing session and from a billing
+request that needs reauthentication (`spec/app/platform/index.md`).
+Alpha never asks for a fresh or stepped-up
 session, so a route that needs one, or the sign-in's own session family,
 could never be sent. Sign-in owns the routes under `/api/v1/auth/`,
 `/api/v1/app-auth/`, `/api/v1/api-keys/`, `/api/public/` and
