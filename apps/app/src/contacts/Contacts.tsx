@@ -641,7 +641,7 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
             }));
           }}><Check className="size-4" />Save</Button>
         </div>
-        <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
+        <div data-screen-scrollport="" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
           <Input className={nameField} aria-label="First name" data-alpha-thin-control={newDraft || thinIdentity ? "" : undefined}
