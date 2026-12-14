@@ -3632,7 +3632,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           { reading: { ...general.reading, truncated: true } }, { reading: { ...general.reading, layer: "dialog" } },
           { reading: { text: "Automatic updates Allowed\nAutomatic updates Starting" } }] as const) {
           await ask(permission, { ...general, ...mismatch });
-          expect(currentNote).not.toContain("Automatic updates:");
+          expect(currentNote).toBeUndefined();
         }
         const fromPrivacy = { ...linked, ...sharedPrivacy, rendererMetadata: { voiceUi: renderer, askBeforeActing: true } };
         expect(await ask(blank, fromPrivacy)).toMatchObject({
