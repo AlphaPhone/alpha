@@ -64,7 +64,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-{0}', inputs.environment) || 'alpha-cloud-deploy' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-{0}', inputs.environment) || ((github.ref == 'refs/heads/main' || inputs.environment == 'production') && 'alpha-cloud-deploy-main' || 'alpha-cloud-deploy-develop') }}
   cancel-in-progress: false
 jobs:
   build:
@@ -107,6 +107,9 @@ jobs:
   staging:
     needs: build
     if: github.repository_id == '1396333361' && (github.event_name == 'push' || inputs.environment == 'staging')
+    concurrency:
+      group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-staging-{0}', github.run_id) || 'alpha-cloud-staging' }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: alpha-cloud-staging
@@ -318,6 +321,9 @@ jobs:
       needs.build.result == 'success' &&
       ((github.event_name == 'push' && needs.staging.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) }}
+    concurrency:
+      group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-production-{0}', github.run_id) || 'alpha-cloud-production' }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: alpha-cloud-production
