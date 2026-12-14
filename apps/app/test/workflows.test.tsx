@@ -738,6 +738,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
   });
 
   it("backing out of untouched remote steps leaves Add to Workflows empty", async () => {
+    // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
     const page = await statementPage(statementWorld().world);
     const { alpha, area } = page;
     await openStatementEditor(page);
@@ -882,6 +883,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
   });
 
   it("preserves a rejected edit and offers discard instead of rebasing across a version change", async () => {
+    // spec/app/workflows/builder.md, "The agent's answer settles the save: saved clears the draft, refused (a newer version, or an operation no longer offered) unlocks it"
     const page = await changedStatement();
     const { world } = page;
     const host = world.workflows;
@@ -941,6 +943,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
   });
 
   it("keeps a draft bound to another saved routine instead of redirecting it", async () => {
+    // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
     const page = await statementPage(statementWorld().world);
     const raw = JSON.stringify({ ...editableStatement(page.world.workflows), held: 3, target: { workflowId: "other", versionId: "other-v1" } });
     await page.area.runPromise(page.store.set(page.key, raw));
@@ -951,6 +954,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
   });
 
   it("drops an in-flight saved routine read after the paired account changes", async () => {
+    // spec/app/workflows/builder.md, "When another owner signs in, the builder shows that owner's own slot, and a save of the previous owner is let go"
     const page = await statementPage(statementWorld().world);
     page.world.workflows.beforeStatementRead = () => {
       page.world.notes.ownerIdentity = "editor-other-account";
