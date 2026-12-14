@@ -245,8 +245,10 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
     && active?.owner === owner && active.workflow === row.number && !active.review.showing;
   const loadedRoutine = row.kind === "Routine" && owner > 0 && history.owner === owner
     && state.history.status === "Loaded" && sameWorkflow(definition, runs);
-  const unfinished = state.history.status !== "Loaded" || history.all.some((run) => run.status === "Running");
-  const ordinaryHistory = loadedRoutine && state.shown > 0 && !unfinished;
+  const historyBusy = state.history.status !== "Loaded" || history.all.some((run) => run.status === "Running");
+  const ordinaryHistory = loadedRoutine && state.shown > 0 && !historyBusy;
+  const unfinished = historyBusy || runs?.owner !== owner || runs.workflow !== row.number
+    || runs.reading.status !== "Loaded" || runPending(runs);
   const reviewsRun = (review: typeof approvals, runId: number) => review?.owner === owner && (
     (review.runId === runId && ["Waiting", "Deciding", "Unsettled"].includes(review.approval))
     || (review.device.runNumber === runId && !["DeviceIdle", "DeviceAnswered"].includes(review.device.phase))
@@ -309,8 +311,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
   const describesDetail = detail && changeable(definition) && !definition.removed && !row.removed
     && history.workflow?.id === row.id && history.workflow.versionId === row.record.versionId
     && !history.all.some((run) => reviewsRun(approvals, run.number));
-  const canOpenSteps = detail && !unfinished && changeable(definition)
-    && runs?.reading.status === "Loaded" && !runPending(runs);
+  const canOpenSteps = detail && !unfinished && changeable(definition);
   const visibleRuns = history.all.slice(0, state.shown);
   const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
   const visit = standalone && (offersDone || offersRetry || describesHistory || describesDetail)

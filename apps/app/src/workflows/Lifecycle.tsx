@@ -68,8 +68,8 @@ export function LifecycleReview({ runtime, row, owner, unfinished }: Pick<Lifecy
           : reviewCopy(state.proposed, state.unknownShown, reviewNameText)}
       </p>
       <div className="mt-3.5 flex flex-wrap gap-2">
-        <button type="button" onClick={() => send(confirmation)}
-          className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4 py-2.5 font-semibold text-primary-foreground")}>
+        <button type="button" disabled={state.proposed === "Remove" && unfinished} onClick={() => send(confirmation)}
+          className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4 py-2.5 font-semibold text-primary-foreground disabled:opacity-50")}>
           {state.change.offered ? "Send again" : labels[state.proposed]}
         </button>
         <button type="button" onClick={() => send({ type: "cancelReview" })}
