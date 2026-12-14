@@ -1,7 +1,7 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/plan.md, "Story: Keep my plan up to date"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
 import {
   CloudError, checkoutFromResponse, idempotencyKey, isCredentialInvalid, networkError,
-  normalizeSubscriptionCode, redeemResultFromResponse, subscriptionView,
+  redeemResultFromResponse, subscriptionView,
 } from "@elizaos/cloud"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import * as Change from "../../gen/app__account__change.effect.vibe"
@@ -15,7 +15,10 @@ import { AccountShelf, authorityOf, readSignInStatus, type InvoiceEntry } from "
 import { nowMillis, toMillis } from "./clock.vibe"
 import { offerMatches, paidOf, storedBilling, tierOf } from "./billing.vibe"
 import { bindCommand, permitsAction, type PlanAction, readInvoice, readQuote, samePlan, sendPlanAction } from "./change-cloud.vibe"
-import { billingSubscription, sameBuyer } from "./profile.vibe"
+import { accountLayer, billingSubscription, profileShelf, sameBuyer } from "./profile.vibe"
+import { shownSection } from "./sections.vibe"
+import { codeReceipt, codesVersion, giftValue, referralReceipt, reservationSaved, storedCodes } from "./codes.vibe"
+import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 
 schema PortalReply { url: string }
 schema UndoReviewReply {
@@ -50,7 +53,14 @@ function usagePercentOf(granted: number, available: number): number {
   return Math.min(100, Math.max(0, Math.round((used / granted) * 100)))
 }
 
-effect function checkCloudPlan(ticket: number): Plan.Event!!PlanPorts {
+interface PendingPlan {
+  readonly ticket: number
+  readonly billing: Billing.Billing
+  readonly change: Change.Change
+  readonly codes: Codes.Codes
+}
+
+effect function checkCloudPlan(ticket: number, verified: (pending: PendingPlan) => void): Plan.Event!!PlanPorts {
   const cloud = try Cloud
   const shelf = try AccountShelf
   const session = try Session.Machine
@@ -75,6 +85,12 @@ effect function checkCloudPlan(ticket: number): Plan.Event!!PlanPorts {
   const plan = try Plan.Machine
   if (owner === undefined || !Plan.canChecked(try plan.get(), ticket, signIn)) return lost
   const client = cloud.clientFor(owner.credentialId) ?? cloud.client
+  const pending = {
+    ticket,
+    billing: try (try Billing.Machine).get(),
+    change: try (try Change.Machine).get(),
+    codes: try (try Codes.Machine).get(),
+  }
   const snap = timeout(tryPromise({
     try: (signal) => client.snapshot({ signal }),
     catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
@@ -85,6 +101,7 @@ effect function checkCloudPlan(ticket: number): Plan.Event!!PlanPorts {
     const refused: Plan.Verified = { kind: "SignInRefused", tier: "Plus", until: 0, paidTo: 0, ending: false, revision: 0, usage: -1 }
     return { type: "checked", ticket, answer: refused, signIn, now: untimed }
   }
+  if (snap.account.status === "active") verified(pending)
   const view = subscriptionView(snap, nowMs)
   const sponsored = view.complimentaryCompute !== undefined && view.usable
   try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner)
@@ -121,20 +138,27 @@ effect function endSignInFromPlan(): void!!Session.Machine {
   }
 }
 
-effect function notifyPlanAnswered(): void!!(Billing.Machine | Change.Machine | Codes.Machine) {
+// spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code"
+effect function notifyPlanAnswered(before: PendingPlan | undefined): void!!(Billing.Machine | Change.Machine | Codes.Machine) {
+  if (before === undefined) return
   const billing = try Billing.Machine
   const change = try Change.Machine
   const codes = try Codes.Machine
-  if (Billing.canPlanAnswered(try billing.get())) try contained(billing.send({ type: "planAnswered" }), "billing planAnswered")
-  if (Change.canPlanAnswered(try change.get())) try contained(change.send({ type: "planAnswered" }), "change planAnswered")
-  if (Codes.canPlanAnswered(try codes.get())) try contained(codes.send({ type: "planAnswered" }), "codes planAnswered")
+  if (Billing.canPlanAnswered(before.billing)) try contained(billing.send({ type: "planAnswered" }, (live) =>
+    live.confirm.id === before.billing.confirm.id && live.visit.number === before.billing.visit.number), "billing planAnswered")
+  if (Change.canPlanAnswered(before.change)) try contained(change.send({ type: "planAnswered" }, (live) =>
+    live.attempt.id === before.change.attempt.id), "change planAnswered")
+  if (Codes.canPlanAnswered(before.codes)) try contained(codes.send({ type: "planAnswered" }, (live) =>
+    live.authority === before.codes.authority && live.apply.id === before.codes.apply.id && live.redeem.id === before.codes.redeem.id), "codes planAnswered")
 }
 
-function carryPlan(fx: Plan.Effect): Job<Plan.Event, PlanPorts, []> {
-  return match (fx) {
-    when { tag: "Check", let ticket }: answer("check plan", checkCloudPlan(ticket), { type: "unanswered", ticket, online: true, signIn: 1, now: untimed });
+function planEffects() {
+  let pending: PendingPlan | undefined
+  const verified = (read: PendingPlan) => { pending = read }
+  return (fx: Plan.Effect, moved: Plan.Moved): Job<Plan.Event, PlanPorts, []> => match (fx) {
+    when { tag: "Check", let ticket }: answer("check plan", checkCloudPlan(ticket, verified), { type: "unanswered", ticket, online: true, signIn: 1, now: untimed });
     when { tag: "EndSignIn" }: run("plan end sign-in", endSignInFromPlan());
-    when { tag: "Answered" }: run("plan answered", notifyPlanAnswered());
+    when { tag: "Answered" }: run("plan answered", notifyPlanAnswered(pending?.ticket === moved.state.check.ticket ? pending : undefined));
   }
 }
 
@@ -166,9 +190,9 @@ const autoRefreshPlan = started(effect {
 // spec/app/account/plan.md, "A restart keeps the plan's record for the same sign-in and checks the plan again"
 /** Plan standing, 7-day offline grace window, billing refusal, and automatic renewal machine. */
 export const planMachine = together(
-  reacting(Plan, { keep: 1, open: effect {
+  Layer.unwrap(sync(() => reacting(Plan, { keep: 1, open: effect {
     return [{ type: "restart", signIn: Session.currentSignIn(try (try Session.Machine).get()), now: untimed }] as const
-  }, carry: carryPlan, timers: planTimers }),
+  }, carry: planEffects(), timers: planTimers }))),
   autoRefreshPlan,
 )
 
@@ -428,7 +452,7 @@ const resumeBillingVisit = started(effect {
 }, "billing resume watcher")
 
 /** Read the available plans, invoices, and referral when the owner opens Billing while signed in and online. */
-export effect function openBillingOffers() {
+export effect function openBillingOffers(byOwner: boolean = false) {
   const session = try Session.Machine
   const billing = try Billing.Machine
   const signIn = Session.currentSignIn(try session.get())
@@ -441,7 +465,7 @@ export effect function openBillingOffers() {
     try contained(billing.send({ type: "askOffers", signIn }), "reading billing offers")
   }
   const codes = Context.getOption(ctx, Codes.Machine)
-  if (Option.isSome(codes)) {
+  if (byOwner && Option.isSome(codes) && (try billingInFront)) {
     const codeState = try codes.value.get()
     if (codeState.referral.status === "Idle" && Codes.canReadReferral(codeState, signIn)) {
       try contained(codes.value.send({ type: "readReferral", signIn }), "reading billing referral")
@@ -561,7 +585,33 @@ function carryChange(fx: Change.Effect): Job<Change.Event, ChangePorts, []> {
 /** Plan upgrade, downgrade, cancellation, and keep-plan machine. */
 export const changeMachine = reacting(Change, { keep: 1, open: [{ type: "restart" }], carry: carryChange })
 
-type CodesPorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine | Codes.Machine
+export const billingInFront = effect {
+  return shownSection.snapshot() === "billing" && (try (try Device).showing())
+    && Layers.top(try (try Layers.Machine).get()).id === accountLayer
+}
+
+// spec/app/account/codes.md, "Leaving or refreshing the account page retires its referral without changing a submission"
+const retireBillingReferral = started(effect {
+  const codes = try Codes.Machine
+  const shelf = try AccountShelf
+  const tab = Stream.callback<void>((queue) => acquireRelease(sync(() => shownSection.subscribe(() => {
+    if (shownSection.snapshot() !== "billing") Queue.offerUnsafe(queue, undefined)
+  })), (unsubscribe) => sync(unsubscribe)))
+  const hidden = Stream.filter((try Device).visible, (showing) => !showing)
+  const covered = Stream.filter(Stream.changes(Stream.map((try Layers.Machine).changes, (layers) =>
+    Layers.top(layers).id === accountLayer)), (open) => !open)
+  const left = Stream.mergeAll([tab, Stream.map(hidden, () => undefined), Stream.map(covered, () => undefined), (try profileShelf).refreshed], { concurrency: "unbounded" })
+  try Stream.runForEach(left, effect () => {
+    const state = try codes.get()
+    if (Codes.canRetireReferral(state)) {
+      try contained(codes.send({ type: "retireReferral" }, (live) => live.referral.ticket === state.referral.ticket), "retiring the billing referral")
+    }
+    if (shelf.snapshot().referral !== undefined) try shelf.update((now) =>
+      now.referral?.ticket === state.referral.ticket ? { ...now, referral: undefined } : now)
+  })
+}, "closing the billing referral")
+
+type CodesPorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine | Codes.Machine | Device | Layers.Machine
 
 // spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
 effect function codeOwner(signIn: number, kind: "gift" | "referral", attempt: number, code: string) {
@@ -574,21 +624,22 @@ effect function codeOwner(signIn: number, kind: "gift" | "referral", attempt: nu
   return current ? owner : undefined
 }
 
-effect function redeemGiftCode(attempt: number, rawCode: string): Codes.Event!!CodesPorts {
+effect function redeemGiftCode(attempt: number, receipt: string, value: string | undefined): Codes.Event!!CodesPorts {
+  if (value === undefined) return { type: "redeemed", attempt, ok: false, known: true }
   const cloud = try Cloud
   const signIn = Session.currentSignIn(try (try Session.Machine).get())
   const attempts = try Attempts
-  const nowMs = try (try Time).now()
   const key = try attempts.key(attempt)
-  const normalized = normalizeSubscriptionCode(rawCode) ?? rawCode.trim().toUpperCase()
   const req = HttpClientRequest.post("/api/v1/subscription/redeem")
     |> HttpClientRequest.setHeader(%, idempotencyKey, key)
-    |> HttpClientRequest.bodyJsonUnsafe(%, { code: normalized, idempotencyKey: key })
-  const owner = try codeOwner(signIn, "gift", attempt, rawCode)
-  if (owner === undefined) return { type: "redeemed", attempt, ok: false, known: true }
+    |> HttpClientRequest.bodyJsonUnsafe(%, { code: value, idempotencyKey: key })
+  const owner = try codeOwner(signIn, "gift", attempt, receipt)
+  if (owner === undefined || !(try reservationSaved(owner.credentialId, true, attempt, receipt))) {
+    return { type: "redeemed", attempt, ok: false, known: true }
+  }
   const answer = effect {
     const body = try (native() ? cloud.callFor(req, owner.credentialId) : cloud.call(req))
-    const result = try redeemResultFromResponse(body, nowMs)
+    const result = try redeemResultFromResponse(body, try (try Time).now())
     return { type: "redeemed", attempt, ok: result.kind === "redeemed", known: true } satisfies Codes.Event
   } catch (cause): Codes.Event => {
     if (cause instanceof Refused) {
@@ -599,7 +650,7 @@ effect function redeemGiftCode(attempt: number, rawCode: string): Codes.Event!!C
     }
     return { type: "redeemed", attempt, ok: false, known: false }
   }
-  if ((try codeOwner(signIn, "gift", attempt, rawCode))?.credentialId !== owner.credentialId) {
+  if ((try codeOwner(signIn, "gift", attempt, receipt))?.credentialId !== owner.credentialId) {
     return { type: "redeemed", attempt, ok: false, known: false }
   }
   return answer
@@ -611,31 +662,35 @@ effect function readOwnReferral(check: number): Codes.Event!!CodesPorts {
   const shelf = try AccountShelf
   const signIn = Session.currentSignIn(try (try Session.Machine).get())
   const refused = { type: "referralRead", ticket: check, ok: false } as const
-  if (signIn <= 0 || !(try shelf.online())) return refused
+  if (signIn <= 0 || !(try shelf.online()) || !(try billingInFront)) return refused
   const owner = try billingOwner(signIn)
   const opened = try codes.get()
-  if (owner === undefined || owner.credentialId !== opened.authority || !Codes.canReferralRead(opened, check)) return refused
+  if (owner === undefined || owner.credentialId !== opened.authority || !Codes.canReferralRead(opened, check) || !(try billingInFront)) return refused
   const cloud = try Cloud
   const client = cloud.clientFor(owner.credentialId) ?? cloud.client
   return effect {
-    const ref = try timeout(tryPromise(() => client.referral()), "10 seconds")
-    if ((try billingOwner(signIn))?.credentialId !== owner.credentialId) return refused
+    const ref = try timeout(tryPromise((signal) => client.referral({ signal })), "10 seconds")
+    if (!ref.is_active || ref.code.trim() === "" || !(try billingInFront)) return refused
+    if ((try billingOwner(signIn))?.credentialId !== owner.credentialId || !(try billingInFront)) return refused
     const live = try codes.get()
     if (live.authority !== opened.authority || !Codes.canReferralRead(live, check)) return refused
-    try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner) ? { ...now, referral: ref } : now)
+    try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner) ? { ...now, referral: { ...ref, ticket: check } } : now)
     return { type: "referralRead", ticket: check, ok: true } satisfies Codes.Event
   } catch () => refused
 }
 
-effect function applyFriendReferral(attempt: number, code: string): Codes.Event!!CodesPorts {
+effect function applyFriendReferral(attempt: number, receipt: string, value: string | undefined): Codes.Event!!CodesPorts {
+  if (value === undefined) return { type: "referralApplied", attempt, result: "CodeRefused" }
   const cloud = try Cloud
   const signIn = Session.currentSignIn(try (try Session.Machine).get())
-  const owner = try codeOwner(signIn, "referral", attempt, code)
-  if (owner === undefined) return { type: "referralApplied", attempt, result: "CodeRefused" }
+  const owner = try codeOwner(signIn, "referral", attempt, receipt)
+  if (owner === undefined || !(try reservationSaved(owner.credentialId, false, attempt, receipt))) {
+    return { type: "referralApplied", attempt, result: "CodeRefused" }
+  }
   const client = cloud.clientFor(owner.credentialId) ?? cloud.client
   const answer = effect {
     try timeout(tryPromise({
-      try: (signal) => client.applyReferral(code.trim(), { signal }),
+      try: (signal) => client.applyReferral(value, { signal }),
       catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
     }), "10 seconds")
     return { type: "referralApplied", attempt, result: "CodeTaken" } satisfies Codes.Event
@@ -648,20 +703,51 @@ effect function applyFriendReferral(attempt: number, code: string): Codes.Event!
     }
     return { type: "referralApplied", attempt, result: "CodeUnknown" }
   }
-  if ((try codeOwner(signIn, "referral", attempt, code))?.credentialId !== owner.credentialId) {
+  if ((try codeOwner(signIn, "referral", attempt, receipt))?.credentialId !== owner.credentialId) {
     return { type: "referralApplied", attempt, result: "CodeUnknown" }
   }
   return answer
 }
 
-function carryCodes(fx: Codes.Effect): Job<Codes.Event, CodesPorts, []> {
+interface PanelSubmission { readonly receipt: string; readonly value: string }
+
+function carryCodes(fx: Codes.Effect, submitted: PanelSubmission | undefined): Job<Codes.Event, CodesPorts, []> {
   return match (fx) {
-    when { tag: "Redeem", let attempt, let code }: answer("redeem code", redeemGiftCode(attempt, code), { type: "redeemed", attempt, ok: false, known: false });
+    when { tag: "Redeem", let attempt, let code }: answer("redeem code", redeemGiftCode(attempt, code, submitted?.receipt === code ? submitted.value : undefined), { type: "redeemed", attempt, ok: false, known: false });
     when { tag: "ReadReferral", let check }: answer("read referral", readOwnReferral(check), { type: "referralRead", ticket: check, ok: false });
-    when { tag: "ApplyReferral", let attempt, let code }: answer("apply referral", applyFriendReferral(attempt, code), { type: "referralApplied", attempt, result: "CodeUnknown" });
+    when { tag: "ApplyReferral", let attempt, let code }: answer("apply referral", applyFriendReferral(attempt, code, submitted?.receipt === code ? submitted.value : undefined), { type: "referralApplied", attempt, result: "CodeUnknown" });
     when { tag: "CheckPlan" }: run("codes check plan", requestPlanCheck());
   }
 }
 
 /** Gift/promo code redemption and referral sharing/application machine. */
-export const codesMachine = reacting(Codes, { keep: 1, open: [{ type: "restart" }], carry: carryCodes })
+export const codesMachine = together(Layer.unwrap(sync(() => {
+  let submitted: PanelSubmission | undefined
+  const machine = reacting({ ...Codes, stored: storedCodes }, {
+    keep: codesVersion, open: [{ type: "restart" }], carry: (fx) => carryCodes(fx, submitted),
+  })
+  return Layer.provide(Layer.effect(Codes.Machine, effect {
+    const inner = try Codes.Machine
+    const gate = try Semaphore.make(1)
+    effect function send<E extends Codes.Event>(event: E, current?: (state: Codes.Codes) => boolean) {
+      if (event.type !== "redeem" && event.type !== "applyReferral") return try inner.send(event, current)
+      const opened = try inner.get()
+      const value = event.type === "redeem" ? giftValue(event.code) : event.code.trim().toUpperCase()
+      const receipt = tryPromise(() => event.type === "redeem" ? codeReceipt(opened.authority, value)
+        : referralReceipt(opened.authority, event.code, opened.unknown)) catch () => ""
+      const request = { ...event, code: receipt }
+      if (!value || !receipt) throw new Codes.Rejected({ event: request, state: opened })
+      return try gate.withPermits(1)(ensuring(effect {
+        submitted = { receipt, value }
+        return try inner.send(request, (live) => live.authority === opened.authority
+          && live.redeem.id === opened.redeem.id && live.apply.id === opened.apply.id
+          && (current === undefined || current(live)))
+      }, sync(() => { submitted = undefined })))
+    }
+    return { ...inner, send, effect receive(input: unknown) {
+      const event = Codes.parseEvent(input)
+      if (event === undefined) throw new Codes.NotAnEvent({ input: undefined })
+      return try send(event)
+    } }
+  }), machine)
+})), retireBillingReferral)

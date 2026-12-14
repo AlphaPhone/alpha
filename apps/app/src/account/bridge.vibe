@@ -1,6 +1,6 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/google.md, "Story: See my Google accounts"
 import type { BillingSnapshot, PlanOffer, Referral, SubscriptionView } from "@elizaos/cloud"
-import { CloudError, isCredentialInvalid } from "@elizaos/cloud"
+import { CloudError, networkError, isCredentialInvalid } from "@elizaos/cloud"
 
 /** One billing invoice row returned by `GET /api/v1/billing/invoices`. */
 export interface InvoiceEntry {
@@ -154,7 +154,7 @@ export interface AccountDetailsSnapshot {
   readonly offers: ReadonlyArray<PlanOffer>
   readonly invoices: InvoicePage["invoices"]
   readonly quote: ActiveQuote | undefined
-  readonly referral: Referral | undefined
+  readonly referral: (Referral & { readonly ticket: number }) | undefined
   readonly googleAccounts: ReadonlyArray<ConnectedGoogleAccount>
   readonly pausedSyncAccounts: ReadonlyArray<number>
   readonly forgottenMailAccounts: ReadonlyArray<number>
@@ -545,7 +545,7 @@ export effect function readSignInStatus(): Option.Option<SignInStatus>!!Cloud {
   }
   const cloud = try Cloud
   return effect {
-    const acct = try timeout(tryPromise({ try: () => cloud.client.account(), catch: (cause) => cause }), "8 seconds")
+    const acct = try timeout(tryPromise({ try: () => cloud.client.account(), catch: (cause) => cause instanceof CloudError ? cause : networkError(cause) }), "8 seconds")
     const status: SignInStatus = {
       readiness: { environment: productionEnvironment, methodsKnown: true, email: true, sms: true, google: true, googleMode: "Browser" },
       account: {

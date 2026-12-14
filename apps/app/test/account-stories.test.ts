@@ -7,6 +7,7 @@ import * as Resident from "../gen/app__account.effect.vibe";
 import * as Billing from "../gen/app__account__billing.effect.vibe";
 import * as Binding from "../gen/app__account__binding.effect.vibe";
 import * as PlanChange from "../gen/app__account__change.effect.vibe";
+import * as Codes from "../gen/app__account__codes.effect.vibe";
 import * as GoogleLinks from "../gen/app__account__google.effect.vibe";
 import * as Outside from "../gen/app__account__outside.ts";
 import * as Plan from "../gen/app__account__plan.effect.vibe";
@@ -23,6 +24,7 @@ import { accountMachines, sheetCommerce } from "../src/account/account.vibe";
 import { choosePurchase, storedBilling } from "../src/account/billing.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { beginBillingVerification, chooseChange, confirmReviewedChange, manageSubscription, payInvoice, settleBillingVerification } from "../src/account/change.vibe";
+import { checkCodePlan, readReferral, submitCode, visibleCodes } from "../src/account/codes.vibe";
 import { accountProfile, closeCatalog, openAccount, openCatalog, profileShelf } from "../src/account/profile.vibe";
 import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
 import { seen } from "./alpha.tsx";
@@ -134,6 +136,33 @@ async function compactAccount(scene: AccountScene) {
 }
 
 describe("Account story specifications", () => {
+  it('never releases a newer unknown code from an earlier plan check (spec/app/account/codes.md, "Story: Keep codes to their sign-in")', async () => {
+    const scene = accountScene();
+    const first = Codes.applyReferral(Codes.bind(Codes.initial, scene.credentialId), "first", 1, "ByOwner", false).state;
+    const lost = Codes.referralApplied(first, first.apply.id, "CodeUnknown").state;
+    const root = rooted(Layer.merge(Codes.machine(lost), accountPlatform(scene)));
+    cleanups.push(() => root.dispose());
+    const { runtime } = root;
+    const codes = await runtime.runPromise(Codes.Machine);
+    const gate = deferred();
+    scene.holdSnapshot = gate.promise;
+    const checked = runtime.runPromise(checkCodePlan());
+    try {
+      await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+      await runtime.runPromise(codes.send({ type: "planAnswered" }));
+      const next = await runtime.runPromise(codes.send({ type: "redeem", signIn: 1, code: "second", origin: "ByOwner", elsewhere: false }));
+      await runtime.runPromise(codes.send({ type: "redeemed", attempt: next.state.redeem.id, ok: false, known: false }));
+    } finally {
+      gate.release();
+    }
+    await checked;
+    expect((await runtime.runPromise(codes.get())).unsettled).toBe(true);
+    await runtime.runPromise(checkCodePlan());
+    const settled = await runtime.runPromise(codes.get());
+    expect(settled.unsettled).toBe(false);
+    expect(Codes.canRedeem(settled, "second", 1, "ByOwner", false)).toBe(false);
+  });
+
   it('allows only the eligible owner to manage billing (spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account")', async () => {
     const { scene, runtime, wait, signIn } = await startSignedInAccount();
     await wait(Plan.Machine, (p) => p.standing === "Member");
@@ -153,6 +182,87 @@ describe("Account story specifications", () => {
     expect(portal).toMatchObject({ target: "/api/v1/subscriptions/portal", expectedSessionCredentialId: scene.credentialId });
     expect(portal.expectedCredentialId).toBeUndefined();
     expect(portal.body).toBeUndefined();
+  });
+
+  it.each(["redeem", "applyReferral"] as const)('rejects a delayed %s from a retired Settings visit (spec/app/account/codes.md, "Story: Keep codes to their sign-in")', async (kind) => {
+    const scene = accountScene();
+    const { runtime, shelf, reopen } = await compactAccount(scene);
+    const page = shelf.snapshot();
+    if (page.tag !== "Read" || page.codeVisit === undefined) throw new Error("Missing code visit");
+    const gate = deferred();
+    scene.holdAccountReply = { target: "/api/v1/user", wait: gate.promise };
+    const attempt = runtime.runPromise(submitCode(page.codeVisit, kind === "redeem" ? "ABCD-2345-EFGH-6789" : "FRIEND-2026", kind));
+    try {
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      if (kind === "redeem") scene.credentialId = "replacement";
+      await reopen();
+    } finally {
+      gate.release();
+    }
+    expect(await attempt).toBe(false);
+    expect(await runtime.runPromise(submitCode(page.codeVisit, "FRIEND-2026", "applyReferral"))).toBe(false);
+    expect(scene.codeCredentials).toEqual([]);
+  });
+
+  it.each(["replaced", "outage"] as const)('reconciles referral visibility when the plan read is unconfirmed (%s) (spec/app/account/codes.md, "Story: Keep codes to their sign-in")', async (result) => {
+    const scene = accountScene();
+    const { runtime, shelf } = await compactAccount(scene);
+    const gate = deferred();
+    scene.holdSnapshot = gate.promise;
+    if (result === "outage") scene.snapshotStatus = 503;
+    shelf.refresh();
+    const current = () => runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    let visit: number;
+    try {
+      visit = await vi.waitFor(() => {
+        const page = shelf.snapshot();
+        if (scene.holdSnapshot !== undefined || page.tag !== "Read" || page.plan?.tag !== "CheckingPlan" || page.codeVisit === undefined) {
+          throw new Error("Waiting for plan check");
+        }
+        return page.codeVisit;
+      });
+      await runtime.runPromise(readReferral(visit));
+      await vi.waitFor(async () => expect((await current()).referral.status).toBe("Loaded"));
+      if (result === "replaced") scene.credentialId = "replacement";
+    } finally {
+      gate.release();
+    }
+    await vi.waitFor(() => expect(shelf.snapshot()).toMatchObject({ tag: "Read", plan: { tag: "PlanUnavailable" } }));
+    const expected = result === "replaced" ? undefined : { code: scene.referral.code };
+    expect(await runtime.runPromise(visibleCodes(visit, await current()))).toEqual(expected);
+    expect(shelf.snapshot()).toMatchObject({ codeVisit: result === "replaced" ? undefined : visit });
+  });
+
+  it('retires a delayed referral before a fresh explicit read by the same owner (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
+    const scene = accountScene();
+    const { runtime, shelf, reopen } = await compactAccount(scene);
+    const current = () => runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    const page = shelf.snapshot();
+    if (page.tag !== "Read" || page.codeVisit === undefined) throw new Error("Missing code visit");
+    const gate = deferred();
+    scene.holdAccountReply = { target: "/api/v1/referrals", wait: gate.promise };
+    try {
+      await runtime.runPromise(readReferral(page.codeVisit));
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      const old = (await current()).referral;
+      expect(old.status).toBe("Loading");
+      await reopen();
+      const fresh = shelf.snapshot();
+      if (fresh.tag !== "Read" || fresh.codeVisit === undefined) throw new Error("Missing fresh code visit");
+      expect(fresh.codeVisit).not.toBe(page.codeVisit);
+      await runtime.runPromise(readReferral(page.codeVisit));
+      expect((await current()).referral).toMatchObject({ status: "Idle", ticket: old.ticket });
+      scene.referral = { ...scene.referral, code: "NEW-REF" };
+      await runtime.runPromise(readReferral(fresh.codeVisit));
+      await vi.waitFor(async () => expect((await current()).referral.status).toBe("Loaded"));
+      const latest = await current();
+      expect(Codes.canReferralRead(latest, old.ticket)).toBe(false);
+      expect(latest.referral.ticket).toBeGreaterThan(old.ticket);
+      expect(await runtime.runPromise(visibleCodes(page.codeVisit, latest))).toBeUndefined();
+      expect(await runtime.runPromise(visibleCodes(fresh.codeVisit, latest))).toEqual({ code: "NEW-REF" });
+    } finally {
+      gate.release();
+    }
   });
 
   it.each(["allowed", "reauth", "replaced", "reopened", "collapsed"] as const)('binds a compact billing portal to the native owner (%s) (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (outcome) => {

@@ -25,6 +25,7 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { accountIdNumber } from "../src/account/clock.vibe";
+import { codeReceipt, referralReceipt, storedCodes } from "../src/account/codes.vibe";
 import { openInvoiceLink } from "../src/account/machines.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
@@ -838,7 +839,7 @@ describe("Account", () => {
   // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/change.md, "Story: Keep plan changes to their sign-in"
   // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
   it.each(["plan", "refusal", "quote", "payment", "referral"] as const)("drops a delayed %s after native credential replacement before the next resume", async (step) => {
-    const { scene, runtime } = await bootAccount({ signedIn: true, planChangeOutcome: "awaiting_payment" });
+    const { scene, runtime, alpha } = await bootAccount({ signedIn: true, planChangeOutcome: "awaiting_payment" });
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await waitFor(runtime, Codes.Machine, (c) => c.authority === scene.credentialId);
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
@@ -855,7 +856,7 @@ describe("Account", () => {
         if (step === "refusal") scene.snapshotStatus = 401;
         await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn })));
       } else if (step === "referral") {
-        await runtime.runPromise(Codes.Machine.use((m) => m.send({ type: "readReferral", signIn })));
+        await openAccountTab(alpha, "Billing");
       } else {
         await runtime.runPromise(Change.Machine.use((m) => m.send({ type: "reviewChange", tier: "Pro", member: true,
           tierNow: "Plus", revision: before.snapshot!.subscription!.revision, authorized: true, elsewhere: false })));
@@ -982,6 +983,154 @@ describe("Account", () => {
     await submitInput("#account-referral-code", "FRIEND-2026");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
     expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
+  });
+
+  // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
+  it.each(["redeem", "applyReferral"] as const)('keeps only the receipt during and after %s (spec/app/account/codes.md, "Story: Keep codes to their sign-in")', async (type) => {
+    const gift = type === "redeem";
+    const raw = gift ? "ABCD-2345-EFGH-6789" : "  Friend-2026  ";
+    const value = gift ? "ABCD2345EFGH6789" : "FRIEND-2026";
+    const { scene, runtime, root } = await bootFreeAccount({ expectedSubmittedCode: value });
+    const codes = await runtime.runPromise(Codes.Machine);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const digest = await codeReceipt(scene.credentialId, value);
+    const store = await root.runtime.runPromise(KeyValueStore.KeyValueStore);
+    const verify = async () => {
+      const state = await runtime.runPromise(codes.get());
+      expect(gift ? state.redeemCode : state.applyCode).toBe(digest);
+      const kept = await root.runtime.runPromise(store.get(storeKey(Codes.Machine.key, 1)));
+      expect(kept).toContain(digest);
+      expect(kept).not.toContain(value);
+      expect(kept).not.toContain(raw);
+    };
+    const gate = Promise.withResolvers<void>();
+    const target = gift ? "/api/v1/subscription/redeem" : "/api/v1/referrals/apply";
+    scene.holdAccountReply = { target, wait: gate.promise };
+    try {
+      const event = { type, signIn, code: raw, origin: "ByOwner", elsewhere: false } as const;
+      if (gift) await runtime.runPromise(codes.send(event));
+      else await runtime.runPromise(codes.receive(event));
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      await verify();
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === (gift ? "Redeemed" : "ReferralApplied"));
+    await verify();
+  });
+
+  it('replaces old plaintext codes without forgetting unknown results (spec/app/account/codes.md, "Story: Keep codes to their sign-in")', async () => {
+    const key = storeKey(Codes.Machine.key, 1);
+    const raw = "abcd-2345-efgh-6789";
+    const owner = "cred-1";
+    const first = Codes.applyReferral(Codes.bind(Codes.initial, owner), "friend-2026", 1, "ByOwner", false).state;
+    const lost = Codes.planAnswered(Codes.referralApplied(first, first.apply.id, "CodeUnknown").state);
+    const gift = Codes.redeem(lost, raw, 1, "ByOwner", false).state;
+    localStorage.setItem(key, JSON.stringify(Codes.redeemed(gift, gift.redeem.id, false, false).state));
+    const root = rooted(Layer.provide(storedCodes(key), KeyValueStore.layerStorage(() => localStorage)));
+    try {
+      const before = await root.runtime.runPromise(Codes.Machine.use((m) => m.get()));
+      const canonical = await codeReceipt(owner, "ABCD2345EFGH6789");
+      const referral = await codeReceipt(owner, "FRIEND-2026");
+      expect(before).toMatchObject({ authority: owner, unsettled: true, redeemCode: canonical, applyCode: referral });
+      const checked = Codes.planAnswered(before);
+      expect(Codes.canRedeem(checked, canonical, 1, "ByOwner", false)).toBe(false);
+      expect(Codes.canApplyReferral(checked, referral, 1, "ByOwner", false)).toBe(false);
+      expect(localStorage.getItem(key)).toContain(canonical);
+      expect(localStorage.getItem(key)).not.toContain(raw);
+      expect(localStorage.getItem(key)).not.toContain("FRIEND-2026");
+      expect(localStorage.getItem(key)).not.toContain("friend-2026");
+    } finally {
+      await root.dispose();
+    }
+  });
+
+  // spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code"
+  it("preserves compact referral receipts and excludes secrets from rejected inputs", async () => {
+    const { scene, runtime, root } = await bootFreeAccount();
+    const codes = await runtime.runPromise(Codes.Machine);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const key = storeKey(Codes.Machine.key, 1);
+    const store = await root.runtime.runPromise(KeyValueStore.KeyValueStore);
+    const raw = "bBc2A31E03";
+    const digest = await codeReceipt(scene.credentialId, raw.toLowerCase());
+    const prior = Codes.applyReferral(Codes.bind(Codes.initial, scene.credentialId), digest, signIn, "ByOwner", false).state;
+    const previous = Codes.planAnswered(Codes.referralApplied(prior, prior.apply.id, "CodeUnknown").state);
+    await root.runtime.runPromise(store.set(key, JSON.stringify(previous)));
+    for (const code of [raw, raw.toUpperCase(), raw.toLowerCase()]) {
+      const denied = await runtime.runPromiseExit(codes.receive({ type: "applyReferral", signIn, code, origin: "ByOwner", elsewhere: false }));
+      expect(Exit.isFailure(denied)).toBe(true);
+      expect(JSON.stringify(denied)).not.toContain(code);
+      expect(await referralReceipt(scene.credentialId, raw, [await codeReceipt(scene.credentialId, code)])).toBe(await codeReceipt(scene.credentialId, code));
+    }
+    const malformed = await runtime.runPromiseExit(codes.receive({ type: "applyReferral", code: raw }));
+    expect(Exit.isFailure(malformed)).toBe(true);
+    expect(JSON.stringify(malformed)).not.toContain(raw);
+    expect(scene.codeCredentials).toEqual([]);
+    expect((await runtime.runPromise(codes.get())).apply.id).toBe(prior.apply.id);
+  });
+
+  // spec/app/account/codes.md, "After a lost referral answer or an interrupted submission, the plan check never releases that same code"
+  it("does not retire a later unknown attempt on an earlier full-panel plan read", async () => {
+    const { scene, runtime, root } = await bootFreeAccount();
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const plan = await runtime.runPromise(Plan.Machine);
+    const codes = await runtime.runPromise(Codes.Machine);
+    const store = await root.runtime.runPromise(KeyValueStore.KeyValueStore);
+    const key = storeKey(Codes.Machine.key, 1);
+    const digest = await codeReceipt(scene.credentialId, "BBC2A31E03");
+    const started = Codes.applyReferral(Codes.bind(Codes.initial, scene.credentialId), digest, signIn, "ByOwner", false).state;
+    const lost = Codes.referralApplied(started, started.apply.id, "CodeUnknown").state;
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    try {
+      scene.holdSnapshot = first.promise;
+      await runtime.runPromise(plan.send({ type: "checkNow", signIn }));
+      await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+      await root.runtime.runPromise(store.set(key, JSON.stringify(lost)));
+      first.resolve();
+      await waitFor(runtime, Plan.Machine, (p) => p.check.status === "Loaded");
+      scene.holdSnapshot = second.promise;
+      await runtime.runPromise(plan.send({ type: "checkNow", signIn }));
+      await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+      expect((await runtime.runPromise(codes.get())).unsettled).toBe(true);
+      second.resolve();
+      await waitFor(runtime, Codes.Machine, (c) => !c.unsettled && c.unknown.includes(digest));
+      expect(Codes.canApplyReferral(await runtime.runPromise(codes.get()), digest, signIn, "ByOwner", false)).toBe(false);
+    } finally {
+      first.resolve();
+      second.resolve();
+    }
+  });
+
+  // spec/app/account/codes.md, "One code is under way at a time, none while any outcome is unknown, and a code whose outcome was unknown is never sent again"
+  it.each(["redeem", "applyReferral"] as const)("refuses %s when its reservation could only be kept in memory", async (type) => {
+    const { scene, runtime, alpha } = await bootFreeAccount();
+    await openAccountTab(alpha, "Billing");
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const codes = await runtime.runPromise(Codes.Machine);
+    const key = storeKey(Codes.Machine.key, 1);
+    const write = localStorage.setItem.bind(localStorage);
+    let rejected = 0;
+    const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+      if (name !== key) return write(name, value);
+      rejected += 1;
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const code = type === "redeem" ? "ABCD-2345-EFGH-6789" : "BBC2A31E03";
+    const request = { type, signIn, code, origin: "ByOwner", elsewhere: false } as const;
+    try {
+      await drawn(() => runtime.runPromise(codes.send(request)));
+      await waitFor(runtime, Codes.Machine, (c) => c.notice === (type === "redeem" ? "NotRedeemed" : "ReferralRefused"));
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t save the code request"));
+      expect(rejected).toBeGreaterThan(0);
+      expect(scene.codeCredentials).toEqual([]);
+    } finally {
+      blocked.mockRestore();
+    }
+    await drawn(() => runtime.runPromise(codes.send(request)));
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === (type === "redeem" ? "Redeemed" : "ReferralApplied"));
+    expect(scene.codeCredentials).toEqual([scene.credentialId]);
   });
 
   // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
@@ -3061,6 +3210,26 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar && Access.shown(a).drive);
     expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true, driveChanges: true, expectedCredentialId: "cred-a-2" });
+  });
+
+  // spec/app/account/codes.md, "Leaving or refreshing the account page retires its referral without changing a submission"
+  it('retires a billing referral on leaving and refuses an inactive replacement (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
+    const { alpha, runtime, scene } = await bootFreeAccount();
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Codes.Machine, (state) => state.referral.status === "Loaded");
+    const shelf = await runtime.runPromise(AccountShelf);
+    const first = scene.referral.code;
+    await vi.waitFor(() => expect(document.body.textContent).toContain(first));
+    await selectAccountTab("AI");
+    await waitFor(runtime, Codes.Machine, (state) => state.referral.status === "Idle");
+    await vi.waitFor(() => expect(shelf.snapshot().referral).toBeUndefined());
+    scene.referral = { ...scene.referral, code: "NO-LONGER-ACTIVE", is_active: false };
+    await selectAccountTab("Billing");
+    await waitFor(runtime, Codes.Machine, (state) => state.referral.status === "Failed");
+    expect(shelf.snapshot().referral).toBeUndefined();
+    expect(document.body.textContent).not.toContain(first);
+    expect(document.body.textContent).not.toContain(scene.referral.code);
+    expect(document.body.textContent).toContain("Referral unavailable");
   });
 
   it('does not fetch referrals on fresh boot while signed out or before opening Billing, and loads referrals on demand in Billing when signed in (spec/app/account/codes.md, "Story: Share or apply a referral")', async () => {
