@@ -1191,13 +1191,12 @@ class AccountBillingController(
             } else PRODUCTION_ENV_JSON
             fun current(): Boolean {
                 val now = _state.value
+                val active = bridge.residentSession.value
+                if (session == null) session = active
                 return signInVisit === visit && !now.isSignedIn && now.signIn.sameIdentity(shown.signIn) &&
-                    bridge.residentSession.value === session
+                    active === session
             }
-            val raw = bridge.signInCall("startGoogle", args) {
-                if (session == null) session = bridge.residentSession.value
-                current()
-            }
+            val raw = bridge.signInCall("startGoogle", args, ::current)
             val reply = SettingsJson.parseObject(raw)
             val err = reply?.str("error")
             val verdict = reply?.str("verdict")

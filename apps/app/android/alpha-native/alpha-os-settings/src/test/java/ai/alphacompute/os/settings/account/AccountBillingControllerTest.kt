@@ -113,7 +113,7 @@ class AccountBillingControllerTest {
 
         override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? {
             beforeSignIn()
-            if (current?.invoke() == false) return null
+            if (!isPlatformConnected || current?.invoke() == false) return null
             recordedSignInCalls.add(method to argsJson)
             return signInHandler(method, argsJson)
         }
@@ -3656,6 +3656,24 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
         assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun theFirstAgentSessionDoesNotHideAPlatformConnectionFailure() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            residentSession.value = null
+            isPlatformConnected = false
+            beforeSignIn = { residentSession.value = session(1) }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertTrue(bridge.recordedSignInCalls.isEmpty())
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertTrue(controller.state.value.canSkipSignIn)
+        assertNotNull(controller.state.value.errorMessage)
         controller.close()
     }
 
