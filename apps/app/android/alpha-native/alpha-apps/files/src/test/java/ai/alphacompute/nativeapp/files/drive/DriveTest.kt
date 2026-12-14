@@ -67,7 +67,7 @@ class DriveTest {
                 "$files/file_1" -> JSONObject().put("file", item)
                 else -> error("Unexpected route")
             }
-            return BrokerResponseFrame(frame.callId, 200, data.toString())
+            return if (data is BrokerResponseFrame) data else BrokerResponseFrame(frame.callId, 200, data.toString())
         }
     }
 
@@ -167,7 +167,7 @@ class DriveTest {
         assertEquals("Account settings", noSession.action)
         assertFalse(noSession.loading)
         assertFalse(noSession.retryOnly)
-        assertEquals("Try again", driveAccessPrompt(DriveState(retryAccounts = true), false)?.action)
+        assertEquals("Try again", driveAccessPrompt(DriveState(recovery = DriveRecovery.RETRY), false)?.action)
         assertEquals(DriveAccessPrompt("Checking Drive access…", true), driveAccessPrompt(DriveState(busy = true), false))
         val failure = "Change unconfirmed. Refresh and check Drive before trying again."
         assertEquals(DriveAccessPrompt(failure, false), driveAccessPrompt(DriveState(message = failure), false))
@@ -322,6 +322,22 @@ class DriveTest {
         advanceTimeBy(30_001)
         runCurrent()
         assertTrue(store.state.value === details)
+        cloud.special = { frame, _ ->
+            if (frame.path == "$google/accounts") BrokerResponseFrame(frame.callId, 0, "", "mail-lease-upgrade-required") else null
+        }
+        advanceTimeBy(30_001)
+        runCurrent()
+        val refused = store.state.value
+        assertNull(refused.account)
+        assertNull(refused.selected)
+        assertTrue(refused.items.isEmpty() && refused.accounts.isEmpty())
+        val prompt = requireNotNull(driveAccessPrompt(refused, false))
+        assertEquals(DriveRecovery.VERIFY_MAIL, refused.recovery)
+        assertFalse(prompt.retryOnly)
+        val readCount = cloud.sent.size
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(readCount, cloud.sent.size)
         assertEquals(1, cloud.sent.count { it.path == files })
         assertTrue(cloud.writes.isEmpty())
         store.close()
@@ -758,11 +774,12 @@ class DriveTest {
     }
 
     @Test fun binderReauthenticationWithoutHttpStatusImmediatelyClearsPrivateRows() = runTest {
-        for (code in listOf("sign-in-required", "mail-lease-upgrade-required", "reauth-required", "cancelled")) {
+        for (code in listOf("sign-in-required", "mail-lease-upgrade-required", "reauth-required", "cancelled", null)) {
             val cloud = Cloud()
             val guarded = DriveApi { frame, query, limit ->
-                if (frame.path == "$files/file_1") BrokerResponseFrame(frame.callId, 0, "", code)
-                else cloud.send(frame, query, limit)
+                if (frame.path != "$files/file_1") cloud.send(frame, query, limit)
+                else if (code == null) BrokerResponseFrame(frame.callId, 403, "")
+                else BrokerResponseFrame(frame.callId, 0, "", code)
             }
             val store = DriveStore(backgroundScope, guarded, { true }, StandardTestDispatcher(testScheduler))
             store.connect()
@@ -773,6 +790,10 @@ class DriveTest {
             assertTrue(store.state.value.items.isEmpty())
             assertTrue(store.state.value.accounts.isEmpty())
             val revoked = store.state.value
+            val prompt = requireNotNull(driveAccessPrompt(revoked, false))
+            assertEquals(if (code == "mail-lease-upgrade-required") DriveRecovery.VERIFY_MAIL else DriveRecovery.ACCOUNT, revoked.recovery)
+            assertFalse(prompt.retryOnly)
+            assertTrue(cloud.writes.isEmpty())
             advanceTimeBy(30_001)
             runCurrent()
             assertTrue(store.state.value === revoked)

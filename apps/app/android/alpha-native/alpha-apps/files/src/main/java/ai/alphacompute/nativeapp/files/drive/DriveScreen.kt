@@ -95,7 +95,8 @@ internal fun driveAccessPrompt(state: DriveState?, connecting: Boolean): DriveAc
     state.account != null -> null
     state.busy -> DriveAccessPrompt("Checking Drive access…", true)
     state.accounts.isNotEmpty() -> null
-    state.retryAccounts -> DriveAccessPrompt("Couldn’t reach Drive.", false, "Try again", retryOnly = true)
+    state.recovery == DriveRecovery.RETRY -> DriveAccessPrompt("Couldn’t reach Drive.", false, "Try again", retryOnly = true)
+    state.recovery == DriveRecovery.VERIFY_MAIL && state.message != null -> DriveAccessPrompt(state.message, false, "Verify in Settings")
     state.message != null -> DriveAccessPrompt(state.message, false)
     state.linkedEmails.isNotEmpty() -> DriveAccessPrompt(
         if (state.linkedEmails.size == 1) state.linkedEmails.single() ?: "Google account connected."
