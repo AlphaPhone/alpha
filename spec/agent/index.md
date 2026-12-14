@@ -2242,7 +2242,8 @@ environment has no fixed origin (the harness's cloud listens where it can), so
 a pack is built only for a hosted environment; a journey runs the pack
 against its own local cloud. For a keyless model on loopback, development
 and QA use the resident agent's local text provider. The harness forwards
-those requests to the chosen model and records the actual tool calls.
+those requests to the chosen model. QA records the tool calls the model
+returns. Development records them only when logging is enabled.
 Tests of a free account with no balance keep the cloud path.
 
 ```quint
