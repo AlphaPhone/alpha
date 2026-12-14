@@ -49,6 +49,7 @@ type Readback = {
 };
 
 export const automationDraftLayer = "workflows-automation-draft";
+export const workflowRenameEditedLayer = "workflows-rename-edited";
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const rowSelector = "[data-alpha-thin-row]";
@@ -223,6 +224,8 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
   if (view === "clock" && layer === "clock-alarm-edit" && role === "field" && label === "Alarm label") return "destructive";
+  if (view === "workflows" && layer === workflowRenameEditedLayer
+    && ((role === "field" && label === "Workflow name") || (role === "button" && label === "Cancel"))) return "destructive";
   if (view === "workflows" && layer === automationDraftLayer
     && ((role === "field" && (label === "Name" || label === "Instructions" || label === "Time"))
       || (role === "button" && label === "Cancel"))) return "destructive";
@@ -277,7 +280,10 @@ function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
 }
 
 function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
-  return record.type === "childList" && shelf.contains(record.target) && !button.contains(record.target)
+  if (!shelf.contains(record.target) || button.contains(record.target)) return false;
+  if (record.type === "attributes") return record.attributeName === controlMarker
+    && record.target instanceof HTMLButtonElement && record.target.hasAttribute("data-alpha-notes-row");
+  return record.type === "childList"
     && [...record.addedNodes, ...record.removedNodes].every((entry) =>
       !(entry instanceof Element) || (!entry.contains(button) && !entry.matches(notesScopeBoundary)
         && entry.querySelector(notesScopeBoundary) === null));

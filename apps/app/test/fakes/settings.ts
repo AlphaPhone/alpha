@@ -55,6 +55,8 @@ export interface SettingsScene {
   /** Android takes the Home role for Alpha when its dialog closes. */
   grantsHome: boolean;
   readonly opened: string[];
+  readonly recoveryAttempts: string[];
+  refuseRecovery?: string[];
   readonly copied: string[];
   readonly shared: Array<{ title: string; text: string }>;
   readonly haptics: string[];
@@ -142,7 +144,7 @@ export function settingsScene(): SettingsScene {
     passwordProvider: { installation: "absent", selection: "none", support: "available" },
     channels: [{ id: "opaque-reminders", name: "Reminders", importance: 0, blocked: true, groupBlocked: false }],
     permissionRequests: [], permissionStates: {}, permissionReplies: {},
-    gate: Promise.resolve(), hour24: false, grantsHome: true, opened: [], copied: [], refusesCopy: false, shared: [], haptics: [], systemBars: [], timeoutScalePercent: 100,
+    gate: Promise.resolve(), hour24: false, grantsHome: true, opened: [], recoveryAttempts: [], copied: [], refusesCopy: false, shared: [], haptics: [], systemBars: [], timeoutScalePercent: 100,
     crashes: [], reset: { status: "cancelled", message: "Nothing was reset." }, reviews: [],
     networks: [{ ssid: "home", bssid: "00:11:22:33:44:55", rssi: -50, frequency: 2412, capabilities: "[WPA2-PSK-CCMP]", secured: true, security: "wpa2" }],
     wifiScans: 0,
@@ -522,6 +524,14 @@ export function settingsHost(scene: SettingsScene) {
     (permission === "camera" && scene.hostFacts.permissions.Camera ? "granted" : "denied");
   return {
     settingsFacts: () => Promise.resolve(scene.hostFacts),
+    openHomeRecovery: async ({ route }: { route: string }) => {
+      const target = route === "Chooser" ? "home" : route === "DefaultApps" ? "default-apps" : route === "AndroidSettings" ? "system" : undefined;
+      if (!target || !scene.roles.some((role) => role.role === "home" && role.available && role.held)) throw rejection("Not Home");
+      scene.recoveryAttempts.push(target);
+      if (scene.refuseRecovery?.includes(target)) throw rejection("Unavailable");
+      await page(scene, target);
+      return { status: "opened" };
+    },
     diagnosticsFacts: () => Promise.resolve({ androidRelease: scene.hostFacts.androidRelease, version: scene.version, launcher: scene.launcher, ...(scene.versionCode === undefined ? {} : { versionCode: scene.versionCode }) }),
     haptic: ({ kind }: { kind: string }) => {
       scene.haptics.push(kind);

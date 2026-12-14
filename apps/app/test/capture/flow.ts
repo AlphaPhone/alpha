@@ -1,4 +1,7 @@
 import type { Page } from "playwright";
+import type { View } from "../../gen/app__shell.ts";
+import type { SeenScreen } from "../../src/assistant/screen-dom.ts";
+import type { AlphaSurface } from "../../src/surface.ts";
 import type { pressButton } from "../fakes/phone.ts";
 import type { Scene } from "../fakes/scene.ts";
 
@@ -7,6 +10,32 @@ export type Citation = `spec/${string}.md, "Story: ${string}"`;
 
 /** The page a flow runs: an Alpha image's, with the fake phone's plugins, or a plain browser's. */
 export type Device = "phone" | "browser";
+
+/** Ask Alpha's offer beside the touch targets in one settled frame. Only missing or ambiguous actions have viewport bounds. */
+export interface ControlAudit {
+  readonly surface: AlphaSurface["mode"];
+  readonly view: View | "Home" | null;
+  readonly status: "ok" | "protected" | "unavailable";
+  readonly takesBack: boolean;
+  readonly truncated?: boolean;
+  readonly namedOnly: number;
+  readonly counts: Readonly<Record<"direct" | "answer" | "review" | "absent" | "ambiguous" | "ownerOnly" | "protected" | "selected" | "partial" | "disabled", number>>;
+  readonly gaps: readonly {
+    readonly kind: "absent" | "ambiguous";
+    readonly role: "press" | "fill";
+    readonly behindMenu?: true;
+    readonly bounds: readonly [x: number, y: number, width: number, height: number];
+  }[];
+}
+
+export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyof ControlAudit["counts"] };
+
+/** A blank read explains a private dialog only if all live targets belong to that one explicitly withheld layer. */
+export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[]): boolean {
+  if (!seen || seen.root || seen.text !== "" || seen.controls.length !== 0) return false;
+  const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"])');
+  return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
+}
 
 /** The fake phone's own world, which the page holds: the server's world as `test/fakes/page.ts` extends it. */
 export type PhoneWorld = Scene & { readonly phone: true; readonly image: true };

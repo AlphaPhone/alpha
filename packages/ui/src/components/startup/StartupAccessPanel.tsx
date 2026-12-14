@@ -84,7 +84,7 @@ export function StartupAccessPanel({ rows, current, review = false, place, conti
   });
   return (
     <Dialog open>
-      <DialogContent {...content}>
+      <DialogContent {...content} data-screen-observe-only="">
         <div className="m-auto flex w-full max-w-90 flex-col">
           <DialogTitle ref={headingRef} tabIndex={-1} className={startupHeading}>Access</DialogTitle>
           {place ? (

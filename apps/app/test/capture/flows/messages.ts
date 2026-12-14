@@ -116,7 +116,7 @@ export const messages: AreaFlows = {
         await shot("bar filtering the list");
         await page.getByRole("textbox", { name: "Search or ask" }).fill("");
         await press("home");
-        await button(page, /^Open Messages, \d+ unread/).click();
+        await page.getByRole("region", { name: "Your day" }).getByRole("button", { name: /^Messages, \d+ unread/ }).click();
         await button(page, "Show all conversations").waitFor();
         await shot("Home's unread card opened the unread ones");
         await button(page, "Show all conversations").click();
@@ -132,7 +132,7 @@ export const messages: AreaFlows = {
       },
       async run({ page, shot }) {
         await shot("Home's unread card for one conversation");
-        await button(page, /^Open Messages, 1 unread/).click();
+        await page.getByRole("region", { name: "Your day" }).getByRole("button", { name: /^Messages, 1 unread/ }).click();
         await page.getByRole("log", { name: "Messages" }).getByRole("button").first().waitFor();
         await shot("the one unread conversation opened");
       },

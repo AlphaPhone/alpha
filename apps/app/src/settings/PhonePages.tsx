@@ -52,7 +52,7 @@ export function Network({ runtime, common }: PhoneProps) {
   return (
     <SettingsNetworkPage
       {...common}
-      backRef={settled ? common.networkBack : undefined}
+      backRef={settled ? common.generalBack : undefined}
       online={onlines[state.online]}
       reading={state.reading.read.status === "Loading"}
       scan={scans[state.scan]}

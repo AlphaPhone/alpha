@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import type { AndroidTold } from "./vocabulary.ts";
 
 export type SettingsPhonePageProps = {
@@ -7,6 +7,8 @@ export type SettingsPhonePageProps = {
   told?: AndroidTold;
   /** Goes back to General. */
   onBack?: () => void;
+  /** Binds the return to this visit of General. */
+  backRef?: SettingsPageProps["backRef"];
   /** The SIMs, carrier and telephony roles reported by the Phone app. */
   children?: ReactNode;
 };
@@ -16,9 +18,9 @@ export type SettingsPhonePageProps = {
  * them. Who holds the Home and Assistant roles is on General.
  * @model spec/app/settings/facts.md
  */
-export function SettingsPhonePage({ told, onBack, children }: SettingsPhonePageProps) {
+export function SettingsPhonePage({ told, onBack, backRef, children }: SettingsPhonePageProps) {
   return (
-    <SettingsPage title="Phone" told={told} onBack={onBack} backLabel="Back to General">
+    <SettingsPage title="Phone" told={told} onBack={onBack} backLabel="Back to General" backLayer={backRef ? "settings-general" : undefined} backRef={backRef}>
       {children}
     </SettingsPage>
   );

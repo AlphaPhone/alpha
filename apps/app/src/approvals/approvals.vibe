@@ -6,7 +6,7 @@ import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import type { Actor, Preference } from "../../gen/app__approvals__operation.ts"
 import { emergency } from "../../gen/app__approvals__operation.effect.vibe"
 import type { Claim, Journal, Result } from "../../gen/app__approvals__proposal.ts"
-import { askedAgain, decided, outstanding } from "../../gen/app__approvals__proposal.effect.vibe"
+import { decided, outstanding } from "../../gen/app__approvals__proposal.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Agent, type Device, registered, ask } from "../platform/index.vibe"
 import { Job, answer, contained, due, reacting, receipted, run, started, stop, together, Time, type SentBy } from "../runtime/index.vibe"
@@ -41,12 +41,21 @@ export interface DeskSnapshot {
   readonly forbiddenIds: readonly number[]
 }
 
+export function approvalInFront(state: Approvals.Approvals, snap: DeskSnapshot): number | undefined {
+  if (snap.context.protectedScreen || snap.context.signedIn <= 0) return undefined
+  return state.ids.find((id) => {
+    const row = Approvals.entry(state, id)
+    return row.review.showing && row.owner === snap.context.signedIn && !state.interrupted.includes(id)
+      && snap.details.get(id)?.operation === row.operation
+  }) ?? snap.forbiddenIds.find((id) => Approvals.entry(state, id).owner === snap.context.signedIn)
+}
+
 /** Holds display details, executors, context and hooks beside the approvals state machine. */
 export service ApprovalDesk {
   context(): ApprovalContext
   setContext(next: Partial<ApprovalContext>): ApprovalContext
   detail(id: number): ProposalDetail | undefined
-  register(detail: ProposalDetail): void
+  register(detail: ProposalDetail): boolean
   setHooks(hooks: ApprovalHooks): void
   hooks(): ApprovalHooks
   setNoticed(card: number, up: boolean): void
@@ -76,14 +85,19 @@ const desk = Layer.sync(ApprovalDesk, () => {
   return {
     context: () => ctx,
     setContext: (next: Partial<ApprovalContext>) => {
+      const previous = ctx.signedIn
       ctx = { ...ctx, ...next }
+      if (ctx.signedIn !== previous || ctx.protectedScreen) forbidden.clear()
       notify()
       return ctx
     },
     detail: (id: number) => details.get(id),
     register: (detail: ProposalDetail) => {
+      if (details.has(detail.id) || detail.proposalId.trim() === "") return false
+      for (const seen of details.values()) if (seen.proposalId === detail.proposalId) return false
       details.set(detail.id, detail)
       notify()
+      return true
     },
     setHooks: (hooks: ApprovalHooks) => { currentHooks = hooks },
     hooks: () => currentHooks,
@@ -142,12 +156,13 @@ const journalRecords = new Map<string, string>()
 effect function reserveRow(id: number): Event!!ApprovalDesk {
   const holder = try ApprovalDesk
   const item = holder.detail(id)
+  if (item === undefined) return { type: "reserved", id, journal: "Unwritable" }
   const custom = holder.hooks().reserve
-  if (custom !== undefined && item !== undefined) {
+  if (custom !== undefined) {
     const journal = tryPromise(() => custom(item)) catch (): Journal => "Unwritable"
     return { type: "reserved", id, journal }
   }
-  const key = item?.proposalId ?? `proposal-${id}`
+  const key = item.proposalId
   if (registered("ElizaActionJournal")) {
     const nativeJournal = tryPromise(async (): Promise<Journal> => {
       const client = createActionJournalClient()
@@ -179,7 +194,8 @@ effect function requestClaim(id: number): (Event | undefined)!!(ApprovalDesk | A
 
 effect function runProposal(id: number): Event!!ApprovalDesk {
   const item = (try ApprovalDesk).detail(id)
-  const execute = item?.execute
+  if (item === undefined) return { type: "performed", id, result: "Lost" }
+  const execute = item.execute
   if (execute === undefined) return { type: "performed", id, result: "Done" }
   const result = tryPromise(() => execute()) catch (): Result => "Lost"
   return { type: "performed", id, result }
@@ -215,36 +231,38 @@ effect function tellAgent(id: number): (Event | undefined)!!(ApprovalDesk | Appr
 
 effect function fetchWaiting(ticket: number): Event!!(ApprovalDesk | Approvals.Machine | Agent) {
   const holder = try ApprovalDesk
+  const initial = holder.snapshot()
+  const machine = try Approvals.Machine
+  const current = () => holder.context() === initial.context && !initial.context.protectedScreen && initial.context.signedIn > 0
   const custom = holder.hooks().listWaiting
   let ids: readonly string[] | undefined
-  let ok = false
-  if (custom !== undefined) {
-    const listed = tryPromise(() => custom()) catch () => undefined
-    if (listed !== undefined) { ids = listed; ok = true }
-  } else {
-    const reply = ask(Agent, HttpClientRequest.get("/api/approvals", { urlParams: { state: "pending", limit: "50" } }), WaitingReply) catch () => undefined
-    if (reply !== undefined) {
-      const rows = reply.proposals ?? reply.approvals ?? []
-      ids = rows.map((row) => row.id)
-      ok = true
+  if (current() && Approvals.canFetched(try machine.get(), ticket, "Phone")) {
+    if (custom !== undefined) {
+      ids = tryPromise(() => custom()) catch () => undefined
+    } else {
+      const reply = ask(Agent, HttpClientRequest.get("/api/approvals", { urlParams: { state: "pending", limit: "50" } }), WaitingReply) catch () => undefined
+      const rows = reply?.proposals ?? reply?.approvals
+      if (rows !== undefined && rows.length < 50 && !(reply?.proposals && reply.approvals)) ids = rows.map((row) => row.id)
     }
   }
-  const machine = try Approvals.Machine
+  const listed = new Set(ids)
+  const ok = current() && ids !== undefined && ids.length === listed.size && ids.every((id) => id.trim() !== "")
   if (Approvals.canFetched(try machine.get(), ticket, "Phone")) {
     try contained(machine.send({ type: "fetched", ticket, ok }, From.phone), "fetching waiting approvals")
   }
-  if (ok && ids !== undefined) {
+  if (ok && current()) {
     const after = try machine.get()
     for (const id of after.ids) {
       const p = Approvals.entry(after, id)
-      if (p.stage !== "Pending") continue
-      const key = holder.detail(id)?.proposalId ?? `proposal-${id}`
-      if (ids.includes(key)) {
+      const detail = initial.details.get(id)
+      if (p.stage !== "Pending" || p.owner !== initial.context.signedIn || detail?.operation !== p.operation) continue
+      const bound = () => current() && holder.detail(id) === detail
+      if (listed.has(detail.proposalId)) {
         if (Approvals.canStillWaiting(try machine.get(), id, ticket, "Phone")) {
-          try contained(machine.send({ type: "stillWaiting", id, ticket }, From.phone), "confirming pending approval")
+          try contained(machine.send({ type: "stillWaiting", id, ticket }, From.phone, bound), "confirming pending approval")
         }
       } else if (Approvals.canMissing(try machine.get(), id, ticket, "Phone")) {
-        try contained(machine.send({ type: "missing", id, ticket }, From.phone), "marking missing approval")
+        try contained(machine.send({ type: "missing", id, ticket }, From.phone, bound), "marking missing approval")
       }
     }
   }
@@ -304,15 +322,17 @@ const coordinator = started(effect {
   const holder = try ApprovalDesk
   const layers = try Layers.Machine
   const time = try Time
+  let lastCard: number | undefined
   try Stream.runForEach(machine.changes, effect () => {
-    const ctx = holder.context()
     const now = try time.now()
     try recoverPending()
+    const ctx = holder.context()
     const latest = try machine.get()
     if (latest.running === 0) {
       for (const id of latest.ids) {
-        if (Approvals.canPerform(latest, id, now, ctx.protectedScreen, ctx.signedIn, ctx.wanted, "Phone")) {
-          try contained(machine.send({ type: "perform", id, now, protectedScreen: ctx.protectedScreen, signedIn: ctx.signedIn, wanted: ctx.wanted }, From.phone), "performing claimed proposal")
+        const detail = holder.detail(id)
+        if (detail?.operation === Approvals.entry(latest, id).operation && Approvals.canPerform(latest, id, now, ctx.protectedScreen, ctx.signedIn, ctx.wanted, "Phone")) {
+          try contained(machine.send({ type: "perform", id, now, protectedScreen: ctx.protectedScreen, signedIn: ctx.signedIn, wanted: ctx.wanted }, From.phone, () => holder.context() === ctx && holder.detail(id) === detail), "performing claimed proposal")
           break
         }
       }
@@ -330,12 +350,14 @@ const coordinator = started(effect {
       }
     }
     const afterLease = try machine.get()
-    const anyCardOpen = afterLease.ids.some((id) => Approvals.entry(afterLease, id).review.showing) || holder.snapshot().forbiddenIds.length > 0
+    const card = approvalInFront(afterLease, holder.snapshot())
+    const changed = lastCard !== card
+    lastCard = card
     const layerState = try layers.get()
     const isListed = Layers.listed(layerState, approvalLayer)
-    if (anyCardOpen && !isListed) {
+    if (card !== undefined && changed && !isListed) {
       try contained(layers.send({ type: "openLayer", id: approvalLayer, kind: "SheetLayer", covers: true }), "opening approvals sheet")
-    } else if (!anyCardOpen && isListed) {
+    } else if (card === undefined && isListed) {
       try contained(layers.send({ type: "closeLayer", id: approvalLayer }), "closing approvals sheet")
     }
   })
@@ -353,13 +375,13 @@ export effect function submitProposal(detail: ProposalDetail, expires: number, o
   const machine = try Approvals.Machine
   const holder = try ApprovalDesk
   const ctx = holder.context()
-  holder.register(detail)
+  if ((try machine.get()).ids.includes(detail.id) || !holder.register(detail)) return false
   if (emergency(detail.operation)) {
     const ok = try contained(machine.send({ type: "forbid", id: detail.id, operation: detail.operation, signedIn: ctx.signedIn }, From.agent), "forbidding emergency call")
     if (ok) {
       holder.markForbidden(detail.id)
       const layers = try Layers.Machine
-      if (!Layers.listed(try layers.get(), approvalLayer)) {
+      if (!ctx.protectedScreen && holder.context() === ctx && !Layers.listed(try layers.get(), approvalLayer)) {
         try contained(layers.send({ type: "openLayer", id: approvalLayer, kind: "SheetLayer", covers: true }), "opening forbidden emergency sheet")
       }
     }
@@ -381,8 +403,8 @@ export effect function submitDirect(detail: ProposalDetail, input: { readonly me
   const machine = try Approvals.Machine
   const holder = try ApprovalDesk
   const ctx = holder.context()
-  holder.register(detail)
   if (Approvals.canStart(try machine.get(), detail.id, detail.operation, input.message, input.typed, input.automated, ctx.wanted, ctx.protectedScreen, ctx.signedIn, "Agent")) {
+    if (!holder.register(detail)) return "rejected"
     const startedOk = try contained(machine.send({
       type: "start", id: detail.id, operation: detail.operation, message: input.message, typed: input.typed,
       automated: input.automated, wanted: ctx.wanted, protectedScreen: ctx.protectedScreen, expires: input.expires, signedIn: ctx.signedIn,
@@ -425,9 +447,10 @@ export effect function setApprovalContext(next: Partial<ApprovalContext>): void!
 }
 
 /** Request the agent's pending approvals list (reconciling post-restart pending cards). */
-export effect function fetchPendingApprovals(blocked = false): boolean!!Approvals.Machine {
+export effect function fetchPendingApprovals(blocked = false): boolean!!(Approvals.Machine | ApprovalDesk) {
   const machine = try Approvals.Machine
-  if (!Approvals.canFetch(try machine.get(), blocked, "Phone")) return false
+  const ctx = (try ApprovalDesk).context()
+  if (ctx.protectedScreen || ctx.signedIn <= 0 || !Approvals.canFetch(try machine.get(), blocked, "Phone")) return false
   return try contained(machine.send({ type: "fetch", blocked }, From.phone), "requesting waiting approvals")
 }
 
@@ -440,7 +463,7 @@ export effect function recoverPending(): void!!(Approvals.Machine | ApprovalDesk
     const current = try machine.get()
     const p = Approvals.entry(current, id)
     // spec/app/approvals/proposal.md, "Story: Pick up after a restart"
-    if (outstanding(p) && askedAgain(p) !== "Reserve" && holder.detail(id) === undefined) continue
+    if (outstanding(p) && holder.detail(id)?.operation !== p.operation) continue
     if (Approvals.canRecover(current, id, "Phone")) {
       try contained(machine.send({ type: "recover", id }, From.phone), "recovering interrupted proposal")
     }

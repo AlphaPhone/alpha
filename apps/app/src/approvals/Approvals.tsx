@@ -10,7 +10,7 @@ import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
 import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { type Resident, type Shown, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { ApprovalDesk, approvalLayer } from "./approvals.vibe";
+import { ApprovalDesk, approvalInFront, approvalLayer } from "./approvals.vibe";
 import { describeProposal } from "./operation.ts";
 import { From } from "../runtime/index.vibe";
 
@@ -37,31 +37,30 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(ApprovalDesk, (found) => Effect.succeed(found))), [runtime]);
   const snap = useStore(desk);
   if (!state) return null;
-  const openIds = state.ids.filter((id) => entry(state, id).review.showing);
-  const forbiddenId = snap.forbiddenIds[0];
-  const activeId = openIds[0];
-  if (activeId === undefined && forbiddenId === undefined) return null;
+  const activeId = approvalInFront(state, snap);
+  if (activeId === undefined) return null;
+  const detail = snap.details.get(activeId);
+  if (detail === undefined) return null;
 
   const closeLayer = { type: "closeLayer", id: approvalLayer } as const;
   const dismiss = () => {
-    if (forbiddenId !== undefined) desk.dismissForbidden(forbiddenId);
+    desk.dismissForbidden(activeId);
     if (layers.can(closeLayer)) void layers.send(closeLayer);
   };
 
-  if (forbiddenId !== undefined && activeId === undefined) {
-    const detail = snap.details.get(forbiddenId);
+  if (snap.forbiddenIds.includes(activeId)) {
     return (
       <Sheet open={isTop} onOpenChange={(open) => { if (!open) dismiss(); }}>
         <SheetContent
           data-screen-withheld=""
-          title={detail?.title ?? "Emergency call"}
+          title={detail.title}
           className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
           actions={<Button variant="secondary" onClick={dismiss}>Close</Button>}
         >
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />
             <p className="text-sm text-foreground">
-              {detail?.detail || "Dial emergency services yourself."}
+              {detail.detail || "Dial emergency services yourself."}
             </p>
           </div>
         </SheetContent>
@@ -70,7 +69,6 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
   }
 
   const proposal = entry(state, activeId);
-  const detail = snap.details.get(activeId) ?? { id: activeId, proposalId: `proposal-${activeId}`, title: "Review action", detail: "", operation: proposal.operation, available: true };
   const summary = describeProposal(detail);
   const { signedIn, protectedScreen } = snap.context;
   const approveEv = { type: "approve", id: activeId, seen: proposal.review.shown, now: untimed, available: detail.available, signedIn, protectedScreen } as const;

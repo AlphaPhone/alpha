@@ -191,6 +191,11 @@ export default {
       ]
     },
     "apps/*": app,
+    "apps/site": {
+      ...app,
+      entry: [...app.entry, "enterprise/delivery/pages-entry.mjs", "enterprise/delivery/worker.mjs"],
+      project: [...app.project, "enterprise/**/*.{js,mjs}"]
+    },
     "apps/app": {
       ...app,
       entry: [...app.entry, "src/slack-browser.tsx", "src/slack-return.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts", "test/capture/run.ts", "test/capture/flows/index.ts"],

@@ -15,6 +15,7 @@ export const meta: ComponentMeta<HomeAgendaCardProps> = {
       next: { text: "Next: Design review 3:00 PM", source: "Work" },
     },
     "Not current": { mark: { kind: "Day", weekday: "Mon", day: "23" }, readLine: "Not updated since Mon 9:00 AM", item: { title: "Dentist", when: "4:00 PM – 5:00 PM" } },
+    "Overnight update": { readLine: "Updating…", item: { title: "Night train to Lyon", when: "11:00 PM – Tue, Dec 15, 1:30 AM" } },
     "Long title": { item: { title: "Quarterly planning with the whole product and design group, room 4", when: "All day" } },
   },
   play: {

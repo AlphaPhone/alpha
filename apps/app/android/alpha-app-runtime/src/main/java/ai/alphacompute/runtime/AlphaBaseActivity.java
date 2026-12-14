@@ -468,6 +468,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
             || ThinNotesObservation.fillsWalletPassField(profile, layer, role, label)
             || ThinNotesObservation.handlesFilesScan(profile, layer, role, label)
+            || ThinNotesObservation.opensNotePosition(profile, layer, role, label)
             || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
             || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
             || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)
@@ -495,6 +496,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))
             || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
+            || ThinNotesObservation.changesPageAddressEditor(profile, layer, role, label)
             || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
             || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
@@ -898,9 +900,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         if (capture != null) capture.close();
     }
 
-    private void leaveAppTask() {
-        if (isCameraCaptureTask()) finishCameraCapture();
-        else moveTaskToBack(true);
+    final boolean leaveAppTask() {
+        if (!isCameraCaptureTask()) return moveTaskToBack(true);
+        finishCameraCapture();
+        return true;
     }
 
     private void registerBackDispatcher() {
@@ -912,10 +915,11 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     leaveAppTask();
                     return;
                 }
-                String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true') { "
+                String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true'"
+                    + " || document.querySelector('[data-alpha-app-back]')) { "
                     + BACK_EVENT + "; return true; } return false; })()";
                 view.evaluateJavascript(script, handled -> {
-                    if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) {
+                    if (!"true".equals(handled) && getBridge() == bridge && bridge.getWebView() == view && isForegroundFocused()) {
                         leaveAppTask();
                     }
                 });

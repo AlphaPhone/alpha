@@ -42,6 +42,8 @@
   flex-shrink: 0;
 }
 
+.home-edit-empty { align-self: center; }
+
 .home-flex-spacer {
   min-height: 1rem;
   flex: 1 1 0%;
@@ -342,12 +344,14 @@
 
 .home-agenda-meta-row {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
 }
 
 .home-agenda-when {
-  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   font-weight: var(--weight-medium);
@@ -358,11 +362,9 @@
 }
 
 .home-agenda-aside {
-  min-width: 0;
-  flex: 1 1 0%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin-left: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   text-align: right;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);

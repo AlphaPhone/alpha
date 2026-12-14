@@ -256,14 +256,14 @@ const focus = applying(
 
 const sending = following(Model.Machine, Model.canSendChange, Model.Machine, sendChangeWhenReady)
 
-export effect function reviewName(row: number, proposed: string, unfinished: boolean, interrupted: boolean): void!!(Model.Machine | DefinitionWords) {
+export effect function reviewName(row: number, proposed: string, unfinished: boolean, interrupted: boolean): boolean!!(Model.Machine | DefinitionWords) {
   const machine = try Model.Machine
   const state = try machine.get()
   const name = proposed.trim()
-  if (state.target !== row || state.review.showing || name === "" || name.length > Model.maxName) return
+  if (state.target !== row || !Model.changeable(state) || state.removed || name === "" || name.length > Model.maxName) return false
+  if (name.length !== state.renaming && !Exit.isSuccess(try exit(machine.send({ type: "editName", chars: name.length })))) return false
   try (try DefinitionWords).rename(row, name)
-  if (name.length !== state.renaming) try ignore(machine.send({ type: "editName", chars: name.length }))
-  try ignore(machine.send({ type: "reviewChange", wanted: "Rename", unfinished, interrupted }))
+  return Exit.isSuccess(try exit(machine.send({ type: "reviewChange", wanted: "Rename", unfinished, interrupted })))
 }
 
 /** Toggle a Routine or Prompt directly from the list row switch, opening detail only when a scheduled workflow requires review before turning on. */

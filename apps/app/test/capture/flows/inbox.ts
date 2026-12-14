@@ -5,7 +5,7 @@ import type { Page } from "playwright";
 import { letter } from "../../fakes/inbox.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { awayAndBack, selectPicture } from "../steps.ts";
+import { awayAndBack, launch, selectPicture } from "../steps.ts";
 
 const list = (page: Page) => page.locator("ul[aria-label='Email messages']");
 const row = (page: Page, subject: string) => list(page).locator("button").filter({ has: page.locator("[data-inbox-subject]", { hasText: subject }) }).first();
@@ -15,7 +15,7 @@ const named = (page: Page, name: string | RegExp) => page.getByRole("button", { 
 /** Inbox opened from its tile on Home, with its first page drawn. */
 async function openInbox({ page }: Capture, drawn = true) {
   page.setDefaultTimeout(120_000);
-  await page.locator("[data-alpha-home-layer]:not([inert]) [data-home-tile='view:Inbox']").first().click();
+  await launch(page, "Inbox");
   if (drawn) await list(page).locator("button").first().waitFor();
 }
 
@@ -178,12 +178,14 @@ async function homeAgain({ press, page }: Capture) {
   await page.waitForTimeout(1500);
 }
 
+const inboxCard = (page: Page) => page.getByRole("region", { name: "Your day" }).getByRole("button", { name: /^Inbox, \d+\+? unread/ });
+
 /** Home's row of cards turned until the mail card is on screen. */
 async function mailCard(page: Page) {
   const box = await page.getByRole("region", { name: "Your day" }).boundingBox();
   if (box === null) throw new Error("Home draws no row of cards");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  const card = page.getByRole("button", { name: /^Open Inbox/ }).first();
+  const card = inboxCard(page);
   for (let turn = 0; turn < 8; turn += 1) {
     const at = await card.boundingBox();
     if (at !== null && at.x >= 0 && at.x + at.width <= 392) return;
@@ -1334,7 +1336,7 @@ const flows: Flow[] = [
       await mailCard(page);
       await shot("Home's mail card: three unread, senders and subjects");
       const release = await hold(page, "**/gmail/search**");
-      await page.getByRole("button", { name: /^Open Inbox/ }).first().click();
+      await inboxCard(page).click();
       await page.waitForTimeout(1500);
       await named(page, "Refresh").click();
       await page.waitForTimeout(600);
@@ -1350,7 +1352,7 @@ const flows: Flow[] = [
       await mailCard(page);
       await shot("the last read failed: Open to retry");
       await offline(page, false);
-      await page.getByRole("button", { name: /^Open Inbox/ }).first().click();
+      await inboxCard(page).click();
       await page.waitForTimeout(2500);
       await shot("the card opens Inbox, read again");
       await homeAgain(capture);

@@ -683,8 +683,16 @@ unchanged. The attachment sheet, a different dialog, or a verification-code
 conversation withholds the whole offer.
 It shares no address, typed value, conversation content, attachment, or send
 control.
-The packaged WebView Notes app can report the visible list heading and its public header
-buttons through the same elected Assistant gesture. Its foreground list
+The packaged WebView Notes app can report the visible list heading, its public header
+buttons and eligible rows through the same elected Assistant gesture. On a
+settled list, **Open note in position 2** opens the second row if fully visible
+and eligible. Positions count all rows of the filtered list, pinned first,
+including rows the agent cannot open. The offer carries no note words or
+stored identifiers. Only a saved, unlinked text note or checklist with content
+or a saved voice note can open this way. The owner, read, filter, shelf, row
+and revision must still match. Opening is confirmed only when that note's
+editor or voice detail is on screen with its return control.
+The foreground list
 can offer Notes options, its Notes options menu can offer New folder, and
 its open new-folder draft can offer Folder name and Cancel. An offer can
 be used once, on the activity and screen that drew it. Filling the folder
@@ -694,7 +702,9 @@ Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
-An owner-opened saved checklist can offer New item and More. Filling New
+The More menu on a new note reports **Note actions** without publishing
+draft words or offering to share, pin or delete the note.
+A saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the
 pending item. An owner edit to the pending field requires a new offer.
@@ -798,7 +808,13 @@ Its standalone Steps builder can change a schedule preset or custom day
 and fill the draft's Time using a fixed label. The time and zone stay on
 the phone. Inbox can choose which mailbox folder to show. On the same loaded
 mailbox, Inbox can open Search email, fill its visible Search mail draft and
-go Back to inbox. The owner submits a search. The elected Assistant carries these
+go Back to inbox. The owner submits a search. Once the submitted results
+have loaded, even when empty, Ask Alpha can replace the local draft with
+a nonempty search, press Clear search on a nonempty field or go Back to inbox.
+The offer omits the query and result rows. Clearing an unsubmitted draft
+leaves the folder read alone. Clearing after submission or going Back waits
+for the same mailbox and folder to load and draw the first page. Clear keeps
+the empty field open. Neither action submits another search. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
@@ -813,6 +829,10 @@ can offer Back to albums. The button returns through the current album's
 own handler and confirms when the Albums list has loaded. The offer follows
 the visible album while it is in front and carries no album name, media
 name, count or image.
+In the standalone library viewer, a loading preview, a failed preview and
+hidden controls have fixed descriptions. None offers a button or discloses
+the media, its position or a read error. Showing the controls again restores
+the current viewer's ordinary offer.
 The native Alpha OS Settings hub reports its Alpha OS heading and offers
 its visible Account, AI engine & API keys, Passwords & autofill, System
 updates, Local AI, Phone Use, Notification summaries, Device & privacy,
@@ -999,13 +1019,16 @@ the signed Photos viewer can offer **Video position** as a field. The
 offer omits the time and file details. Photos accepts seconds to the
 nearest tenth and confirms the seek on that same player and slider.
 Settings can open
-General, Display, Sound, Battery, Notifications, About, and Licenses, fill
+General, Display, Sound, Battery, Notifications, Phone on an Alpha image,
+About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
-search. On their General route, the standalone Sound, Battery and
-Notifications screen reports contain only the fixed page title and Back
+search. On their General route, the standalone Sound, Battery,
+Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
-opened from App permissions goes back to Privacy.
+opened from App permissions goes back to Privacy. From Privacy, Ask Alpha
+can open the visible Inbox and Calendar rows and return to Privacy.
+It cannot read or change the owner's sharing choices there.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. The ordinary Messages list after its read can offer New message.
 On Android that press can wait up to four seconds for protected local
@@ -1029,7 +1052,10 @@ codes, account credentials or private financial alerts withholds its offer. A re
 the Back offer. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
-light write. Browser can fill a blank tab's address and open a new tab
+light write. During ordinary standalone video recording, the only public
+state is **Recording video**. No timer value, picture, sound, control or
+action leaves the viewfinder. Starting and stopping stay with the owner.
+Browser can fill a blank tab's address and open a new tab
 through its own controls. On an uncovered normal blank launcher tab,
 **Edit address** opens the empty **Address** editor even when the bar
 shows a hint. Filling that field, pressing **Clear address** and then
@@ -1037,9 +1063,15 @@ shows a hint. Filling that field, pressing **Clear address** and then
 On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
-the same tab and page, if any. The screen offer withholds original and draft
+the same tab and page, if any. When Edit address, Clear address or Cancel
+editing is bound to a loaded or failed page, the standalone app allows
+up to four seconds for that exact visit to confirm the result. It checks
+the original action without pressing again. A replaced visit or an expired
+deadline cannot confirm a change. The screen offer withholds original and draft
 addresses, suggestions and page contents. The owner submits the address.
-In standalone Browser, a normal tab offers Menu once it has settled
+In standalone Browser, a normal tab can report **Loading page** while
+navigation is in progress, without an address, page content or actions.
+A normal tab offers Menu once it has settled
 blank or committed a secure page. Both the menu and the switcher can open a
 new normal tab at its blank Address editor, keeping the previous tabs and
 their pages. Close menu and Back to page from the Library return to the
@@ -1225,8 +1257,19 @@ remain with the owner, including inline reviews in the launcher.
 
 In that standalone React app, Ask Alpha can open a visible routine by
 position, press **Edit steps** when the current version can be edited,
-and fill **Name** in the local draft. The offer omits routine names,
+and fill **Name** in the local draft. On idle routine details,
+**Back to workflows** returns to the same owner's list and filters.
+Opening an editor or review retires that offer. The offer omits routine names,
 step text, versions and identifiers. Only the owner can save the edit.
+On the details of an idle editable routine, Ask Alpha can open
+**Workflow actions** and choose **Change**. When run history is shown,
+only the owner can open that menu.
+Ask Alpha can fill **Workflow name** in the local rename draft or press
+**Cancel**. Once the owner types in the draft, replacing the text or
+discarding it requires approval for the exact field and replacement
+or for that cancellation. This stays true after an approved edit.
+Another keystroke retires the offer even if it restores the old text.
+Only the owner can submit the rename, save it or remove the workflow.
 Closing an editor, changing the owner or replacing the draft retires
 its controls.
 
@@ -1504,7 +1547,11 @@ the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
 outcome in its answer. If an explicit named press or fill for a signed
 Alpha app has no live offer, Core says it cannot see the active app screen
-or asks the owner to turn on See screen. For an explicit request to describe
+or asks the owner to turn on See screen. If the app offers a current public
+heading and explicitly offers no controls, Core can still describe the
+heading. It answers a named press or fill locally by saying the control
+is unavailable. It neither sends the request to chat nor retries the action.
+For an explicit request to describe
 the active screen, Core requires visible text or labeled controls from the
 current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. When a signed app has a current offer, Core answers
@@ -1971,7 +2018,10 @@ fields. When peer support has not yet loaded or failed transiently on this
 connection, Alpha re-checks `/api/status` before refusing; when the peer does
 not take optional turn-context fields, Alpha refuses to post a turn carrying a
 reviewed email or voice-note transcript rather than concatenating untrusted
-data into `text` or silently dropping the attachment. A turn sent with only
+data into `text` or silently dropping the attachment. If Alpha cannot confirm
+support, the words and the chip stay in the same draft for the same owner
+and open item. A later attempt still checks the current item and the agent
+before sending. A turn sent with only
 the reviewed email or transcript draws no empty bubble of the owner's, live
 or read again from history.
 

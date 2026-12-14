@@ -1,7 +1,9 @@
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Route } from "playwright";
 import type { FakeEvent } from "../../fakes/calendar.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { agentOpens, asLauncher, asksAlpha, hold, homeAgain, homeOf, openApps, raiseTextAsk, steady, tell, touch } from "./shell.ts";
+import { launch } from "../steps.ts";
+import { agentOpens, askSheet, asLauncher, asksAlpha, closeAskOverEdit, hold, homeAgain, homeOf, homeWithoutDrawer, openAddSheet, raiseTextAsk, steady, tell, touch } from "./shell.ts";
+import { assistantLaunch, assistantVisit } from "./startup.ts";
 
 /** The tile of `id` on Home: `view:Notes`, or `app:` and an installed app's package and activity. */
 const tileOf = (page: Page, id: string) => page.locator(`[data-home-tile="${id}"]`);
@@ -57,14 +59,7 @@ const briefReady = (world: PhoneWorld) => {
   };
 };
 
-async function openWalletAndReopenApps(page: Page, drawer: Locator, button: Locator, shot: Capture["shot"], press: Capture["press"], reopenedLabel: string) {
-  await button.click();
-  await drawer.waitFor({ state: "hidden" });
-  await shot("Wallet opened from Apps");
-  await press("home");
-  await openApps(page);
-  await shot(reopenedLabel);
-}
+const installedClock = (page: Page) => tileOf(page, "app:org.fixture.clock/org.fixture.clock.Main");
 
 /** Home saved with Notes and the phone's Clock and Mail beside Phone and Messages. */
 function withInstalledTiles(world: PhoneWorld) {
@@ -90,6 +85,30 @@ function reminderToday(id: string, title: string, minutes: number) {
 /** The card of Home's row whose name starts with `name`. */
 const cardOf = (page: Page, name: RegExp) => page.getByRole("region", { name: "Your day" }).getByRole("button", { name });
 
+async function refreshInbox(page: Page, answer: (route: Route) => Promise<void>) {
+  await page.getByRole("button", { name: "Mail options", exact: true }).click();
+  const refresh = page.getByRole("menuitem", { name: "Refresh", exact: true });
+  await refresh.and(page.locator(':not([aria-disabled="true"])')).waitFor();
+  const search = "**/gmail/search**";
+  await page.route(search, answer);
+  await Promise.all([page.waitForRequest(search), refresh.click()]);
+}
+
+async function checkAgendaStatus(card: Locator, label: string) {
+  const mark = card.getByText(label, { exact: true });
+  await mark.waitFor({ timeout: 30_000 });
+  if (!await mark.evaluate((node) => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)) {
+    throw new Error(`The agenda clipped ${label}`);
+  }
+}
+
+/** The Home agenda's lead title is a line of its own. A mention in Next does not count. */
+export function agendaCard(page: Page, title?: string, overdue?: number) {
+  const card = page.getByRole("region", { name: "Your day" }).getByRole("button").and(page.locator('[data-home-card="agenda"]'));
+  const lead = title === undefined ? card : card.filter({ has: page.getByText(title, { exact: true }) });
+  return overdue === undefined ? lead : lead.filter({ has: page.getByRole("img", { name: `${overdue} overdue`, exact: true }) });
+}
+
 /** A train of the agent's calendar from 11:20 tonight to half past two, made from `first`. */
 function lateTrain(first: FakeEvent | undefined): FakeEvent {
   if (first === undefined) throw new Error("the agent's calendar holds no event to copy");
@@ -109,8 +128,9 @@ async function nearMidnight({ page, home: toHome }: Capture) {
 
 /** Ask Alpha's sheet raised over Home from its bar. */
 async function raiseAsk(page: Page) {
-  await page.getByRole("button", { name: "Open conversation" }).first().click();
-  await page.getByRole("textbox", { name: "Message Alpha" }).waitFor();
+  const sheet = askSheet(page);
+  if (!await sheet.isVisible()) await page.getByRole("button", { name: "Open conversation" }).first().click();
+  await sheet.getByRole("textbox", { name: "Message Alpha" }).waitFor();
   await page.waitForTimeout(700);
 }
 
@@ -190,7 +210,11 @@ export const home: AreaFlows = {
         'spec/app/home/tiles.md, "Story: See what waits in an app"',
       ],
       async run({ page, shot }) {
-        await hold(page, tileOf(page, "view:Settings"));
+        await hold(page, tileOf(page, "view:Notes"));
+        for (const app of ["Clock", "Reminders", "Telegram", "Slack"]) {
+          await page.getByRole("button", { name: `Remove ${app}`, exact: true }).and(page.locator(":enabled")).press("Enter");
+          await tileOf(page, `view:${app}`).waitFor({ state: "detached" });
+        }
         await page.getByRole("button", { name: "Add to Home" }).click();
         const sheet = page.getByRole("dialog", { name: "Add to Home" });
         await sheet.waitFor();
@@ -200,6 +224,7 @@ export const home: AreaFlows = {
         await sheet.getByRole("button", { name: "Slack", exact: true }).click();
         await sheet.waitFor({ state: "hidden" });
         await shot("nothing left: the sheet closed");
+        if (!await page.getByRole("button", { name: "Add to Home" }).isDisabled()) throw new Error("Nothing remains to add");
         await shot("Add to Home has nothing to offer");
         await page.getByRole("button", { name: "Done" }).click();
         await page.mouse.move(195, 600);
@@ -233,18 +258,29 @@ export const home: AreaFlows = {
     },
     {
       id: "apps-search",
-      title: "Apps: search by name, then open one",
-      stories: ['spec/app/home/drawer.md, "Story: Find an installed app by name"'],
+      title: "No Apps search on Home: add Wallet, open it and come back",
+      stories: [
+        'spec/app/home/index.md, "Story: Find an installed app in Apps"',
+        'spec/app/home/index.md, "Story: Keep my apps on Home"',
+        'spec/app/home/index.md, "Story: Open an app"',
+      ],
       async run({ page, shot, press }) {
-        const drawer = await openApps(page);
-        await shot("Apps");
-        const search = drawer.getByRole("searchbox", { name: "Search apps" });
-        await search.fill("re");
-        await shot("searching re");
-        await search.fill("zzz");
-        await shot("no app matches");
-        await search.fill("wal");
-        await openWalletAndReopenApps(page, drawer, drawer.getByRole("button", { name: /Wallet/ }).first(), shot, press, "Apps again: the search cleared");
+        await homeWithoutDrawer(page);
+        const sheet = await openAddSheet(page);
+        const wallet = sheet.getByRole("button", { name: "Wallet", exact: true });
+        await wallet.waitFor();
+        if (await sheet.locator("[data-home-add-row]").count() !== 1) throw new Error("Only Wallet is absent from the default tiles");
+        await shot("Add to Home offers Wallet alone");
+        await wallet.click();
+        await sheet.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Done" }).click();
+        await launch(page, "Wallet");
+        await page.getByRole("region", { name: "Wallet" }).waitFor();
+        await shot("Wallet opened from its new tile");
+        await homeAgain(page, press);
+        await homeWithoutDrawer(page);
+        await tileOf(page, "view:Wallet").waitFor();
+        await shot("Wallet stays on Home without an Apps drawer");
       },
     },
     {
@@ -262,89 +298,80 @@ export const home: AreaFlows = {
     },
     {
       id: "apps-drawer",
-      title: "Apps: the phone's apps, a menu, App info, Add to Home",
+      title: "Home shows saved installed tiles without an Apps drawer or menu",
       stories: [
         'spec/app/home/index.md, "Story: Find an installed app in Apps"',
-        'spec/app/home/drawer.md, "Story: Act on an installed app from its menu"',
+        'spec/app/home/index.md, "Story: Edit Home"',
         'spec/app/home/apps.md, "Story: Know what is installed"',
-        'spec/app/home/android.md, "Story: Ask Android one thing at a time"',
       ],
-      phone: (world) => {
-        world.launcher.apps.push(
-          { packageName: "org.fixture.weather", activityName: "org.fixture.weather.Main", label: "Weather Forecast and Radar Live" },
-          { packageName: "org.fixture.bank", activityName: "org.fixture.bank.Main", label: "Bank" },
-        );
-      },
+      phone: withInstalledTiles,
       async run({ page, shot, press }) {
-        const drawer = await openApps(page);
-        await shot("Apps: the phone's apps and Alpha's not on Home");
-        const search = drawer.getByRole("searchbox", { name: "Search apps" });
-        await search.fill("clo");
-        await shot("searching clo");
-        await search.fill("org.fixture.mail");
-        await shot("found by its package");
-        await search.fill("zzz");
-        await shot("no app matches");
-        await search.fill("");
-        await hold(page, drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }));
-        const menu = page.getByRole("menu", { name: "Clock" });
-        await menu.waitFor();
-        await shot("Clock's menu: Add to Home and App info");
-        await menu.getByRole("menuitem", { name: "App info" }).click();
-        await shot("App info handed to Android");
-        await hold(page, drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }));
-        await page.getByRole("menu", { name: "Clock" }).getByRole("menuitem", { name: "Add to Home" }).click();
-        await drawer.waitFor({ state: "hidden" });
-        await shot("Clock added to Home");
-        await openApps(page);
-        await hold(page, drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }));
-        await page.getByRole("menu", { name: "Clock" }).waitFor();
-        await shot("Clock's menu says On Home");
+        const clock = installedClock(page);
+        await clock.waitFor();
+        await homeWithoutDrawer(page);
+        await shot("Saved Clock and Mail tiles without an Apps button");
+        await hold(page, clock);
+        await page.getByRole("button", { name: "Done" }).waitFor();
+        if (await page.getByRole("menu", { name: "Clock" }).count()) throw new Error("Holding Clock opened its Apps menu");
+        await shot("Holding an installed tile edits Home");
+        await page.getByRole("button", { name: "Add to Home" }).click();
+        const sheet = page.getByRole("dialog", { name: "Add to Home" });
+        await sheet.getByRole("button", { name: "Wallet", exact: true }).waitFor();
+        if (await sheet.getByText(/Weather Forecast and Radar Live/).count()) throw new Error("Add to Home offered an installed app");
+        await shot("Only Alpha apps are offered, even with Weather installed");
         await press("back");
-        await shot("Back closed the menu, Apps stays");
-        await search.fill("wal");
-        await openWalletAndReopenApps(page, drawer, drawer.getByRole("button", { name: /^Open Wallet/ }), shot, press, "Apps again: search cleared");
+        await sheet.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Done" }).click();
+        await homeWithoutDrawer(page);
       },
     },
     {
       id: "apps-unreadable",
-      title: "Apps could not be read, then Try again",
+      title: "Home loses the phone's apps on a failed read and recovers on a change",
       stories: [
         'spec/app/home/index.md, "Story: Find an installed app in Apps"',
         'spec/app/home/index.md, "Story: Hear what went wrong where I am"',
         'spec/kit/read.md, "Story: Read from outside"',
       ],
-      phone: (world) => {
-        world.launcher.unlisted = true;
-      },
+      phone: withInstalledTiles,
       async run({ page, shot, onPhone }) {
-        const drawer = await openApps(page, false);
-        await drawer.getByText("Apps could not be read.").waitFor();
-        await shot("Apps could not be read, Try again");
-        await drawer.getByRole("button", { name: "Try again" }).click();
-        await page.waitForTimeout(1500);
-        await shot("Try again: still unreadable");
+        const clock = installedClock(page);
+        const notice = page.locator("[data-alpha-toast-region]").filter({ hasText: "Couldn't read your apps" }).first();
+        await clock.waitFor();
+        await onPhone((world) => {
+          world.launcher.unlisted = true;
+          world.launcher.changed();
+        });
+        await clock.waitFor({ state: "detached" });
+        await notice.waitFor();
+        await homeWithoutDrawer(page);
+        await shot("Android could not list the apps: installed tiles leave and Home says so");
+        await notice.waitFor({ state: "hidden" });
         await onPhone((world) => {
           world.launcher.unlisted = false;
+          world.launcher.changed();
         });
-        await drawer.getByRole("button", { name: "Try again" }).click();
-        await drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }).waitFor();
-        await shot("Try again once Android answers: the phone's apps listed");
+        await clock.waitFor();
+        await shot("On the next change Android answers and the saved Clock returns");
       },
     },
     {
       id: "apps-empty",
-      title: "Apps with nothing to list",
-      stories: ['spec/app/home/index.md, "Story: Find an installed app in Apps"'],
-      phone: (world) => {
-        localStorage.setItem("alpha.home.tiles", JSON.stringify({ version: 1, tiles: ["Phone", "Messages", "Contacts", "Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings", "Clock", "Reminders", "Wallet", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) }));
-        world.launcher.apps = [];
-      },
-      async run({ page, shot }) {
-        await shot("every one of Alpha's apps on Home");
-        const drawer = await openApps(page, false);
-        await drawer.getByText("No apps").waitFor();
-        await shot("Apps: No apps");
+      title: "An empty Android catalog leaves Alpha's tiles alone",
+      stories: ['spec/app/home/index.md, "Story: Find an installed app in Apps"', 'spec/app/home/apps.md, "Story: Know what is installed"'],
+      phone: withInstalledTiles,
+      async run({ page, shot, onPhone }) {
+        await installedClock(page).waitFor();
+        await shot("Home with saved installed tiles");
+        await onPhone((world) => {
+          world.launcher.apps = [];
+          world.launcher.changed();
+        });
+        await page.locator('[data-home-tile^="app:"]').first().waitFor({ state: "detached" });
+        await tileOf(page, "view:Notes").waitFor();
+        await homeWithoutDrawer(page);
+        if (await page.getByText("Couldn't read your apps").count()) throw new Error("An empty list was treated as a failure");
+        await shot("Home keeps Notes with no installed apps and no drawer");
       },
     },
     {
@@ -359,7 +386,7 @@ export const home: AreaFlows = {
       ],
       phone: withInstalledTiles,
       async run({ page, shot, onPhone }) {
-        const clock = tileOf(page, "app:org.fixture.clock/org.fixture.clock.Main");
+        const clock = installedClock(page);
         await clock.waitFor();
         await shot("Home with the phone's Clock and Mail");
         await clock.click();
@@ -392,22 +419,31 @@ export const home: AreaFlows = {
     },
     {
       id: "drawer-notice",
-      title: "A refused opening told inside Apps",
+      title: "A refused installed tile opens on retry after the notice clears",
       stories: [
         'spec/app/home/index.md, "Story: Hear what went wrong where I am"',
         'spec/app/home/index.md, "Story: Open an app"',
       ],
-      phone: (world) => {
-        world.launcher.refusing.set("org.fixture.clock", "failed");
-      },
-      async run({ page, shot, press }) {
-        const drawer = await openApps(page, false);
-        await drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }).click();
-        await drawer.getByText(/Couldn't open Clock/).waitFor();
-        await shot("Couldn't open Clock, said in Apps");
-        await press("back");
-        await openApps(page);
-        await shot("Apps reopened without the old notice");
+      phone: withInstalledTiles,
+      async run({ page, shot, onPhone }) {
+        const clock = installedClock(page);
+        const notice = page.locator("[data-alpha-toast-region]").filter({ hasText: "Couldn't open Clock" }).first();
+        await clock.waitFor();
+        await onPhone((world) => {
+          world.launcher.refusing.set("org.fixture.clock", "failed");
+        });
+        await clock.click();
+        await notice.waitFor();
+        await homeWithoutDrawer(page);
+        await shot("Couldn't open Clock, said on Home");
+        await notice.waitFor({ state: "hidden" });
+        await onPhone((world) => {
+          world.launcher.refusing.delete("org.fixture.clock");
+        });
+        await clock.click();
+        await page.waitForFunction(() => (globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.launcher.opened.filter((app) => app === "org.fixture.clock").length === 2);
+        await shot("Clock handed to Android again without the old notice");
+        if (await notice.isVisible()) throw new Error("Clock's refusal persisted on a successful retry");
       },
     },
     {
@@ -506,7 +542,7 @@ export const home: AreaFlows = {
         world.reminders.version = 1;
       },
       async run({ page, shot, press }) {
-        const card = cardOf(page, /^Open overdue reminder:/);
+        const card = agendaCard(page, "Call the dentist", 1);
         await card.waitFor({ timeout: 30_000 });
         await shot("the agenda: overdue reminder, and Next under it");
         await card.click();
@@ -529,9 +565,8 @@ export const home: AreaFlows = {
         await page.route("**/api/lifeops/calendar/**", (route) => route.abort("connectionreset"));
         await page.reload({ waitUntil: "domcontentloaded" });
         await capture.home();
-        await cardOf(page, /^Open overdue reminder:/).waitFor({ timeout: 30_000 });
-        await page.waitForTimeout(4000);
-        await shot("the agent's calendar could not be read: the overdue reminder's card has no mark");
+        await agendaCard(page, "Call the dentist", 1).getByText("Not up to date", { exact: true }).waitFor({ timeout: 30_000 });
+        await shot("the agent's calendar could not be read: the overdue reminder marked");
       },
     },
     {
@@ -545,14 +580,13 @@ export const home: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        const card = cardOf(page, /Buy stamps/);
+        const card = agendaCard(page, "Buy stamps");
         await card.waitFor({ timeout: 30_000 });
         await shot("a reminder not yet due leads: its day, Reminder beside it");
         await page.route("**/api/lifeops/calendar/**", (route) => route.abort("connectionreset"));
         await page.reload({ waitUntil: "domcontentloaded" });
         await capture.home();
-        await card.waitFor({ timeout: 30_000 });
-        await page.waitForTimeout(4000);
+        await card.getByText("Not up to date", { exact: true }).waitFor({ timeout: 30_000 });
         await shot("the agent's calendar could not be read: the reminder marked");
       },
     },
@@ -564,12 +598,12 @@ export const home: AreaFlows = {
         const { page, shot, world } = capture;
         world.calendar.events.splice(0, world.calendar.events.length, { ...lateTrain(world.calendar.events[0]), provider: "google" });
         await nearMidnight(capture);
-        await cardOf(page, /^Open calendar event: Night train/).waitFor({ timeout: 60_000 });
+        await agendaCard(page, "Night train to Lyon").waitFor({ timeout: 60_000 });
         await shot("11:57 PM: the train on Google's calendar leads");
         world.calendar.feedState = "unavailable";
         world.calendar.events.splice(0);
         await page.clock.fastForward("04:00");
-        await cardOf(page, /^Open calendar event: Night train/).waitFor({ state: "hidden", timeout: 30_000 });
+        await agendaCard(page, "Night train to Lyon").waitFor({ state: "hidden", timeout: 30_000 });
         await page.waitForTimeout(1500);
         await shot("past midnight, Google unreachable: the train still running is gone from the agenda");
       },
@@ -583,7 +617,7 @@ export const home: AreaFlows = {
         if (first !== undefined) world.telephony.calls.push({ ...first, id: 91, date: first.date - 9 * 60_000 });
       },
       async run({ page, shot }) {
-        const card = cardOf(page, /^Open Phone/).first();
+        const card = cardOf(page, /^Phone,/).first();
         await card.waitFor({ timeout: 30_000 });
         await inSight(page, card);
         await shot("the Phone card: one number's two missed calls as one row, Missed · 2");
@@ -591,44 +625,49 @@ export const home: AreaFlows = {
     },
     {
       id: "apps-profiles",
-      title: "Apps of a work and a private profile in the drawer",
-      stories: ['spec/app/home/index.md, "Story: Find an installed app in Apps"'],
-      phone: (world) => {
-        const [clock] = world.launcher.apps;
-        if (clock === undefined) return;
-        world.launcher.apps.push({ ...clock, user: "10", profile: "work" },
-          { packageName: "org.fixture.sheets", activityName: "org.fixture.sheets.Main", label: "Sheets", user: "10", profile: "work" },
-          { packageName: "org.fixture.diary", activityName: "org.fixture.diary.Main", label: "Diary", user: "11", profile: "private", locked: true });
-      },
+      title: "The work profile's Clock cannot stand in for a saved personal tile",
+      stories: ['spec/app/home/index.md, "Story: Find an installed app in Apps"', 'spec/app/home/apps.md, "Story: Know what is installed"'],
+      phone: withInstalledTiles,
       async run({ page, shot, onPhone }) {
-        const drawer = await openApps(page, false);
-        await drawer.getByRole("button", { name: /Diary/ }).waitFor();
-        await shot("a work profile's apps named Work, a locked private space's Private, locked");
+        const clock = installedClock(page);
+        await clock.waitFor();
+        await shot("A saved personal Clock");
         await onPhone((world) => {
-          world.launcher.apps.push({ packageName: "org.fixture.sheets", activityName: "org.fixture.sheets.Main", label: "Sheets", user: "12", profile: "work" });
+          world.launcher.apps = world.launcher.apps.filter((app) => app.packageName !== "org.fixture.clock");
+          world.launcher.apps.push(
+            { packageName: "org.fixture.clock", activityName: "org.fixture.clock.Main", label: "Clock", user: "10", profile: "work" },
+            { packageName: "org.fixture.diary", activityName: "org.fixture.diary.Main", label: "Diary", user: "11", profile: "private", locked: true },
+          );
           world.launcher.changed();
         });
-        await drawer.getByRole("button", { name: /Sheets.*profile 12/ }).waitFor();
-        await shot("the same app in two work profiles, told apart by its profile");
+        await clock.waitFor({ state: "detached" });
+        await homeWithoutDrawer(page);
+        if (await page.locator('[data-home-tile^="app:"]').count() !== 1) throw new Error("Only the saved Mail tile should remain");
+        await shot("Work Clock and locked Diary stay off Home");
+        await onPhone((world) => {
+          world.launcher.apps.push({ packageName: "org.fixture.clock", activityName: "org.fixture.clock.Main", label: "Clock" });
+          world.launcher.changed();
+        });
+        await clock.waitFor();
+        await shot("The personal tile returns alongside Mail");
       },
     },
     {
       id: "apps-add-unsaved",
-      title: "Add to Home from an app's menu, and the phone's storage full",
-      stories: ['spec/app/home/index.md, "Story: Find an installed app in Apps"', 'spec/app/home/index.md, "Story: Hear what went wrong where I am"'],
+      title: "Add to Home with full storage restores the choice and reports the failure",
+      stories: ['spec/app/home/index.md, "Story: Keep my apps on Home"', 'spec/app/home/index.md, "Story: Hear what went wrong where I am"'],
       async run({ page, shot, onPhone }) {
         await onPhone(tilesFull);
-        const drawer = await openApps(page, false);
-        const clock = drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ });
-        await hold(page, clock);
-        await page.getByRole("menu", { name: "Clock" }).getByRole("menuitem", { name: "Add to Home" }).click();
-        await page.waitForTimeout(800);
-        await shot("Add to Home could not be saved: Apps closed, and told over Home");
-        await page.waitForTimeout(1000);
-        if (!(await drawer.isVisible())) await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await hold(page, clock);
-        await page.getByRole("menu", { name: "Clock" }).waitFor();
-        await shot("Clock's menu still offers Add to Home: it is not on Home");
+        const sheet = await openAddSheet(page);
+        const wallet = sheet.getByRole("button", { name: "Wallet", exact: true });
+        await wallet.click();
+        await sheet.waitFor({ state: "hidden" });
+        await page.getByRole("alert").filter({ hasText: "Couldn't save your change to Home" }).waitFor();
+        await tileOf(page, "view:Wallet").waitFor({ state: "detached" });
+        await shot("Home reports the failed save in the edit bar");
+        await page.getByRole("button", { name: "Add to Home" }).click();
+        await wallet.waitFor();
+        await shot("Wallet is offered again");
       },
     },
     {
@@ -650,16 +689,16 @@ export const home: AreaFlows = {
       async run(capture) {
         const { page, shot, world, press } = capture;
         await nearMidnight(capture);
-        const card = cardOf(page, /^Open calendar event: Night train/);
+        const card = agendaCard(page, "Night train to Lyon");
         await card.waitFor({ timeout: 60_000 });
         await shot("11:57 PM: the night train, read tonight");
         world.calendar.silent = true;
         await page.clock.fastForward("04:00");
-        await page.getByText(/^Not updated since/).first().waitFor({ timeout: 20_000 });
-        await shot("past midnight, the new read unanswered: Not updated since");
+        await checkAgendaStatus(card, "Updating…");
+        await shot("past midnight, the new read unanswered: Updating…");
         await page.clock.fastForward("01:00");
-        await page.getByText("Open Calendar to retry").first().waitFor({ timeout: 30_000 });
-        await shot("the read ran out: Open Calendar to retry");
+        await checkAgendaStatus(card, "Not up to date");
+        await shot("the read ran out: Not up to date");
         world.calendar.silent = false;
         await card.click();
         await page.waitForTimeout(2000);
@@ -688,16 +727,14 @@ export const home: AreaFlows = {
         await shot("the brief card opened Workflows");
         await press("home");
         await open("Inbox");
-        await page.waitForTimeout(2500);
-        await page.route((url) => url.pathname.includes("/gmail/"), (route) => route.fulfill({ status: 503, body: "{}" }));
-        await page.getByRole("button", { name: "Refresh", exact: true }).first().click();
+        await refreshInbox(page, (route) => route.fulfill({ status: 503, body: "{}" }));
         await page.waitForTimeout(2500);
         await shot("Refresh could not read the mail again");
         await press("home");
         await homeOf(page).first().waitFor();
-        const mail = page.getByRole("region", { name: "Your day" }).getByRole("button").filter({ hasText: /unread/ }).first();
+        const mail = cardOf(page, /^Inbox, \d+\+? unread/);
+        await mail.getByText(/^Open to retry/).waitFor();
         await inSight(page, mail);
-        await page.waitForTimeout(800);
         await shot("the mail card: not up to date, open to retry");
       },
     },
@@ -725,19 +762,31 @@ export const home: AreaFlows = {
         await raiseAsk(page);
         await shot("the Ask sheet beside Home");
         await hold(page, tileOf(page, "view:Notes"));
-        await page.getByRole("button", { name: "Done" }).waitFor();
+        const done = page.getByRole("button", { name: "Done", exact: true });
+        await done.waitFor();
         await shot("a long press beside the quiet Ask sheet: editing");
         await page.getByRole("button", { name: "Add to Home" }).click();
         const sheet = page.getByRole("dialog", { name: "Add to Home" });
         await sheet.waitFor();
         await shot("Add to Home beside Ask: Ask Alpha still usable");
+        const reportKeyboard = (shown: boolean) => page.evaluate((keyboard) => {
+          window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard } }));
+        }, shown);
         await page.getByRole("textbox", { name: "Message Alpha" }).click();
+        await reportKeyboard(true);
         await sheet.waitFor({ state: "hidden" });
-        await page.getByRole("button", { name: "Done" }).waitFor({ state: "hidden" });
+        await done.waitFor({ state: "hidden" });
+        await page.locator('[inert][data-screen-shown] [data-home-tile="view:Notes"]').waitFor();
         await shot("a press on Ask Alpha closed the sheet; the edit waits underneath");
+        await reportKeyboard(false);
+        await done.waitFor();
+        await askSheet(page).waitFor();
+        await shot("keyboard put away: editing resumed beside Ask Alpha");
         await press("back");
+        await askSheet(page).waitFor({ state: "hidden" });
+        await done.waitFor();
         await press("back");
-        await page.waitForTimeout(600);
+        await done.waitFor({ state: "hidden" });
         await raiseAsk(page);
         await tileOf(page, "app:org.fixture.clock/org.fixture.clock.Main").click();
         await page.waitForTimeout(800);
@@ -745,19 +794,17 @@ export const home: AreaFlows = {
         await tileOf(page, "view:Notes").click();
         await page.getByRole("heading", { name: "Notes", level: 1 }).waitFor();
         await page.waitForTimeout(800);
-        await shot("Notes opened beside Ask: Ask Alpha lowered to rest");
+        await askSheet(page).waitFor();
+        await shot("Notes opened beside Ask Alpha");
         await homeAgain(page, press);
         await raiseAsk(page);
-        const drawer = await openApps(page);
-        await shot("Apps beside the Ask sheet");
-        await drawer.getByRole("button", { name: "Close apps" }).click();
-        await drawer.waitFor({ state: "hidden" });
-        await shot("Apps closed: Ask still open");
-        const flows = page.getByRole("region", { name: "Your day" }).getByRole("button").filter({ hasText: /Monthly statement|workflow/i }).first();
+        await homeWithoutDrawer(page);
+        await shot("Back on Home beside Ask without an Apps drawer");
+        const flows = cardOf(page, /^Workflows\b/);
         await inSight(page, flows);
         await shot("the Workflows card beside the Ask sheet");
         await flows.click();
-        await page.waitForTimeout(1500);
+        await page.locator('[data-alpha-view="Workflows"]').waitFor();
         await shot("the card opened Workflows from beside Ask");
       },
     },
@@ -776,24 +823,23 @@ export const home: AreaFlows = {
         await edit();
         await shot("editing Home: no Apps tile, so Apps cannot open over the edit");
         await raiseAsk(page);
-        await shot("Ask Alpha raised over the edit, its controls covered");
+        await done.waitFor();
+        await shot("Ask Alpha raised with the edit bar still available");
         await press("back");
         await done.waitFor();
         await shot("Back lowered Ask Alpha: still editing");
         await raiseTextAsk(page, onPhone, 600);
         await shot("Android's Ask Alpha over Home");
-        await page.getByRole("button", { name: "Close Ask Alpha" }).click();
-        await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor({ state: "hidden" });
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).waitFor();
-        await page.waitForTimeout(600);
-        await shot("closed: editing has ended, the badges and the Apps tile back");
+        await closeAskOverEdit(page);
+        await shot("Editing has ended and the badges are back");
         await edit();
         agentOpens(capture, "Calendar", "Opening Calendar.");
         await tell(page, "Open my calendar");
+        await page.locator('[data-alpha-view="Calendar"]').waitFor();
         await shot("the agent opened Calendar over the edit");
         await press("home");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).waitFor();
-        await page.waitForTimeout(600);
+        await homeWithoutDrawer(page);
+        await done.waitFor({ state: "hidden" });
         await shot("Home again: the app opened ended the edit");
       },
     },
@@ -818,8 +864,8 @@ export const home: AreaFlows = {
         const train = lateTrain(world.calendar.events[0]);
         world.calendar.events.splice(0, world.calendar.events.length, off === "phone" ? train : { ...train, provider: "google" });
         await nearMidnight(capture);
-        const agent = cardOf(page, /^Open calendar event: Night train/);
-        const phone = cardOf(page, /^Open calendar event: Late film/);
+        const agent = agendaCard(page, "Night train to Lyon");
+        const phone = agendaCard(page, "Late film at the Roxy");
         const [before, after] = off === "phone" ? [phone, agent] : [agent, phone];
         await before.waitFor({ timeout: 60_000 });
         await shot(off === "phone" ? "11:57 PM: both calendars read, the phone's film leads" : "11:57 PM: both calendars read, the agent's train leads");
@@ -850,16 +896,16 @@ export const home: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await nearMidnight(capture);
-        const card = cardOf(page, /^Open calendar event: Harvest fair/);
+        const card = agendaCard(page, "Harvest fair");
         await card.waitFor({ timeout: 60_000 });
         await shot("11:57 PM: an all-day event, read today");
         world.calendar.silent = true;
         await page.clock.fastForward("04:00");
-        await page.getByText(/^Not updated since/).first().waitFor({ timeout: 20_000 });
-        await shot("past midnight, the new read unanswered: Not updated since, in full");
+        await checkAgendaStatus(card, "Updating…");
+        await shot("past midnight, the new read unanswered: Updating…, in full");
         await page.clock.fastForward("01:00");
-        await page.getByText("Open Calendar to retry").first().waitFor({ timeout: 30_000 });
-        await shot("the read ran out: Open Calendar to retry, in full");
+        await checkAgendaStatus(card, "Not up to date");
+        await shot("the read ran out: Not up to date, in full");
       },
     },
     {
@@ -879,10 +925,10 @@ export const home: AreaFlows = {
         await page.clock.install();
         await page.reload({ waitUntil: "domcontentloaded" });
         await capture.home();
-        await cardOf(page, /^Open calendar event: Design review/).waitFor({ timeout: 60_000 });
+        await agendaCard(page, "Design review").waitFor({ timeout: 60_000 });
         await shot("Design review, under way");
         await page.clock.fastForward("22:00");
-        await cardOf(page, /^Open calendar event: Call with Jordan/).waitFor({ timeout: 30_000 });
+        await agendaCard(page, "Call with Jordan").waitFor({ timeout: 30_000 });
         await shot("twenty-two minutes on: it ended, the next event leads");
       },
     },
@@ -901,12 +947,11 @@ export const home: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, press, open } = capture;
-        const overdue = cardOf(page, /^Open overdue reminder:/);
+        const overdue = agendaCard(page, "Call the dentist", 2);
         await overdue.waitFor({ timeout: 30_000 });
         await shot("two overdue reminders, and what comes next under the first");
         for (const [title, label] of [["Call the dentist", "one completed: the other leads alone"], ["Buy stamps", "both completed: neither is on the card, the event under way leads"]] as const) {
-          await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-          await page.getByRole("dialog", { name: "Apps" }).getByRole("button", { name: /Reminders/ }).first().click();
+          await launch(page, "Reminders");
           const complete = page.getByRole("button", { name: `Complete ${title}` }).or(page.getByRole("checkbox", { name: `Complete ${title}` })).first();
           const overdueView = page.getByRole("button", { name: /Overdue$/ }).first();
           await overdueView.or(complete).first().waitFor();
@@ -982,22 +1027,23 @@ export const home: AreaFlows = {
         await shot("nothing could be read again: Stale, with what was read");
         let release: () => void = () => undefined;
         const gate = new Promise<void>((done) => { release = done; });
-        await page.route("**/gmail/search**", async (route) => {
-          await gate;
-          await route.continue().catch(() => undefined);
-        });
         await open("Inbox");
-        await page.waitForTimeout(1500);
-        await page.getByRole("button", { name: "Refresh", exact: true }).first().click();
-        await page.waitForTimeout(800);
-        await press("home");
-        await homeOf(page).first().waitFor();
-        const mail = row.getByRole("button", { name: /^Open Inbox/ }).first();
-        await inSight(page, mail);
-        await shot("the mail card while Inbox reads its page: Updating email");
-        release();
-        await page.waitForTimeout(2500);
-        await shot("read: which account, and when");
+        const mail = cardOf(page, /^Inbox, \d+\+? unread/);
+        try {
+          await refreshInbox(page, async (route) => {
+            await gate;
+            await route.continue();
+          });
+          await homeAgain(page, press);
+          await mail.getByText("Updating…", { exact: true }).waitFor();
+          await inSight(page, mail);
+          await shot("The mail card while Inbox reads its page");
+        } finally {
+          release();
+        }
+        await mail.getByText("Updating…", { exact: true }).waitFor({ state: "hidden" });
+        await mail.and(page.locator('[aria-description*="Updated"]')).waitFor();
+        await shot("Inbox has read the page and named its account and update time");
       },
     },
     {
@@ -1011,13 +1057,12 @@ export const home: AreaFlows = {
         for (const name of ["Water the plants", "Receipts to Files", "Evening recap"]) world.workflows.created.push({ ...world.workflows.statement, id: name, versionId: `${name}-v1`, name, active: true });
       },
       async run({ page, shot }) {
-        const row = page.getByRole("region", { name: "Your day" });
-        const mail = row.getByRole("button", { name: /^Open Inbox/ }).first();
-        await mail.waitFor({ timeout: 30_000 });
-        await page.waitForTimeout(1500);
+        const mail = cardOf(page, /^Inbox, \d+\+ unread/);
+        await mail.and(page.locator('[aria-description^="Recent email"]')).waitFor({ timeout: 30_000 });
         await inSight(page, mail);
-        await shot("unread past the page: a count and more, Recent email");
-        const flows = row.getByRole("button").filter({ hasText: /\+\d+ more/ }).first();
+        await shot("Unread past the page: a count and more, Recent email");
+        const flows = cardOf(page, /^Workflows\b/);
+        await flows.getByText("+2", { exact: true }).waitFor();
         await inSight(page, flows);
         await shot("the first two enabled workflows, and how many more");
       },
@@ -1032,7 +1077,7 @@ export const home: AreaFlows = {
         const row = page.getByRole("region", { name: "Your day" });
         const cards = [
           [row.getByRole("button").filter({ hasText: /^Latest brief/ }).first(), "brief", "Workflows"],
-          [row.getByRole("button", { name: /^Open Inbox/ }).first(), "mail", "Inbox"],
+          [row.getByRole("button", { name: /^Inbox, \d+\+? unread/ }), "mail", "Inbox"],
         ] as const;
         for (const [card, name, app] of cards) {
           await raiseAsk(page);
@@ -1040,17 +1085,20 @@ export const home: AreaFlows = {
           await inSight(page, card);
           await shot(`the ${name} card beside the Ask sheet`);
           await card.click();
-          await page.waitForTimeout(1500);
-          await shot(`it opened ${app}, with Ask Alpha at rest`);
+          await page.locator(`[data-alpha-view="${app}"]`).waitFor();
+          await askSheet(page).waitFor();
+          await shot(`${app} opened beside Ask Alpha`);
           await press("home");
           await homeOf(page).first().waitFor();
           await page.waitForTimeout(600);
         }
         await raiseAsk(page);
-        const agenda = row.getByRole("button", { name: /^Open calendar event/ }).first();
+        const agenda = agendaCard(page);
         await inSight(page, agenda);
-        await agenda.click({ force: true, timeout: 5000 }).catch(() => undefined);
-        await page.waitForTimeout(800);
+        if (!(await agenda.isDisabled())) throw new Error("Calendar is available under the landscape Ask sheet");
+        await agenda.click({ force: true, timeout: 5000 });
+        await askSheet(page).waitFor();
+        await homeWithoutDrawer(page);
         await shot("the agenda tapped beside the Ask sheet: it stays put, only Workflows, the brief and mail open from there");
       },
     },
@@ -1062,6 +1110,10 @@ export const home: AreaFlows = {
         'spec/kit/read.md, "Story: Read from outside"',
       ],
       phone: () => {
+        localStorage.setItem("alpha.home.tiles", JSON.stringify({ version: 3, tiles: [
+          { tag: "Own", view: "Notes" }, { tag: "Installed", app: "org.fixture.clock/org.fixture.clock.Main" },
+          { tag: "Installed", app: "org.fixture.bank/org.fixture.bank.Main" },
+        ] }));
         const page = globalThis as unknown as { Capacitor: object; captureHolds: boolean; captureHeld: (() => void)[] };
         type Native = (plugin: string, method: string, options: unknown) => Promise<unknown>;
         let native: Native | undefined;
@@ -1077,33 +1129,34 @@ export const home: AreaFlows = {
         });
       },
       async run({ page, shot, onPhone }) {
-        const drawer = page.getByRole("dialog", { name: "Apps" });
+        const clock = installedClock(page);
+        const bank = tileOf(page, "app:org.fixture.bank/org.fixture.bank.Main");
+        const reading = () => page.waitForFunction(() => (globalThis as unknown as { captureHeld: unknown[] }).captureHeld.length > 0);
         const answer = () => onPhone(() => {
           const held = globalThis as unknown as { captureHolds: boolean; captureHeld: (() => void)[] };
           held.captureHolds = false;
           for (const done of held.captureHeld.splice(0)) done();
         });
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await drawer.waitFor();
-        await page.waitForTimeout(1500);
-        const busy = await drawer.locator("[aria-busy=true]").count();
-        await shot(`Android has not listed the apps yet (${String(busy)} busy): only Alpha's own, and no word that it is reading`);
-        await drawer.getByRole("searchbox", { name: "Search apps" }).fill("clo");
-        await shot("searching while it reads");
-        await drawer.getByRole("searchbox", { name: "Search apps" }).fill("");
+        await reading();
+        await homeWithoutDrawer(page);
+        await tileOf(page, "view:Notes").waitFor();
+        if (await page.locator('[data-home-tile^="app:"]').count()) throw new Error("An installed tile preceded Android's first answer");
+        await shot("While Android reads, Home has only Notes");
         await answer();
-        await drawer.getByRole("button", { name: /^Open Clock org\.fixture\.clock/ }).waitFor();
-        await shot("Android answered: the phone's apps listed");
+        await clock.waitFor();
+        await shot("Android answered: the saved Clock appears");
         await onPhone((world) => {
           (globalThis as unknown as { captureHolds: boolean }).captureHolds = true;
           world.launcher.apps.push({ packageName: "org.fixture.bank", activityName: "org.fixture.bank.Main", label: "Bank" });
           world.launcher.changed();
         });
-        await page.waitForTimeout(1500);
-        await shot("read again: the last list stays until Android answers");
+        await reading();
+        await clock.waitFor();
+        if (await bank.count()) throw new Error("Bank appeared before Android answered");
+        await shot("Read again: the last list stays until Android answers");
         await answer();
-        await drawer.getByRole("button", { name: /^Open Bank/ }).waitFor();
-        await shot("answered: Bank listed");
+        await bank.waitFor();
+        await shot("Android answered: the saved Bank tile joins Clock");
       },
     },
     {
@@ -1112,6 +1165,7 @@ export const home: AreaFlows = {
       stories: [
         'spec/app/home/tiles.md, "Story: Keep my apps on Home"',
         'spec/app/home/index.md, "Story: Keep my apps on Home"',
+        'spec/app/home/index.md, "Story: Edit Home"',
       ],
       phone: (world) => {
         if (localStorage.getItem("alpha.home.tiles") === null) {
@@ -1151,11 +1205,28 @@ export const home: AreaFlows = {
         await shot("every tile removed while editing");
         await page.getByRole("button", { name: "Done" }).click();
         await page.waitForTimeout(800);
-        await shot("Done: a Home with no tiles but Apps");
+        if (await page.locator("[data-home-tile]").count()) throw new Error("An edited tile survived removal");
+        await shot("Done: a Home with no tiles");
         await page.reload({ waitUntil: "domcontentloaded" });
         await capture.home();
         await page.waitForTimeout(1500);
+        if (await page.locator("[data-home-tile]").count()) throw new Error("An empty Home was not saved");
         await shot("after a restart Home is still empty");
+        const edit = page.getByRole("button", { name: "Edit Home", exact: true });
+        await edit.click();
+        await page.getByRole("button", { name: "Add to Home", exact: true }).click();
+        const sheet = page.getByRole("dialog", { name: "Add to Home" });
+        await sheet.getByRole("button", { name: "Notes", exact: true }).click();
+        await tileOf(page, "view:Notes").waitFor({ state: "attached" });
+        await capture.press("back");
+        await sheet.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Done" }).click();
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await capture.home();
+        await tileOf(page, "view:Notes").waitFor();
+        await homeWithoutDrawer(page);
+        if (await edit.count() || await page.locator("[data-home-tile]").count() !== 1) throw new Error("The restored Home should contain only Notes");
+        await shot("Notes was restored from empty Home and kept after another restart");
       },
     },
     {
@@ -1187,19 +1258,12 @@ export const home: AreaFlows = {
       title: "Alpha as the assistant alone",
       stories: ['spec/app/home/index.md, "Story: Start Home"'],
       from: "launch",
-      phone: (world) => {
-        world.launcher.assistant = true;
-      },
+      phone: assistantLaunch,
       async run({ page, shot }) {
-        const skip = page.getByRole("button", { name: "Skip", exact: true });
-        await skip.or(page.getByRole("textbox", { name: "Message Alpha" })).first().waitFor({ timeout: 240_000 });
-        for (let step = 0; step < 12 && await skip.isVisible(); step += 1) {
-          await skip.click();
-          await page.waitForTimeout(400);
-        }
-        await page.waitForTimeout(1500);
-        if (await page.locator("[data-home-tile]").count() > 0) throw new Error("Home still draws its tiles: Alpha was not presented as the assistant alone");
-        await shot("assistant alone: no tile, no card");
+        await assistantVisit(page, shot, async () => {
+          if (await page.locator("[data-home-tile],[data-home-card]").count() > 0) throw new Error("Home still draws tiles or cards behind the assistant");
+          await shot("assistant alone: no tile, no card");
+        });
       },
     },
     {

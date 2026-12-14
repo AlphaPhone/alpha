@@ -409,6 +409,11 @@ answer cannot replace its notice or end the next turn.
 In the native overlay an answer can fail even when the screen was
 available. Alpha names a provider, account or plan problem only when
 the agent returned that reason. It never shows raw provider diagnostics.
+When Alpha cannot confirm the resident agent supports screen context,
+it explains that a named press or fill could not start. It can still
+answer a local question about visible controls. If Android requires a
+permission, Alpha shows the steps to grant it. A locked, private or
+outdated screen gives no further detail.
 If an action took effect before the reply was cut off, the owner sees
 that it took effect. If the outcome is uncertain, Alpha asks the owner
 to check the conversation and offers no immediate replay.

@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import { voicemailTone } from "../../fakes/phone.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
-import { accountPerUser, awayAndBack, keepSecrets } from "../steps.ts";
+import { accountPerUser, awayAndBack, keepSecrets, launch } from "../steps.ts";
 
 /** A call as Telecom reports it to the capture: connected `ago` milliseconds before the report, or not yet. */
 export type Live = { id: string; state: "dialing" | "ringing" | "active" | "held"; ago: number | null };
@@ -26,10 +26,6 @@ const brief = 'spec/app/phone/comms.md, "Story: Hear what Alpha knows when I ope
 const keep = 'spec/app/phone/comms.md, "Story: Keep what I was asking Alpha"' as const;
 const details = 'spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image"' as const;
 const roles = 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"' as const;
-
-/** The app named on Home opened from its tile, whose name may carry its badge after the app's own. */
-export const launch = (page: Page, app: string) =>
-  page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: new RegExp(`^${app}\\b`) }).first().click();
 
 /** Phone opened from its tile on Home, once its tabs are drawn. */
 async function openPhone({ page }: Capture) {
@@ -110,7 +106,7 @@ const openVoicemail = (page: Page, caller: string) => page.getByRole("button", {
 /** The Phone card on Home's row of cards, brought into view by a finger's scroll and tapped. */
 async function phoneCard(page: Page) {
   const row = page.getByRole("region", { name: "Your day" });
-  const card = row.getByRole("button", { name: /^Open Phone/ });
+  const card = row.getByRole("button", { name: /^Phone,/ });
   const box = await row.boundingBox();
   if (box === null) throw new Error("Home draws no row of cards");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

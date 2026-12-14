@@ -1,5 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
-import { Alert, AppHeader, EmptyState, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
+import { Alert, AppHeader, EmptyState, SHEET_EASE, StartupMark, cn, pageMark } from "@repo/ui";
 import { Effect, Option, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
@@ -41,7 +41,7 @@ import {
   watchAppSurface,
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
-import { isIOS, native } from "./platform/device.vibe";
+import { native } from "./platform/device.vibe";
 import type { Booted } from "./boot.tsx";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
@@ -59,7 +59,7 @@ import { StandaloneView, type AlphaSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
-import { launcherBeforeMount, openHomeSettings, reloadPage } from "./startup/recovery.vibe";
+import { LaunchFailure } from "./LaunchFailure.tsx";
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
@@ -282,7 +282,7 @@ function useSurfaceHost(alpha: Alpha) {
 
 /**
  * A ref that tells Alpha's Android host, on the page's root while the element is drawn, whether the page takes Back:
- * the host hands Back to the page only while `data-alpha-can-go-back` is "true". Each surface is its one writer.
+ * standalone Android apps can also take Back through their mounted view before leaving the task.
  */
 function backMark(canGoBack: boolean) {
   return (node: HTMLElement | null) => {
@@ -565,6 +565,7 @@ async function handleAppViewIntent(
 }
 
 // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/app/shell/index.md, "A standalone task keeps only its own app in its trail"
 /** Standalone single-view surface packaged inside a thin Alpha app APK. */
 function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: View }) {
   const { state, cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
@@ -575,7 +576,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
-    const entered = unavailable ? undefined : send({ type: "openView", view });
+    const entered = unavailable ? undefined : send({ type: "standaloneInFront", view });
     const stopThinScreen = exposeThinWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
@@ -590,16 +591,18 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const bridge = yield* MessagingBridge;
       if (phone) yield* taking(`standalone:${view}`, async () => {
         const doc = node.ownerDocument;
-        if (node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false") {
+        if (node.isConnected && node.hasAttribute("data-alpha-app-back") && doc.visibilityState === "visible"
+          && doc.documentElement.dataset.alphaCanGoBack === "false") {
           await finishAppTask();
         }
         return true;
       });
+      if (entered) yield* Effect.promise(() => entered);
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);
-        if (active === undefined || active === view || !available(state, view)) return;
+        if (active === undefined || active === view || !available(state, view) || (yield* shell.get()).route !== state.route) return;
         yield* launchSiblingApp(active);
-        yield* Effect.exit(shell.send({ type: "openView", view }));
+        yield* Effect.exit(shell.send({ type: "standaloneInFront", view }, (current) => current.route === state.route));
       }));
       const publishContext = Effect.gen(function* () {
         const pageState = yield* pages.get();
@@ -648,6 +651,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       <main
         ref={appRef}
         data-alpha-surface="app"
+        data-alpha-app-back={phone && !unavailable && cause === undefined && state?.trail.at(-1) === view ? "" : undefined}
         data-alpha-view={view}
         data-alpha-native={phone ? "" : undefined}
         style={canvas?.covered ? { height: canvas.visible } : undefined}
@@ -722,7 +726,6 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const launcher = canvas?.launcher ?? false;
   const coarse = useSyncExternalStore(watchPrimaryPointer, coarsePointer, () => false);
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
-  const [switchFailed, setSwitchFailed] = useState(false);
   const frame = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
@@ -778,19 +781,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   }, [canGoBack, previewed]);
   if (!state) {
     if (updating) return <>{alpha.slot("overlay")}</>;
-    const asHome = launcher || launcherBeforeMount();
     return cause
-      ? <StartupFailureScreen
-          kind="FailedToStart"
-          platform={isIOS() ? "ios" : phone ? "android" : "web"}
-          version={versions().app}
-          asHome={asHome}
-          switchFailed={switchFailed}
-          onReload={reloadPage}
-          onSwitchHome={asHome ? () => {
-            void alpha.runtime.runPromise(openHomeSettings()).then((ok) => { if (!ok) setSwitchFailed(true); }, () => setSwitchFailed(true));
-          } : undefined}
-        />
+      ? <LaunchFailure version={versions().app} />
       : <ShellLayerHost alpha={alpha} portalContainer={portalNode}>{null}{cover}</ShellLayerHost>;
   }
   const inert = shellFailed || (layers !== undefined && layers.pageInert);
@@ -804,7 +796,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
     && adjacentAskSheet(state, canvas?.landscapeInput === true);
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
-  const assistantHidden = signingIn || accessHolding;
+  const assistantCoversAccess = pageReady && accessCoveredAt(state, false, false);
+  const assistantHidden = signingIn || (accessHolding && !assistantCoversAccess);
   const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
@@ -838,7 +831,11 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
           data-screen-lowers={!signingIn && !inert && fullScreen ? "" : undefined}
         >
-          {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
+          {signingIn || accessHolding ? (
+            <div className="contents" data-alpha-first-run={signingIn ? "sign-in" : "access"} data-screen-withheld-view="">
+              {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
+            </div>
+          ) : null}
           {!signingIn && !accessHolding && comms && alpha.slot("phone/stage")}
           {signingIn || accessHolding || page === undefined || !page.editorsMounted ? null : (
             <>
@@ -903,7 +900,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           )}
           inert={assistantHeld}
         >
-          {!signingIn && !accessHolding && alpha.slot("assistant")}
+          {!assistantHidden && alpha.slot("assistant")}
         </AssistantHost>
         <div data-alpha-top-alerts="" className="pointer-events-none fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto flex max-w-103 flex-col gap-2 px-3 pt-2 *:pointer-events-auto">
           {alpha.slot("overlay")}

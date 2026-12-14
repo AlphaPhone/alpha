@@ -69,6 +69,8 @@ export interface AttachMediaSheetProps {
   footerHint?: ReactNode;
   /** Staged attachment preview state; replaces the tile picker and adds a primary footer submit action. */
   staged?: AttachSheetStaged;
+  /** The owner's private actions stay out of Ask Alpha's screen descriptions and controls. */
+  screen?: "withheld" | undefined;
   /** Identifier stored on `data-alpha-attach-sheet` for styling and tests. */
   sheetDataAttr?: string;
   /** Escape key handler forwarded to `SheetContent`. */
@@ -98,6 +100,7 @@ export function AttachMediaSheet({
   menuLabel,
   footerHint,
   staged,
+  screen,
   sheetDataAttr = "",
   onEscapeKeyDown,
   onCloseAutoFocus,
@@ -141,6 +144,7 @@ export function AttachMediaSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        data-screen-withheld={screen === "withheld" ? "" : undefined}
         title={title}
         description={description}
         closeLabel={closeLabel}

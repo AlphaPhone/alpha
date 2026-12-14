@@ -15,6 +15,7 @@ import ai.alphacompute.ipc.AlphaCalendarEdit;
 import ai.alphacompute.ipc.AlphaDialHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.SystemAudioControls;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
@@ -37,6 +38,7 @@ import android.provider.CalendarContract;
 import android.provider.ContactsContract;
 import android.provider.Telephony;
 import android.util.Log;
+import android.widget.Toast;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -630,6 +632,11 @@ public final class AlphaHeadlessDeviceActionClient {
     public record SystemVolumeResult(boolean ok, String stream, int percent, boolean muted) {
         public static SystemVolumeResult unavailable(String stream) {
             return new SystemVolumeResult(false, stream, 0, false);
+        }
+
+        static SystemVolumeResult observed(String stream, int level, int max, boolean muted) {
+            int percent = (int) ((level * 100L + max / 2) / max);
+            return new SystemVolumeResult(true, stream, percent, muted);
         }
     }
 
@@ -5012,6 +5019,7 @@ public final class AlphaHeadlessDeviceActionClient {
         return null;
     }
 
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
     static SystemVolumeResult applyAndroidSystemVolume(Context appContext, SystemVolumeOperation op) {
         if (appContext == null || op == null) return SystemVolumeResult.unavailable(op == null ? "media" : op.stream());
         AudioManager audio = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
@@ -5024,33 +5032,53 @@ public final class AlphaHeadlessDeviceActionClient {
         int max = audio.getStreamMaxVolume(streamType);
         if (max <= 0) return SystemVolumeResult.unavailable(op.stream());
         int before = audio.getStreamVolume(streamType);
+        if (before < 0 || before > max) return SystemVolumeResult.unavailable(op.stream());
         SharedPreferences prefs = appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE);
         String keptKey = "volume_before_mute_" + op.stream();
+        boolean mute = op.percent() == null && "mute".equals(op.change());
+        boolean rememberOnMute = mute && before > 0 && !audio.isStreamMute(streamType);
+        int step = Math.max(1, max / 7);
         int target = before;
         if (op.percent() != null) {
-            target = Math.max(0, Math.min(max, Math.round((op.percent() / 100.0f) * max)));
+            target = (int) ((op.percent() * (long) max + 50) / 100);
         } else if ("max".equals(op.change())) {
             target = max;
         } else if ("up".equals(op.change())) {
-            target = Math.min(max, before + Math.max(1, Math.round(max / 8.0f)));
+            target = before + Math.min(step, max - before);
         } else if ("down".equals(op.change())) {
-            target = Math.max(0, before - Math.max(1, Math.round(max / 8.0f)));
-        } else if ("mute".equals(op.change())) {
-            if (before > 0) prefs.edit().putInt(keptKey, before).apply();
-            target = 0;
+            target = Math.max(0, before - step);
         } else if ("unmute".equals(op.change())) {
-            int kept = prefs.getInt(keptKey, Math.max(1, max / 2));
-            target = Math.max(1, Math.min(max, kept));
+            if (before > 0 && !audio.isStreamMute(streamType)) {
+                return SystemVolumeResult.observed(op.stream(), before, max, false);
+            }
+            int kept = prefs.getInt(keptKey, 0);
+            target = kept > 0 ? Math.min(max, kept) : max - max / 2;
         }
         try {
-            audio.setStreamVolume(streamType, target, AudioManager.FLAG_SHOW_UI);
-        } catch (SecurityException denied) {
+            JSONObject options = new JSONObject().put("stream", "media".equals(op.stream()) ? "music" : op.stream());
+            JSONObject result = mute
+                ? SystemAudioControls.setStreamMuted(appContext, options.put("muted", true))
+                : SystemAudioControls.setVolume(appContext, options.put("volume", target).put("showUi", true));
+            int after = result.getInt("current");
+            int observedMax = result.getInt("max");
+            if (observedMax <= 0 || after < 0 || after > observedMax) return SystemVolumeResult.unavailable(op.stream());
+            boolean muted = result.getBoolean("muted");
+            if (result.optBoolean("policyAccessRequired")) {
+                volumeNotice(appContext, "Allow Alpha in Android’s Do Not Disturb access settings, then ask again.");
+            } else if (mute && !muted) {
+                volumeNotice(appContext, "ring".equals(op.stream()) ? "Android didn’t put the phone on silent."
+                    : "Android didn’t mute the " + op.stream() + " volume.");
+            } else if (rememberOnMute && muted) {
+                prefs.edit().putInt(keptKey, before).apply();
+            }
+            return SystemVolumeResult.observed(op.stream(), after, observedMax, muted);
+        } catch (JSONException | IllegalArgumentException | IllegalStateException | SecurityException unavailable) {
             return SystemVolumeResult.unavailable(op.stream());
         }
-        int after = audio.getStreamVolume(streamType);
-        int pct = Math.max(0, Math.min(100, Math.round((after * 100.0f) / max)));
-        boolean muted = after == 0 || audio.isStreamMute(streamType);
-        return new SystemVolumeResult(true, op.stream(), pct, muted);
+    }
+
+    private static void volumeNotice(Context context, String message) {
+        context.getMainExecutor().execute(() -> Toast.makeText(context, message, Toast.LENGTH_LONG).show());
     }
 
     // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"

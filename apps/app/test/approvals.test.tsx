@@ -218,6 +218,68 @@ describe("approvals", () => {
     expect([unheardRuns, harness2.claimCalls, harness2.toldCalls.filter((told) => told === "change-42")]).toEqual([1, ["change-41"], ["change-42"]]);
   });
 
+  it('refuses a duplicate proposal before it can replace what I reviewed (spec/app/approvals/index.md, "Story: One action at a time")', async () => {
+    const { alpha, world, harness } = await openApprovals();
+    const first = { id: 81, proposalId: "first", title: "Rename", detail: "Rename a file", operation: "Change", available: true } as const;
+    const expires = world.now + 60_000;
+    let invoked = "";
+    const request = (label: string) => ({ ...first, execute: () => { invoked = label; return Promise.resolve("Done" as const); } });
+    expect(await alpha.runtime.runPromise(submitProposal(request("original"), expires, { presentNow: true }))).toBe(true);
+    await until(alpha, alpha.runtime, Approvals, (s) => entry(s, first.id).review.showing);
+    const other = { ...request("replacement"), proposalId: "other" };
+    expect(await alpha.runtime.runPromise(submitProposal(other, expires))).toBe(false);
+    expect(await alpha.runtime.runPromise(submitDirect(other, { message: 1, typed: true, automated: false, expires }))).toBe("rejected");
+    expect(await alpha.runtime.runPromise(submitProposal({ ...first, id: 82 }, expires))).toBe(false);
+    await pressOnTop("Approve");
+    await until(alpha, alpha.runtime, Approvals, (s) => entry(s, first.id).told);
+    expect([invoked, harness.claimCalls]).toEqual(["original", ["first"]]);
+  });
+
+  it('withholds an interrupted review until the bound proposal is listed again (spec/app/approvals/index.md, "Story: Pick up the cards after a restart")', async () => {
+    const first = await openApprovals();
+    const item = { id: 83, proposalId: "real-key", title: "Archive thread", detail: "Thread 2", operation: "Change", available: true } as const;
+    const expires = first.world.now + 60_000;
+    await first.alpha.runtime.runPromise(submitProposal(item, expires, { presentNow: true }));
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, item.id).review.showing);
+    await first.close();
+
+    const { alpha, harness } = await openApprovals(first.world);
+    await until(alpha, alpha.runtime, Approvals, (s) => s.interrupted.includes(item.id));
+    expect(document.querySelector('button[aria-label="Close approval"]')).toBeNull();
+    expect(await alpha.runtime.runPromise(submitProposal({ ...item, proposalId: "different" }, expires))).toBe(false);
+    const desk = await alpha.runtime.runPromise(ApprovalDesk);
+    expect(desk.detail(item.id)).toBeUndefined();
+    expect(desk.register(item)).toBe(true);
+    expect(await alpha.runtime.runPromise(fetchPendingApprovals(true))).toBe(false);
+    expect(document.querySelector('button[aria-label="Close approval"]')).toBeNull();
+    harness.setWaiting([item.proposalId]);
+    expect(await alpha.runtime.runPromise(fetchPendingApprovals())).toBe(true);
+    await until(alpha, alpha.runtime, Approvals, (s) => !s.interrupted.includes(item.id));
+    expect(await alpha.runtime.runPromise(fetchPendingApprovals())).toBe(false);
+    await pressOnTop("Decline");
+    await until(alpha, alpha.runtime, Approvals, (s) => entry(s, item.id).told);
+    expect([harness.toldCalls, harness.claimCalls]).toEqual([["real-key"], []]);
+  });
+
+  it('drops a waiting list that returned after protection changed (spec/app/approvals/index.md, "Story: Pick up the cards after a restart")', async () => {
+    const { alpha, world, harness } = await openApprovals();
+    const asked = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<readonly string[]>();
+    const desk = await alpha.runtime.runPromise(ApprovalDesk);
+    desk.setHooks({ ...harness.hooks, listWaiting: () => { asked.resolve(); return reply.promise; } });
+    const item = { id: 84, proposalId: "pending", title: "Archive", detail: "Thread 4", operation: "Change", available: true } as const;
+    await alpha.runtime.runPromise(submitProposal(item, world.now + 60_000, { presentNow: true }));
+    expect(await alpha.runtime.runPromise(fetchPendingApprovals())).toBe(true);
+    await asked.promise;
+    await alpha.runtime.runPromise(setApprovalContext({ protectedScreen: true }));
+    await alpha.runtime.runPromise(setApprovalContext({ protectedScreen: false }));
+    reply.resolve([]);
+    await until(alpha, alpha.runtime, Approvals, (s) => s.waiting.status === "Failed");
+    const state = await alpha.runtime.runPromise(Approvals.use((m) => m.get()));
+    expect([entry(state, 84).stage, entry(state, 84).review.showing, harness.claimCalls]).toEqual(["Pending", false, []]);
+    expect(await alpha.runtime.runPromise(fetchPendingApprovals())).toBe(false);
+  });
+
   it('declines the proposal from the single header Close button (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     const { alpha, world } = await openApprovals();
 

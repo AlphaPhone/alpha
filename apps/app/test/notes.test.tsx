@@ -928,9 +928,7 @@ describe("Notes", () => {
     await control("Open Groceries");
   });
 
-  it("Read and use the transcript (spec/app/notes/voice.md, \"Story: Read and use the transcript\")", async () => {
-    const world = scene();
-    world.ask.metadata = [];
+  async function openDesignTranscript(world: ReturnType<typeof scene>) {
     const { alpha } = await open(world, only("assistant", "view:Notes"));
     const runtime = assistant.runtime(alpha);
     await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
@@ -938,6 +936,42 @@ describe("Notes", () => {
     await control("Open Design sync");
     await press("Open Design sync");
     await until(alpha, runtime, Voice, (state) => state.showing && state.added > 0);
+    return { alpha, runtime };
+  }
+
+  // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
+  it('keeps a transcript attached when the resident cannot confirm support (spec/app/notes/voice.md, "Story: Read and use the transcript")', async () => {
+    const world = scene();
+    world.ask.failStatus = true;
+    world.ask.metadata = [];
+    const { alpha, runtime } = await openDesignTranscript(world);
+    await until(alpha, runtime, Composer, (state) => state.slot === "Open");
+    await press("Ask Alpha about this transcript");
+    await until(alpha, runtime, Conversation, (state) => state.ready && state.support.status === "Failed");
+    await until(alpha, runtime, Shell, (state) => state.assistant === "Sheet");
+    await rendered(() => expect(button("Send")?.disabled).toBe(false));
+    const reads = world.ask.statusReads;
+    await press("Send");
+    await until(alpha, runtime, Conversation, (state) => state.turn.send.outcome === "Refused");
+    await until(alpha, runtime, Composer, (state) => state.away === "Free");
+    expect(world.ask.statusReads).toBeGreaterThan(reads);
+    expect([world.ask.said, world.ask.metadata]).toEqual([[], []]);
+    await rendered(() => expect(button("Send")?.disabled).toBe(false));
+    expect(button("Remove Design sync")).toBeDefined();
+    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("Summarize this for me");
+    world.ask.failStatus = false;
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Summarize this for me"])));
+    expect(world.ask.metadata[0]).toMatchObject({
+      observation: { selectedObject: { kind: "canonical-note", id: "sync", revision: String(world.notes.revision) } },
+      useSelectedVoiceNoteTranscript: true,
+    });
+  });
+
+  it("Read and use the transcript (spec/app/notes/voice.md, \"Story: Read and use the transcript\")", async () => {
+    const world = scene();
+    world.ask.metadata = [];
+    const { alpha, runtime } = await openDesignTranscript(world);
     expect(document.body.textContent).toContain("Four heights. Pill, input, half, full.");
     expect(document.body.textContent).toContain("Notifications stay as icons until unlock");
     expect(button("Play recording")).toBeUndefined();

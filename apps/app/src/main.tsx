@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it"
 import { Capacitor } from "@capacitor/core";
-import { Alert, StartupFailureScreen, StartupMark } from "@repo/ui";
+import { Alert, StartupMark } from "@repo/ui";
+import { LaunchFailure } from "./LaunchFailure.tsx";
 import { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -79,22 +80,12 @@ if (core) {
     code = await opening();
     await show(code);
   } catch {
-    root.render(
-      <StrictMode>
-        <StartupFailureScreen
-          kind="FailedToStart"
-          platform={Capacitor.isNativePlatform() ? "android" : "web"}
-          version={String(import.meta.env.VITE_ALPHA_VERSION || "development")}
-          asHome={document.documentElement.hasAttribute("data-alpha-launcher")}
-          onReload={() => location.reload()}
-        />
-      </StrictMode>,
-    );
+    root.render(<StrictMode><LaunchFailure /></StrictMode>);
   }
 } else {
   root.render(
     <StrictMode>
-      <main className="flex min-h-dvh items-center justify-center bg-background p-6 pt-[max(--spacing(6),var(--alpha-safe-top))] pb-[max(--spacing(6),var(--alpha-safe-bottom))] text-foreground">
+      <main data-alpha-other-instance="" className="flex min-h-dvh items-center justify-center bg-background p-6 pt-[max(--spacing(6),var(--alpha-safe-top))] pb-[max(--spacing(6),var(--alpha-safe-bottom))] text-foreground">
         <Alert variant="warn" className="max-w-sm">Alpha is open in another window</Alert>
       </main>
     </StrictMode>,

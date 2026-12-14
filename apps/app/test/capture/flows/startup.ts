@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { type Answer, answer, answering, storageRefuses } from "./settings.ts";
 import { asLauncher, asksAlpha, textAsk, updateReady, updateSettled } from "./shell.ts";
@@ -40,7 +40,42 @@ async function skipStep(page: Page) {
   const left = (await place(page).textContent()) ?? "";
   await tap(page, "Skip");
   await page.getByText(left, { exact: true }).waitFor({ state: "detached" });
-  await place(page).or(page.locator("[data-alpha-home-layer]:not([inert])")).first().waitFor();
+  await place(page).or(page.locator("[data-alpha-home-layer]:not([inert])")).or(page.getByText("All set", { exact: true })).first().waitFor();
+}
+
+export async function throughToHome(page: Page, shot: Capture["shot"]) {
+  const done = page.getByText("All set", { exact: true });
+  const ready = page.locator("[data-alpha-home-layer]:not([inert])");
+  await place(page).or(done).or(ready).first().waitFor({ timeout: 180_000 });
+  while (await place(page).isVisible()) await skipStep(page);
+  if (await done.isVisible()) await tap(page, "Done");
+  await onHome(page);
+  await shot("Home ready for its first request");
+}
+
+export const assistantLaunch = (world: PhoneWorld) => {
+  world.launcher.assistant = sessionStorage.getItem("alpha-capture-assistant-closed") === null;
+};
+
+export async function assistantVisit(page: Page, shot: Capture["shot"], inspect: (ask: Locator) => Promise<void>) {
+  const close = page.locator("[data-alpha-assistant-surface]").getByRole("button", { name: "Close" });
+  await close.waitFor({ timeout: 240_000 });
+  const ask = page.getByRole("textbox", { name: "Message Alpha" });
+  await ask.waitFor();
+  await inspect(ask);
+  await close.click();
+  await close.waitFor({ state: "hidden" });
+  await page.evaluate(() => sessionStorage.setItem("alpha-capture-assistant-closed", "1"));
+  await page.reload();
+  await throughToHome(page, shot);
+}
+
+async function continueAllowed(page: Page, access: string, word: string, last = false) {
+  const current = page.locator('[aria-current="step"]').filter({ has: page.getByText(access, { exact: true }) });
+  await current.getByRole("status").getByText(word, { exact: true }).waitFor();
+  if (last) await page.getByText("Ready to continue", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Skip", exact: true }).waitFor({ state: "detached" });
+  await tap(page, "Continue");
 }
 
 /** Skip steps until the walkthrough shows step `step`. */
@@ -159,21 +194,24 @@ export const startup: AreaFlows = {
         await page.getByText("Allow first").waitFor();
         await shot("Continue before allowing: Allow first");
         await tap(page, "Allow");
+        await continueAllowed(page, "Notifications", "Allowed");
         await atStep(page, 3);
-        await page.waitForTimeout(500);
         await shot("Notifications allowed, on to the camera");
         await tap(page, "Allow");
         await page.getByText("Still off").waitFor();
         await shot("Android said no: Still off, Settings offered");
         await onPhone((world) => { world.settings.permissionStates.camera = "granted"; });
         await tap(page, "Settings");
+        await continueAllowed(page, "Camera", "Only while using");
         await atStep(page, 4);
         await shot("camera allowed on Android's page; location allowed but the phone's location off: Settings");
         await onPhone((world) => { world.settings.facts.locationEnabled = true; });
         await tap(page, "Settings");
+        await continueAllowed(page, "Location", "Approximate · while using");
         await atStep(page, 5);
         await shot("location switched on in Android's Settings: Approximate, on to the calendar");
         await tap(page, "Allow");
+        await continueAllowed(page, "Calendar", "Read & write", true);
         await onHome(page);
         await shot("last step passed: straight Home, no All set");
       },
@@ -202,6 +240,7 @@ export const startup: AreaFlows = {
         await shot("files could not be checked: Try again");
         await onPhone((world) => { world.files.access = "granted"; });
         await tap(page, "Try again");
+        await continueAllowed(page, "Files", "All files", true);
         await onHome(page);
         await shot("files read again and allowed: the last step passed, Home");
       },
@@ -238,6 +277,7 @@ export const startup: AreaFlows = {
         await tap(page, "Verify");
         await atStep(page, 1);
         await shot("signed in: the walkthrough begins");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -253,6 +293,7 @@ export const startup: AreaFlows = {
         await page.getByText("Read; add after review").waitFor({ timeout: 180_000 });
         await shot("everything the image allowed passed: only the calendar is asked");
         await tap(page, "Allow");
+        await continueAllowed(page, "Calendar", "Read & write", true);
         await onHome(page);
         await shot("calendar allowed: Home");
       },
@@ -321,7 +362,9 @@ export const startup: AreaFlows = {
       from: "launch",
       stories: [where],
       phone: (world) => {
-        world.settings.gate = new Promise(() => undefined);
+        world.settings.gate = new Promise<void>((resolve) => {
+          (globalThis as { answerStartupFacts?: () => void }).answerStartupFacts = resolve;
+        });
       },
       async run({ page, shot }) {
         await page.waitForTimeout(3_000);
@@ -329,7 +372,10 @@ export const startup: AreaFlows = {
         await page.waitForTimeout(15_000);
         await shot("eighteen seconds without an answer");
         await page.waitForTimeout(20_000);
+        await page.getByRole("status", { name: "Loading Alpha" }).first().waitFor();
         await shot("thirty-eight seconds, past the agent's thirty: still the mark alone");
+        await page.evaluate(() => (globalThis as { answerStartupFacts?: () => void }).answerStartupFacts?.());
+        await throughToHome(page, shot);
       },
     },
     {
@@ -349,34 +395,34 @@ export const startup: AreaFlows = {
       title: "Called up as the assistant",
       from: "launch",
       stories: [surface, called, listen],
-      phone: (world) => {
-        world.launcher.assistant = true;
-      },
+      phone: assistantLaunch,
       async run({ page, shot }) {
-        const close = page.locator("[data-alpha-assistant-surface]").getByRole("button", { name: "Close" });
-        await close.waitFor();
-        const ask = page.getByRole("textbox", { name: "Message Alpha" });
-        await ask.waitFor();
-        await shot("the assistant alone, ready for text");
-        await ask.fill("Plan tomorrow");
-        await shot("the assistant draft before closing");
-        await close.click();
-        await close.waitFor({ state: "hidden" });
+        await assistantVisit(page, shot, async (ask) => {
+          await shot("the assistant alone, ready for text");
+          await ask.fill("Plan tomorrow");
+          await shot("the assistant draft before closing");
+        });
       },
     },
     {
       id: "agent-unreachable",
       title: "Waiting for the agent, and it does not answer",
       from: "launch",
-      stories: [agent],
+      stories: [agent, allSet, finished],
       world: (world) => {
         world.residentAvailable = false;
       },
       async run(capture) {
         const { page, shot, world } = capture;
         await page.getByText("Alpha could not reach your assistant").waitFor({ timeout: 60_000 });
+        await atStep(page, 1);
         await shot("agent unreachable on first launch: said over the walkthrough");
-        await capture.home();
+        while (await place(page).isVisible()) await skipStep(page);
+        await page.getByText("All set", { exact: true }).waitFor();
+        await page.getByText("Connection failed", { exact: true }).waitFor();
+        await shot("the walkthrough finished with a connection failure");
+        await tap(page, "Done");
+        await onHome(page);
         await page.getByText("Alpha could not reach your assistant").waitFor();
         await shot("agent unreachable: said on Home, Try again");
         world.residentAvailable = true;
@@ -398,6 +444,8 @@ export const startup: AreaFlows = {
         await shot("the agent has not answered yet");
         await page.getByText("Alpha could not reach your assistant").waitFor({ timeout: 40_000 });
         await shot("no answer: counted unreachable, said over the walkthrough");
+        await page.unroute("**/agent/api/health");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -450,6 +498,7 @@ export const startup: AreaFlows = {
         const { page, shot } = capture;
         await breaks(page);
         await shot("Alpha's code could not load: Something went wrong, Reload");
+        if (await page.getByRole("button", { name: "Switch Home" }).count()) throw new Error("Switch Home offered without the role");
         await page.getByText("Diagnostics").click();
         await shot("Diagnostics: the kind of failure, version and platform only");
         await page.unroute("**/assets/*.js");
@@ -562,6 +611,7 @@ export const startup: AreaFlows = {
         await page.reload();
         await atStep(page, 3);
         await shot("restarted: the saved progress kept, step 3 again");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -587,6 +637,7 @@ export const startup: AreaFlows = {
         await page.reload();
         await atStep(page, 1);
         await shot("restarted: the step whose save failed asked again");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -606,6 +657,7 @@ export const startup: AreaFlows = {
         await page.reload();
         await place(page).waitFor({ timeout: 180_000 });
         await shot("the earlier walkthrough's three steps passed: on from step 4");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -628,6 +680,8 @@ export const startup: AreaFlows = {
         await shot("skipped: the startup mark alone while the next image step is read");
         await atStep(page, 3);
         await shot("twenty seconds later the camera's step, unanswered too: shown, with Skip");
+        await answer(capture, { "AlphaDevice.accessPermissionStatus": "usual" });
+        await throughToHome(page, shot);
       },
     },
     {
@@ -652,8 +706,10 @@ export const startup: AreaFlows = {
         await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor();
         await shot("Android's text Ask Alpha called up while the walkthrough waits");
         await capture.press("back");
-        await page.waitForTimeout(2_000);
+        await page.getByRole("button", { name: "Close Ask Alpha" }).waitFor({ state: "detached" });
+        await atStep(page, 1);
         await shot("Back: the walkthrough where it was");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -692,11 +748,11 @@ export const startup: AreaFlows = {
         await page.route("**/assets/*.js", (route) => route.abort());
         await capture.open("Workflows");
         await page.getByText("This part of Alpha stopped").waitFor();
-        await shot("a page that could not be drawn: a notice in it, not the Something went wrong screen");
         await page.unroute("**/assets/*.js");
+        await shot("a page that could not be drawn: a notice in it, not the Something went wrong screen");
         await tap(page, "Try again");
         await page.getByText("This part of Alpha stopped").waitFor({ state: "detached" });
-        await page.waitForTimeout(2_000);
+        await page.getByRole("button", { name: "Filter workflows" }).waitFor();
         await shot("Try again: the page drawn");
       },
     },
@@ -745,7 +801,36 @@ export const startup: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await breaks(page);
-        await shot("Something went wrong while Alpha holds the Home role: Reload only, no Switch Home");
+        const change = page.getByRole("button", { name: "Switch Home", exact: true });
+        await change.waitFor();
+        await capture.onPhone((world) => {
+          if (world.settings.opened.length || world.settings.recoveryAttempts.length) throw new Error("Android settings opened without the owner's tap");
+          world.settings.refuseRecovery = ["home", "default-apps", "system"];
+        });
+        await shot("Unable to start as Home, with Reload and Switch Home");
+        await change.click();
+        await page.getByText("Couldn't open Android's Home settings").waitFor();
+        await capture.onPhone((world) => {
+          if (world.settings.opened.length || world.settings.recoveryAttempts.join() !== "home,default-apps,system") throw new Error("Incorrect Home recovery fallback");
+          world.settings.refuseRecovery = [];
+        });
+        await shot("Android refused all three destinations");
+        await change.click();
+        await page.waitForFunction(() => (globalThis as { alphaCapture?: { world: PhoneWorld } }).alphaCapture?.world.settings.opened.join() === "home");
+        await page.getByText("Couldn't open Android's Home settings").waitFor({ state: "detached" });
+        await capture.onPhone((world) => {
+          if (world.settings.recoveryAttempts.join() !== "home,default-apps,system,home") throw new Error("Retry did not stop at the Home chooser");
+          world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: false, holders: [] } : role);
+        });
+        await change.click();
+        await change.waitFor({ state: "detached" });
+        await capture.onPhone((world) => {
+          if (world.settings.opened.join() !== "home") throw new Error("A stale Home offer opened settings");
+        });
+        await shot("Android changed the default Home and the stale Switch Home offer is gone");
+        await page.unroute("**/assets/*.js");
+        await tap(page, "Reload");
+        await throughToHome(page, shot);
       },
     },
     {
@@ -769,6 +854,7 @@ export const startup: AreaFlows = {
         await page.waitForTimeout(1_000);
         const notice = await page.getByText(/^(Still off|Allow first|Not saved)$/).first().textContent({ timeout: 2_000 }).catch(() => null);
         await shot(`${offered}: read again, ${notice === null ? "no notice" : `${notice} in place of Couldn't confirm`}`);
+        await throughToHome(page, shot);
       },
     },
     {
@@ -841,11 +927,5 @@ export const startup: AreaFlows = {
         await shot("Allow on notifications while the phone cannot save: Not saved, no prompt");
       },
     },
-  ],
-  unreachable: [
-    { story: allSet, why: "The walkthrough always ends quietly: apps/app/src/startup/settingsAccess.vibe:171 and :214 send welcome with created:false only, and welcomeOwner and reportFinishTrouble (settingsAccess.vibe:354, :361) have no caller in apps/app/src (only re-exported at src/startup/index.tsx:42-43), so All set for a new account or a late error is never drawn" },
-    { story: finished, why: "StartupAllSet (src/startup/Startup.tsx AllSetPanel) is never shown: src/startup/settingsAccess.vibe:171 and :214 welcome only with created:false, and welcomeOwner/reportFinishTrouble (settingsAccess.vibe:354, :361) are called by no source file" },
-
-
   ],
 };

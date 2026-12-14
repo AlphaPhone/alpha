@@ -2,7 +2,7 @@
 // spec/app/browser/library.md, "Story: Keep bookmarks"
 import { Button, EmptyState, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserLibraryProps, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, type BrowserTabCard, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
 import { type BrowserPageBinding, type BrowserPageGuard, browserNavigationId, sensitiveReadingUrl } from "@elizaos/os-bridges";
-import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
+import { AudioLines, ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
 import { Effect, Exit, Option } from "effect";
 import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab, canPick, openTab } from "../../gen/app__browser.ts";
@@ -37,7 +37,7 @@ import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
 import { Pages, type PageRuntime, addressOf, browserInFront, overPageChrome, idOf, inputOf, openDownloads, openFindFromMenu, openPasswords, placed } from "./browser.vibe";
 import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./library.vibe";
-import { askAboutPage, PageReading, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
+import { askAboutPage, PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
 import type { SiteRows } from "./site.vibe";
 import { offerOf } from "../../gen/app__browser__autofill.ts";
@@ -391,7 +391,9 @@ function useBrowserThinBindings({
   const surfaceSource = surface && JSON.stringify([surface.visit, session, loadedPage?.revision, tabs.layer, tabs.issued]);
   const menuInFront = surface !== undefined && tabs.layer === "Menu" && browserCan({ type: "cover", layer: "Library" });
   const libraryInFront = surface !== undefined && tabs.layer === "Library" && libraryState?.confirming === false;
-  const loadedLayer = findPage !== undefined ? "browser-find" : addressPage !== undefined ? "browser-loaded-address"
+  const loading = available && native && !screenWithheld && tabs.hydrated && tabs.erasing === "Kept" && tabs.layer === "Uncovered"
+    && state.phase === "Loading" && nativePage?.private === false && nativePage.loading;
+  const loadedLayer = loading ? "browser-loading" : findPage !== undefined ? "browser-find" : addressPage !== undefined ? "browser-loaded-address"
     : libraryInFront ? "browser-library"
     : failed && tabs.layer === "Uncovered" ? "browser-failed" : !loadedControls ? undefined
     : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher" : undefined;
@@ -616,7 +618,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const [draft, setDraft] = useState<AddressDraft>({ text: "", revision: 0, page: undefined });
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
   const changeDraft = (text: string) => { setDraft((current) => ({ ...current, text, revision: current.revision + 1 })); setRefusal(undefined); };
-  const { review } = runtime.runSync(PageReading);
+  const { review, support } = runtime.runSync(PageReading);
+  const readingSupport = useSyncExternalStore(support.subscribe, support.snapshot, support.snapshot);
   const tab = tabs.selected;
   const finding = runtime.runSync(pages.sought(tab));
   const findShown = state.finding && tabs.layer === "Uncovered";
@@ -671,7 +674,6 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const reviewed = share.state?.handoff.showing
     ? runtime.runSync(Effect.map(SharePages, ({ external }) => external.page))
     : undefined;
-  const nativeReview = reviewed !== undefined && !("load" in reviewed) ? reviewed : undefined;
   const booked = binding !== undefined && bookmarks.some((entry) => entry.url === binding.url);
   const canBookmark = library.can(booked ? { type: "unmark" } : { type: "mark", secure: state.secure, userInfo: false });
   const chooseBookmark = () => {
@@ -736,10 +738,15 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   if (native) offered.push({ label: "Find in page", icon: <Search />, onSelect: () => void runtime.runPromise(openFindFromMenu(tab)), thin: menuInFront && surface?.returnTo === "browser-page" ? { layer: "browser-find", ref: bindMenuDestination("Find") } : undefined });
   if (canShare && (native || binding !== undefined)) offered.push(native ? { label: "Share", icon: <Share2 />, onSelect: () => void runtime.runPromise(offerShare("System", binding)) } : { label: "Copy link", icon: <Link />, onSelect: () => void runtime.runPromise(offerShare("Copy", binding)) });
   offered.push({ label: "Passwords", name: "Password manager", icon: <Lock />, onSelect: () => void runtime.runPromise(openPasswords) });
+  // spec/app/browser/reading.md, "Story: Hear the page read aloud"
+  if (native && binding !== undefined && state.secure) offered.push(readingSupport === "unavailable"
+    ? { label: "Read aloud", name: "Page reading unavailable", icon: <AudioLines />, reason: "This Android System WebView cannot read a page privately." }
+    : { label: "Read aloud", icon: <AudioLines />, onSelect: () => void runtime.runPromise(reviewPage(tab, "OnPhone")) });
   if (!privateTab && (native || binding !== undefined)) offered.push({ label: "Ask", name: "Ask about page", icon: <Mark aria-hidden className="size-5" />, onSelect: () => void runtime.runPromise(askAboutPage(tab)) });
   return (
     <div ref={browserRootRef} data-screen-withheld-view={screenWithheld ? "" : undefined}
       data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer ?? retainedLayer}
+      data-alpha-thin-describe={loadedLayer === "browser-loading" ? "" : undefined}
       data-alpha-thin-ready={surface?.visit ?? loadedVisit ?? retainedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
@@ -834,16 +841,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
           onNewPrivate={opening("Private")}
         />
       )}
-      <ConfirmDialog open={reviewed !== undefined && "load" in reviewed} title="Open private page?" confirmLabel="Open in browser"
-        onConfirm={() => void runtime.runPromise(confirmExternal())}
-        onCancel={() => void runtime.runPromise(cancelExternal())}>
-        The other browser may save {reviewed ? URL.parse(reviewed.url)?.host ?? reviewed.url : "this page"} in its history.
-      </ConfirmDialog>
-      <BrowserReview open={nativeReview !== undefined} title="Leave private browsing?" confirmLabel="Choose browser"
-        onConfirm={() => void runtime.runPromise(confirmExternal())}
-        onCancel={() => void runtime.runPromise(cancelExternal())}>
-        {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
-      </BrowserReview>
+      <PrivatePageReview runtime={runtime} reviewed={reviewed} />
       <AgentPageCard runtime={runtime} />
       <BrowserReadingSheet runtime={runtime} />
       <BrowserReview open={tabs.erasing === "Asked"} screen="asks" title="Clear browsing data?" confirmLabel="Clear data" destructive
@@ -872,6 +870,26 @@ function BrowserAutofillPill({ runtime }: Pick<BrowserProps, "runtime">) {
         </Button>
       )}
     </div>
+  );
+}
+
+function PrivatePageReview({ runtime, reviewed }: Pick<BrowserProps, "runtime"> & {
+  reviewed: Effect.Success<typeof SharePages>["external"]["page"];
+}) {
+  const nativeReview = reviewed !== undefined && !("load" in reviewed) ? reviewed : undefined;
+  const onConfirm = () => void runtime.runPromise(confirmExternal());
+  const onCancel = () => void runtime.runPromise(cancelExternal());
+  return (
+    <>
+      <ConfirmDialog open={reviewed !== undefined && "load" in reviewed} title="Open private page?" confirmLabel="Open in browser"
+        onConfirm={onConfirm} onCancel={onCancel}>
+        The other browser may save {reviewed ? URL.parse(reviewed.url)?.host ?? reviewed.url : "this page"} in its history.
+      </ConfirmDialog>
+      <BrowserReview open={nativeReview !== undefined} title="Leave private browsing?" confirmLabel="Choose browser"
+        onConfirm={onConfirm} onCancel={onCancel}>
+        {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
+      </BrowserReview>
+    </>
   );
 }
 

@@ -175,11 +175,11 @@ a tile allows the retry below. A spent allowance named in a tile's answer
 holds as any other. The first tile, read with the coverage, fails the read only when its
 answer says the account cannot pay for tiles. A wait only
 lengthens the one in force, and a refusal of a request asked for an earlier
-account changes nothing. While a wait holds, the owner reads "Maps request
-limit reached. Try again in N minutes." for a rate limit, "You have used
-your Maps allowance for this period. It resets in N days." for a spent
-allowance, and "Maps request limit reached. Try again later." for any other
-wait; the number is Cloud's, the sentence Alpha's. Alpha sends no new search,
+account changes nothing. While a wait holds, the owner reads "Limit reached ·
+retry in Nm" for a rate limit, "Maps limit reached · resets in Nd" for a
+spent allowance, and "Limit reached · retry later" for any other wait.
+Alpha rounds the wait Cloud supplied up to whole minutes or days.
+Alpha sends no new search,
 route, tile or copyright request to Cloud during the wait. The shell can
 still draw a cached tile, and answers an uncached tile, copyright, reroute or
 route from a fix as failed. The wait ends at its time, or with the account.

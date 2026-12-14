@@ -164,11 +164,12 @@ selected choice. The selection describes the theme for Alpha apps. Settings
 counts only the system overlays Android confirms for that theme and names
 any it could not confirm. Material You leaves system overlays unchanged.
 
-On the standalone phone, Ask Alpha can use the Privacy row in Settings and
-the Permissions row in Privacy. In Privacy it can describe the fixed page
-title and use Back to Settings. Each press reports the page actually shown,
-and Back puts focus on the row that opened Privacy. The other Privacy
-controls and their values stay in Settings.
+On the standalone phone, Ask Alpha can open Privacy from Settings and
+open Permissions, Inbox or Calendar from Privacy. Each press reports the
+page actually shown. Back returns to the parent and restores focus to the
+row that opened the page. The screen report names these pages and the
+available navigation controls. Sharing choices, account details and
+permission changes stay with the owner.
 
 In standalone Settings, opening Display from General is reported once the
 Display page shows the settled preference state. Ask Alpha can describe

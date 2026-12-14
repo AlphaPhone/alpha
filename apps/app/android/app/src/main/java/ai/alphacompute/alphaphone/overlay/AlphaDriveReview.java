@@ -130,7 +130,7 @@ final class AlphaDriveReview implements AutoCloseable {
                 default -> false;
             };
             case "UPDATE_PERMISSION" -> file && text(p, "permissionId") && text(p, "role");
-            case "REVOKE_PERMISSION" -> file && text(p, "permissionId");
+            case "REVOKE_PERMISSION" -> file && text(p, "permissionId") && text(p, "targetLabel") && text(p, "role");
             case "RESOLVE_ACCESS_PROPOSAL" -> file && text(p, "proposalId") && p.opt("accept") instanceof Boolean
                 && (!p.optBoolean("accept") || text(p, "role"));
             case "EMPTY_TRASH" -> !p.has("driveId") || text(p, "driveId");

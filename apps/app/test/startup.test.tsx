@@ -17,6 +17,8 @@ import { Machine as Journal } from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Recovery } from "../gen/app__startup__recovery.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { App } from "../src/App.tsx";
+import { screenShown } from "../src/assistant/screen-control.vibe";
+import { screenObserveOnly } from "../src/assistant/screen-dom.ts";
 import { at } from "../src/areas.ts";
 import { area } from "../src/runtime/ui.tsx";
 import { boot } from "../src/boot.tsx";
@@ -40,9 +42,9 @@ import startupArea, {
 } from "../src/startup/index.tsx";
 import { closeLayer, openLayer } from "../src/shell/shell.vibe";
 import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
-import { asleep, button, closeAll, drawn, fill, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
+import { asleep, button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import { accountPlatform, accountScene } from "./fakes/account.ts";
-import { scene } from "./fakes/scene.ts";
+import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
 
@@ -66,6 +68,11 @@ function upgradedAccount(kept: Map<string, string>, canCommit = () => true) {
     },
     snapshot: () => Promise.resolve({ values: Object.fromEntries(kept) }),
   }) });
+}
+
+function expectOwnerButton(name: string) {
+  const target = button(name);
+  expect(target && screenObserveOnly(target)).toBe(true);
 }
 
 describe("startup", () => {
@@ -229,6 +236,33 @@ describe("startup", () => {
     });
   });
 
+  // spec/app/startup/access.md, "Sign-in, another panel or a running connection covers the walkthrough"; spec/app/shell/index.md, "Only a native Android visit opens text Ask, and Back or Close settles that exact visit"
+  it("Keeps the confirmed owner's step under Android text Ask until Back returns the visit", async () => {
+    underAct();
+    const world = { ...scene(), phone: true, image: true };
+    world.settings.permissionStates.notifications = "prompt";
+    const visit = { ticket: 0, canReturn: true, returned: [] as number[] };
+    world.settings.textAsk = visit;
+    const { alpha } = await openOver(fakeWorld(world), [...startupMounts(), ...only("assistant")], { world, requireNativeSignIn: true });
+    const first = (state: AccessGen.Access) => AccessGen.panel(state) === "Walkthrough" && AccessGen.nextKey(state) === "Notifications";
+    await until(alpha, alpha.runtime, Access, first);
+    expect(button("Close Ask Alpha")).toBeUndefined();
+    await drawn(() => {
+      visit.ticket = 7;
+      window.dispatchEvent(new CustomEvent("alpha-text-ask"));
+    });
+    await until(alpha, alpha.runtime, Access, (state) => state.covered && AccessGen.panel(state) === "Hidden");
+    await vi.waitFor(() => expect(button("Close Ask Alpha")).toBeDefined());
+    expect(document.querySelector("[data-alpha-home-layer]")).toBeNull();
+    expect(document.body.textContent).not.toContain("Step 1 of");
+    await hardware("back");
+    await until(alpha, alpha.runtime, Access, first);
+    expect(visit.returned).toEqual([7]);
+    expect(button("Close Ask Alpha")).toBeUndefined();
+    expect(document.body.textContent).toContain("Step 1 of");
+    expect([world.voice.startLiveCaptureCalls, world.settings.permissionRequests]).toEqual([0, []]);
+  });
+
   // spec/app/startup/access.md, "Story: Walk through each access in order"; spec/app/startup/access.md, "Story: Be asked when Alpha is ready for it"
   it("Walks permissions in fixed order once the owner is signed in, and keeps the saved progress through a restart (spec/app/startup/access.md, \"Story: Walk through each access in order\"; spec/app/startup/access.md, \"Story: Be asked when Alpha is ready for it\")", async () => {
     underAct();
@@ -248,6 +282,8 @@ describe("startup", () => {
     await drawn(() => first.alpha.runtime.runPromise(closeLayer("walkthrough-sheet")));
     expect(document.documentElement.dataset.alphaCanGoBack).toBe("true");
     // spec/app/startup/access.md, "The step's one action asks Android, opens its Settings, or checks again"
+    expect(screenShown("home", 1, false, true, false)).toBeUndefined();
+    expectOwnerButton("Allow");
     await press("Allow");
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.flow(s, "Notifications") === "Ready");
     expect(world.settings.permissionRequests).toEqual(["notifications"]);
@@ -335,6 +371,7 @@ describe("startup", () => {
     const reload = vi.spyOn(window.location, "reload").mockImplementation(() => undefined);
     onTestFinished(() => { reload.mockRestore(); reported.mockRestore(); });
     const world = { ...scene(), phone: true };
+    holdHomeRole(world);
     const brokenHome = area(Layer.empty, () => { throw new Error("Home could not be drawn"); });
     const { alpha } = await open(world, [
       at("home", () => Promise.resolve({ default: brokenHome })),
@@ -348,11 +385,18 @@ describe("startup", () => {
 
     // spec/app/startup/actor.md, "Each event names the owner, agent or Alpha as its sender, and only the owner answers"
     expect(await runtime.runPromise(requestReload("HomeSide", From.agent))).toBe(false);
+    expectOwnerButton("Reload");
+    await vi.waitFor(() => expectOwnerButton("Switch Home"));
 
     // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
     expect(await runtime.runPromise(requestSwitchHome(true, From.owner))).toBe(true);
     await until(alpha, runtime, Recovery, (s) => s.switch.status === "Loaded" && s.route === "Chooser");
     expect(world.settings.opened).toEqual(["home"]);
+    world.settings.refuseRecovery = ["home", "default-apps"];
+    expect(await runtime.runPromise(requestSwitchHome(true, From.owner))).toBe(true);
+    await until(alpha, runtime, Recovery, (s) => s.switch.status === "Loaded" && s.route === "AndroidSettings");
+    expect(world.settings.recoveryAttempts).toEqual(["home", "home", "default-apps", "system"]);
+    expect(world.settings.opened).toEqual(["home", "system"]);
 
     // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
     await press("Reload");
@@ -521,6 +565,7 @@ describe("startup", () => {
     await until(signInAlpha, signInRuntime, Startup, (s) => s.known && s.connection === "Unreachable");
     expect(document.querySelector("[data-alpha-connection-notice]")).toBeNull();
     expect(document.querySelector("[data-alpha-startup-mark]")).toBeNull();
+    expect(screenShown("home", 1, false, true, false)).toBeUndefined();
     expect(document.body.textContent).not.toContain("Alpha could not reach your assistant");
 
     await drawn(() => signInRuntime.runPromise(StartupSignIn.use((s) => s.useLocalMode())));

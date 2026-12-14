@@ -169,9 +169,11 @@ pure def changeable(w: Workflows): bool =
 
 ### A new name is typed in its editor, 1 to 80 characters, and every edit voids the review of it
 
+While a change is kept, editing cannot replace the name the owner reviewed.
+
 ```quint
 pure def canEditName(w: Workflows, chars: int): bool =
-  w.open and w.detail.status == R::Loaded and not(w.removed) and 0 <= chars and chars <= maxName and chars != w.renaming
+  w.open and w.detail.status == R::Loaded and not(w.removed) and Q::canFile(w.change) and 0 <= chars and chars <= maxName and chars != w.renaming
 
 pure def editName(w: Workflows, chars: int): Workflows = { ...w, renaming: chars, review: V::dismiss(V::revise(w.review)) }
 ```
@@ -181,7 +183,8 @@ pure def editName(w: Workflows, chars: int): Workflows = { ...w, renaming: chars
 Turning a schedule on shows that it runs only while this phone stays on,
 and that Android may delay it. Removing a workflow whose last run was
 interrupted shows that its outcome is unknown. Restoring brings the
-workflow back turned off, with its schedule retired.
+workflow back turned off, with its schedule retired. Cancelling a rename
+review closes the editor without changing the workflow.
 
 ```quint
 pure def reviewed(wanted: Change, scheduled: bool): bool = wanted != TurnOff and (wanted != TurnOn or scheduled)
@@ -194,13 +197,15 @@ pure def reviewChange(w: Workflows, wanted: Change, unfinished: bool, interrupte
 
 pure def canCancelReview(w: Workflows): bool = w.review.showing
 
-pure def cancelReview(w: Workflows): Workflows = { ...w, review: V::dismiss(w.review) }
+pure def cancelReview(w: Workflows): Workflows =
+  { ...w, review: V::dismiss(w.review), renaming: if (w.proposed == Rename) 0 else w.renaming }
 ```
 
 ### Confirming records the change shown, against the version shown, if it still fits
 
 A run that began while the review was open keeps the workflow from being
-removed.
+removed. Confirming a rename closes the editor and keeps the reviewed
+name with the request until it settles.
 
 ```quint
 pure def canConfirmChange(w: Workflows, unfinished: bool): bool =
@@ -208,6 +213,7 @@ pure def canConfirmChange(w: Workflows, unfinished: bool): bool =
 
 pure def confirmChange(w: Workflows, unfinished: bool): Workflows =
   { ...w, review: V::confirm(w.review), change: Q::file(w.change), changing: w.proposed, named: w.version,
+    renaming: if (w.proposed == Rename) 0 else w.renaming,
     newName: if (w.proposed == Rename) w.renaming else 0 }
 ```
 

@@ -147,6 +147,28 @@ public final class AlphaDriveReviewTest {
             s.answer(card, "digest".equals(bad));
             assertNull(bad, s.tap);
         }
+
+        String revoke = "DRIVE_REVOKE_PERMISSION";
+        JSONObject card = card(revoke);
+        JSONObject params = card.getJSONObject("parameters");
+        params.remove("permType");
+        params.put("permissionId", "p1").put("targetLabel", "alex@example.test");
+        for (String missing : List.of("targetLabel", "role", "permissionId")) {
+            Session s = new Session();
+            Object value = params.remove(missing);
+            s.review.onProgress(step(revoke, "running"));
+            s.answer(card, false);
+            assertNull(missing, s.tap);
+            params.put(missing, value);
+        }
+        Session complete = new Session();
+        complete.review.onProgress(step(revoke, "running"));
+        complete.answer(card, false);
+        assertNotNull(complete.tap);
+        assertTrue(complete.detail.contains("alex@example.test"));
+        assertTrue(complete.detail.contains("reader"));
+        complete.tap.accept(false);
+        assertFalse(complete.requests.get(1).getBoolean("approved"));
     }
 
     @Test public void dismissingBoundedReadAlwaysDeclinesAndCheckingSharedTrashIsMandatory() throws Exception {

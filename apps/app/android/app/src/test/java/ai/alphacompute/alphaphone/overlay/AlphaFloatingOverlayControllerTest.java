@@ -3018,6 +3018,22 @@ public final class AlphaFloatingOverlayControllerTest {
         var cancel = AlphaNativeScreen.Operation.parse(input.put("role", "button").put("label", "Cancel"));
         assertNotNull(offer.measured(cancel));
         assertEquals("Workflows\n\nCancel discards the unsaved automation.", cancel.draftReviewDetail(offer.view(), offer.layer()));
+
+        // spec/app/workflows/index.md, "Story: Change a workflow"
+        Bundle edited = new Bundle();
+        edited.putString(ThinNotesObservation.OFFER, extras.getString(ThinNotesObservation.OFFER)
+            .replace("workflows-automation-draft", "workflows-rename-edited").replace("Instructions", "Workflow name"));
+        var rename = AlphaNativeScreen.Offer.parse(workflows,
+            List.of(new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(edited).build()), 2);
+        assertNotNull(rename);
+        var replacement = AlphaNativeScreen.Operation.parse(input.put("role", "field").put("label", "Workflow name").put("value", "Weekly totals"));
+        assertNotNull(rename.measured(replacement));
+        assertNull(rename.measured(fill));
+        assertEquals("Replace the name you typed with “Weekly totals”.\n\nWorkflows\n\nOnly you can save the rename.",
+            replacement.draftReviewDetail(rename.view(), rename.layer()));
+        assertNotNull(rename.measured(cancel));
+        assertEquals("Workflows\n\nCancel discards the name you typed.", cancel.draftReviewDetail(rename.view(), rename.layer()));
+        assertFalse(AlphaNativeScreen.metadata(rename, null, null, 0L).toString().contains("Weekly totals"));
     }
 
     @Test public void offersRoutineFiltersAndReviewedDraftsWithoutSchedulingOrRunning() throws Exception {

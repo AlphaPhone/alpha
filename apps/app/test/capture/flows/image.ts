@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture } from "../flow.ts";
-import { launch, lines } from "./phone.ts";
+import { launch } from "../steps.ts";
+import { lines } from "./phone.ts";
 import { reveal } from "./settings.ts";
 
 const telephony = 'spec/app/image/index.md, "Story: Keep the phone and messages on Alpha\'s phone"' as const;

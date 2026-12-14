@@ -13,11 +13,19 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
+import android.app.DirectAction;
+import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Rect;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.os.Bundle;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -34,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -46,6 +55,9 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
@@ -664,6 +676,106 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/assistant/reply.md, "Story: Understand why a reply did not finish"
+    @Test
+    public void unconfirmedAgentSupportStopsNamedActionsButLeavesLocalScreenReadsAvailable() throws Exception {
+        var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        String unconfirmed = "Alpha couldn’t confirm that the agent supports screen context.";
+        for (var status : List.of(new AgentStatus(503, "private detail"), new AgentStatus(200, "{}"))) {
+            var channel = newTestChannel("Unexpected replay", requests, null, null, status);
+            assertTrue(channel.open(1, "owned-status", Path.of("/tmp/owned-status.sock")));
+            var listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                AlphaOverlayChatClient.NotesReader offer = (current, reply) -> reply.accept(
+                    new AlphaNativeScreen.Description(new JSONObject(), "Edit address", current));
+                record Step(String prompt, AlphaScreenContextActivity.Access permission) {}
+                for (var step : List.of(
+                    new Step("Press Clear address", AlphaScreenContextActivity.Access.HIDDEN),
+                    new Step("Fill Address with Sunflowers", AlphaScreenContextActivity.Access.GRANTED),
+                    new Step("What controls are visible?", AlphaScreenContextActivity.Access.GRANTED),
+                    new Step("Press Clear address", AlphaScreenContextActivity.Access.BLOCKED)
+                )) {
+                    var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                        turn -> { throw new AssertionError("A command without agent support cannot run"); }, () -> null, step::permission);
+                    var settled = new CountDownLatch(1);
+                    listener.nextSettled.set(settled);
+                    client.sendPrompt(step.prompt(), null, true, false, offer, access);
+                    assertTrue(settled.await(5, TimeUnit.SECONDS));
+                }
+                assertEquals(List.of(unconfirmed, unconfirmed, "Edit address",
+                    "Screen access is off. Check Android’s digital assistant settings."), listener.replies);
+                assertTrue(listener.errors.isEmpty());
+                assertTrue(requests.isEmpty());
+            } finally {
+                channel.retire(1);
+            }
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aVisibleLoadingPageCanBeReadWithoutOfferingBrowserActions() throws Exception {
+        var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        var browser = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.THIN_ACTIVITY);
+        var extras = new Bundle();
+        extras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-loading","revision":1,"controls":[]}
+            """);
+        var action = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var offer = AlphaNativeScreen.Offer.parse(browser, List.of(action), 1);
+        assertNotNull(offer);
+        var metadata = AlphaNativeScreen.metadata(offer, null, null, 0L);
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Unexpected turn", requests);
+        var listener = new RecordingListener();
+        assertTrue(channel.open(1, "loading-page", Path.of("/tmp/loading-page.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var granted = AlphaScreenContextActivity.Access.GRANTED;
+            String press = "Press Edit address";
+            String unavailable = "I couldn’t find that available control on the current app screen.";
+            String unseen = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+            enum Evidence { LIVE, EXPIRES, MISSING }
+            record Step(String prompt, AlphaScreenContextActivity.Access permission, Evidence evidence, String expected) {}
+            for (var step : List.of(
+                new Step(press, granted, Evidence.LIVE, unavailable),
+                new Step("Fill Address with Sunflowers", AlphaScreenContextActivity.Access.HIDDEN, Evidence.LIVE, unavailable),
+                new Step("What controls are visible?", granted, Evidence.LIVE, "Loading page"),
+                new Step(press, granted, Evidence.EXPIRES, unseen),
+                new Step(press, granted, Evidence.MISSING, unseen),
+                new Step(press, AlphaScreenContextActivity.Access.BLOCKED, Evidence.LIVE,
+                    "Screen access is off. Check Android’s digital assistant settings.")
+            )) {
+                var visible = new AtomicBoolean(true);
+                AlphaOverlayChatClient.NotesReader read = (current, reply) -> reply.accept(step.evidence() == Evidence.MISSING
+                    ? null : new AlphaNativeScreen.Description(metadata, offer.summary(), () -> current.getAsBoolean() && visible.get()));
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A heading cannot authorize a screen action"); }, () -> null, () -> {
+                        if (step.evidence() == Evidence.EXPIRES) visible.set(false);
+                        return step.permission();
+                    });
+                var settled = new CountDownLatch(1);
+                listener.nextSettled.set(settled);
+                client.sendPrompt(step.prompt(), null, true, false, read, access);
+                assertTrue(settled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(step.expected()), listener.replies);
+                listener.replies.clear();
+                assertTrue(listener.errors.isEmpty());
+                assertTrue(requests.isEmpty());
+            }
+        } finally {
+            channel.retire(1);
+        }
+    }
+
     // spec/app/assistant/composer.md, "A quoted message goes with the next send, until the owner removes the quote"
     @Test
     public void ownedScreenKeepsTheQuoteAndConsumesTheForkOnThisTurnEvenOnPreflightFallback() throws Exception {
@@ -1146,6 +1258,132 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    @Implements(AudioManager.class)
+    public static class AlarmVolume {
+        int level = 6;
+        int max = 10;
+        int minimum;
+        int writes;
+        int expectedStream = AudioManager.STREAM_ALARM;
+        int ringer = AudioManager.RINGER_MODE_NORMAL;
+        boolean zeroMutes = true;
+
+        @Implementation protected int getStreamMaxVolume(int stream) { return max; }
+        @Implementation protected int getStreamMinVolume(int stream) { return 0; }
+        @Implementation protected int getStreamVolume(int stream) { return level; }
+        @Implementation protected int getRingerMode() { return ringer; }
+        @Implementation protected void setRingerMode(int mode) { ringer = mode; }
+        @Implementation protected boolean isStreamMute(int stream) {
+            return stream == AudioManager.STREAM_RING ? ringer == AudioManager.RINGER_MODE_SILENT : zeroMutes && level == 0;
+        }
+        @Implementation(minSdk = 33)
+        protected List<AudioDeviceInfo> getAudioDevicesForAttributes(AudioAttributes attributes) { return List.of(); }
+        @Implementation protected void adjustStreamVolume(int stream, int adjustment, int flags) {
+            assertEquals(AudioManager.STREAM_ALARM, stream);
+            assertEquals(AudioManager.ADJUST_MUTE, adjustment);
+        }
+        @Implementation protected void setStreamVolume(int stream, int requested, int flags) {
+            assertEquals(expectedStream, stream);
+            writes++;
+            level = Math.max(minimum, requested);
+        }
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void anUnconfirmedMuteKeepsTheLastConfirmedVolumeForRestoration() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        var mute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "mute", null);
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        assertTrue(AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute).muted());
+        audio.level = 4;
+        audio.minimum = 1;
+        var clamped = AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 10, false), clamped);
+        assertEquals(2, audio.writes);
+        audio.minimum = 0;
+        audio.level = 0;
+        var restored = AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 60, false), restored);
+        assertEquals(3, audio.writes);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void volumeStepsAndDefaultRestorationUseTheSelectedStreamsOwnRange() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        audio.level = 0;
+        audio.max = 25;
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        assertEquals(52, AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute).percent());
+        assertEquals(13, audio.level);
+        audio.max = 13;
+        var down = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "down", null);
+        var up = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "up", null);
+        AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, down);
+        assertEquals(12, audio.level);
+        AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, up);
+        assertEquals(13, audio.level);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void zeroAlarmIndexWithoutConfirmedSilenceDoesNotReplaceTheKeptLevel() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        var mute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "mute", null);
+        assertTrue(AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute).muted());
+        audio.level = 4;
+        audio.zeroMutes = false;
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 40, false),
+            AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute));
+        assertEquals(4, audio.level);
+        audio.level = 0;
+        audio.zeroMutes = true;
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        assertEquals(60, AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute).percent());
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void ringerMuteUsesSilentModeAndUnmuteReturnsToNormal() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        audio.expectedStream = AudioManager.STREAM_RING;
+        var mute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("ring", "mute", null);
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("ring", "unmute", null);
+        assertTrue(AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, mute).muted());
+        assertEquals(AudioManager.RINGER_MODE_SILENT, audio.ringer);
+        assertEquals(0, audio.writes);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "ring", 60, false),
+            AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute));
+        assertEquals(AudioManager.RINGER_MODE_NORMAL, audio.ringer);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void percentageRoundsExactHalfLevelsUp() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        audio.max = 50;
+        var request = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", null, 53);
+        assertEquals(54, AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, request).percent());
+        assertEquals(27, audio.level);
+    }
+
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test
+    @Config(shadows = AlarmVolume.class)
+    public void unmuteLeavesAnAlreadyAudibleVolumeAlone() {
+        AlarmVolume audio = Shadow.extract(app.getSystemService(Context.AUDIO_SERVICE));
+        var unmute = new AlphaHeadlessDeviceActionClient.SystemVolumeOperation("alarm", "unmute", null);
+        var result = AlphaHeadlessDeviceActionClient.applyAndroidSystemVolume(app, unmute);
+        assertEquals(new AlphaHeadlessDeviceActionClient.SystemVolumeResult(true, "alarm", 60, false), result);
+        assertEquals(0, audio.writes);
+    }
+
     // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
     @Test public void systemOnlyTurnNeedsTheSameUnlockedOwnerAndHonorsReviewWithoutFiles() throws Exception {
         org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
@@ -1223,6 +1461,13 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests, List<String> registrations,
         CountDownLatch volumePoll) {
+        return newTestChannel(replyText, requests, registrations, volumePoll, new AgentStatus(200, "{\"serverInstanceId\":\"test-agent\"}"));
+    }
+
+    private record AgentStatus(int code, String body) {}
+
+    private static AgentChannel newTestChannel(String replyText, List<JSONObject> requests, List<String> registrations,
+        CountDownLatch volumePoll, AgentStatus status) {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
@@ -1284,11 +1529,12 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                         return new ByteArrayInputStream(frame.getBytes(StandardCharsets.UTF_8));
                     }
                     if ("/api/conversations".equals(reqPath) || "/api/status".equals(reqPath)) {
-                        String body = "/api/status".equals(reqPath) ? "{\"serverInstanceId\":\"test-agent\"}"
+                        boolean checkingStatus = "/api/status".equals(reqPath);
+                        String body = checkingStatus ? status.body()
                             : "GET".equals(req.getJSONObject("payload").getString("method")) ? "{\"conversations\":[]}"
                             : "{\"conversation\":{\"id\":\"conv-boot\",\"roomId\":\"room-boot\"}}";
                         JSONObject result = new JSONObject()
-                            .put("status", 200)
+                            .put("status", checkingStatus ? status.code() : 200)
                             .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
                         String frame = new JSONObject()
                             .put("id", id)

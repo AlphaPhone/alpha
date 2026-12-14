@@ -55,6 +55,19 @@ export async function actionsOf(page: Page, text: string) {
   await page.locator("[role=log] article").getByText(text, { exact: true }).last().click();
 }
 
+async function forkMessage(capture: Capture, words: string, showActions = false) {
+  const { page } = capture;
+  await actionsOf(page, words);
+  const more = control(page, "More message actions", "menuitem");
+  await more.waitFor();
+  if (showActions) await capture.shot("my message's actions include More message actions");
+  await more.click();
+  const fork = control(page, "New chat from here", "menuitem");
+  await fork.waitFor();
+  if (showActions) await capture.shot("More message actions offers New chat from here");
+  await fork.click();
+}
+
 /** The app named `view` opened from its tile on Home, whatever its badge adds to the tile's name. */
 export async function tile(page: Page, view: string) {
   await page.locator(`[data-alpha-home-layer]:not([inert]) [data-home-tile='view:${view}']`).first().click();
@@ -128,9 +141,9 @@ function mapsSelection(value: unknown): { kind: string; id: string; revision: st
 async function restarted(capture: Capture) {
   const { page } = capture;
   await page.reload();
-  await page.locator("[data-alpha-home-layer]").or(page.getByRole("button", { name: /^Back to / })).first().waitFor({ timeout: 60_000 });
-  await page.waitForTimeout(1500);
+  await page.locator("[data-alpha-home-layer]:not([inert]), [data-alpha-view]:not([inert])").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
   await capture.press("home");
+  await page.locator("[data-alpha-home-layer]:not([inert])").waitFor();
 }
 
 /** Back in a browser, which has no Back button: a swipe in from the left edge. */
@@ -199,17 +212,71 @@ const aboutFile = ({ images = [] }: Carried) => {
 /** Whether the turn being asked shows as Sending. */
 const sending = (page: Page) => page.getByRole("status", { name: "Sending" }).filter({ visible: true });
 
-/** Every read of who the agent's owner is held once the message shows as Sending, until the flow lets it go. */
-async function ownerHeld(page: Page) {
-  const held = gate();
-  await page.route("**/agent/api/auth/me", async (route) => {
-    if ((await sending(page).count()) > 0) await held.held;
-    await route.continue();
-  });
-  return async () => {
-    held.release();
-    await page.unroute("**/agent/api/auth/me");
+/** Delay a real owner check before dispatch or just after the agent finishes. Owner HTTP replies can already be cached. */
+async function holdTurnProof(page: Page, phase: "sending" | "receipt") {
+  const held = await page.evaluateHandle((when) => {
+    const native = (globalThis as unknown as { Capacitor: { nativePromise: (plugin: string, method: string, options: unknown) => Promise<unknown> } }).Capacitor;
+    const ask = native.nativePromise;
+    const waiting: (() => void)[] = [];
+    const proceed = () => { for (const resume of waiting.splice(0)) resume(); };
+    native.nativePromise = async (plugin, method, options) => {
+      if (plugin === "ElizaAgent" && method === "getStatus") await new Promise<void>((resolve) => { waiting.push(resolve); });
+      return ask.call(native, plugin, method, options);
+    };
+    return {
+      ready: () => {
+        if (!waiting.length) return false;
+        if (when === "receipt" || document.querySelector('[role="status"][aria-label="Sending"]')) return true;
+        proceed();
+        return false;
+      },
+      resume: () => { native.nativePromise = ask; proceed(); },
+    };
+  }, phase);
+  return {
+    waiting: () => page.waitForFunction((proof) => proof.ready(), held),
+    resume: () => held.evaluate((proof) => proof.resume()),
   };
+}
+
+/** A later assistant message is not a receipt, even if it immediately follows the owner's question. */
+async function checkUnmatched({ page, world }: Capture) {
+  const reads = world.ask.pageReads;
+  await control(page, "Check for reply").click();
+  for (let tries = 0; world.ask.pageReads === reads && tries < 100; tries++) await page.waitForTimeout(100);
+  if (world.ask.pageReads === reads) throw new Error("Check for reply did not read the conversation");
+  await page.getByRole("img", { name: "Cannot tell yet" }).waitFor();
+  await control(page, "Check for reply").waitFor();
+  if (await page.getByRole("img", { name: "Finished anyway" }).isVisible()) throw new Error("An unrelated message settled the turn");
+}
+
+/** Stop races a completed agent turn. The terminal receipt reaches Alpha, but the first history read lacks the named reply. */
+async function checkCompleted(capture: Capture) {
+  const { page, world } = capture;
+  const done = gate();
+  const answer = "The dentist confirmed Tuesday at nine.";
+  world.ask.nextReplyChunks = [answer];
+  world.ask.holdDoneAfterReady = done.held;
+  await send(page, "Check the appointment again");
+  await shows(page, answer);
+  const proof = await holdTurnProof(page, "receipt");
+  done.release();
+  await proof.waiting();
+  const kept = [...world.ask.kept.values()].find((row) => row.messages.at(-1)?.text === answer);
+  const recorded = kept?.messages.pop();
+  if (!kept || recorded?.role !== "assistant") throw new Error("The agent did not store the named reply");
+  await control(page, "Stop reply").click();
+  await page.getByRole("status", { name: "Checking" }).waitFor();
+  await proof.resume();
+  await page.getByRole("img", { name: "Cannot tell yet" }).waitFor();
+  kept.messages.push(recorded);
+  const reads = world.ask.pageReads;
+  await control(page, "Check for reply").click();
+  await page.getByRole("img", { name: "Finished anyway" }).waitFor();
+  for (let tries = 0; world.ask.pageReads < reads + 2 && tries < 100; tries++) await page.waitForTimeout(100);
+  await shows(page, answer);
+  if (world.ask.pageReads < reads + 2) throw new Error("The matched turn was not read back into the conversation");
+  await capture.shot("Check for reply found the reply finished anyway, read again into the conversation");
 }
 
 /** Alpha hidden behind another app and shown again, as Android tells its page. */
@@ -252,11 +319,20 @@ async function settingsRow(page: Page, name: string) {
 /** Maya's conversation in Messages with its own Ask Alpha raised: where her question is written, and its Send. */
 async function askAboutMaya(capture: Capture) {
   const { page } = capture;
-  await capture.open("Messages");
+  await tile(page, "Messages");
   await control(page, "Maya Chen").click();
   await page.getByRole("log", { name: "Messages" }).getByRole("button").first().waitFor();
   await control(page, "Open Alpha").click();
   return { subject: page.getByRole("textbox", { name: "Ask Alpha" }), asks: page.getByRole("region", { name: "Ask Alpha" }).getByRole("button", { name: "Send", exact: true }) };
+}
+
+async function returnToMaya(page: Page, subject: Locator, asks: Locator) {
+  await control(page, "Maya Chen").click();
+  await page.getByRole("log", { name: "Messages" }).getByRole("button").first().waitFor();
+  const reopen = control(page, "Open Alpha");
+  if (await reopen.isVisible()) await reopen.click();
+  await asks.waitFor();
+  if (await subject.inputValue() !== "What did Maya ask me?") throw new Error("Maya's unsent question was not kept with her conversation");
 }
 
 /** The phone's draft slots kept through a restart, as Android keeps them. */
@@ -317,6 +393,17 @@ export function pictured(world: PhoneWorld, argument: Json) {
   world.photos.changed();
 }
 export const pictures = [picture("news.webp"), picture("enclave.webp"), picture("nopa.webp")];
+
+/** Close the owner's private picker and verify that the composer returns without adding a file. */
+async function cancelPicker(capture: Capture) {
+  const { page } = capture;
+  const close = control(page, "Close attachments");
+  await close.click();
+  await close.waitFor({ state: "detached" });
+  await field(page).waitFor();
+  if (await control(page, /^Remove /).isVisible()) throw new Error("Cancelling the picker attached a file");
+  await capture.shot("the private picker closed and the composer is back");
+}
 
 /** The attachment picker opened from Ask Alpha's Chat actions. */
 async function openPicker({ page }: Capture) {
@@ -689,8 +776,9 @@ export const assistant: AreaFlows = {
         world.ask.holdReady = ready.held;
         world.ask.holdDoneAfterReady = done.held;
         await send(page, "Open the camera");
-        await page.getByRole("status", { name: "Replying" }).waitFor();
-        await capture.shot("replying dots while the text may still be taken back");
+        await page.getByRole("status").filter({ hasText: "Sure." }).waitFor();
+        if (await page.getByText("I can't open the Camera for you.").isVisible()) throw new Error("The provisional reply became visible");
+        await capture.shot("the phone acknowledges the request while the reply can still be taken back");
         ready.release();
         await shows(page, "I can't open the Camera for you.");
         await capture.shot("the settled reply shows while the turn still finishes");
@@ -762,27 +850,30 @@ export const assistant: AreaFlows = {
         world.ask.nextReplyChunks = ["Thinking about it"];
         world.ask.afterStop = [{ id: "scheduled-reminder", role: "assistant", text: "Your review starts now." }];
         await send(page, "Take your time");
+        await shows(page, "Thinking about it");
         await control(page, "Stop reply").click();
         await page.getByRole("img", { name: "Cannot tell yet" }).waitFor();
         await capture.shot("a stop the read could not settle says to look later");
-        await control(page, "Check for reply").click();
-        await page.waitForTimeout(2000);
+        await checkUnmatched(capture);
         await capture.shot("Check for reply read again: still cannot tell");
         world.ask.stalled = false;
 
         world.ask.refusal = { failureKind: "timeout" };
         await send(page, "Book the dentist for Tuesday");
-        await control(page, "Check for reply").waitFor();
-        await capture.shot("a turn that ran out of time offers Check for reply");
+        await shows(page, "Reply timed out");
+        await capture.shot("the agent reported a timeout");
         world.ask.refusal = undefined;
-        for (const kept of world.ask.kept.values()) {
-          const late = kept.messages.at(-1);
-          if (late !== undefined) Object.assign(late, { text: "Booked: the dentist, Tuesday at 9:00 AM.", failureKind: undefined });
-        }
-        await control(page, "Check for reply").click();
-        await page.getByRole("img", { name: "Finished anyway" }).waitFor();
-        await shows(page, "Booked: the dentist, Tuesday at 9:00 AM.");
-        await capture.shot("Check for reply found the reply finished anyway, read again into the conversation");
+        world.ask.nextLost = true;
+        const request = "Did Tuesday at nine work?";
+        await send(page, request);
+        await control(page, "Check for reply").waitFor();
+        await capture.shot("a lost connection leaves the result unknown");
+        const current = [...world.ask.kept.values()].find((row) => row.messages.at(-1)?.text === request);
+        if (!current) throw new Error("The agent never received the question");
+        current.messages.push({ id: "scheduled-dentist", role: "assistant", text: "Reminder: confirm the dentist." });
+        await checkUnmatched(capture);
+        await capture.shot("a later reminder without the receipt cannot settle the lost question");
+        await checkCompleted(capture);
         await agentActivity(capture);
         await control(page, "New conversation").click();
         await page.waitForTimeout(1500);
@@ -799,23 +890,27 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         await openChat(page);
-        await send(page, "Hello there");
-        await shows(page, "You said: Hello there");
-        const letGo = await ownerHeld(page);
-        await send(page, "Remind me at noon to call the bank");
+        const message = "Remind me at noon to call the bank";
+        await write(page, message);
+        const proof = await holdTurnProof(page, "sending");
+        await control(page, "Send").click();
+        await proof.waiting();
         await sending(page).waitFor();
-        await page.waitForTimeout(1000);
+        await control(page, "Stop reply").waitFor();
+        if (world.ask.said.length) throw new Error("The message left before the owner check completed");
         await capture.shot("Sending: the message has not left the phone yet, Stop reply offered");
         await control(page, "Chat actions").click();
         await page.waitForTimeout(500);
+        if (await control(page, "Attach media", "menuitem").isVisible()) throw new Error("An in-flight message could still be changed");
         await capture.shot("while a message is in hand nothing can be attached: Chat actions without Attach media");
         await page.keyboard.press("Escape");
         await page.waitForTimeout(500);
         await control(page, "Stop reply").click();
         await page.getByRole("status", { name: "Stopping" }).filter({ visible: true }).waitFor();
         await capture.shot("Stopping: the withdrawal waits on the bridge");
-        await letGo();
-        await page.waitForTimeout(3000);
+        await proof.resume();
+        await control(page, "Send").waitFor();
+        if (world.ask.said.length || await field(page).inputValue() !== message) throw new Error("The withdrawn turn was not restored safely");
         await capture.shot("taken back: it never left, its bubble gone and its words in the composer again");
         await field(page).fill("");
         world.ask.stalled = true;
@@ -914,19 +1009,14 @@ export const assistant: AreaFlows = {
           await capture.shot("Check for reply after the restart: what it says");
         }
         world.ask.stalled = false;
-        await page.route(streamOf, () => undefined, { times: 1 });
-        await send(page, "Ask Ana what time suits her");
-        await sending(page).waitFor();
-        await page.waitForTimeout(1500);
-        await capture.shot("a message on its way, nothing heard of it, when Alpha restarts");
-        await restartedHome(capture);
-        await capture.shot("Alpha started once more: Home");
-        await openChat(page);
-        await page.waitForTimeout(2500);
-        await capture.shot("after the restart: the message is offered for review, never sent by itself");
-        await control(page, "Check for reply").first().click();
-        await page.waitForTimeout(2500);
-        await capture.shot("the check after a restart cannot tell, and the review stays");
+        const question = "Ask Ana what time suits her";
+        await interruptedDraft(capture, question, "unheard");
+        await draftCard(page, "This may already have been sent");
+        await capture.shot("after a restart the interrupted send waits for my decision");
+        await control(page, "Put back in the field").click();
+        await savedDraft(page, question, "c1", "r1");
+        if (world.ask.unheard.length !== 1 || world.ask.said.includes(question)) throw new Error("A restart posted a message again");
+        await capture.shot("the message restored for review without sending again");
       },
     },
     {
@@ -993,29 +1083,48 @@ export const assistant: AreaFlows = {
         await shows(page, "You said: Hello there");
         await attachNotes(capture);
         await capture.shot("a file waiting in the draft");
-        let letGo = await ownerHeld(page);
-        await send(page, "What is in this file?");
+        const store = await page.evaluateHandle(() => {
+          const gate: { release?: () => void } = {};
+          const original: unknown = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")?.value;
+          if (typeof original !== "function") throw new Error("No IndexedDB write method");
+          const put = original as IDBObjectStore["put"];
+          IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
+            const pending = put.apply(this, args);
+            const transaction = this.transaction;
+            if (transaction.db.name !== "alpha-assistant-attachments" || this.name !== "files") return pending;
+            if (!gate.release) {
+              const complete = transaction.oncomplete;
+              if (!complete) throw new Error("No attachment store completion handler");
+              transaction.oncomplete = (event) => { gate.release = () => { complete.call(transaction, event); }; };
+            } else {
+              IDBObjectStore.prototype.put = put;
+              transaction.abort();
+            }
+            return pending;
+          };
+          return gate;
+        });
+        const question = "What is in this file?";
+        const posts = () => capture.world.ask.said.filter((said) => said.includes(question)).length;
+        await send(page, question);
+        await page.waitForFunction((pending) => !!pending.release, store);
         await sending(page).waitFor();
-        await page.waitForTimeout(1000);
+        if (posts()) throw new Error("The message left before its attachment was stored");
         await capture.shot("Sending: its attachment is being stored, nothing posted yet");
         await control(page, "Stop reply").click();
-        await page.waitForTimeout(1500);
+        await control(page, "Send").waitFor();
+        await control(page, "Remove brief.txt").waitFor();
+        if (await field(page).inputValue() !== question) throw new Error("Stopping lost the question");
         await capture.shot("stopped while its attachment was being stored: the message and its file are back");
-        await letGo();
-        await page.waitForTimeout(1500);
-        letGo = await ownerHeld(page);
-        await page.route("**/agent/api/client-devices/capabilities", async (route) => {
-          if ((await sending(page).count()) > 0) await route.fulfill({ status: 503, json: { error: "starting" } });
-          else await route.continue();
-        });
+        await store.evaluate((pending) => pending.release?.());
         await control(page, "Send").click();
-        await sending(page).waitFor();
-        await letGo();
-        await page.waitForTimeout(2500);
+        await shows(page, "Could not save the attachments. Try again.");
+        await control(page, "Remove brief.txt").waitFor();
+        if (posts() || await field(page).inputValue() !== question) throw new Error("A failed write sent or lost the question");
         await capture.shot("the attachment could not be stored: nothing left, the message and its file back with why");
-        await page.unroute("**/agent/api/client-devices/capabilities");
         await control(page, "Send").click();
         await shows(page, "You said: What is in this file?");
+        if (posts() !== 1) throw new Error("The retry did not post the question exactly once");
         await capture.shot("sent again: posted once, with its attachment");
       },
     },
@@ -1084,10 +1193,11 @@ export const assistant: AreaFlows = {
         await capture.shot("six seconds on: the wait still reads 45 s");
         world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
         await send(page, "Read me the headlines");
-        await control(page, "Retry").click();
+        await control(page, "Try again").click();
         world.ask.refusal = undefined;
         await page.waitForTimeout(800);
-        await capture.shot("Retry puts the message back in the composer");
+        if (await field(page).inputValue() !== "Read me the headlines") throw new Error("Try again did not restore the request");
+        await capture.shot("Try again puts the message back in the composer");
         await field(page).fill("");
         await refuse("Who is my provider?", { failureKind: "credential_invalid", planAction: "sign-in" }, "a refused key offers Sign in");
         await refuse("Summarize my inbox", { failureKind: "provider_issue", planAction: "retry" }, "the provider had a problem, Try again offered");
@@ -1509,7 +1619,8 @@ export const assistant: AreaFlows = {
         await actionsOf(page, "Make it shorter");
         await page.waitForTimeout(500);
         await capture.shot("with words already in the composer, Edit is not among the message's actions");
-        await page.keyboard.press("Escape");
+        if (await control(page, "Edit and resend", "menuitem").isVisible()) throw new Error("Edit offered over a draft");
+        await field(page).click();
         await field(page).fill("");
         await actionsOf(page, "You said: Make it shorter");
         await control(page, "Use in email", "menuitem").click();
@@ -1703,14 +1814,8 @@ export const assistant: AreaFlows = {
         await shows(page, "You said: Plan a dinner party for six");
         await send(page, "Make it vegetarian");
         await shows(page, "You said: Make it vegetarian");
-        await actionsOf(page, "Make it vegetarian");
-        await control(page, "New chat from here", "menuitem").waitFor();
-        await capture.shot("my message's actions: New chat from here lies past the edge, nothing says so");
-        await control(page, "Reply", "menuitem").hover();
-        await page.mouse.wheel(400, 0);
-        await page.waitForTimeout(600);
-        await capture.shot("the actions scrolled along: New chat from here");
-        await control(page, "New chat from here", "menuitem").click();
+        await forkMessage(capture, "Make it vegetarian", true);
+        await control(page, "Original chat").waitFor();
         await shows(page, "You said: Plan a dinner party for six");
         await page.waitForTimeout(1500);
         await capture.shot("the fork, with the way back to the original");
@@ -1740,8 +1845,7 @@ export const assistant: AreaFlows = {
           await shows(page, `You said: ${said}`);
         }
         const forkFrom = async (words: string) => {
-          await actionsOf(page, words);
-          await control(page, "New chat from here", "menuitem").click();
+          await forkMessage(capture, words);
           await control(page, "Original chat").waitFor();
           await page.waitForTimeout(2000);
         };
@@ -1770,8 +1874,7 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         const forkFrom = async (words: string) => {
-          await actionsOf(page, words);
-          await control(page, "New chat from here", "menuitem").click();
+          await forkMessage(capture, words);
           await page.waitForTimeout(2500);
         };
         const making = gate();
@@ -1811,6 +1914,7 @@ export const assistant: AreaFlows = {
         await capture.shot("a fork whose answer was lost: nobody knows, the conversation stays, nothing said");
         world.ask.holdPages = true;
         await forkFrom("Make it vegetarian");
+        await control(page, "Original chat").waitFor();
         await capture.shot("a fork being read: loading rows, the way back to the original");
         world.ask.holdPages = false;
         for (const release of world.ask.heldPages.splice(0)) release();
@@ -1818,7 +1922,7 @@ export const assistant: AreaFlows = {
         await shows(page, "You said: Plan a dinner party for six");
         await capture.shot("the fork read: what it took along");
         await control(page, "Original chat").click();
-        await page.waitForTimeout(1500);
+        await shows(page, "You said: Make it vegetarian");
         await capture.shot("Original chat leaves the fork for the conversation it came from");
       },
     },
@@ -1874,7 +1978,8 @@ export const assistant: AreaFlows = {
         await capture.shot("Back closed search and kept the full screen");
         world.ask.searchDown = false;
         await capture.press("home");
-        await tile(page, "Contacts");
+        await tile(page, "Phone");
+        await control(page, "Contacts", "tab").click();
         await control(page, "Ana Torres").click();
         await page.getByRole("group", { name: "Contact details" }).waitFor();
         await capture.shot("a contact's card, Ask Alpha closed on its dock");
@@ -1986,6 +2091,7 @@ export const assistant: AreaFlows = {
         });
         await openPicker(capture);
         await capture.shot("access taken away after it was asked: Settings offered");
+        await cancelPicker(capture);
       },
     },
     {
@@ -2050,6 +2156,7 @@ export const assistant: AreaFlows = {
         for (const name of ["notes.txt", "plan.txt", "letter.txt", "budget.txt", "itinerary.txt"]) await control(page, name).click().catch(() => undefined);
         await page.waitForTimeout(600);
         await capture.shot("the room filled: no more files can be chosen");
+        await cancelPicker(capture);
       },
     },
     {
@@ -2140,18 +2247,28 @@ export const assistant: AreaFlows = {
         await capture.onPhone(pictured, pictures);
         await openPicker(capture);
         await control(page, "Keys on the desk.webp").click();
-        const held = gate();
-        await page.route("**/agent/api/auth/me", async (route) => {
-          await held.held;
-          await route.continue();
+        const photo = await page.evaluateHandle(() => {
+          const gate: { release?: () => void } = {};
+          const native = (globalThis as unknown as { Capacitor: { nativePromise: (plugin: string, method: string, options: unknown) => Promise<unknown> } }).Capacitor;
+          const ask = native.nativePromise;
+          native.nativePromise = async (plugin, method, options) => {
+            const answer = ask.call(native, plugin, method, options);
+            if (plugin === "AlphaPhotos" && method === "readPermitted") {
+              native.nativePromise = ask;
+              await new Promise<void>((resolve) => { gate.release = resolve; });
+            }
+            return answer;
+          };
+          return gate;
         });
         await control(page, "Attach selected files").click();
-        await page.waitForTimeout(1200);
+        await page.waitForFunction((pending) => !!pending.release, photo);
         await capture.shot("the chosen files being read: the picker waits, Cancel stays");
         await control(page, "Close attachments").click();
-        held.release();
-        await page.unroute("**/agent/api/auth/me");
+        await control(page, "Close attachments").waitFor({ state: "detached" });
+        await photo.evaluate((pending) => pending.release?.());
         await page.waitForTimeout(1500);
+        if (await control(page, "Remove Keys on the desk.webp").isVisible()) throw new Error("A cancelled read attached its photo");
         await capture.shot("cancelled while they were read: nothing attached");
         await openPicker(capture);
         for (const name of ["Harbour at dusk.webp", "Keys on the desk.webp"]) await control(page, name).click();
@@ -2223,6 +2340,7 @@ export const assistant: AreaFlows = {
         await control(page, "Try again").click();
         await page.waitForTimeout(1500);
         await capture.shot("Try again read: where the list stands, what was chosen");
+        await cancelPicker(capture);
       },
     },
     {
@@ -2238,26 +2356,28 @@ export const assistant: AreaFlows = {
         const { page } = capture;
         await openChat(page);
         await openPicker(capture);
-        await capture.shot("a phone with no photos: No photos yet");
+        await shows(page, "No photos");
+        await capture.shot("a phone with no photos: No photos");
         await capture.onPhone(pictured, pictures);
         await page.waitForTimeout(1500);
         await pickerSearch(page, "photos", "zebra");
-        await capture.shot("a search that finds no photo, with full access: No matching files");
+        await shows(page, "No matches");
+        await capture.shot("a search that finds no photo, with full access: No matches");
         await pickerSearch(page, "photos", "");
         await control(page, "Files").click();
-        await page.waitForTimeout(1200);
         await control(page, "Documents").click();
-        await page.waitForTimeout(1200);
         await pickerSearch(page, "files", "zebra");
-        await capture.shot("a search that finds no file: No matching files");
+        await shows(page, "No matches");
+        await capture.shot("a search that finds no file: No matches");
         await pickerSearch(page, "files", "scan");
-        await page.getByText("Only some files are shown.").scrollIntoViewIfNeeded();
-        await page.waitForTimeout(800);
-        await capture.shot("a search that found more than 500: Only some files are shown");
+        await page.getByText("Showing partial list", { exact: true }).scrollIntoViewIfNeeded();
+        if (await page.getByRole("button", { name: /^scan \d+\.txt$/ }).count() !== 500) throw new Error("Unexpected truncated search size");
+        await capture.shot("a search that found more than 500: Showing partial list");
         await pickerSearch(page, "files", "");
         await control(page, "Receipts").click();
-        await page.waitForTimeout(1200);
-        await capture.shot("an empty folder: This folder is empty");
+        await shows(page, "Empty folder");
+        await capture.shot("an empty folder: Empty folder");
+        await cancelPicker(capture);
       },
     },
     {
@@ -2290,12 +2410,14 @@ export const assistant: AreaFlows = {
         await capture.shot("a file that changed as it was tapped: This file changed. Select it again");
         await control(page, "Close attachments").click();
         await page.waitForTimeout(800);
+        await seenAs(page, "hidden");
         await page.route("**/agent/api/auth/me", (route) => route.fulfill({ status: 503, json: { error: "starting" } }));
+        await seenAs(page, "visible");
         await control(page, "Chat actions").click();
         await control(page, "Attach media", "menuitem").click();
-        await shows(page, "Could not verify the owner for these attachments. Try again.");
-        await page.waitForTimeout(800);
-        await capture.shot("the owner cannot be verified: the picker does not open, Could not verify the owner");
+        await shows(page, "Couldn’t verify owner");
+        if (await control(page, "Close attachments").isVisible()) throw new Error("The picker opened without an owner");
+        await capture.shot("the owner cannot be verified: the picker does not open, Couldn’t verify owner");
       },
     },
     {
@@ -2308,7 +2430,8 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         await capture.onPhone(pictured, pictures);
-        await tile(page, "Contacts");
+        await tile(page, "Phone");
+        await control(page, "Contacts", "tab").click();
         const anasCard = async () => {
           await control(page, "Ana Torres").click();
           await page.getByRole("group", { name: "Contact details" }).waitFor();
@@ -2642,13 +2765,14 @@ export const assistant: AreaFlows = {
         await capture.shot("dragged to the floor: back on the bar");
         const bar = await control(page, "Open conversation").boundingBox();
         if (bar !== null) await drag({ x: 300, y: bar.y + bar.height / 2 }, bar.y + 90);
+        await control(page, "Show Ask Alpha").waitFor();
         await capture.shot("the bar pulled down tucks into the pill");
-        await capture.open("Calendar").catch(async () => {
-          await capture.press("home");
-          await capture.open("Calendar");
-        });
-        await page.waitForTimeout(1500);
-        await capture.shot("inside an app Ask Alpha rests as the pill");
+        await tile(page, "Calendar");
+        await page.locator('[data-alpha-view="Calendar"]').waitFor();
+        await capture.shot("inside Calendar Ask Alpha stays stowed");
+        await control(page, "Show Ask Alpha").click();
+        await control(page, "Type").waitFor();
+        await capture.shot("a tap brings back Calendar's compact controls");
         await control(page, "Type").click();
         await capture.shot("Type raises the whole bar to type in");
         await field(page).fill("Move my 3 PM to tomorrow");
@@ -2661,19 +2785,19 @@ export const assistant: AreaFlows = {
         const again = control(page, "Type");
         if (await again.isVisible()) await again.click();
         await drag(await mark(), 400);
+        await control(page, "Minimize chat").waitFor();
         await capture.shot("swiped up from typing: the sheet opens");
-        await field(page).fill("", { timeout: 5000 }).catch(() => undefined);
-        await capture.press("back");
-        await page.keyboard.press("Escape");
-        await capture.press("back");
-        await page.waitForTimeout(800);
-        await capture.shot("leaving the field rests Ask Alpha again");
+        await field(page).fill("");
+        await control(page, "Minimize chat").click();
+        await control(page, "Type").waitFor();
+        await capture.shot("minimizing the sheet rests Ask Alpha over Calendar again");
         await capture.press("home");
-        await capture.open("Browser");
+        await tile(page, "Browser");
         await page.waitForTimeout(1500);
         await capture.shot("Browser with its own bar and Ask Alpha");
         const browserMark = await mark();
         await drag(browserMark, browserMark.y + 90);
+        await control(page, "Show Ask Alpha").waitFor();
         await capture.shot("Browser's bar swiped down tucks Ask Alpha into the pill");
       },
     },
@@ -3180,26 +3304,33 @@ export const assistant: AreaFlows = {
       id: "context-older-attached",
       title: "An agent whose status cannot be read, asked about a reviewed email and a recording: refused, nothing put into my words",
       stories: ['spec/app/assistant/index.md, "Story: Ask Alpha something"'],
+      world(world) {
+        world.ask.failStatus = true;
+      },
       async run(capture) {
         const { page, world } = capture;
-        await page.route((url) => url.pathname === "/agent/api/status", (route) => route.fulfill({ status: 503, json: { error: "starting" } }));
         await attachDinnerMail(page);
+        const checkRefusal = async () => {
+          const message = await field(page).inputValue();
+          const probe = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/api/status") && response.status() === 503);
+          await control(page, "Send").click();
+          await probe;
+          await control(page, "Send").waitFor();
+          await page.locator("button[aria-label^='Remove ']").filter({ visible: true }).last().waitFor();
+          if (world.ask.said.length !== 0 || await field(page).inputValue() !== message) throw new Error("The agent must be checked again and receive no turn");
+        };
         await field(page).fill("Should I bring anything on Friday?");
-        await page.waitForTimeout(800);
-        await capture.shot("a reviewed email beside my words, for an agent that takes no optional field");
-        await control(page, "Send").click();
-        await page.waitForTimeout(4000);
-        if (world.ask.said.length > 0) throw new Error("a turn with a reviewed email was posted to an agent that takes none");
+        await control(page, "Remove Mail").waitFor();
+        await capture.shot("a reviewed email beside my words while the agent status is unavailable");
+        await checkRefusal();
         await capture.shot("refused: the words and the email's chip back in the composer, nothing posted");
         await field(page).fill("");
         await page.locator("button[aria-label^='Remove ']").filter({ visible: true }).last().click();
         await control(page, "Minimize chat").click();
         await capture.press("home");
         await askAboutTranscript(capture);
-        await control(page, "Send").click();
-        await page.waitForTimeout(4000);
-        if (world.ask.said.length > 0) throw new Error("a turn with a transcript was posted to an agent that takes none");
-        await capture.shot("a recording's transcript refused the same way: the words and what became of its chip");
+        await checkRefusal();
+        await capture.shot("a recording’s transcript refused with the words and chip retained");
       },
     },
     {
@@ -3426,8 +3557,12 @@ export const assistant: AreaFlows = {
         await summaryToReview(capture);
         await capture.shot("the summary to review before saving");
         await page.getByRole("textbox", { name: "Action items" }).fill("Check icon contrast\nWrite the locked-voice copy");
+        const { notes } = capture.world;
+        const revision = notes.revision;
+        notes.updateRequests = [];
         await control(page, "Save recording summary").click();
-        await shows(page, "Recording summary saved.");
+        await page.getByRole("status").filter({ hasText: /^Saved to Notes$/ }).waitFor();
+        if (notes.revision !== revision + 1 || notes.updateRequests.length !== 1 || notes.updateRequests[0] !== "sync") throw new Error("The reviewed recording was not updated exactly once");
         await capture.shot("saved to Notes once, and said so");
       },
     },
@@ -3528,10 +3663,10 @@ export const assistant: AreaFlows = {
           await route.fallback();
         }, { times: 1 });
         await control(page, "Save recording summary").click();
-        await page.waitForTimeout(2000);
+        await page.getByRole("status").filter({ hasText: /^Saving…$/ }).waitFor();
         await capture.shot("Save pressed: Saving recording summary");
         held.release();
-        await shows(page, "Recording summary saved.");
+        await page.getByRole("status").filter({ hasText: /^Saved to Notes$/ }).waitFor();
         await capture.shot("then saved");
       },
     },
@@ -3557,6 +3692,11 @@ export const assistant: AreaFlows = {
         await told("twenty-one action items: told the limit, nothing saved");
         await actions.fill("Write the locked-voice copy and check it against every state of the lock screen. ".repeat(7));
         await told("an action item past five hundred characters: told the limit, nothing saved");
+        const review = page.getByRole("dialog", { name: "Review recording summary" });
+        await review.getByRole("button", { name: "Cancel", exact: true }).click();
+        await review.waitFor({ state: "detached" });
+        await control(page, /^Review summary note/).waitFor();
+        await capture.shot("cancelled review returns to the unsaved summary card");
       },
     },
     {
@@ -3630,7 +3770,7 @@ export const assistant: AreaFlows = {
     },
     {
       id: "open-view-sensitive",
-      title: "A view is never opened over a sensitive screen, nor for a turn another message replaced",
+      title: "A reply cannot open a view over a sensitive screen",
       stories: ['spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"'],
       async run(capture) {
         const { page, world } = capture;
@@ -3644,18 +3784,22 @@ export const assistant: AreaFlows = {
         world.ask.nextReplyChunks = ["Opening Calendar."];
         world.ask.nextActions = (metadata) => [prepared(client(metadata), "calendar", false)];
         await write(page, "Open my calendar");
-        await control(page, "Send").click();
-        await shows(page, "Opening Calendar.");
+        await Promise.all([page.waitForResponse(streamOf), control(page, "Send").click()]);
+        await control(page, "Stop reply").waitFor();
+        if (world.ask.turns.size !== 1) throw new Error("The Calendar reply was not held");
         await capture.shot("asked from Settings, the reply that opens Calendar on its way");
         await control(page, "Minimize chat").click();
-        await control(page, /Carrier/).click();
-        await page.waitForTimeout(1500);
+        await settingsRow(page, "Carrier & SIM setup");
+        const sensitive = page.locator('[data-alpha-unavailable="sensitive"]');
+        await sensitive.waitFor({ state: "attached" });
         world.ask.acknowledgment = undefined;
         releaseTurns(world);
         await page.waitForTimeout(3500);
+        await sensitive.waitFor({ state: "attached" });
+        await page.locator('[data-alpha-view="Settings"]').waitFor();
         await capture.shot("Carrier and SIM, a sensitive screen, when the reply came: Calendar not opened over it");
-        await control(page, "Type").click().catch(() => undefined);
-        await page.waitForTimeout(800);
+        await control(page, "Type").click();
+        await control(page, "Stop reply").waitFor({ state: "hidden" });
         await capture.shot("Ask Alpha over the sensitive screen: the turn stopped, nothing offered");
       },
     },
@@ -3729,42 +3873,40 @@ export const assistant: AreaFlows = {
         'spec/app/assistant/index.md, "Story: Ask Alpha something"',
         'spec/agent/index.md, "Story: Run Alpha\'s agent on the phone"',
       ],
-      world(world) {
-        world.residentAvailable = false;
-      },
       async run(capture) {
         const { page, world } = capture;
-        await page.waitForTimeout(2000);
+        world.residentAvailable = false;
+        await away(page);
+        await page.locator('[data-alpha-unavailable="away"]').waitFor({ state: "attached" });
         await capture.shot("Home while the agent cannot be reached");
         await openChat(page);
         await write(page, "Are you there?");
         await capture.shot("the sheet while the agent cannot be reached: Send dimmed");
-        await control(page, "Send").click({ force: true });
-        await page.waitForTimeout(1500);
+        if (await control(page, "Send").isEnabled()) throw new Error("Send offered without the agent");
+        await field(page).press("Enter");
+        if (await field(page).inputValue() !== "Are you there?") throw new Error("The unsent draft was lost");
         await capture.shot("Send pressed while it cannot be reached: not offered, my words stay");
         await field(page).fill("");
         await control(page, "Minimize chat").click();
         const { subject, asks } = await askAboutMaya(capture);
         await subject.fill("What did Maya ask me?");
-        await asks.click({ force: true });
-        await page.waitForTimeout(1500);
+        if (await asks.isEnabled()) throw new Error("Maya's question could be sent without the agent");
+        await subject.press("Enter");
+        if (await subject.inputValue() !== "What did Maya ask me?") throw new Error("Maya's question was lost");
         await capture.shot("Maya's Ask Alpha while the agent is away: Send dimmed, the question stays with her");
         world.residentAvailable = true;
         await page.waitForTimeout(6000);
-        await capture.shot("the agent answers again, six seconds on: Send still dimmed, nothing read it again");
+        await capture.shot("the agent is reachable again, before returning to the app");
         await away(page);
         await page.waitForTimeout(2500);
         await capture.shot("Alpha shown again: Messages is back at its list, Ask Alpha over no one");
-        await control(page, /^Maya Chen/).click();
-        await page.waitForTimeout(1500);
-        const reopen = control(page, "Open Alpha");
-        if (await reopen.isVisible()) await reopen.click();
-        if ((await subject.inputValue()) === "") await subject.fill("What did Maya ask me?");
-        await page.waitForTimeout(800);
+        await returnToMaya(page, subject, asks);
+        if (world.ask.said.length > 0) throw new Error("The question was sent without asking again");
         await capture.shot("Maya's conversation again: the agent within reach, Send offered for her question");
         world.ask.nextReplyChunks = ["Maya asked whether you are still on for 3 and offered to bring the prototype."];
         await asks.click();
         await shows(page, "Maya asked whether you are still on for 3");
+        if (world.ask.said.length !== 1 || !world.ask.said[0]?.includes("What did Maya ask me?")) throw new Error("The agent did not receive Maya's question exactly once");
         await capture.shot("Maya's question asked once and answered");
       },
     },
@@ -3802,7 +3944,8 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         await openChat(page);
-        await write(page, "Remind me to call the landlord about the heating");
+        const draft = "Remind me to call the landlord about the heating";
+        await write(page, draft);
         await page.waitForTimeout(1500);
         await capture.shot("a draft in the composer, not sent");
         await control(page, "Minimize chat").click();
@@ -3814,8 +3957,10 @@ export const assistant: AreaFlows = {
         await shows(page, "Maya asked whether you are still on for 3");
         await capture.shot("Maya's question asked and answered");
         await capture.press("home");
-        await openChat(page);
-        await page.waitForTimeout(1500);
+        await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor({ state: "attached" });
+        await control(page, "Minimize chat").waitFor();
+        await shows(page, "Maya asked whether you are still on for 3");
+        if (await field(page).inputValue() !== draft || world.ask.said.some((words) => words.includes(draft))) throw new Error("The draft did not stay separate from Maya's question");
         await capture.shot("the conversation from Home: asked once, answered, and the draft still in the composer");
         if (world.ask.said.filter((said) => said.includes("What did Maya ask me?")).length !== 1) throw new Error("Maya's question was not asked once");
       },
@@ -3899,11 +4044,7 @@ export const assistant: AreaFlows = {
         await seenAs(page, "visible");
         await page.waitForTimeout(2500);
         await capture.shot("the screen on again, as Alpha shows itself");
-        await control(page, /^Maya Chen/).click();
-        await page.waitForTimeout(1500);
-        const reopen = control(page, "Open Alpha");
-        if (await reopen.isVisible()) await reopen.click();
-        await page.waitForTimeout(800);
+        await returnToMaya(page, subject, asks);
         if (world.ask.said.length > 0) throw new Error("a question turned away was posted");
         await capture.shot("Maya's Ask Alpha: where the question is");
       },

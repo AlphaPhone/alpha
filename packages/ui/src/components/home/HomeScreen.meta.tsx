@@ -20,7 +20,7 @@ export const meta: ComponentMeta<HomeScreenProps> = {
     "Add to Home": { ...editing, adding: true, onShowHidden: undefined },
     "Saving a change": { ...editing, onRemoveTile: undefined, onMoveTile: undefined, onShowHidden: undefined },
     "Not saved": { ...editing, notice: { tag: "TellNotSaved" } },
-    "Empty Home": { tiles: [], cards: [] },
+    "Empty Home": { tiles: [], cards: [], onBeginEditing: fn() },
     "In a browser": { onOpenDrawer: undefined, onBeginEditing: undefined, planNotice: { kind: "KeptOffline", onDismiss: fn() } },
     "Assistant only": { tiles: [], cards: [], onOpenDrawer: undefined, onBeginEditing: undefined },
   },

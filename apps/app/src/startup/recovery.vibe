@@ -1,6 +1,5 @@
 // spec/app/startup/recovery.md, "Story: See that something went wrong, and get out of it"; spec/app/startup/recovery.md, "Story: Come back after the page is lost"; spec/app/startup/recovery.md, "Story: Keep my drafts through a rebuild"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
-import type { Target } from "../../gen/app__settings__android.ts"
 import type { Actor } from "../../gen/app__startup__actor.ts"
 import type * as Journal from "../../gen/app__startup__journal.effect.vibe"
 import * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
@@ -18,14 +17,9 @@ module page {
   export function reloadPage(): void {
     window.location.reload()
   }
-
-  /** Whether the document marks Alpha as the Android launcher before startup completes. @throws {never} */
-  export function launcherBeforeMount(): boolean {
-    return typeof document !== "undefined" && document.documentElement.hasAttribute("data-alpha-launcher")
-  }
 }
 import { reloadPage } from page
-export { launcherBeforeMount, reloadPage } from page
+export { reloadPage } from page
 
 /** Recovery's hands on the page: the drafts it asks to be written, Android's Home pages and the dialogs it cancels. */
 export interface RecoveryDeskService {
@@ -36,33 +30,14 @@ export interface RecoveryDeskService {
 
 export service RecoveryDesk: RecoveryDeskService {}
 
-const routeTargets: Record<Recovery.Route, Target> = {
-  Chooser: "AndroidHome",
-  DefaultApps: "DefaultApps",
-  AndroidSettings: "DisplaySettings",
-}
-
 const recoveryHold = "startup-recovery"
 
 const alpha = From.alpha
 
-const routes: ReadonlyArray<Recovery.Route> = ["Chooser", "DefaultApps", "AndroidSettings"]
-
-// spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
-/** Before the shell has opened, Switch Home tries Android's choice of Home, then its default apps, then its Settings. */
-export effect function openHomeSettings(): boolean!!SystemSettings {
-  const settings = try SystemSettings
-  for (const route of routes) {
-    if ((try settings.open(routeTargets[route], "")) !== "NotAtAll") return true
-  }
-  return false
-}
-
 const recoveryDesk = Layer.succeed(RecoveryDesk, {
   flushDrafts: () => effect { return try (try Engagements).endEdit() },
   switchHome: (route: Recovery.Route) => effect {
-    const opened = try (try SystemSettings).open(routeTargets[route], "")
-    return opened !== "NotAtAll"
+    return try (try SystemSettings).recoverHome(route)
   },
   cancelDialogs: () => effect {
     const layers = try Layers.Machine
