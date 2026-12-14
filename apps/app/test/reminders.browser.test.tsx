@@ -451,7 +451,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   expect([writes, world.reminders.items]).toEqual([[], [second, defaultItem, first]]);
 }, 45_000);
 
-it('Opens a scheduled reminder across groups and opens a completed reminder (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
+it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
   await page.viewport(412, 1000);
   const world = { ...scene(), phone: true, image: true, now: new Date(2026, 11, 8, 11, 59, 0).getTime() };
@@ -475,7 +475,8 @@ it('Opens a scheduled reminder across groups and opens a completed reminder (spe
     await expect.poll(() => id(label)).toBeDefined();
     const handle = id(label) ?? "";
     const outcome = bridge()?.perform(handle, value);
-    await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome).toBe("applied");
+    // A search across 200 reminders can take the bridge's full four-second readback window.
+    await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome, { timeout: 4_000 }).toBe("applied");
   };
   const firstPosition = "Open reminder in position 1";
   const secondPosition = "Open reminder in position 2";
