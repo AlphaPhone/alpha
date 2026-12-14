@@ -774,6 +774,38 @@ describe("Account", () => {
     expect(scene.billingRequests).toHaveLength(1);
   });
 
+  it('keeps a late payment warning with its owner in Billing (spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
+    const { now, snapshot } = accountScene();
+    if (!snapshot.subscription) throw new Error("Expected a subscription");
+    const { alpha, runtime, scene } = await bootAccount({
+      now, snapshot: { ...snapshot, subscription: { ...snapshot.subscription, status: "past_due" } },
+    });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Plus");
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    const standing = () => document.querySelector('[role="tabpanel"] [role="status"]')?.textContent;
+    expect(standing()).toBe("Payment due");
+    expect(button("Manage billing")).toBeDefined();
+
+    const former = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const delayed = Promise.withResolvers<void>();
+    scene.holdSnapshot = delayed.promise;
+    scene.userId = "new-owner";
+    scene.credentialId = "new-credential";
+    scene.snapshot = makeSnapshot({ nowMs: now, planKey: "pro_monthly" });
+    try {
+      await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
+      await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
+      await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+      expect(standing()).not.toBe("Payment due");
+    } finally {
+      delayed.resolve();
+    }
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Pro");
+    expect(standing()).toBe("Active");
+    expect(button("Manage billing")).toBeDefined();
+  });
+
   it.each(["account switch", "credential renewal"] as const)('retires invoice rows and delayed reads on %s (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (change) => {
     const { runtime, scene } = await bootFreeAccount();
     const shelf = await runtime.runPromise(AccountShelf);

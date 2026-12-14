@@ -302,6 +302,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
     && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
   const verifyPortal = ownerCurrent && shelf.verifyOwnerRequested && billState.goal === "Portal" && billState.notice === "BrowserUnopened";
   const isMember = planState.standing === "Member";
+  const paymentDue = ownerCurrent && isMember && shelf.subscription?.plan.tag === "PlanPaid" && shelf.subscription.plan.warning;
   const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
   const includedUsage = shelf.snapshot?.includedPlanUsage === true;
   const meteredUsage = shelf.snapshot !== undefined && !includedUsage
@@ -347,7 +348,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           />
         </div>
         {!localAiActive && (!personalCompute || isMember) ? (
-          <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
+          <p role="status" className="text-sm text-muted-foreground">{paymentDue ? "Payment due" : standingLabels[planState.standing]}</p>
         ) : null}
         {includedUsage ? <p className="text-sm text-muted-foreground">{lifetimePlan ? "Unlimited cloud usage · Free for life" : "Unlimited cloud usage included in your plan"}</p>
           : personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
