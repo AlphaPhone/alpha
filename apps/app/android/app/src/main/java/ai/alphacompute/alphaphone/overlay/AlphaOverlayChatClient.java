@@ -146,6 +146,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void read(BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply);
     }
 
+    private static final class LeaseTurn {
+        volatile CompletableFuture<AlphaNativeScreen.Description> pending;
+    }
+
     record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
         Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus, Supplier<AlphaScreenContextActivity.Access> access) {
         CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
@@ -450,7 +454,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<CompletableFuture<AgentChannel.Call>> activeCall = new AtomicReference<>();
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<CountDownLatch> activeReadyLatch = new AtomicReference<>();
-    private final AtomicReference<Object> activeLeaseTurn = new AtomicReference<>();
+    private final AtomicReference<LeaseTurn> activeLeaseTurn = new AtomicReference<>();
     private final AtomicReference<FutureTask<Void>> warming = new AtomicReference<>();
     private final AtomicReference<Object> controlStopping = new AtomicReference<>();
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
@@ -1417,7 +1421,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         long turnGen = activeTurnGeneration.incrementAndGet();
         var voice = speakReply ? new SpokenTurn() : null;
         if (voice != null) spokenTurn.set(voice);
-        Object leaseTurn = new Object();
+        var leaseTurn = new LeaseTurn();
         activeLeaseTurn.set(leaseTurn);
         BooleanSupplier safeLeaseSource = leaseSourceCurrent != null ? leaseSourceCurrent : () -> false;
         BooleanSupplier current = () -> isTurnCurrent(turnGen) && activeLeaseTurn.get() == leaseTurn;
@@ -1568,12 +1572,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return false;
     }
 
+    private void retireLeaseTurn() {
+        var retired = activeLeaseTurn.getAndSet(null);
+        var pending = retired == null ? null : retired.pending;
+        if (pending != null) pending.cancel(false);
+    }
+
     /** Cancels any in-flight assistant stream. */
     public void cancelActiveTurn() {
         activeTurnGeneration.incrementAndGet();
         spokenTurn.set(null);
         wakePendingReadinessWait();
-        activeLeaseTurn.set(null);
+        retireLeaseTurn();
         stopSpeakingOnly();
         AlphaCoreScreenTurn coreTurn = activeCoreTurn.getAndSet(null);
         if (coreTurn != null) coreTurn.end(AlphaCoreScreenTurn.End.FAILED, "");
@@ -1972,7 +1982,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         stopSpeakingOnly();
         cancelWarmUp();
         activeTurnGeneration.incrementAndGet();
-        activeLeaseTurn.set(null);
+        retireLeaseTurn();
         controlStateRead.set(null);
         controlStopping.set(null);
     }
@@ -1986,7 +1996,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     void cancelControl(AgentChannel channel) {
         Object request = new Object();
         if (closed.get() || !controlStopping.compareAndSet(null, request)) return;
-        activeLeaseTurn.set(null);
+        retireLeaseTurn();
         controlStateRead.set(null);
         long epoch = channel.policy().servingEpoch();
         byte[] body = "{\"reason\":\"kill_switch\"}".getBytes(StandardCharsets.UTF_8);
@@ -3178,15 +3188,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private AlphaNativeScreen.Description readNativeOffer(NotesReader notes, BooleanSupplier current) throws InterruptedException {
-        if (!current.getAsBoolean()) return null;
+        var turn = activeLeaseTurn.get();
+        if (turn == null || !current.getAsBoolean()) return null;
+        var offered = new CompletableFuture<AlphaNativeScreen.Description>();
+        turn.pending = offered;
         try {
-            CompletableFuture<AlphaNativeScreen.Description> offered = new CompletableFuture<>();
-            notes.read(current, offered::complete);
+            if (!current.getAsBoolean()) return null;
+            notes.read(() -> !offered.isCancelled() && current.getAsBoolean(), offered::complete);
             return offered.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unavailable) {
             return null;
+        } finally {
+            turn.pending = null;
+            offered.cancel(false);
         }
     }
 

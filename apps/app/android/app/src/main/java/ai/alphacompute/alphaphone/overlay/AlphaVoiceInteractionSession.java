@@ -391,7 +391,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         private final Runnable expireControlCheck = () -> finishControlCheck(false);
         private CameraRetarget cameraRetarget;
         private CameraOrigin cameraOrigin;
-        private Consumer<AlphaNativeScreen.Description> describeAfterRetarget;
+        private AlphaNativeScreen.DescriptionRequest deferredDescription;
         private final Runnable expireCameraRetarget = this::cancelCameraRetarget;
 
         boolean open() {
@@ -603,15 +603,11 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
 
         private void finishCameraRetarget(boolean observed) {
+            boolean waiting = cameraRetarget != null;
             cameraRetarget = null;
             nativeScreen.cancelCameraVisibility();
             mainHandler.removeCallbacks(expireCameraRetarget);
-            Consumer<AlphaNativeScreen.Description> waiting = describeAfterRetarget;
-            describeAfterRetarget = null;
-            if (waiting != null) {
-                if (observed) nativeScreen.describe(waiting);
-                else waiting.accept(null);
-            }
+            if (waiting) finishDeferredDescription(observed);
         }
 
         private void acceptCameraRetarget(AssistState state) {
@@ -680,17 +676,27 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             });
         }
 
-        void describe(Consumer<AlphaNativeScreen.Description> reply) {
-            if (!open() || localAssistant) reply.accept(null);
-            else if (controlsToCheck != null) {
-                recheckControls(observed -> {
-                    if (observed) nativeScreen.describe(reply);
-                    else reply.accept(null);
-                });
-            } else if (cameraRetarget != null) {
-                if (describeAfterRetarget == null) describeAfterRetarget = reply;
-                else reply.accept(null);
-            } else nativeScreen.describe(reply);
+        private void finishDeferredDescription(boolean observed) {
+            var waiting = deferredDescription;
+            deferredDescription = null;
+            if (waiting == null) return;
+            if (observed) nativeScreen.describe(waiting);
+            else waiting.reply().accept(null);
+        }
+
+        void describe(BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply) {
+            if (!open() || localAssistant || !current.getAsBoolean()) {
+                reply.accept(null);
+                return;
+            }
+            var request = new AlphaNativeScreen.DescriptionRequest(current, reply);
+            if (deferredDescription != null) {
+                if (deferredDescription.current().getAsBoolean()) reply.accept(null);
+                else deferredDescription = request;
+            } else if (controlsToCheck != null || cameraRetarget != null) {
+                deferredDescription = request;
+                if (controlsToCheck != null) recheckControls(this::finishDeferredDescription);
+            } else nativeScreen.describe(request);
         }
 
         void run(AlphaCoreScreenTurn turn) {

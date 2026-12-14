@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -748,6 +749,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    // spec/app/assistant/index.md, "Story: Stop a reply"
     @Test
     public void replacedScreenTurnsCannotFinishOrFailTheNextPrompt() throws Exception {
         var requests = new CopyOnWriteArrayList<JSONObject>();
@@ -763,8 +765,13 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             var started = new CompletableFuture<AlphaCoreScreenTurn>();
             var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
                 started::complete, () -> null);
+            var delayed = new CompletableFuture<Consumer<AlphaNativeScreen.Description>>();
+            client.sendPrompt("Describe the screen", null, true, false, (current, reply) -> delayed.complete(reply), access);
+            var lateReply = delayed.get(5, TimeUnit.SECONDS);
             client.sendPrompt("Edit the note", null, true, false, offer, access);
             var previous = started.get(5, TimeUnit.SECONDS);
+            lateReply.accept(new AlphaNativeScreen.Description(metadata, "Previous note", () -> true));
+            assertTrue(previous.current());
             client.sendPrompt("Tell me a story", null, false, false, null, null);
             assertFalse(previous.current());
             assertTrue(listener.settled.await(5, TimeUnit.SECONDS));

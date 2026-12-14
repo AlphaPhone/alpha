@@ -503,6 +503,12 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
+When I stop or replace a question while Core is waiting for the app to
+describe its screen, the next question can start straight away. A late
+answer cannot supply controls or a reply for the new question. This
+also applies when the resident agent is replaced. A new question never
+repeats a press or a fill from the previous one.
+
 Every told turn, typed or spoken, from Home and from every view, sent to an
 agent that said, on this connection, that it takes the screen, carries a
 description of what the view in front draws as the turn is sent, beside the

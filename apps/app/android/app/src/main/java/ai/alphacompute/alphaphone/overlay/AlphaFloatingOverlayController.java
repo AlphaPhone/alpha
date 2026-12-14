@@ -8883,9 +8883,7 @@ public final class AlphaFloatingOverlayController implements
                     reply.accept(null);
                     return;
                 }
-                visit.describe(description -> reply.accept(description == null ? null
-                    : new AlphaNativeScreen.Description(description.metadata(), description.summary(),
-                        () -> current.getAsBoolean() && permitted.getAsBoolean() && description.current().getAsBoolean())));
+                visit.describe(() -> current.getAsBoolean() && permitted.getAsBoolean(), reply);
             });
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(permitted,
@@ -8948,7 +8946,7 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && consent.getAsBoolean()
             && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
         if (read) {
-            assist.describe(shown -> {
+            assist.describe(live, shown -> {
                 if (!live.getAsBoolean()) return;
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))

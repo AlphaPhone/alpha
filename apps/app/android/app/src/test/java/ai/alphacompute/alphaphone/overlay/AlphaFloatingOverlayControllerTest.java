@@ -1066,7 +1066,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(refresh.accepts(510, 550, 600, app));
                 assertFalse(refresh.accepts(499, 550, 600, app));
                 var generic = new ArrayList<AlphaNativeScreen.Description>();
-                task.visit.describe(generic::add);
+                task.visit.describe(() -> true, generic::add);
                 assertEquals(1, generic.size());
                 assertNull(generic.get(0));
                 assertSame(identity, getField(task.visit, "controlsToCheck"));
@@ -1098,7 +1098,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(initial.accepts(assistant, task.id));
                 assertFalse(initial.accepts(assistant, activityId()));
                 var generic = new ArrayList<AlphaNativeScreen.Description>();
-                task.visit.describe(generic::add);
+                task.visit.describe(() -> true, generic::add);
                 assertEquals(1, generic.size());
                 assertNull(generic.get(0));
                 task.visibility.onInvisible(task.id);

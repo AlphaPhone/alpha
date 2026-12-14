@@ -1314,6 +1314,8 @@ final class AlphaNativeScreen {
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
     record Description(JSONObject metadata, String summary, BooleanSupplier current) {}
 
+    record DescriptionRequest(BooleanSupplier current, Consumer<Description> reply) {}
+
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
         for (Map.Entry<Control, OfferedAction> entry : offer.actions().entrySet()) {
@@ -1562,6 +1564,7 @@ final class AlphaNativeScreen {
     private volatile long foregroundGeneration;
     private Lease lease;
     private Lease prefetched;
+    private BooleanSupplier descriptionOwner;
     private Prepared prepared;
     private Runnable cancelRead;
     private Runnable cancelAction;
@@ -1729,6 +1732,12 @@ final class AlphaNativeScreen {
         Lease captured = prefetched;
         prefetched = null;
         if (captured != null && lease == captured && hasLease(captured.id())) {
+            if (!descriptionOwner.getAsBoolean()) {
+                clearLease();
+                reply.accept(new JSONObject());
+                return;
+            }
+            descriptionOwner = null;
             reply.accept(captured.reply());
             return;
         }
@@ -1742,7 +1751,13 @@ final class AlphaNativeScreen {
     }
 
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
-    void describe(Consumer<Description> reply) {
+    void describe(DescriptionRequest request) {
+        var reply = request.reply();
+        if (!request.current().getAsBoolean()) {
+            reply.accept(null);
+            return;
+        }
+        if (cancelRead != null && descriptionOwner != null && !descriptionOwner.getAsBoolean()) runNow(cancelRead);
         Target target = foreground;
         if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
             reply.accept(null);
@@ -1750,8 +1765,10 @@ final class AlphaNativeScreen {
         }
         invalidateOffer();
         long generation = foregroundGeneration;
+        descriptionOwner = request.current();
         requestOffer(target, offer -> {
-            if (offer == null || generation != foregroundGeneration) {
+            if (offer == null || generation != foregroundGeneration || !request.current().getAsBoolean()) {
+                descriptionOwner = null;
                 reply.accept(null);
                 return;
             }
@@ -1760,14 +1777,14 @@ final class AlphaNativeScreen {
                 if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;
-                }
+                } else descriptionOwner = null;
                 boolean shareContext = unlockedOwner() && !PasswordSurfaces.visible()
                     && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
                 String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
                 reply.accept(new Description(
                     metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis()),
                     offer.summary(),
-                    () -> generation == foregroundGeneration
+                    () -> request.current().getAsBoolean() && generation == foregroundGeneration
                         && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
                         && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
@@ -2275,6 +2292,7 @@ final class AlphaNativeScreen {
     private void clearLease() {
         lease = null;
         prefetched = null;
+        descriptionOwner = null;
         prepared = null;
     }
 
