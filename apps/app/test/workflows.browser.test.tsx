@@ -491,9 +491,9 @@ function workflowScreen() {
     if (id === undefined) throw new Error(`No offered ${name} control`);
     return id;
   };
-  const perform = async (name: string, value?: string) => {
+  const perform = async (name: string, value?: string, reviewed?: true) => {
     const id = handle(name);
-    const result = bridge?.perform(id, value);
+    const result = bridge?.perform(id, value, reviewed);
     await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
   };
   return { bridge, fields, handle, perform };
@@ -772,8 +772,36 @@ it.each([
       expect(bridge?.perform(control.id ?? "", control.role === "field" ? proposal : undefined)).toBe("refused");
     }
     await expect.element(workflowName).toHaveValue("Keep my edit");
-    expect(fields()?.controls.some(({ label }) => label === "Workflow name" || label === "Cancel")).toBe(false);
+    const edited = fields();
+    expect(edited?.layer).toBe("workflows-rename-edited");
+    expect(edited?.controls).toEqual([
+      { role: "field", label: "Workflow name", consequence: "destructive", id: expect.any(String) as unknown },
+      { role: "button", label: "Cancel", consequence: "destructive", id: expect.any(String) as unknown },
+    ]);
+    for (const secret of ["Keep my edit", original.name, id, versionId]) expect(JSON.stringify(edited)).not.toContain(secret);
+    for (const control of edited?.controls ?? []) {
+      expect(bridge?.perform(control.id ?? "", control.role === "field" ? proposal : undefined)).toBe("refused");
+    }
+    await expect.element(workflowName).toHaveValue("Keep my edit");
+    for (const name of ["Workflow name", "Cancel"]) {
+      const beforeOwnerEdit = handle(name);
+      await workflowName.fill("Different name");
+      await workflowName.fill("Keep my edit");
+      expect(bridge?.perform(beforeOwnerEdit, name === "Workflow name" ? proposal : undefined, true)).toBe("refused");
+      await expect.element(workflowName).toHaveValue("Keep my edit");
+    }
+    const retiredCancel = handle("Cancel");
     await action("Cancel").click();
+    await rename();
+    await workflowName.fill("Keep my edit");
+    expect(bridge?.perform(retiredCancel, undefined, true)).toBe("refused");
+    await perform("Workflow name", proposal, true);
+    await expect.element(workflowName).toHaveValue(proposal);
+    expect(bridge?.perform(handle("Workflow name"), "Unreviewed edit")).toBe("refused");
+    expect(bridge?.perform(handle("Cancel"))).toBe("refused");
+    await expect.element(workflowName).toHaveValue(proposal);
+    await perform("Cancel", undefined, true);
+    await expect.element(workflowName).not.toBeInTheDocument();
     expect(world.workflows.statement).toMatchObject({ id, versionId, name: original.name, active: true });
     expect(world.workflows.changes).toHaveLength(0);
     expect(world.workflows.phoneWrites).toHaveLength(0);

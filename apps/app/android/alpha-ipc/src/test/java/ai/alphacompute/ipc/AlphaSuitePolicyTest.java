@@ -2940,11 +2940,31 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, editor.replace("Cancel", "Rename")));
         assertNull(ThinNotesObservation.offer(workflows, editor.replace("field", "button")));
         assertNull(ThinNotesObservation.offer(workflows, editor.replace("\"id\":", "\"value\":\"Private name\",\"id\":")));
-        assertTrue(ThinNotesObservation.acceptsInput(workflows, rename, "field", "Workflow name", "a".repeat(80)));
-        assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, rename, "field", "Workflow name", "New"));
-        assertFalse(ThinNotesObservation.acceptsInput(workflows, rename, "button", "Cancel", "New"));
-        for (String value : List.of(" ", "a".repeat(81), "two\nlines", "\tbad", "x\u2028y")) {
-            assertFalse(ThinNotesObservation.acceptsInput(workflows, rename, "field", "Workflow name", value));
+        String edited = "workflows-rename-edited";
+        String unreviewed = editor.replace(rename, edited);
+        String reviewed = unreviewed.replace("\"id\":", "\"consequence\":\"destructive\",\"id\":");
+        var changes = ThinNotesObservation.offer(workflows, reviewed);
+        assertEquals("Rename workflow", changes.publicTitle());
+        assertEquals(List.of("Workflow name", "Cancel"), changes.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        for (var control : changes.controls()) {
+            assertNotNull(control.id());
+            assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(workflows, edited, control.role(), control.label()));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(workflows, rename, control.role(), control.label()));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(wrongCarrier, edited, control.role(), control.label()));
+        }
+        assertNull(ThinNotesObservation.offer(workflows, unreviewed));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, reviewed));
+        assertNull(ThinNotesObservation.offer(workflows, reviewed.replace(edited, rename)));
+        assertNull(ThinNotesObservation.offer(workflows, reviewed.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(workflows, reviewed.replace("Cancel", "Rename")));
+        assertNull(ThinNotesObservation.offer(workflows, reviewed.replace("\"id\":", "\"value\":\"Private name\",\"id\":")));
+        for (String layer : List.of(rename, edited)) {
+            assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Workflow name", "a".repeat(80)));
+            assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, layer, "field", "Workflow name", "New"));
+            assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "button", "Cancel", "New"));
+            for (String value : List.of(" ", "a".repeat(81), "two\nlines", "\tbad", "x\u2028y")) {
+                assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Workflow name", value));
+            }
         }
         var withRuns = ThinNotesObservation.offer(workflows, history.replace("[]", "[" + first + "," + last + "," + historyButton + "]"));
         assertNotNull(withRuns);

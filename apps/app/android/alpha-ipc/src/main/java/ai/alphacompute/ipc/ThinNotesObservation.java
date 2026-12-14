@@ -84,6 +84,7 @@ public final class ThinNotesObservation {
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
     private static final String WORKFLOWS_ACTIONS = "workflows-actions";
     private static final String WORKFLOWS_RENAME = "workflows-rename-draft";
+    public static final String WORKFLOWS_RENAME_EDITED = "workflows-rename-edited";
     private static final String WORKFLOWS_ROUTINE_POSITION = "Open routine in position";
     private static final Pattern WORKFLOWS_ROUTINE_LABEL = Pattern.compile(WORKFLOWS_ROUTINE_POSITION + " [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_POSITION = "Open finished run in position";
@@ -507,6 +508,14 @@ public final class ThinNotesObservation {
             && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId());
     }
 
+    private static boolean workflowRenameLayer(String layer) {
+        return WORKFLOWS_RENAME.equals(layer) || WORKFLOWS_RENAME_EDITED.equals(layer);
+    }
+
+    private static boolean workflowRenameControl(String role, String label) {
+        return "field".equals(role) && "Workflow name".equals(label) || "button".equals(role) && "Cancel".equals(label);
+    }
+
     public static boolean isWorkflowRoutinePosition(String layer, String role, String label) {
         return "workflows-list".equals(layer) && "button".equals(role) && label != null && WORKFLOWS_ROUTINE_LABEL.matcher(label).matches();
     }
@@ -841,7 +850,7 @@ public final class ThinNotesObservation {
             boolean runHistory = WORKFLOWS_RUN_HISTORY.equals(layer);
             boolean routineDetail = "workflows-detail".equals(layer);
             boolean workflowActions = WORKFLOWS_ACTIONS.equals(layer);
-            boolean workflowRename = WORKFLOWS_RENAME.equals(layer);
+            boolean workflowRename = workflowRenameLayer(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
             boolean digestDraft = "workflows-digest-draft".equals(layer);
@@ -1006,7 +1015,7 @@ public final class ThinNotesObservation {
                 case WORKFLOWS_RUN_HISTORY -> "Run history";
                 case "workflows-detail" -> "Workflow details";
                 case WORKFLOWS_ACTIONS -> "Workflow actions";
-                case WORKFLOWS_RENAME -> "Rename workflow";
+                case WORKFLOWS_RENAME, WORKFLOWS_RENAME_EDITED -> "Rename workflow";
                 case "workflows-step-draft" -> workflows ? "Workflow steps" : null;
                 case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
                 case WORKFLOWS_AUTOMATION_DRAFT -> "New automation";
@@ -1083,8 +1092,8 @@ public final class ThinNotesObservation {
                     case "Remove workflow" -> id != null || !"destructive".equals(consequence);
                     default -> true;
                 })) return null;
-                if (workflowRename && (control.length() != 3 || id == null || !("field".equals(role) && "Workflow name".equals(label)
-                    || "button".equals(role) && "Cancel".equals(label)))) return null;
+                if (workflowRename && (control.length() != (WORKFLOWS_RENAME_EDITED.equals(layer) ? 4 : 3)
+                    || id == null || !workflowRenameControl(role, label))) return null;
                 if (workflows && ((!workflowActions && ("Change".equals(label) || "Remove workflow".equals(label)))
                     || (!workflowRename && "Workflow name".equals(label)))) return null;
                 if (browserFailed && (!"button".equals(role) || !"Edit address".equals(label) || id == null || control.length() != 3)) return null;
@@ -1484,6 +1493,9 @@ public final class ThinNotesObservation {
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
+        if (WORKFLOWS_RENAME_EDITED.equals(layer)) {
+            return signedWorkflowsApp(profile) && workflowRenameControl(role, label) ? "destructive" : null;
+        }
         if (WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
             boolean field = "field".equals(role) && label != null && ("Time".equals(label) || AUTOMATION_TEXT_LIMITS.containsKey(label));
             return signedWorkflowsApp(profile) && (field || ("button".equals(role) && "Cancel".equals(label))) ? "destructive" : null;
@@ -1609,8 +1621,8 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
-        if (WORKFLOWS_RENAME.equals(layer) || ("Workflow name".equals(label) && signedWorkflowsApp(profile))) {
-            return signedWorkflowsApp(profile) && WORKFLOWS_RENAME.equals(layer) && "field".equals(role)
+        if (workflowRenameLayer(layer) || ("Workflow name".equals(label) && signedWorkflowsApp(profile))) {
+            return signedWorkflowsApp(profile) && workflowRenameLayer(layer) && "field".equals(role)
                 && "Workflow name".equals(label) && !value.isBlank() && value.length() <= 80 && value.codePoints().noneMatch(code ->
                     Character.isISOControl(code) || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
         }

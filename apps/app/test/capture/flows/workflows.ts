@@ -649,7 +649,10 @@ export const workflows: AreaFlows = {
         await shot("workflow actions");
         await page.getByRole("menuitem", { name: "Change", exact: true }).click();
         const renamed = "Monthly statement for the household account, read and summarised";
-        await page.getByRole("textbox", { name: "Workflow name" }).fill(renamed);
+        const nameField = page.getByRole("textbox", { name: "Workflow name", exact: true });
+        await nameField.waitFor();
+        await shot("the editable workflow name");
+        await nameField.fill(renamed);
         await shot("renaming, a long name");
         await page.getByRole("button", { name: "Review", exact: true }).click();
         await shot("rename reviewed");
