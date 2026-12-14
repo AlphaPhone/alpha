@@ -964,7 +964,7 @@ class MessagesLogicTest {
     }
 
     @Test
-    fun contextBuilderRedactsOtpThreadsAndAgentOpenNeverAutoSends() {
+    fun contextBuilderRedactsOtpThreadsAndAgentOpenNeverAutoSends() = runTest {
         val otpThread = MessageThread(
             id = "msg-otp",
             senderName = "Bank Alert",
@@ -1023,10 +1023,72 @@ class MessagesLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
         )
-        assertTrue(MessagesAgentOpenHandler.apply(store, composeOpen))
+        store.draftOwnerChanged("owner")
+        assertTrue(MessagesAgentOpenHandler.apply(store, composeOpen, current = { true }) { true })
         assertEquals("On my way", store.uiState.value.composerText)
         assertTrue(store.uiState.value.activeThread!!.messages.isEmpty())
         assertEquals(true to null, replies.last())
+    }
+
+    // spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
+    @Test
+    fun assistantDraftRequiresTheReviewedRecipientAndAnEmptyCurrentOwnerSlot() = runTest {
+        val phone = "4155550142"
+        val row = fixtureThreads().first().copy(id = "sys-thread-42")
+        val provider = FakeSmsSystemProvider(SmsPermissionsSnapshot(readSms = true, sendSms = true), listOf(row))
+        val store = MessagesStore(provider)
+        store.draftOwnerChanged("owner")
+        store.refreshFromSystemTelephony()
+        val route = "thread/${row.id}?to=$phone&body=Suggested"
+        var live = true
+        suspend fun open(path: String, vacant: suspend (DraftIdentity) -> Boolean): String? {
+            val replies = mutableListOf<Pair<Boolean, String?>>()
+            val request = VerifiedAgentOpen("alpha://messages/$path", "claim", 1, "nonce", null,
+                AgentOpenReplySink { _, switched, _, err -> replies += switched to err })
+            val opened = MessagesAgentOpenHandler.apply(store, request, current = { live }, vacant = vacant)
+            val reply = replies.single()
+            assertEquals(opened, reply.first)
+            assertEquals(opened, reply.second == null)
+            return reply.second
+        }
+        for (bad in listOf(route.replace(phone, "4155550199"), "$route&phone=4155550199", "$route&to=$phone",
+            "thread/${row.id}?body=Suggested")) {
+            assertEquals("RouteRefused", open(bad) { true })
+        }
+        assertEquals("DraftOccupied", open(route) { id ->
+            assertEquals("owner", id.owner)
+            assertEquals(DraftIdentity("owner", row.phoneNumber).target, id.target)
+            false
+        })
+        assertEquals("NotReady", open(route) { error("storage unavailable") })
+        assertNull(store.uiState.value.activeThreadId)
+        provider.page = { _, _ -> null }
+        store.refreshFromSystemTelephony()
+        assertEquals("NotReady", open(route) { true })
+        provider.page = null
+        store.refreshFromSystemTelephony()
+        assertEquals("NotReady", open(route) {
+            live = false
+            true
+        })
+        live = true
+        assertEquals("NotReady", open(route) {
+            store.draftOwnerChanged("other")
+            true
+        })
+        assertNull(store.uiState.value.activeThreadId)
+        assertNull(open(route) { it.owner == "other" })
+        assertEquals(row.id, store.uiState.value.activeThreadId)
+        assertEquals("Suggested", store.uiState.value.composerText)
+        store.updateComposer("My own draft")
+        for (path in listOf(route, "compose?to=$phone&body=Replacement")) {
+            assertEquals("DraftOccupied", open(path) { true })
+            assertEquals("My own draft", store.uiState.value.composerText)
+        }
+        assertNull(open("thread/${row.id}") { error("navigation should not read drafts") })
+        assertEquals("My own draft", store.uiState.value.composerText)
+        assertTrue(provider.carrierSent.isEmpty())
+        assertTrue(provider.markedReadThreads.isEmpty())
     }
 
     @Test

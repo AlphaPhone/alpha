@@ -1056,45 +1056,70 @@ object MessagesContextBuilder {
 }
 
 object MessagesAgentOpenHandler {
-    fun apply(store: MessagesStore, verified: VerifiedAgentOpen): Boolean {
-        val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "messages")) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+    internal suspend fun apply(
+        store: MessagesStore,
+        verified: VerifiedAgentOpen,
+        current: () -> Boolean,
+        vacant: suspend (DraftIdentity) -> Boolean,
+    ): Boolean {
+        fun refuse(reason: String = AlphaAgentOpenContract.FAIL_ROUTE_REFUSED): Boolean {
+            verified.reply(false, null, reason)
             return false
         }
+        val before = store.uiState.value
+        if (!current()) return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+        val target = verified.parseTarget() ?: return refuse()
+        if (!AlphaAgentOpenRouter.hostMatchesView(target.host, "messages")) return refuse()
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
-        val explicitThreadId = when {
-            firstLower == "thread" -> target.secondSegment()
-            else -> target.queryOrPayload("threadId", "id")
+        val query = verified.uri.substringAfter('?', "").substringBefore('#')
+        val pathLimit = if (firstLower == "thread") 2 else 1
+        if ('#' in verified.uri || target.pathSegments.size > pathLimit ||
+            query.split('&').count { it.isNotEmpty() } != target.queryParams.size
+        ) return refuse()
+        fun fields(vararg keys: String) = keys.flatMap { key ->
+            listOfNotNull(target.queryParams[key], target.payloadString(key))
         }
-        if (!explicitThreadId.isNullOrBlank()) {
-            val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
-            if (!exists) {
-                verified.reply(false, null, "NotFound")
-                return false
+        val ids = fields("threadId", "id") + listOfNotNull(target.secondSegment().takeIf { firstLower == "thread" })
+        val threadId = ids.distinct().singleOrNull()
+        if ((firstLower == "thread" || ids.isNotEmpty()) && threadId.isNullOrBlank()) return refuse()
+        val thread = threadId?.let { id -> before.threads.singleOrNull { it.id == id } ?: return refuse("NotFound") }
+        val numbers = fields("to", "phone", "phoneNumber")
+        val phone = numbers.firstOrNull()
+        if (phone != null && (SmsSendGate.destination(phone) == null ||
+                numbers.any { !SmsSendGate.sameRecipient(phone, it) } ||
+                thread != null && !SmsSendGate.sameRecipient(phone, thread.phoneNumber))
+        ) return refuse()
+        val bodies = fields("body", "draft", "text").distinct()
+        if (bodies.size > 1) return refuse()
+        val body = bodies.singleOrNull().orEmpty()
+        if (before.newChatDraft != null || before.attachmentVisit != null) return refuse("DraftOccupied")
+        if (body.isNotBlank()) {
+            if (phone == null) return refuse()
+            if (before.composerText.isNotEmpty() || before.isDraftingReply) return refuse("DraftOccupied")
+            val owner = before.draftOwner ?: return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            val available = try {
+                vacant(DraftIdentity(owner, phone))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
             }
-            store.openThread(explicitThreadId)
-            val draftBody = target.queryOrPayload("body", "draft", "text")
-            if (!draftBody.isNullOrBlank()) {
-                store.updateComposer(draftBody)
-            }
-            verified.reply(true, """{"view":"messages","threadId":"${BinderJsonCodec.escape(explicitThreadId)}"}""", null)
+            if (!current() || store.uiState.value !== before) return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            if (!available) return refuse("DraftOccupied")
+        }
+        val existing = thread ?: phone?.let { before.threads.forAddress(it, navigationOnly = body.isBlank()) }
+        if (existing?.id?.startsWith("sys-thread-") == true && !store.canReadPage(before)) {
+            return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+        }
+        if (thread != null) {
+            store.openThread(thread.id)
+            if (body.isNotBlank()) store.updateComposer(body)
+            verified.reply(true, """{"view":"messages","threadId":"${BinderJsonCodec.escape(thread.id)}"}""", null)
             return true
         }
-        val recipientPhone = target.queryOrPayload("to", "phone", "phoneNumber")
-        if (!recipientPhone.isNullOrBlank()) {
-            if (SmsSendGate.destination(recipientPhone) == null) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                return false
-            }
-            val recipientName = target.queryOrPayload("name", "recipient") ?: recipientPhone
-            val draftBody = target.queryOrPayload("body", "draft", "text").orEmpty()
-            store.startOrOpenChat(
-                recipientName = recipientName,
-                phoneNumber = recipientPhone,
-                initialMessage = draftBody,
-                userInitiatedSend = false,
-            )
+        if (phone != null) {
+            val name = target.queryOrPayload("name", "recipient") ?: phone
+            store.startOrOpenChat(name, phone, body, userInitiatedSend = false)
             verified.reply(true, """{"view":"messages","action":"compose"}""", null)
             return true
         }
