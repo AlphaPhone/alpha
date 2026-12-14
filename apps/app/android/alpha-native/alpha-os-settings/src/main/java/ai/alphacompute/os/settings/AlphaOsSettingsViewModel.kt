@@ -143,7 +143,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val settingsPrefs = AndroidSettingsPreferenceStore(appContext)
     private val client = AlphaOsClient(context = appContext)
     private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
-    private val accountController = AccountBillingController(
+    private val accountController: AccountBillingController = AccountBillingController(
         bridge = platformBridge,
         reservations = CheckoutReservations.forSettings(appContext),
         onSignOutCompleted = {
