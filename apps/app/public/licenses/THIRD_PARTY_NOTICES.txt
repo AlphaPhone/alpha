@@ -30616,7 +30616,7 @@ SOFTWARE.
 
 ==============================================================================
 vibestack
-Version: 0.4.6
+Version: 0.4.7
 License: MIT
 Source: git+https://github.com/eliza-research/alpha.git
 
