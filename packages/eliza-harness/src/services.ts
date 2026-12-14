@@ -107,6 +107,8 @@ export interface Cloud {
   readonly model: string;
   /** Where the scripted model is told what to say and asked what it heard (`/operator/model`, `/operator/asked`). */
   readonly provider: string;
+  /** Bearer key for the loopback provider, available only to opted-in local probes. */
+  readonly trajectoryToken?: () => string;
   /** Origin of the loopback Cartesia voice emulator when `startCloud` was started with emulated speech. */
   readonly speech?: string;
   /** Each owner the cloud was started with, by email: signed in by the mailed code, with a device key, and funded. */
@@ -606,6 +608,7 @@ export async function startCloud(
       local: activeGateway.origin,
       model,
       provider: provider.origin,
+      ...(trajectories === undefined ? {} : { trajectoryToken: () => providerKey }),
       ...(activeVoice === undefined ? {} : { speech: activeVoice.origin }),
       owners,
       mailAccess: activeBroker.access,
@@ -631,13 +634,6 @@ export async function startCloud(
 /** The character of the agent of `email`: its system prompt names its owner, which is also how the local cloud's model tells one journey's agent from another's. */
 export const characterOf = (email: string) => ({ name: "Alpha", system: `You are Alpha, the phone agent of ${email}.` });
 
-/**
- * Start the agent pack the phone ships (`pnpm --filter @repo/agent build`) as the owner's, over `state`, with `key` as
- * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
- * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
- * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
- * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
- */
 export const DECISION_CHILD_ENV_KEYS = [
   "ALPHA_DECISION_PROVIDER",
   "ALPHA_DECISION_MODEL",
@@ -679,9 +675,28 @@ export function collectDecisionChildEnv(
   if (devOptions?.decisionProvider !== undefined && devOptions.decisionProvider.trim().length > 0) {
     collected.ALPHA_DECISION_PROVIDER = devOptions.decisionProvider;
   }
+  const provider = collected.ALPHA_DECISION_PROVIDER?.trim().toLowerCase();
+  const clef = provider
+    ? ["clef", "clef-2", "clef-flash", "clef-omni", "cloudflare"].includes(provider)
+    : Boolean(collected.ALPHA_DECISION_MODEL ?? collected.CLOUDFLARE_CLEF_MODEL);
+  const jev = provider ? ["jev", "typesafe", "typesafe-ai"].includes(provider) : !clef && Boolean(collected.TYPESAFE_JEV_MODEL);
+  for (const key of Object.keys(collected)) {
+    if ((!clef && key.startsWith("CLOUDFLARE_")) || (!jev && (key.startsWith("TYPESAFE_") || key === "JEV_API_KEY"))) {
+      delete collected[key];
+    }
+  }
+  if (collected.CLOUDFLARE_API_TOKEN) delete collected.CLOUDFLARE_AUTH_TOKEN;
+  if (collected.TYPESAFE_API_KEY) delete collected.JEV_API_KEY;
   return collected;
 }
 
+/**
+ * Start the agent pack the phone ships (`pnpm --filter @repo/agent build`) as the owner's, over `state`, with `key` as
+ * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
+ * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
+ * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
+ * `network` is a module Node imports first, which routes a provider's hosts to its local fake (`slackNetwork`).
+ */
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
   persist: boolean, browserNotesSpeech?: string, timeZone?: string, network?: string, devOptions?: DevAgentOptions,
 ): Promise<Agent> {
@@ -691,7 +706,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   };
   const effectivePolicy = withDevTrajectoryPolicy(
     pack.policy as Record<string, unknown>,
-    devOptions?.includeTrajectoryPlugin === true,
+    process.env.NODE_ENV !== "production" && devOptions?.includeTrajectoryPlugin === true,
   );
   const decisionChildEnv = collectDecisionChildEnv(process.env, devOptions);
   const envAdditions: Record<string, string> = {
@@ -771,7 +786,7 @@ export async function startEliza(
     const browserNotesSpeech = socket === undefined || !path.isAbsolute(socket) ? undefined : socket;
     const agent = await startAgent(keep ?? state, cloud, key, character, keep !== undefined, browserNotesSpeech, Intl.DateTimeFormat().resolvedOptions().timeZone, undefined, devOptions);
     const activeCloud = cloud;
-    const trajectoriesEnabled = isDevTrajectoriesEnabled(process.env);
+    const trajectoriesEnabled = activeCloud.trajectoryToken !== undefined;
     return {
       cloud: activeCloud,
       agent,

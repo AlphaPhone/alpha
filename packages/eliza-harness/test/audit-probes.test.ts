@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   formatAuditProbeMarkdown,
   parseAuditProbeArgs,
@@ -19,24 +19,10 @@ import {
 import { startProvider } from "../src/providers/provider-routes.ts";
 import { DECISION_CHILD_ENV_KEYS, collectDecisionChildEnv } from "../src/services.ts";
 
-const tempDirs: string[] = [];
-
-function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-audit-probes-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-describe("dev-only trajectory policy and provider HTTP endpoints", () => {
+describe('Developer trajectory policy and provider HTTP endpoints (spec/cloud/local.md, "Story: Check Alpha\'s contract on my computer")', () => {
   it("keeps policy unchanged unless explicitly opted in and appends plugin idempotently when requested", () => {
     expect(isDevTrajectoriesEnabled({})).toBe(false);
+    expect(isDevTrajectoriesEnabled({ NODE_ENV: "production", ALPHA_DEV_TRAJECTORIES: "1" })).toBe(false);
     expect(isDevTrajectoriesEnabled({ ALPHA_DEV_TRAJECTORIES: "0" })).toBe(false);
     expect(isDevTrajectoriesEnabled({ ALPHA_DEV_TRAJECTORIES: "1" })).toBe(true);
     expect(isDevTrajectoriesEnabled({ ALPHA_DEV_TRAJECTORIES: "true" })).toBe(true);
@@ -59,14 +45,21 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
   });
 
   it("captures raw model calls, supports explicit trajectory ids, and handles malformed URLs safely", async () => {
-    const dir = makeTempDir();
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-audit-probes-"));
+    const dir = directory.path;
     const persistPath = path.join(dir, "trajectories.jsonl");
+    fs.writeFileSync(persistPath, '{"id":"incomplete","trajectoryId":"ignored"}\n');
+    fs.chmodSync(persistPath, 0o644);
     const store = new DevTrajectoryStore({ persistPath });
     const provider = await startProvider("test-key", undefined, undefined, undefined, undefined, store);
     try {
-      const startRes = await fetch(`${provider.origin}/api/trajectories/start`, {
+      const headers = { authorization: "Bearer test-key", "content-type": "application/json" };
+      const endpoint = `${provider.origin}/api/trajectories`;
+      expect((await fetch(endpoint)).status).toBe(401);
+      expect((await fetch(`${endpoint}/start`, { method: "POST", headers: { authorization: "Bearer unrelated" } })).status).toBe(401);
+      const startRes = await fetch(`${endpoint}/start`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({ id: "probe-custom" }),
       });
       expect(startRes.status).toBe(200);
@@ -75,10 +68,7 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
 
       const chatRes = await fetch(`${provider.origin}/v1/chat/completions`, {
         method: "POST",
-        headers: {
-          authorization: "Bearer test-key",
-          "content-type": "application/json",
-        },
+        headers,
         body: JSON.stringify({
           model: "alpha-chat",
           stream: false,
@@ -93,8 +83,9 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
       });
       expect(chatRes.status).toBe(200);
 
-      const listRes = await fetch(`${provider.origin}/api/trajectories`);
+      const listRes = await fetch(endpoint, { headers });
       expect(listRes.status).toBe(200);
+      expect(listRes.headers.get("cache-control")).toBe("no-store");
       const listJson = (await listRes.json()) as {
         total: number;
         trajectories: readonly { id: string; calls: readonly { toolNames: readonly string[]; toolsSha256: string }[] }[];
@@ -104,21 +95,22 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
       expect(listJson.trajectories[0]?.calls[0]?.toolNames).toEqual(["CLOCK_TIMER"]);
       expect(listJson.trajectories[0]?.calls[0]?.toolsSha256).toHaveLength(64);
 
-      const currentRes = await fetch(`${provider.origin}/api/trajectories/current`);
+      const currentRes = await fetch(`${endpoint}/current`, { headers });
       expect(currentRes.status).toBe(200);
       const currentJson = (await currentRes.json()) as { trajectory: { id: string } | null };
       expect(currentJson.trajectory?.id).toBe("probe-custom");
 
-      const byIdRes = await fetch(`${provider.origin}/api/trajectories/${encodeURIComponent("probe-custom")}`);
+      const byIdRes = await fetch(`${endpoint}/${encodeURIComponent("probe-custom")}`, { headers });
       expect(byIdRes.status).toBe(200);
-      const missingRes = await fetch(`${provider.origin}/api/trajectories/does-not-exist`);
+      const missingRes = await fetch(`${endpoint}/does-not-exist`, { headers });
       expect(missingRes.status).toBe(404);
 
-      const malformedRes = await fetch(`${provider.origin}/api/trajectories/%E0%A4%A`);
+      const malformedRes = await fetch(`${endpoint}/%E0%A4%A`, { headers });
       expect(malformedRes.status).toBe(400);
       const malformedJson = (await malformedRes.json()) as { error: string };
       expect(malformedJson.error).toBe("invalid_trajectory_id");
 
+      expect(fs.statSync(persistPath).mode & 0o777).toBe(0o600);
       const rehydrated = readTrajectoriesFromJsonl(persistPath);
       expect(rehydrated).toHaveLength(1);
       expect(rehydrated[0]?.id).toBe("probe-custom");
@@ -138,7 +130,7 @@ describe("dev-only trajectory policy and provider HTTP endpoints", () => {
   });
 });
 
-describe("Probes A-F raw-input audit harness", () => {
+describe('Model input audit harness (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', () => {
   it("executes all 6 probes over loopback HTTP and exposes all target metrics", async () => {
     const report = await runAuditProbes({ mode: "loopback", decisionProvider: "clef-2" });
     expect(report.mode).toBe("loopback");
@@ -183,8 +175,9 @@ describe("Probes A-F raw-input audit harness", () => {
   });
 
   it("drives live mode HTTP conversations against agent and provider endpoints and derives non-zero metrics purely from real trajectories", async () => {
-    const dir = makeTempDir();
-    const persistPath = path.join(dir, "trajectories.jsonl");
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-audit-probes-"));
+    const dir = directory.path;
+    const persistPath = path.join(dir, "harness", "cloud", "trajectories.jsonl");
     const store = new DevTrajectoryStore({ persistPath });
     const providerKey = "live-test-key";
     const provider = await startProvider(providerKey, undefined, undefined, undefined, undefined, store);
@@ -306,6 +299,7 @@ describe("Probes A-F raw-input audit harness", () => {
         agentOrigin,
         agentToken: "agent-secret",
         providerOrigin: provider.origin,
+        providerToken: providerKey,
         model: "cerebras",
         decisionProvider: "clef-flash",
       });
@@ -326,6 +320,7 @@ describe("Probes A-F raw-input audit harness", () => {
       expect(liveReport.probeF.logRowCount).toBe(10);
       expect(liveReport.probeF.totalLogBytes).toBeGreaterThan(1000);
 
+      expect(fs.statSync(persistPath).mode & 0o777).toBe(0o600);
       const fromDiskReport = await runAuditProbes({
         mode: "live",
         stateDir: dir,
@@ -365,6 +360,15 @@ describe("Probes A-F raw-input audit harness", () => {
 
   it("collects only whitelisted decision env vars for child process spawning without leaking unrelated keys", () => {
     expect(collectDecisionChildEnv({})).toEqual({});
+    const credentials = { CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_API_TOKEN: "cf", TYPESAFE_API_KEY: "jev" };
+    expect(collectDecisionChildEnv(credentials)).toEqual({});
+    expect(collectDecisionChildEnv(credentials, { decisionProvider: "off" })).toEqual({ ALPHA_DECISION_PROVIDER: "off" });
+    expect(collectDecisionChildEnv(credentials, { decisionProvider: "jev" })).toEqual({
+      ALPHA_DECISION_PROVIDER: "jev", TYPESAFE_API_KEY: "jev",
+    });
+    expect(collectDecisionChildEnv({ ...credentials, CLOUDFLARE_CLEF_MODEL: "clef-flash" })).toEqual({
+      CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_API_TOKEN: "cf", CLOUDFLARE_CLEF_MODEL: "clef-flash",
+    });
     const collected = collectDecisionChildEnv(
       {
         CLOUDFLARE_ACCOUNT_ID: "acct-env",

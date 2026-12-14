@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { type Observed, judged, spuriousTools } from "../src/commands/qa/evaluate.ts";
 import type { QaCase } from "../src/commands/qa/matrix.ts";
 import {
@@ -10,14 +10,6 @@ import {
   summarizeRunTelemetry,
   withModelCalls,
 } from "../src/commands/qa/run.ts";
-
-const tempDirs: string[] = [];
-
-function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-telemetry-"));
-  tempDirs.push(dir);
-  return dir;
-}
 
 function makeObserved(overrides: Partial<Observed> = {}): Observed {
   return {
@@ -58,14 +50,7 @@ function makeQaCase(
   };
 }
 
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-describe("Tier-2 QA telemetry and spurious tool tracking", () => {
+describe('QA telemetry and unexpected tools (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', () => {
   it("tracks unexpected actions and operations without altering existing pass verdicts", () => {
     const qaCase = makeQaCase();
     const seen = makeObserved({
@@ -136,7 +121,8 @@ describe("Tier-2 QA telemetry and spurious tool tracking", () => {
   });
 
   it("preserves usage, headersMs, and firstMs in case details and aggregates RunTelemetry", () => {
-    const dir = makeTempDir();
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-qa-telemetry-"));
+    const dir = directory.path;
     const detailA = path.join(dir, "case-a.json");
     const detailB = path.join(dir, "case-b.json");
     const modelLog = path.join(dir, "model.jsonl");

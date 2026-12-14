@@ -52,6 +52,7 @@ export interface AuditProbeOptions {
   readonly agentOrigin?: string;
   readonly agentToken?: string;
   readonly providerOrigin?: string;
+  readonly providerToken?: string;
   readonly model?: string;
   readonly decisionProvider?: DecisionProviderOption;
   readonly json?: boolean;
@@ -456,21 +457,31 @@ async function postChatCompletion(
   };
 }
 
-async function fetchJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
-  const res = await fetch(url, { headers });
-  if (!res.ok) throw new Error(`GET ${url} failed with HTTP ${res.status}`);
-  return (await res.json()) as T;
+async function auditRequest(url: string, token?: string, body?: object): Promise<Response> {
+  const method = body ? "POST" : "GET";
+  const response = await fetch(url, {
+    method,
+    redirect: "error",
+    signal: AbortSignal.timeout(120_000),
+    headers: {
+      ...(body ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!response.ok) throw new Error(`${method} ${new URL(url).pathname} failed with HTTP ${response.status}`);
+  return response;
 }
 
-async function startNamedTrajectory(origin: string, id: string): Promise<void> {
-  const res = await fetch(`${origin.replace(/\/+$/, "")}/api/trajectories/start`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id }),
-  });
-  if (!res.ok) {
-    throw new Error(`POST ${origin}/api/trajectories/start failed with HTTP ${res.status}`);
-  }
+async function startNamedTrajectory(origin: string, id: string, token?: string): Promise<void> {
+  const response = await auditRequest(`${origin.replace(/\/+$/, "")}/api/trajectories/start`, token, { id });
+  await response.body?.cancel();
+}
+
+async function fetchTrajectories(origin: string, token?: string): Promise<readonly DevTrajectoryRecord[]> {
+  const response = await auditRequest(`${origin.replace(/\/+$/, "")}/api/trajectories`, token);
+  const result = await response.json() as { readonly trajectories: readonly DevTrajectoryRecord[] };
+  return result.trajectories;
 }
 
 async function sendLiveAgentTurn(
@@ -480,41 +491,13 @@ async function sendLiveAgentTurn(
   view: string,
   token?: string,
 ): Promise<void> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
-  };
-  const res = await fetch(`${agentOrigin.replace(/\/+$/, "")}/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      text,
-      metadata: {
-        observation: {
-          view,
-          sensitive: false,
-        },
-      },
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`POST /api/conversations/${conversationId}/messages failed with HTTP ${res.status}`);
-  }
+  const url = `${agentOrigin.replace(/\/+$/, "")}/api/conversations/${encodeURIComponent(conversationId)}/messages`;
+  const response = await auditRequest(url, token, { text, metadata: { observation: { view, sensitive: false } } });
+  await response.body?.cancel();
 }
 
 async function createLiveConversation(agentOrigin: string, title: string, token?: string): Promise<string> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
-  };
-  const res = await fetch(`${agentOrigin.replace(/\/+$/, "")}/api/conversations`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ title }),
-  });
-  if (!res.ok) {
-    throw new Error(`POST /api/conversations failed with HTTP ${res.status}`);
-  }
+  const res = await auditRequest(`${agentOrigin.replace(/\/+$/, "")}/api/conversations`, token, { title });
   const body = (await res.json()) as { readonly id?: string; readonly conversation?: { readonly id?: string } };
   const id = body.id ?? body.conversation?.id;
   if (typeof id !== "string" || id.length === 0) {
@@ -556,7 +539,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
   try {
     const systemPrompt = "You are Alpha, the resident phone assistant. Follow deterministic safety and privacy rules.";
 
-    await startNamedTrajectory(provider.origin, "probe-A");
+    await startNamedTrajectory(provider.origin, "probe-A", key);
     const historyA: { role: string; content: string }[] = [{ role: "system", content: systemPrompt }];
     for (let i = 0; i < PROBE_A_VIEWS.length; i += 1) {
       const view = PROBE_A_VIEWS[i];
@@ -578,7 +561,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    await startNamedTrajectory(provider.origin, "probe-B");
+    await startNamedTrajectory(provider.origin, "probe-B", key);
     const probeBToolSets = [BASE_TOOLS, SCREEN_MUTATED_TOOLS, BASE_TOOLS] as const;
     for (let i = 0; i < PROBE_B_PROMPTS.length; i += 1) {
       const promptText = PROBE_B_PROMPTS[i];
@@ -601,7 +584,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    await startNamedTrajectory(provider.origin, "probe-C");
+    await startNamedTrajectory(provider.origin, "probe-C", key);
     for (let i = 0; i < PROBE_C_PROMPTS.length; i += 1) {
       const promptText = PROBE_C_PROMPTS[i];
       const now = Date.now();
@@ -639,7 +622,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       }, now + 250);
     }
 
-    await startNamedTrajectory(provider.origin, "probe-D");
+    await startNamedTrajectory(provider.origin, "probe-D", key);
     const hopSteps: readonly { readonly called: readonly string[]; readonly toolResult?: string }[] = [
       { called: ["tool_search"] },
       { called: ["run_action"], toolResult: JSON.stringify({ tools: ["SLACK_READ_MESSAGES"], schema: "s".repeat(900) }) },
@@ -669,7 +652,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    await startNamedTrajectory(provider.origin, "probe-E");
+    await startNamedTrajectory(provider.origin, "probe-E", key);
     const agendaSystem = "Calendar agenda pre-turn classifier: determine if turn needs calendar_read_day.";
     const agendaMsgs = [
       { role: "system", content: agendaSystem },
@@ -704,7 +687,7 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       executionTime: 15,
     });
 
-    await startNamedTrajectory(provider.origin, "probe-F");
+    await startNamedTrajectory(provider.origin, "probe-F", key);
     for (let i = 1; i <= 10; i += 1) {
       const msgsF = [
         { role: "system", content: systemPrompt },
@@ -724,10 +707,8 @@ async function runLoopbackProbes(options: AuditProbeOptions): Promise<AuditProbe
       });
     }
 
-    const fetched = await fetchJson<{ readonly trajectories: readonly DevTrajectoryRecord[] }>(
-      `${provider.origin}/api/trajectories`,
-    );
-    return analyzeDeviceLogRecords(logRows, fetched.trajectories, {
+    const captured = await fetchTrajectories(provider.origin, key);
+    return analyzeDeviceLogRecords(logRows, captured, {
       mode: "loopback",
       model,
       decisionProvider: options.decisionProvider,
@@ -743,7 +724,7 @@ async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeRepo
   if (options.agentOrigin !== undefined) {
     const startProbe = async (probeId: string) => {
       if (options.providerOrigin !== undefined) {
-        await startNamedTrajectory(options.providerOrigin, `probe-${probeId}`);
+        await startNamedTrajectory(options.providerOrigin, `probe-${probeId}`, options.providerToken);
       }
     };
 
@@ -797,6 +778,8 @@ async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeRepo
     }
     const trajCandidates = [
       path.join(options.stateDir, "trajectories.jsonl"),
+      path.join(options.stateDir, "cloud", "trajectories.jsonl"),
+      path.join(options.stateDir, "harness", "cloud", "trajectories.jsonl"),
       path.join(options.stateDir, "harness", "trajectories.jsonl"),
     ];
     for (const candidate of trajCandidates) {
@@ -808,18 +791,9 @@ async function runLiveProbes(options: AuditProbeOptions): Promise<AuditProbeRepo
   }
 
   if (options.providerOrigin !== undefined) {
-    const fetched = await fetchJson<{ readonly trajectories: readonly DevTrajectoryRecord[] }>(
-      `${options.providerOrigin.replace(/\/+$/, "")}/api/trajectories`,
-    );
-    trajectories = fetched.trajectories;
+    trajectories = await fetchTrajectories(options.providerOrigin, options.providerToken);
   } else if (trajectories.length === 0 && options.agentOrigin !== undefined) {
-    const headers: Record<string, string> =
-      options.agentToken === undefined ? {} : { authorization: `Bearer ${options.agentToken}` };
-    const fetched = await fetchJson<{ readonly trajectories: readonly DevTrajectoryRecord[] }>(
-      `${options.agentOrigin.replace(/\/+$/, "")}/api/trajectories`,
-      headers,
-    );
-    trajectories = fetched.trajectories;
+    trajectories = await fetchTrajectories(options.agentOrigin, options.agentToken);
   }
 
   return analyzeDeviceLogRecords(rows, trajectories, {
@@ -871,6 +845,7 @@ export function parseAuditProbeArgs(argv: readonly string[]): AuditProbeOptions 
     ...(flag("--agent-origin") === undefined ? {} : { agentOrigin: flag("--agent-origin") }),
     ...(flag("--agent-token") === undefined ? {} : { agentToken: flag("--agent-token") }),
     ...(flag("--provider-origin") === undefined ? {} : { providerOrigin: flag("--provider-origin") }),
+    ...(flag("--provider-token") === undefined ? {} : { providerToken: flag("--provider-token") }),
     ...(flag("--model") === undefined ? {} : { model: flag("--model") }),
     ...(decisionProvider === undefined ? {} : { decisionProvider }),
     json: argv.includes("--json"),

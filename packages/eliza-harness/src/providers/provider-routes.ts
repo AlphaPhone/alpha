@@ -489,9 +489,10 @@ export async function startProvider(
       return void outgoing.writeHead(answer.status, { "content-type": answer.type, ...(answer.location === undefined ? {} : { location: answer.location }) }).end(answer.body);
     }
     if (trajectories !== undefined && (url.pathname === "/api/trajectories" || url.pathname.startsWith("/api/trajectories/"))) {
+      if (!key || incoming.headers.authorization !== `Bearer ${key}`) return json(outgoing, 401, { error: "unauthorized" });
       const body = method === "POST" ? await readJson(incoming) : undefined;
       const trajAnswer = handleTrajectoryRoute(method, url.pathname, trajectories, body);
-      if (trajAnswer !== undefined) return json(outgoing, trajAnswer.status, trajAnswer.body);
+      if (trajAnswer !== undefined) return json(outgoing, trajAnswer.status, trajAnswer.body, { "cache-control": "no-store" });
     }
     if (url.pathname === "/operator/model") {
       if (method !== "POST") return json(outgoing, 405, { error: { type: "invalid_request_error", message: "method_not_allowed" } }, { allow: "POST" });

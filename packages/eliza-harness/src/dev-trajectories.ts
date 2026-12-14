@@ -1,35 +1,40 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Option, Schema } from "effect";
 
 export const DEV_TRAJECTORY_PLUGIN_ID = "@elizaos/plugin-trajectory-logger" as const;
 
-export type TrajectoryPhase = "HANDLE" | "PLAN" | "ACTION" | "EVALUATE" | "PRE_TURN";
+const phaseSchema = Schema.Literals(["HANDLE", "PLAN", "ACTION", "EVALUATE", "PRE_TURN"]);
+export type TrajectoryPhase = typeof phaseSchema.Type;
 
-export interface DevTrajectoryUsage {
-  readonly promptTokens: number;
-  readonly completionTokens: number;
-  readonly cacheReadInputTokens: number;
-}
+const usageSchema = Schema.Struct({
+  promptTokens: Schema.Number,
+  completionTokens: Schema.Number,
+  cacheReadInputTokens: Schema.Number,
+});
+export type DevTrajectoryUsage = typeof usageSchema.Type;
 
-export interface DevTrajectoryCall {
-  readonly id: string;
-  readonly trajectoryId: string;
-  readonly phase: TrajectoryPhase;
-  readonly model: string;
-  readonly startedAt: number;
-  readonly executionTimeMs: number;
-  readonly systemPromptBytes: number;
-  readonly promptBytes: number;
-  readonly messagesCount: number;
-  readonly toolNames: readonly string[];
-  readonly toolsBytes: number;
-  readonly toolsSha256: string;
-  readonly called: readonly string[];
-  readonly usage: DevTrajectoryUsage;
-  readonly rawSystemPrompt: string;
-  readonly rawPrompt: string;
-}
+const callSchema = Schema.Struct({
+  id: Schema.String,
+  trajectoryId: Schema.String,
+  phase: phaseSchema,
+  model: Schema.String,
+  startedAt: Schema.Number,
+  executionTimeMs: Schema.Number,
+  systemPromptBytes: Schema.Number,
+  promptBytes: Schema.Number,
+  messagesCount: Schema.Number,
+  toolNames: Schema.Array(Schema.String),
+  toolsBytes: Schema.Number,
+  toolsSha256: Schema.String,
+  called: Schema.Array(Schema.String),
+  usage: usageSchema,
+  rawSystemPrompt: Schema.String,
+  rawPrompt: Schema.String,
+});
+export type DevTrajectoryCall = typeof callSchema.Type;
+const decodeCall = Schema.decodeUnknownOption(Schema.fromJsonString(callSchema));
 
 export interface DevTrajectoryRecord {
   readonly id: string;
@@ -55,6 +60,7 @@ export interface PolicyWithPlugins {
 export function isDevTrajectoriesEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
+  if (env.NODE_ENV === "production") return false;
   const raw = (env.ALPHA_DEV_TRAJECTORIES ?? "").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes";
 }
@@ -115,6 +121,37 @@ export function extractTrajectoryUsage(raw: unknown): DevTrajectoryUsage {
       num(obj.cache_read_input_tokens) ||
       num(obj.cached_tokens),
   };
+}
+
+function summarizeTrajectory(id: string, calls: readonly DevTrajectoryCall[]): DevTrajectoryRecord {
+  const phases = [...new Set(calls.map((c) => c.phase))];
+  const uniqueToolsHashes = [...new Set(calls.map((c) => c.toolsSha256))];
+  return {
+    id,
+    startedAt: calls[0]?.startedAt ?? 0,
+    updatedAt: calls[calls.length - 1]?.startedAt ?? 0,
+    phases,
+    calls,
+    totalPromptBytes: calls.reduce((sum, c) => sum + c.promptBytes, 0),
+    totalPromptTokens: calls.reduce((sum, c) => sum + c.usage.promptTokens, 0),
+    totalCompletionTokens: calls.reduce((sum, c) => sum + c.usage.completionTokens, 0),
+    totalCacheReadTokens: calls.reduce((sum, c) => sum + c.usage.cacheReadInputTokens, 0),
+    uniqueToolsHashes,
+  };
+}
+
+function appendPrivateCall(file: string, call: DevTrajectoryCall): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const { O_CREAT, O_APPEND, O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(file, O_CREAT | O_APPEND | O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("A trajectory log must be a private file.");
+    fs.fchmodSync(fd, 0o600);
+    fs.appendFileSync(fd, JSON.stringify(call) + "\n");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export class DevTrajectoryStore {
@@ -187,46 +224,26 @@ export class DevTrajectoryStore {
     };
     this.records.get(trajectoryId)?.push(entry);
     this.currentId = trajectoryId;
-    if (this.persistPath !== undefined) {
-      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
-      fs.appendFileSync(this.persistPath, `${JSON.stringify(entry)}\n`);
-    }
+    if (this.persistPath !== undefined) appendPrivateCall(this.persistPath, entry);
     return entry;
-  }
-
-  private summarize(id: string, calls: readonly DevTrajectoryCall[]): DevTrajectoryRecord {
-    const phases = [...new Set(calls.map((c) => c.phase))];
-    const uniqueToolsHashes = [...new Set(calls.map((c) => c.toolsSha256))];
-    return {
-      id,
-      startedAt: calls[0]?.startedAt ?? 0,
-      updatedAt: calls[calls.length - 1]?.startedAt ?? 0,
-      phases,
-      calls,
-      totalPromptBytes: calls.reduce((sum, c) => sum + c.promptBytes, 0),
-      totalPromptTokens: calls.reduce((sum, c) => sum + c.usage.promptTokens, 0),
-      totalCompletionTokens: calls.reduce((sum, c) => sum + c.usage.completionTokens, 0),
-      totalCacheReadTokens: calls.reduce((sum, c) => sum + c.usage.cacheReadInputTokens, 0),
-      uniqueToolsHashes,
-    };
   }
 
   list(): readonly DevTrajectoryRecord[] {
     return this.order.flatMap((id) => {
       const calls = this.records.get(id);
-      return calls === undefined ? [] : [this.summarize(id, calls)];
+      return calls === undefined ? [] : [summarizeTrajectory(id, calls)];
     });
   }
 
   current(): DevTrajectoryRecord | null {
     if (this.currentId === undefined) return null;
     const calls = this.records.get(this.currentId);
-    return calls === undefined ? null : this.summarize(this.currentId, calls);
+    return calls === undefined ? null : summarizeTrajectory(this.currentId, calls);
   }
 
   get(id: string): DevTrajectoryRecord | null {
     const calls = this.records.get(id);
-    return calls === undefined ? null : this.summarize(id, calls);
+    return calls === undefined ? null : summarizeTrajectory(id, calls);
   }
 }
 
@@ -278,38 +295,13 @@ export function handleTrajectoryRoute(
 export function readTrajectoriesFromJsonl(filePath: string): readonly DevTrajectoryRecord[] {
   if (!fs.existsSync(filePath)) return [];
   const grouped = new Map<string, DevTrajectoryCall[]>();
-  const order: string[] = [];
   for (const line of fs.readFileSync(filePath, "utf8").split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
-    try {
-      const call = JSON.parse(trimmed) as DevTrajectoryCall;
-      if (typeof call.trajectoryId !== "string" || typeof call.id !== "string") continue;
-      if (!grouped.has(call.trajectoryId)) {
-        grouped.set(call.trajectoryId, []);
-        order.push(call.trajectoryId);
-      }
-      grouped.get(call.trajectoryId)?.push(call);
-    } catch {
-      continue;
-    }
+    const parsed = decodeCall(line);
+    if (Option.isNone(parsed)) continue;
+    const call = parsed.value;
+    const calls = grouped.get(call.trajectoryId);
+    if (calls === undefined) grouped.set(call.trajectoryId, [call]);
+    else calls.push(call);
   }
-  return order.flatMap((id) => {
-    const calls = grouped.get(id);
-    if (calls === undefined) return [];
-    const phases = [...new Set(calls.map((c) => c.phase))];
-    const uniqueToolsHashes = [...new Set(calls.map((c) => c.toolsSha256))];
-    return [{
-      id,
-      startedAt: calls[0]?.startedAt ?? 0,
-      updatedAt: calls[calls.length - 1]?.startedAt ?? 0,
-      phases,
-      calls,
-      totalPromptBytes: calls.reduce((sum, c) => sum + c.promptBytes, 0),
-      totalPromptTokens: calls.reduce((sum, c) => sum + c.usage.promptTokens, 0),
-      totalCompletionTokens: calls.reduce((sum, c) => sum + c.usage.completionTokens, 0),
-      totalCacheReadTokens: calls.reduce((sum, c) => sum + c.usage.cacheReadInputTokens, 0),
-      uniqueToolsHashes,
-    }];
-  });
+  return Array.from(grouped, ([id, calls]) => summarizeTrajectory(id, calls));
 }
