@@ -5,7 +5,7 @@ import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
@@ -602,6 +602,47 @@ sys.exit(2)
     })).digest("hex"),
   });
 
+  let pixelFixtureActive = false;
+  const usePixelReleaseFixture = (dir: string, storageToken: string) => {
+    if (pixelFixtureActive) throw new Error("A Pixel release fixture is still active");
+    const fakeGh = path.resolve(import.meta.dirname, "fakes/pixel_bundle_github.py");
+    fs.writeFileSync(path.join(dir, "gh"), '#!/bin/sh\nexec python3 -I -S "$BUNDLE_TEST_GH_CLI" "$@"\n', { mode: 0o700 });
+    vi.stubEnv("BUNDLE_TEST_GITHUB", dir);
+    vi.stubEnv("BUNDLE_TEST_GH_CLI", fakeGh);
+    vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
+    vi.stubEnv("PIXEL_STORAGE_TOKEN", storageToken);
+
+    let markRestored!: () => void;
+    const environmentRestored = new Promise<void>((resolve) => { markRestored = resolve; });
+    onTestFinished(() => environmentRestored, 180_000);
+    pixelFixtureActive = true;
+    return () => {
+      try {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        fs.rmSync(dir, { recursive: true, force: true });
+      } finally {
+        pixelFixtureActive = false;
+        markRestored();
+      }
+    };
+  };
+
+  test('Refuses overlapping Pixel publication fixtures before replacing the active GitHub environment (spec/release/os.md, "Story: Publish a signed OS update")', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-overlap-"));
+    const cleanup = usePixelReleaseFixture(dir, "first");
+    try {
+      const next = path.join(dir, "next");
+      fs.mkdirSync(next);
+      expect(() => usePixelReleaseFixture(next, "second")()).toThrow("A Pixel release fixture is still active");
+      expect(fs.existsSync(path.join(next, "gh"))).toBe(false);
+      expect(process.env.BUNDLE_TEST_GITHUB).toBe(dir);
+      expect(process.env.PIXEL_STORAGE_TOKEN).toBe("first");
+    } finally {
+      cleanup();
+    }
+  });
+
   test('Download the published launcher and signed Pixel for a green source, then publish a later OS using that launcher (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-download-"));
     const source = "a".repeat(40), pixel = "c".repeat(40), sdk = "d".repeat(40), inventory = "b".repeat(64);
@@ -645,16 +686,13 @@ sys.exit(2)
       put("build-receipt.json", build); put("sign-receipt.json", signed); put("private-storage-receipt.json", delivery);
       return { signed, build };
     };
+    const cleanup = usePixelReleaseFixture(dir, "fixture");
     try {
       fs.writeFileSync(path.join(dir, "10"), marker);
       put("github.json", { last: 10, writes: [], releases: [{ id: 1, draft: true, target_commitish: source, tag_name: "alpha-v1009",
         assets: [{ id: 10, name: "alpha-release-source.json", state: "uploaded", size: marker.length, digest: "sha256:" + digest(marker) }] }],
         runs: [{ ...base, id: 12, run_number: 9, path: ".github/workflows/release.yml", head_sha: source },
           { ...base, id: 41, path: ".github/workflows/ci.yml", head_sha: source }, { ...base, id: 42, path: ".github/workflows/ci.yml", head_sha: pixel }] });
-      const fakeGh = path.resolve(import.meta.dirname, "fakes/pixel_bundle_github.py");
-      fs.writeFileSync(path.join(dir, "gh"), '#!/bin/sh\nexec python3 "$BUNDLE_TEST_GH_CLI" "$@"\n', { mode: 0o700 });
-      vi.stubEnv("BUNDLE_TEST_GITHUB", dir); vi.stubEnv("BUNDLE_TEST_GH_CLI", fakeGh);
-      vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH); vi.stubEnv("PIXEL_STORAGE_TOKEN", "fixture");
       const start = "2026-12-03T19:13:05Z", end = "2026-12-03T19:55:23Z", earlier = "2026-12-03T19:08:40Z";
       const actions = ["download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0", "download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0",
         "upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4"];
@@ -908,7 +946,7 @@ sys.exit(2)
       expect(eligible.pairs.map(({ from, to }) => [from.targets.sha256, to.targets.sha256])).toEqual([[previous.row.targetFiles.sha256, latest.row.targetFiles.sha256]]);
       expect(eligible.signReceipt).toEqual(latest.row.signReceipt);
     } finally {
-      vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
+      cleanup();
     }
   }, 180_000);
 
@@ -947,10 +985,7 @@ sys.exit(2)
       last: 20, writes: [], releases: drafts.map(d => d.release),
       runs: [...drafts.map(d => d.run), greenRun(41, ".github/workflows/ci.yml", source), greenRun(42, ".github/workflows/ci.yml", pixel)],
     });
-    const fakeGh = path.resolve(import.meta.dirname, "fakes/pixel_bundle_github.py");
-    fs.writeFileSync(path.join(dir, "gh"), '#!/bin/sh\nexec python3 "$BUNDLE_TEST_GH_CLI" "$@"\n', { mode: 0o700 });
-    vi.stubEnv("BUNDLE_TEST_GITHUB", dir); vi.stubEnv("BUNDLE_TEST_GH_CLI", fakeGh);
-    vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH); vi.stubEnv("PIXEL_STORAGE_TOKEN", "durable-fixture");
+    const cleanup = usePixelReleaseFixture(dir, "durable-fixture");
 
     let failNextPointerUpload = false;
     let raceBarrier: Promise<void> | undefined;
@@ -1137,11 +1172,7 @@ sys.exit(2)
         raceBarrier = new Promise(resolve => { releaseBarrier = resolve; });
       },
       clearRaceBarrier: () => { raceBarrier = undefined; },
-      cleanup: () => {
-        vi.unstubAllGlobals();
-        vi.unstubAllEnvs();
-        fs.rmSync(dir, { recursive: true, force: true });
-      },
+      cleanup,
     };
   };
 

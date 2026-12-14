@@ -553,11 +553,18 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
 `REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
 `SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's resident actions.
+Eliza checks the Drive category and the individual action together.
+The phone and Mac grant `DRIVE_READ`, `DRIVE_EDIT`, `DRIVE_ORGANIZE`
+and `DRIVE_SHARE` for that check. Tool search offers only individual
+operations to the owner in a private conversation. Direct calls to
+the categories cannot read or change Drive data.
 The 30 promoted `DRIVE_*` actions cover navigation, eight reads and 21
 mutations. Copying as a shortcut uses `DRIVE_COPY_FILE`. Every data read
 or change requires an owner tap on the exact, current phone review card.
 `DECIDE_PENDING_REVIEW` cannot settle that card. A write also requires a
-writable grant and the owner's live Drive changes permission.
+writable grant and the owner's live Drive changes permission. When
+revoking access, the phone shows the recipient and role from the
+current permission. The agent cannot supply a role for a revocation.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -676,6 +683,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
   "CALENDAR",
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+  "DRIVE_READ", "DRIVE_EDIT", "DRIVE_ORGANIZE", "DRIVE_SHARE",
   "DRIVE_SHOW_DRIVE", "DRIVE_LIST_FILES", "DRIVE_SEARCH_FILES", "DRIVE_GET_FILE_METADATA", "DRIVE_READ_FILE",
   "DRIVE_LIST_COMMENTS", "DRIVE_LIST_PERMISSIONS", "DRIVE_LIST_ACCESS_PROPOSALS", "DRIVE_STORAGE_QUOTA",
   "DRIVE_CREATE_DOC", "DRIVE_CREATE_SHEET", "DRIVE_CREATE_SLIDE", "DRIVE_EDIT_DOC", "DRIVE_EDIT_SHEET", "DRIVE_EDIT_SLIDE", "DRIVE_ADD_COMMENT",
@@ -767,7 +775,9 @@ The system members' IDs and mentions identify Slack even when a
 conversation is missing.
 
 ```quint
-pure val slackSearchGuidance: str = "For unread Slack, list unread conversations this turn. Use only returned names and verified counts, state lower bounds and gaps, and leave messages unread. Unread channels exclude DMs and group DMs. Say that Slack may not have counted every conversation. For a named person, read their direct conversation. If it is empty, say so. Never infer a workspace. Clarify ambiguous people or workspaces. Distinguish sign-in requirements from provider failure. The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. For the latest Slackbot DM, verify USLACKBOT as both the direct peer and the sender. If either ID is missing, say you could not verify the message. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
+pure val slackConversationGuidance: str = "For unread Slack, list unread conversations this turn. Use only returned names and verified counts, state lower bounds and gaps, and leave messages unread. Unread channels exclude DMs and group DMs. Say that Slack may not have counted every conversation. For a named person, read their direct conversation. If it is empty, say so. For the latest Slackbot DM, verify USLACKBOT as both the direct peer and the sender. If either ID is missing, say you could not verify the message."
+pure val slackSearchGuidance: str = "The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
+pure val slackSummaryGuidance: str = "Never infer a workspace. Clarify ambiguous people or workspaces. Distinguish sign-in requirements from provider failure. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text."
 pure val slackSendGuidance: str = "To send a direct message to a named person, set person to their name and text to the exact quoted words if provided, even if they are phrased as a title. Slack messages have a body only. After preparing it, direct the owner to review the draft in Slack."
 ```
 
