@@ -966,11 +966,19 @@ export function parseLiveWindow(xml: string, pkg: string, expected?: DraftReview
     if (editor.description || !editor.attrs.includes('enabled="true"')) return editor;
     const blankMessage = pkg === nativePackage("Messages") && !editor.text;
     if (!blankMessage && !(draftCaption && editors.length === 1 && editor.text)) return editor;
-    const [child, other] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
-    if (!child || other || child.bounds !== editor.bounds || !child.description || child.text
+    const [child, ...captions] = nodes.filter((node) => node.parentIndex === editor.index && node.label);
+    if (!child || child.bounds !== editor.bounds || !child.description || child.text
       || (draftCaption && child.description !== draftCaption)
       || !child.attrs.includes('class="android.view.View"') || !child.attrs.includes('clickable="false"')
       || !child.attrs.includes('enabled="true"') || child.attrs.includes('password="true"')) return editor;
+    if (captions.length) {
+      if (draftCaption !== "Place name" || captions.length !== 2 || captions[0]?.text !== draftCaption
+        || captions[1]?.text !== "Use 1 to 300 characters on one line." || captions.some((node) =>
+          node.description || !node.attrs.includes('class="android.widget.TextView"') || !node.attrs.includes('clickable="false"')
+          || !node.attrs.includes('enabled="true"') || node.attrs.includes('password="true"')
+          || node.left < editor.left || node.top < editor.top || node.right > editor.right || node.bottom > editor.bottom)) return editor;
+      for (const caption of captions) fieldNodes.add(caption);
+    }
     fieldNodes.add(child);
     return { ...editor, description: child.description };
   });

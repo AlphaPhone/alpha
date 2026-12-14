@@ -1283,6 +1283,15 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const nameDialog = liveNode("Rename place") + liveNode("Cancel") + liveNode("Apply");
   const fillPin = liveStep("maps-name", 2);
   expect(fillPin.after(mapView(nameDialog + nestedField(fieldCaption("Place name"), "Orchard")))).toBe(true);
+  const nameCaption = fieldCaption("Place name") + liveNode("Place name", 'enabled="true" clickable="false"')
+    + liveNode("Use 1 to 300 characters on one line.", 'enabled="true" clickable="false"');
+  const namedPin = (value: string, caption = nameCaption) => mapView(nameDialog + nestedField(caption, value));
+  expect(liveStep("maps-name", 0).after(namedPin("Dropped Pin"))).toBe(true);
+  expect(fillPin.after(namedPin("Orchard"))).toBe(true);
+  expect(fillPin.after(namedPin("Orchard", nameCaption + fieldCaption("Search")))).toBe(false);
+  expect(fillPin.after(namedPin("Orchard", nameCaption.replace('text="Place name"', 'text="Search"')))).toBe(false);
+  expect(fillPin.after(namedPin("Orchard", nameCaption.replace(/clickable="false"\/>$/u, 'clickable="true"/>')))).toBe(false);
+  expect(fillPin.after(namedPin("Orchard", nameCaption.replace('[2,4][12,16]" text="Use', '[2,4][22,16]" text="Use')))).toBe(false);
   expect(fillPin.after(mapView(nameDialog + liveField("Place name", "Dropped Pin")))).toBe(false);
   expect(fillPin.after(mapView(nameDialog + liveField("Search", "Orchard")))).toBe(false);
   const cancelName = liveStep("maps-name", 3);
