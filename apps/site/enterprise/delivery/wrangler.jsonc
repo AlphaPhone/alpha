@@ -1,0 +1,13 @@
+{
+  "name": "alpha-phone-inquiries",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_email": [
+    { "name": "EMAIL", "allowed_sender_addresses": ["inquiries@contact.alphaphone.dev"] }
+  ],
+  "ratelimits": [
+    { "name": "INQUIRY_LIMITER", "namespace_id": "4177653", "simple": { "limit": 10, "period": 60 } }
+  ]
+}

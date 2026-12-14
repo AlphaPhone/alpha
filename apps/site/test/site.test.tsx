@@ -11,6 +11,9 @@ import { type Demo, beats } from "../gen/site.ts";
 import { LegalPage, policyAt } from "../src/Legal.tsx";
 import { Site } from "../src/Site.tsx";
 import { demo } from "../src/demo.vibe";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { setupRoles } from "../enterprise/roles.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -247,5 +250,29 @@ describe('Walk through what Alpha does (spec/site/index.md, "Story: Walk through
     for (let turn = 0; turn < 16; turn += 1) await runtime.runPromise(Effect.yieldNow);
     const current = await runtime.runPromise(Effect.flatMap(Machine, (m) => m.get()));
     expect(current.beat).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('Enterprise edition (spec/site/index.md, "Story: Walk through what Alpha does")', () => {
+  it("opens the enterprise tour with six role stories and both contact options", () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    try {
+      host.innerHTML = readFileSync(resolve(import.meta.dirname, "../index.html"), "utf8");
+      expect(host.querySelector("h1")?.textContent).toContain("A phone built");
+      expect(host.querySelector("a[href='#roles']")?.textContent).toBe("Make it yours");
+      expect(host.querySelector("form")?.getAttribute("action")).toBe("/api/inquiries");
+      expect(host.querySelector(".destination a")?.textContent).toBe("inquiries@alphaphone.dev");
+      expect(setupRoles(() => undefined)).toBe("site");
+      const stories = new Set();
+      for (const choice of host.querySelectorAll<HTMLButtonElement>("#role-options button")) {
+        choice.click();
+        expect(choice.getAttribute("aria-pressed")).toBe("true");
+        expect(host.querySelectorAll("#role-options [aria-pressed=true]")).toHaveLength(1);
+        stories.add(host.querySelector("#role-copy")?.textContent);
+      }
+      expect(stories.size).toBe(6);
+    } finally {
+      host.remove();
+    }
   });
 });

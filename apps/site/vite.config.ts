@@ -1,6 +1,7 @@
 import { copyFile, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { build as bundle } from "esbuild";
 import { ManagedRuntime } from "effect";
 import { createElement } from "react";
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
@@ -13,13 +14,35 @@ import type { LegalPage as Legal, policyPages as Pages } from "./src/Legal.tsx";
 import type { Site } from "./src/Site.tsx";
 import type { demo as Demo } from "./src/demo.vibe";
 
+const symbol = resolve(import.meta.dirname, "../../packages/design-system/brand/symbol.svg");
+
+const enterprise: Plugin = {
+  name: "alpha-enterprise",
+  transformIndexHtml: {
+    order: "pre",
+    async handler(html) {
+      if (!html.includes("<!--MARK-->")) return html;
+      const mark = (await readFile(symbol, "utf8"))
+        .replace(/<style>.*?<\/style>/, "")
+        .replace('fill="none"', 'fill="currentColor"');
+      return html.replaceAll("<!--MARK-->", () => mark);
+    },
+  },
+  configureServer(server) {
+    server.middlewares.use((request, _response, next) => {
+      if (/^\/(demo|terms|privacy)\/?(?:\?|$)/.test(request.url ?? "")) request.url = "/demo.html";
+      next();
+    });
+  },
+};
+
 const stable = { "alpha-home.webp": "src/alpha-home.webp", "alpha-mark.svg": "../../packages/design-system/brand/symbol.svg" };
 
 const head: Plugin = {
   name: "alpha-site-head",
   transformIndexHtml: {
     order: "post",
-    handler: () => [{ tag: "meta", attrs: { name: "theme-color", content: tokens.color.light.background }, injectTo: "head" }],
+    handler: (html) => html.includes('name="theme-color"') ? [] : [{ tag: "meta", attrs: { name: "theme-color", content: tokens.color.light.background }, injectTo: "head" }],
   },
 };
 
@@ -53,13 +76,14 @@ function prerender(): Plugin {
       } finally {
         await runtime.dispose();
       }
-      const index = join(out, "index.html");
+      const index = join(out, "demo.html");
       const shell = await readFile(index, "utf8");
       await writeFile(index, withPage(shell, page));
       await Promise.all(policyPages.map((policy) => {
         const title = policy.document.title;
         const canonical = `https://alphaphone.dev${policy.path}`;
         const policyShell = shell
+          .replace('<meta name="robots" content="noindex" />', "")
           .replace(/<title>[^<]*<\/title>/, () => renderToStaticMarkup(createElement("title", null, title)))
           .replace(/<meta name="description"[^>]*>/, () => renderToStaticMarkup(createElement("meta", { name: "description", content: title })))
           .replace(/<meta property="og:description"[^>]*>/, () => renderToStaticMarkup(createElement("meta", { property: "og:description", content: title })))
@@ -69,9 +93,20 @@ function prerender(): Plugin {
         const html = renderToString(createElement(LegalPage, { page: policy }));
         return writeFile(join(out, `${policy.path.slice(1)}.html`), withPage(policyShell, html));
       }));
+      await bundle({
+        entryPoints: [join(root, "enterprise/delivery/pages-entry.mjs")],
+        bundle: true,
+        format: "esm",
+        platform: "browser",
+        minify: true,
+        outfile: join(out, "_worker.js"),
+      });
       await Promise.all(Object.entries(stable).map(([name, source]) => copyFile(resolve(root, source), join(out, name))));
     },
   };
 }
 
-export default defineConfig({ plugins: [vibelang(), react(), tailwindcss(), head, prerender()] });
+export default defineConfig(({ isSsrBuild }) => ({
+  plugins: [vibelang(), react(), tailwindcss(), enterprise, head, prerender()],
+  build: isSsrBuild ? {} : { rolldownOptions: { input: ["index.html", "demo.html"] } },
+}));

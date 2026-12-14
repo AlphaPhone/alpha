@@ -6,7 +6,7 @@ export * from "@antithesishq/bombadil/browser/defaults";
 const answers: Record<string, string> = { Day: "Two things this afternoon.", Coffee: "Three within a five-minute walk.", Mail: "Send it?" };
 
 const phone = extract(({ document, window }) => {
-  if (!["localhost", "127.0.0.1", "alphaphone.dev"].includes(window.location.hostname) || window.location.pathname !== "/") return null;
+  if (!["localhost", "127.0.0.1", "alphaphone.dev"].includes(window.location.hostname) || !["/demo", "/demo.html"].includes(window.location.pathname)) return null;
   const shown = document.querySelector('[role="img"][aria-label^="An Alpha phone"]');
   const text = shown?.textContent ?? "";
   return {
@@ -38,3 +38,19 @@ export const siteTypingBeforeTheAnswer = always(() => {
 // spec/site/index.md, "The phone plays nine scenes, each staged in beats"
 /** The reply is never said to be sent while Alpha is still asking whether to send it. */
 export const siteAsksBeforeItSends = always(() => phone.current === null || !(phone.current.offered && phone.current.sent));
+
+const landing = extract(({ document, window }) => {
+  if (window.location.pathname !== "/") return null;
+  return {
+    tour: document.querySelector("#roles") !== null,
+    form: document.querySelector('form[action="/api/inquiries"]') !== null,
+    contact: document.querySelector('a[href^="mailto:inquiries@alphaphone.dev"]') !== null,
+    active: document.querySelectorAll(".story.active").length,
+  };
+});
+
+// spec/site/index.md, "Story: Walk through what Alpha does"
+export const enterpriseTour = always(() => {
+  const page = landing.current;
+  return page === null || (page.tour && page.form && page.contact && page.active === 1);
+});
