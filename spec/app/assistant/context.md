@@ -1306,6 +1306,14 @@ use the same visible minimize control on the unlocked, idle sheet.
 The header lets the owner expand, shrink or minimize chat. In the attachment
 panel, **Search** opens search within the current chat. **Chat history**
 in the search bar opens earlier chats and offers **New chat**.
+With See screen on, the sheet lists fully visible saved chats by position
+in the list, starting at one. It leaves out chat titles, identifiers and
+messages. I can type **Press Open chat in position 2 on the Ask Alpha
+sheet** to open that row. With no app behind the sheet I can omit **on
+the Ask Alpha sheet**. The same row must remain in view on the same
+unlocked sheet for the same owner and conversation while it loads.
+A new edit, attachment, review or change of owner cancels the request.
+Only the selected chat and room can supply its messages.
 **Clear chat** in **Settings → Phone Use** starts a fresh conversation
 in the bubble after the owner confirms. Earlier chats remain in history.
 The confirmation is valid only for its original owner and chat. A pending
