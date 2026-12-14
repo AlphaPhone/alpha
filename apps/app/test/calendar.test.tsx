@@ -1582,13 +1582,15 @@ describe("on a phone", () => {
     const { world, alpha, runtime, reread } = await onPhoneCalendar();
     const lunch = { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-team-lunch", expectedVersion: "1" };
     const proposedTime = () => document.querySelectorAll("section[aria-label='Calendar change'] dd")[1]?.textContent;
+    const story = 'spec/app/calendar/agent.md, "Story: Approve what the agent changes"';
 
     // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"; spec/app/calendar/agent.md, "The owner declines, or the agent withdraws, and nothing is sent"
     world.calendar.approvals.push(agentRequest("approval-1", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative", colour: "red" }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting");
     expect([Boolean(button("Approve")), Boolean(button("Decline")), document.body.textContent?.includes("Approval unavailable")]).toEqual([false, true, true]);
-    await press("Decline");
+    expect(button("Decline")?.dataset.story).toBe(story);
+    await press("Decline", "decline");
     await until(alpha, runtime, Changes, (a) => a.result === "Declined");
     expect(world.calendar.writes).toEqual(["reject approval-1"]);
 
@@ -1607,7 +1609,8 @@ describe("on a phone", () => {
       weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone,
     });
     expect(proposedTime()).toBe(`${localRange.formatRange(Date.parse(start), Date.parse(end))} (${timeZone})`);
-    await press("Approve");
+    expect(button("Approve")?.dataset.story).toBe(story);
+    await press("Approve", "approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["reject approval-1", "approve approval-2", "create ev-coffee-with-ana"]);
     expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")).toMatchObject({ startAt: start, endAt: end });

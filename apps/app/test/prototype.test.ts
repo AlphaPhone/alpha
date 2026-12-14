@@ -41,6 +41,7 @@ async function preview(file: string) {
 }
 
 const accountBuilds = ["launcher", "native"] as const;
+const referralStory = 'spec/app/account/codes.md, "Story: Share or apply a referral"';
 
 async function billingPreview(build: (typeof accountBuilds)[number]) {
   const account = await preview("account");
@@ -56,11 +57,13 @@ it.each(accountBuilds)('Keeps the %s referral and drafts on the reviewed page (s
   const { phone, action, scenario } = await billingPreview(build);
   await scenario("no-plan");
   const own = phone.getByText("ALPHA-ALEX-42", { exact: true });
+  const read = phone.getByRole("button", { name: "Show my referral code", exact: true })
+    .and(phone.locator(`[data-story='${referralStory}'][data-quint="readReferral"]`));
   const friend = phone.getByPlaceholder("Friend's referral code");
   const gift = phone.getByPlaceholder("Gift code");
   expect(await own.count()).toBe(0);
   for (const leave of ["refresh", "navigate"]) {
-    await action("readReferral").click();
+    await read.click();
     expect(await own.isVisible()).toBe(true);
     await friend.fill("FRIEND-2026");
     await gift.fill("GIFT-50");
@@ -73,7 +76,7 @@ it.each(accountBuilds)('Keeps the %s referral and drafts on the reviewed page (s
     expect(await friend.inputValue()).toBe("");
     expect(await gift.inputValue()).toBe("");
   }
-  await action("readReferral").click();
+  await read.click();
   await phone.getByRole("tab", { name: "Overview" }).click();
   await action("askSignOut").click();
   await phone.locator('[data-proto-id="confirm-ok-btn"]').click();
@@ -95,25 +98,29 @@ it.each(accountBuilds)('Keeps an interrupted %s sample reserved after checking t
   await scenario("no-plan");
   const friend = phone.getByPlaceholder("Friend's referral code");
   const gift = phone.getByPlaceholder("Gift code");
+  const apply = phone.getByRole("button", { name: "Apply", exact: true })
+    .and(phone.locator(`[data-story='${referralStory}'][data-quint="applyReferral"]`));
+  const redeem = phone.getByRole("button", { name: "Redeem code", exact: true })
+    .and(phone.locator(`[data-story='spec/app/account/codes.md, "Story: Redeem a code"'][data-quint="redeem"]`));
   await friend.fill("FRIEND-2026");
-  await action("applyReferral").click();
+  await apply.click();
   expect(await friend.inputValue()).toBe("");
-  expect(await action("redeem").isDisabled()).toBe(true);
+  expect(await redeem.isDisabled()).toBe(true);
   expect(await action("reviewPlan").count()).toBe(0);
   await phone.getByRole("tab", { name: "Overview" }).click();
   await phone.getByRole("tab", { name: "Billing" }).click();
   await action("planAnswered").click();
   await friend.fill(" friend-2026 ");
-  await action("applyReferral").click();
+  await apply.click();
   expect(await action("planAnswered").count()).toBe(0);
   await gift.fill("GIFT-50");
-  await action("redeem").click();
+  await redeem.click();
   expect(await gift.inputValue()).toBe("");
-  expect(await action("applyReferral").isDisabled()).toBe(true);
+  expect(await apply.isDisabled()).toBe(true);
   await scenario("signed-out");
   await scenario("no-plan");
   await friend.fill("FRIEND-2026");
-  await action("applyReferral").click();
+  await apply.click();
   expect(await action("planAnswered").isVisible()).toBe(true);
 });
 
@@ -745,6 +752,8 @@ it('Keeps an unmatched Calendar answer in chat without unrelated approval cards 
   expect(await phone.locator('[data-proto-id="view-calendar-form"],[data-proto-id="asst-cal-proposal"],[data-proto-id="asst-avail-card"]').count()).toBe(0);
 });
 
+const calendarReview = 'spec/app/calendar/agent.md, "Story: Approve what the agent changes"';
+
 it(`Retires a pending local Calendar review on sign-in and permits a fresh request (spec/app/calendar/agent.md, "Story: Approve what the agent changes"; spec/app/calendar/agent.md, "The status follows the request's state and whether its owner was verified")`, async () => {
   const { phone, page, scenario, submit } = await preview("account");
   const jump = page.getByRole("combobox", { name: "Jump to app" });
@@ -763,18 +772,22 @@ it(`Retires a pending local Calendar review on sign-in and permits a fresh reque
   const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
   await prompt.fill("Move Design Review to 1pm");
   await prompt.press("Enter");
-  await approval.getByRole("button", { name: "Approve" }).click();
+  await approval.getByRole("button", { name: "Approve", exact: true })
+    .and(approval.locator(`[data-story='${calendarReview}'][data-quint="approve"]`)).click();
   await minimize.click();
   await jump.selectOption("Calendar");
   expect(await phone.locator('.cal-event-block[data-id="ev-sync"]').getAttribute("aria-label")).toContain("1:00 PM");
 });
 
 it('Offers a Calendar review only for the active request in the classic prototype (spec/app/calendar/agent.md, "The owner can decline")', async () => {
-  const { phone, submit } = await preview("index");
+  const { phone, submit, page } = await preview("index");
   const approval = phone.locator('[data-proto-id="asst-cal-proposal"]');
   await submit("Move Design Review to 1pm");
   await approval.waitFor({ timeout: 3000 });
-  await approval.locator('[data-proto-id="asst-cal-decline"]').click();
+  expect(await approval.getByRole("button", { name: "Approve", exact: true })
+    .and(approval.locator(`[data-story='${calendarReview}'][data-quint="approve"]`)).isEnabled()).toBe(true);
+  await approval.getByRole("button", { name: "Decline", exact: true })
+    .and(approval.locator(`[data-story='${calendarReview}'][data-quint="decline"]`)).click();
   expect(await approval.count()).toBe(0);
   const result = phone.locator('[data-proto-id="asst-cal-settled"]');
   expect(await result.innerText()).toContain("Declined");
@@ -783,6 +796,9 @@ it('Offers a Calendar review only for the active request in the classic prototyp
   await prompt.press("Enter");
   expect(await result.count()).toBe(0);
   expect(await approval.count()).toBe(0);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
+  expect(await phone.locator('.cal-event-block[data-id="ev-sync"]').getAttribute("aria-label")).toContain("10:15 AM");
 });
 
 it.each(accountBuilds)('Shares exactly the clipped phone interval after an empty selection in %s (spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared")', async build => {
@@ -1321,22 +1337,36 @@ it('Keeps the session when signing out is cancelled (spec/app/account/session.md
   expect(await signOut.isDisabled()).toBe(true);
 });
 
-it.each(accountBuilds)('Archives the %s records only from a fresh review (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async build => {
-  const { phone, page } = await preview("account");
-  if (build === "native") await selectNativeBuild(page);
+it.each([
+  ["launcher", "account", false],
+  ["native", "account", true],
+  ["launcher Home", "index", false],
+  ["native Home", "index", true],
+] as const)('Archives the %s records only from a fresh review (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async (_label, entry, native) => {
+  const { phone, page } = await preview(entry);
+  if (native) await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
-  const review = phone.getByRole("button", { name: "Review kept records" });
-  const archive = phone.getByRole("button", { name: "Archive kept records" });
+  if (entry === "index") {
+    await jump.selectOption("Settings");
+    await phone.getByRole("button", { name: /^Account\b/ }).click();
+  }
+  const review = phone.getByRole("button", { name: "Review kept records", exact: true });
+  const archive = phone.getByRole("button", { name: "Archive kept records", exact: true });
   const dialog = phone.getByRole("dialog", { name: "Archive kept records?" });
+  const confirm = dialog.getByRole("button", { name: "Archive", exact: true })
+    .and(phone.locator(`[data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"'][data-quint="archive"]`));
   await review.click();
+  expect(await phone.locator('[data-quint="archive"]').count()).toBe(0);
   await archive.click();
+  expect(await confirm.isVisible()).toBe(true);
   await jump.selectOption("Clock");
   expect(await dialog.count()).toBe(0);
   await jump.selectOption("Settings");
+  expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("14 items");
   await review.click();
   await archive.click();
   expect(await dialog.innerText()).toContain("14");
-  await dialog.getByRole("button", { name: "Archive", exact: true }).click();
+  await confirm.click();
   expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("0 items");
   expect(await review.count()).toBe(0);
   expect(await archive.count()).toBe(0);
