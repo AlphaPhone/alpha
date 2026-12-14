@@ -13,14 +13,19 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
+import android.app.DirectAction;
+import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Rect;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.os.Bundle;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -37,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -709,6 +715,64 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             } finally {
                 channel.retire(1);
             }
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aVisibleLoadingPageCanBeReadWithoutOfferingBrowserActions() throws Exception {
+        var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        var browser = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.THIN_ACTIVITY);
+        var extras = new Bundle();
+        extras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-loading","revision":1,"controls":[]}
+            """);
+        var action = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var offer = AlphaNativeScreen.Offer.parse(browser, List.of(action), 1);
+        assertNotNull(offer);
+        var metadata = AlphaNativeScreen.metadata(offer, null, null, 0L);
+        var requests = new CopyOnWriteArrayList<JSONObject>();
+        var channel = newTestChannel("Unexpected turn", requests);
+        var listener = new RecordingListener();
+        assertTrue(channel.open(1, "loading-page", Path.of("/tmp/loading-page.sock")));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            var granted = AlphaScreenContextActivity.Access.GRANTED;
+            String press = "Press Edit address";
+            String unavailable = "I couldn’t find that available control on the current app screen.";
+            String unseen = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+            enum Evidence { LIVE, EXPIRES, MISSING }
+            record Step(String prompt, AlphaScreenContextActivity.Access permission, Evidence evidence, String expected) {}
+            for (var step : List.of(
+                new Step(press, granted, Evidence.LIVE, unavailable),
+                new Step("Fill Address with Sunflowers", AlphaScreenContextActivity.Access.HIDDEN, Evidence.LIVE, unavailable),
+                new Step("What controls are visible?", granted, Evidence.LIVE, "Loading page"),
+                new Step(press, granted, Evidence.EXPIRES, unseen),
+                new Step(press, granted, Evidence.MISSING, unseen),
+                new Step(press, AlphaScreenContextActivity.Access.BLOCKED, Evidence.LIVE,
+                    "Screen access is off. Check Android’s digital assistant settings.")
+            )) {
+                var visible = new AtomicBoolean(true);
+                AlphaOverlayChatClient.NotesReader read = (current, reply) -> reply.accept(step.evidence() == Evidence.MISSING
+                    ? null : new AlphaNativeScreen.Description(metadata, offer.summary(), () -> current.getAsBoolean() && visible.get()));
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A heading cannot authorize a screen action"); }, () -> null, () -> {
+                        if (step.evidence() == Evidence.EXPIRES) visible.set(false);
+                        return step.permission();
+                    });
+                var settled = new CountDownLatch(1);
+                listener.nextSettled.set(settled);
+                client.sendPrompt(step.prompt(), null, true, false, read, access);
+                assertTrue(settled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(step.expected()), listener.replies);
+                listener.replies.clear();
+                assertTrue(listener.errors.isEmpty());
+                assertTrue(requests.isEmpty());
+            }
+        } finally {
+            channel.retire(1);
         }
     }
 

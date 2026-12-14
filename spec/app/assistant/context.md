@@ -1531,7 +1531,11 @@ the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
 outcome in its answer. If an explicit named press or fill for a signed
 Alpha app has no live offer, Core says it cannot see the active app screen
-or asks the owner to turn on See screen. For an explicit request to describe
+or asks the owner to turn on See screen. If the app offers a current public
+heading and explicitly offers no controls, Core can still describe the
+heading. It answers a named press or fill locally by saying the control
+is unavailable. It neither sends the request to chat nor retries the action.
+For an explicit request to describe
 the active screen, Core requires visible text or labeled controls from the
 current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. When a signed app has a current offer, Core answers
