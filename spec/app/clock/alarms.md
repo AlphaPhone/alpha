@@ -163,9 +163,14 @@ pure val syncedValues = Set(
 ### Ask Alpha can review a saved alarm only while it is idle and its settings are loaded
 
 A saved alarm needs its own stored label and sound before Ask Alpha can
-offer an edit. A stored empty label is valid. Display defaults while the
-record is missing do not count. Losing the settings retires the offer,
-even if they return with the same values. The owner can still edit by hand.
+offer an edit. A stored empty label is valid. If either setting is
+missing or the sound is unknown, Clock can show defaults. They do not
+count as saved settings, even after a timestamp change or a restart.
+If sync returns those defaults with the same alarm revision and
+timestamp, Clock still treats the settings as incomplete. The owner
+can save both fields by hand, even with the default values.
+Losing the settings retires the offer, even if they return with the
+same values.
 
 ```quint
 pure val alarmLabelUnits = 200

@@ -43,8 +43,9 @@ function savedAlarmEdit(
   const holdsAlarm = () => {
     const [state, records] = runtime.runSync(Effect.all([Effect.flatMap(AlarmsMachine, (machine) => machine.get()), activeClockRecords()]));
     const current = alarmsInOrder(state.items)[row];
+    const stored = records.snapshot().alarms.get(alarm.id);
     return current?.id === alarm.id && current.phase === "Idle" && shownSavedAlarm(current) === witness &&
-      singleton === (soleIdleAlarm(state.items) === current) && records.snapshot().alarms.get(alarm.id)?.remoteId === remoteId;
+      singleton === (soleIdleAlarm(state.items) === current) && stored?.remoteId === remoteId && !stored.incomplete;
   };
   let claim: AlarmEditClaim | undefined;
   return {
@@ -195,7 +196,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
                     aria-label={`Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
                     disabled={!canEdit}
                     {...savedAlarmEdit({ runtime, opening }, item, record.remoteId, row, soleIdle === item,
-                      standalone && canEdit && savedAlarmReady(item.phase, meta.alarms.has(item.id)), openEdit)}
+                      standalone && canEdit && savedAlarmReady(item.phase, !record.incomplete), openEdit)}
                     className={cn(
                       focusRing,
                       "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",
