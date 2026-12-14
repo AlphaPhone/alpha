@@ -59,7 +59,7 @@ export interface AccountScene {
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
   redeemOutcome: "ok" | "invalid" | "unavailable";
-  applyReferralStatus: number;
+  applyReferralFailure?: { readonly status: number; readonly error: string };
   codeCredentials: Array<string | undefined>;
   expectedSubmittedCode?: string;
   googleAccounts: FakeGoogleEntry[];
@@ -202,7 +202,6 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     changeRequests: 0,
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
     redeemOutcome: "ok",
-    applyReferralStatus: 200,
     codeCredentials: [],
     googleAccounts: [
       {
@@ -402,7 +401,8 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/referrals" ? Response.json(scene.referral) : undefined),
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/referrals/apply") return undefined;
-      if (scene.applyReferralStatus !== 200) return Response.json({ error: { code: "referral_error" } }, { status: scene.applyReferralStatus });
+      const failure = scene.applyReferralFailure;
+      if (failure) return Response.json({ error: failure.error }, { status: failure.status });
       return Response.json({ success: true });
     },
     (req, url) => {
