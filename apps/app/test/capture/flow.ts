@@ -22,6 +22,7 @@ export interface ControlAudit {
   readonly gaps: readonly {
     readonly kind: "absent" | "ambiguous";
     readonly role: "press" | "fill";
+    readonly behindMenu?: true;
     readonly bounds: readonly [x: number, y: number, width: number, height: number];
   }[];
 }
