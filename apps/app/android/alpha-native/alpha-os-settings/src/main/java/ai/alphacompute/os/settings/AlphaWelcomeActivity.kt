@@ -163,6 +163,13 @@ class AlphaWelcomeActivity : ComponentActivity() {
             val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
             val oobeState by viewModel.oobeState.collectAsStateWithLifecycle()
 
+            LaunchedEffect(oobeState.step, oobeState.deviceBasics.networkConnected) {
+                if (oobeState.step == OobeStep.SIGN_IN && oobeState.deviceBasics.networkConnected &&
+                    !accountState.isSignedIn && accountState.emailSignIn.attemptId == null && !accountState.emailSignIn.busy) {
+                    viewModel.refreshAccountBilling()
+                }
+            }
+
             LaunchedEffect(
                 autoLaunched,
                 provisionMode,
@@ -244,8 +251,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                         }
                     },
                     onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onCheckPayment = { viewModel.checkPayment(reviewed) },
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
-                    onCheckPlan = viewModel::refreshAccountBilling,
+                    onRefreshAccount = viewModel::refreshAccountBilling,
                     onRedeemCode = { viewModel.redeemSubscriptionCode(it, reviewed, codeCurrent) },
                     onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, codeCurrent) },
                     onSelectLlmProvider = viewModel::selectByokLlmProvider,
@@ -296,8 +304,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                                 .putExtra(AlphaOobeContract.EXTRA_RESULT_NAV_MODE, navWireId)
                             setResult(Activity.RESULT_OK, resultIntent)
                             finish()
-                        } else {
-                            viewModel.completeOobeAndGoHome()
+                        } else if (viewModel.completeOobeAndGoHome()) {
                             finish()
                         }
                     },
@@ -367,8 +374,9 @@ private fun AlphaWelcomeWizardScreen(
     onCloseEmailForm: () -> Unit,
     onSelectAiOption: (OobeAiOption) -> Unit,
     onChoosePlan: (String) -> Unit,
+    onCheckPayment: () -> Unit,
     onOpenBillingPortal: () -> Unit,
-    onCheckPlan: () -> Unit,
+    onRefreshAccount: () -> Unit,
     onRedeemCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -440,6 +448,7 @@ private fun AlphaWelcomeWizardScreen(
                         accountState = accountState,
                         onOpenWifiSettings = onOpenWifiSettings,
                         onStartGoogleSignIn = onStartGoogleSignIn,
+                        onRetrySignIn = onRefreshAccount,
                         onSendEmailCode = onSendEmailCode,
                         onRetrySms = onRetrySms,
                         onVerifyEmailCode = onVerifyEmailCode,
@@ -456,8 +465,9 @@ private fun AlphaWelcomeWizardScreen(
                         onSelectAiOption = onSelectAiOption,
                         onGoToSignIn = { onGoToStep(OobeStep.SIGN_IN) },
                         onChoosePlan = onChoosePlan,
+                        onCheckPayment = onCheckPayment,
                         onOpenBillingPortal = onOpenBillingPortal,
-                        onCheckPlan = onCheckPlan,
+                        onCheckPlan = onRefreshAccount,
                         onRedeemCode = onRedeemCode,
                         onApplyReferralCode = onApplyReferralCode,
                         onSelectLlmProvider = onSelectLlmProvider,
@@ -1000,6 +1010,7 @@ private fun SignInStepContent(
     accountState: AccountBillingUiState,
     onOpenWifiSettings: () -> Unit,
     onStartGoogleSignIn: () -> Unit,
+    onRetrySignIn: () -> Unit,
     onSendEmailCode: (String) -> Unit,
     onRetrySms: () -> Unit,
     onVerifyEmailCode: (String) -> Unit,
@@ -1133,42 +1144,50 @@ private fun SignInStepContent(
             } else {
                 item {
                     ObsidianCardContainer {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Button(
-                                onClick = onStartGoogleSignIn,
-                                enabled = !busy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ComposeColor.White,
-                                    contentColor = OledBlack,
-                                ),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VerifiedUser,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sign in with Google", fontWeight = FontWeight.SemiBold)
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) signInOptions@ {
+                            if (flow.attemptId == null && !accountState.signIn.emailEnabled && !accountState.signIn.googleEnabled) {
+                                OutlinedButton(onClick = onRetrySignIn, enabled = !busy && !accountState.loading) {
+                                    Text("Retry sign-in")
+                                }
+                                return@signInOptions
                             }
+                            if (flow.attemptId == null) {
+                                Button(
+                                    onClick = onStartGoogleSignIn,
+                                    enabled = !busy && !accountState.loading && accountState.signIn.googleEnabled,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ComposeColor.White,
+                                        contentColor = OledBlack,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerifiedUser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Sign in with Google", fontWeight = FontWeight.SemiBold)
+                                }
 
-                            HorizontalDivider(color = HairlineBorder)
+                                HorizontalDivider(color = HairlineBorder)
+                            }
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Mail,
+                                    imageVector = if (flow.awaitingSecondFactor) Icons.Rounded.VerifiedUser else Icons.Rounded.Mail,
                                     contentDescription = null,
                                     tint = AlphaAccent,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = "Continue with email",
+                                    text = if (flow.awaitingSecondFactor) "Verify your account" else "Continue with email",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = ComposeColor.White,
                                 )
@@ -1186,7 +1205,7 @@ private fun SignInStepContent(
                                 )
                                 OutlinedButton(
                                     onClick = { onSendEmailCode(emailInput) },
-                                    enabled = !busy && emailInput.isNotBlank(),
+                                    enabled = !busy && !accountState.loading && accountState.signIn.emailEnabled && emailInput.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     if (accountState.emailSignIn.busy) {
@@ -1220,7 +1239,7 @@ private fun SignInStepContent(
                                         enabled = !busy,
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("Change email")
+                                        Text(if (flow.fromGoogle) "Cancel" else "Change email")
                                     }
                                     Button(
                                         onClick = { if (flow.needsSmsDelivery) onRetrySms() else onVerifyEmailCode(otpCodeInput) },
@@ -1251,6 +1270,7 @@ private fun SignInStepContent(
             secondaryLabel = "Back",
             onSecondary = onBack,
             primaryIsQuiet = !accountState.isSignedIn,
+            primaryEnabled = !busy,
         )
     }
 }
@@ -1264,6 +1284,7 @@ private fun PowerYourAiStepContent(
     onSelectAiOption: (OobeAiOption) -> Unit,
     onGoToSignIn: () -> Unit,
     onChoosePlan: (String) -> Unit,
+    onCheckPayment: () -> Unit,
     onOpenBillingPortal: () -> Unit,
     onCheckPlan: () -> Unit,
     onRedeemCode: (String) -> Unit,
@@ -1366,7 +1387,9 @@ private fun PowerYourAiStepContent(
                             accountState.plan?.personalComputeLabel?.let { Text(it, color = ComposeColor.White) }
                             accountState.checkoutNotice?.let { WizardNoticeCard(text = it, isError = false) }
                             accountState.codeNotice?.let { WizardNoticeCard(text = it, isError = true) }
-                            if (accountState.codeNotice != null || (accountState.plan == null && !accountState.loading) ||
+                            if (accountState.canCheckPayment) {
+                                OutlinedButton(onClick = onCheckPayment) { Text("Check payment status") }
+                            } else if (accountState.codeNotice != null || (accountState.plan == null && !accountState.loading) ||
                                 (accountState.needsCloudPlan && !accountState.hasPlanChoices)) {
                                 OutlinedButton(onClick = onCheckPlan, enabled = !accountState.loading && accountState.busyAction == null) {
                                     Text("Refresh plan")
@@ -1824,7 +1847,7 @@ private fun ConnectEssentialsStepContent(
                 }
             }
 
-            item {
+            if (oobeState.provisionMode) item {
                 ObsidianCardContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
@@ -1986,8 +2009,10 @@ private fun AllSetStepContent(
                     )
                     HorizontalDivider(color = HairlineBorder)
                     SummaryKeyValueRow("Theme", oobeState.selectedTheme.displayName)
-                    HorizontalDivider(color = HairlineBorder)
-                    SummaryKeyValueRow("Navigation", oobeState.selectedNavMode.displayName)
+                    if (oobeState.provisionMode) {
+                        HorizontalDivider(color = HairlineBorder)
+                        SummaryKeyValueRow("Navigation", oobeState.selectedNavMode.displayName)
+                    }
                 }
             }
         }
@@ -1996,6 +2021,7 @@ private fun AllSetStepContent(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            oobeState.errorMessage?.let { WizardNoticeCard(text = it, isError = true) }
             Button(
                 onClick = onFinishAndGoHome,
                 modifier = Modifier
@@ -2152,6 +2178,7 @@ private fun WizardBottomBar(
     secondaryLabel: String,
     onSecondary: () -> Unit,
     primaryIsQuiet: Boolean = false,
+    primaryEnabled: Boolean = true,
 ) {
     Column(
         modifier = Modifier
@@ -2163,6 +2190,7 @@ private fun WizardBottomBar(
         if (primaryIsQuiet) {
             OutlinedButton(
                 onClick = onPrimary,
+                enabled = primaryEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),
@@ -2173,6 +2201,7 @@ private fun WizardBottomBar(
         } else {
             Button(
                 onClick = onPrimary,
+                enabled = primaryEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
