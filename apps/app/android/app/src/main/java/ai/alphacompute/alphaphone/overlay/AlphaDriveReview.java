@@ -129,10 +129,10 @@ final class AlphaDriveReview implements AutoCloseable {
                 case "anyone" -> true;
                 default -> false;
             };
-            case "UPDATE_PERMISSION" -> file && text(p, "permissionId") && text(p, "role");
-            case "REVOKE_PERMISSION" -> file && text(p, "permissionId") && text(p, "targetLabel") && text(p, "role");
-            case "RESOLVE_ACCESS_PROPOSAL" -> file && text(p, "proposalId") && p.opt("accept") instanceof Boolean
-                && (!p.optBoolean("accept") || text(p, "role"));
+            case "UPDATE_PERMISSION", "REVOKE_PERMISSION" -> file && text(p, "permissionId")
+                && text(p, "targetLabel") && text(p, "role");
+            case "RESOLVE_ACCESS_PROPOSAL" -> file && text(p, "proposalId") && text(p, "targetLabel")
+                && p.opt("accept") instanceof Boolean && (!p.optBoolean("accept") || text(p, "role"));
             case "EMPTY_TRASH" -> !p.has("driveId") || text(p, "driveId");
             default -> false;
         };
@@ -144,8 +144,11 @@ final class AlphaDriveReview implements AutoCloseable {
 
     private static String describe(String account, String op, JSONObject params) {
         StringBuilder result = new StringBuilder("Google account ").append(JSONObject.quote(account));
-        if ("anyone".equals(params.optString("permType"))) result.append("\nPublic link · anyone with the link");
-        else if ("SHARE_FILE".equals(op)) result.append("\nSharing may give access outside your organization.");
+        if ("anyone".equals(params.optString("permType")) || Boolean.TRUE.equals(params.opt("publicBadge"))) {
+            result.append("\nPublic link · anyone with the link");
+        } else if ("SHARE_FILE".equals(op) || Boolean.TRUE.equals(params.opt("externalRecipient"))) {
+            result.append("\nSharing may give access outside your organization.");
+        }
         if ("EMPTY_TRASH".equals(op) || "DELETE_PERMANENTLY".equals(op)) result.append("\nPermanent deletion cannot be undone.");
         if ("COPY_FILE".equals(op) && "application/vnd.google-apps.shortcut".equals(params.optString("targetMimeType"))) {
             result.append("\nThis creates a shortcut.");

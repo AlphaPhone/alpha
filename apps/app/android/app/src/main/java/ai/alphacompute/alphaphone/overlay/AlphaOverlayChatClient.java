@@ -109,8 +109,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static final String AGENT_STARTING_UP = "Alpha is still starting up. Try again in a moment.";
     private static final String REACH_FAILED = "Could not reach Alpha right now.";
     private static final int MAX_CONTEXT_NODES = 24;
-    private static final int APPROVED_CONTROL_OPS = 40;
-    private static final long APPROVED_LEASE_MS = 300_000L;
+    static final int APPROVED_CONTROL_OPS = 6;
+    static final int APPROVED_LEASE_MINUTES = 1;
+    private static final long APPROVED_LEASE_MS = TimeUnit.MINUTES.toMillis(APPROVED_LEASE_MINUTES);
     private static final String CONTROL_STATE_PATH = "/api/alpha/control/state";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     private static final String CONTROL_STOP_PATH = "/api/alpha/control/stop";
@@ -2152,6 +2153,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         VoiceCapture capture = voiceCapture;
         return capture != null && capture.recording && !capture.recordingId.isEmpty()
             && capture.recordingId.equals(confirmedRecorder);
+    }
+
+    boolean handoffPending() {
+        VoiceCapture capture = voiceCapture;
+        return capture != null && capture.prefix != null;
     }
 
     boolean handoffConfirmed() {

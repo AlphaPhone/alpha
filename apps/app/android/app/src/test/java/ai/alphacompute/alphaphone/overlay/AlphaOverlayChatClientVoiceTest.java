@@ -887,11 +887,32 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(PhoneUsePeer.TARGET, approval.getString("packageName"));
             assertTrue(approval.get("requestedAt") instanceof Number);
             assertEquals(currentAt, approval.getLong("requestedAt"));
-            assertEquals(40, approval.get("maxOps"));
-            assertEquals(300_000, approval.get("durationMs"));
+            assertEquals(6, approval.get("maxOps"));
+            assertEquals(60_000, approval.get("durationMs"));
             assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
                 client.approveControlLease(peer.channel, current, () -> true));
             assertEquals(1, peer.leasePosts.size());
+        }
+    }
+
+    // spec/app/control/overlay.md, "Native Phone Use limits approval to six steps for one minute"
+    @Test
+    public void phoneUseDoesNotConfirmAWiderLeaseThanTheOwnerReviewed() throws Exception {
+        var captured = new AlphaOverlayChatClient.ScreenSnapshot("com.example.captured", "Captured screen", null,
+            false, false, "Captured controls", 1);
+        for (boolean extraSteps : List.of(true, false)) {
+            try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+                long at = Math.max(1L, System.currentTimeMillis() - 1000L);
+                peer.liveRequest(phoneUseRequest(at, "app_open_url"));
+                if (extraSteps) peer.returnedSteps = 40;
+                else peer.returnedDurationMs = 300_000L;
+                var request = new AlphaOverlayChatClient.LeaseRequest(PhoneUsePeer.TARGET, at, "app_open_url");
+                var consent = new AlphaOverlayChatClient.LeaseConsent(request, peer.channel.policy().servingEpoch(), captured, () -> true, null);
+                assertEquals(AlphaOverlayChatClient.LeaseOutcome.UNKNOWN, client.approveControlLease(peer.channel, consent, () -> true));
+                assertEquals(1, peer.leasePosts.size());
+                assertEquals(6, peer.leasePosts.get(0).getInt("maxOps"));
+                assertEquals(60_000, peer.leasePosts.get(0).getInt("durationMs"));
+            }
         }
     }
 
@@ -1211,6 +1232,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         private volatile String state;
         private volatile String events;
         private volatile boolean blockChat;
+        private volatile int returnedSteps = 6;
+        private volatile long returnedDurationMs = 60_000L;
         private volatile int stopCode;
         private volatile int interruptCode;
         private volatile JSONObject namedProbe;
@@ -1299,8 +1322,8 @@ public final class AlphaOverlayChatClientVoiceTest {
                 byte[] approval = Base64.getDecoder().decode(payload.getString("bodyBase64"));
                 leasePosts.add(new JSONObject(new String(approval, StandardCharsets.UTF_8)));
                 var lease = new JSONObject().put("status", "LeaseActive").put("packageName", TARGET)
-                    .put("mode", "ModeForeground").put("displayId", 0).put("leaseId", 1).put("maxOps", 40)
-                    .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + 300_000);
+                    .put("mode", "ModeForeground").put("displayId", 0).put("leaseId", 1).put("maxOps", returnedSteps)
+                    .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + returnedDurationMs);
                 body = new JSONObject().put("lease", lease).toString();
                 state = new JSONObject(state).put("lease", lease).put("leaseRequest", JSONObject.NULL).toString();
             } else if (NAMED.equals(path) && "POST".equals(method)) {
@@ -1464,10 +1487,12 @@ public final class AlphaOverlayChatClientVoiceTest {
                 ShadowLooper.shadowMainLooper().idle();
                 assertTrue(client.recorderStarted());
                 assertFalse(client.handoffConfirmed());
+                assertTrue(client.handoffPending());
                 if (before) {
                     prefix.complete("Let me check");
                     ShadowLooper.shadowMainLooper().idle();
                     assertTrue(client.handoffConfirmed());
+                    assertFalse(client.handoffPending());
                 }
                 assertTrue(client.finishAmbientRecording());
                 if (!before) {
@@ -1511,7 +1536,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     @Config(shadows = FrameworkResultReceiver.class)
     public void aMissingPrefixBecomesADraftAndRetiredOrMutedSessionsCannotReceiveWords() {
-        for (String outcome : List.of("timeout", "stop", "owner", "after-prefix", "mute", "overlap")) {
+        for (String outcome : List.of("timeout", "stop", "owner", "after-prefix", "mute", "overlap", "stop-recording")) {
             var listener = new RecordingListener();
             var releases = new AtomicInteger();
             var prefix = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
@@ -1519,7 +1544,12 @@ public final class AlphaOverlayChatClientVoiceTest {
             try (var client = continuingClient(listener)) {
                 client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), current::get);
                 ShadowLooper.shadowMainLooper().idle();
-                if ("mute".equals(outcome)) {
+                if ("stop-recording".equals(outcome)) {
+                    assertTrue(client.recorderStarted());
+                    assertTrue(client.handoffPending());
+                    client.stopActiveVoiceSession();
+                    assertFalse(client.handoffPending());
+                } else if ("mute".equals(outcome)) {
                     client.pauseVoiceCapture();
                     client.stopActiveVoiceSession();
                 } else if ("overlap".equals(outcome)) {

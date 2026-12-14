@@ -171,6 +171,45 @@ public final class AlphaDriveReviewTest {
         assertFalse(complete.requests.get(1).getBoolean("approved"));
     }
 
+    private static Session offer(String action, JSONObject parameters) throws Exception {
+        Session s = new Session();
+        s.review.onProgress(step(action, "running"));
+        s.answer(card(action).put("parameters", parameters), false);
+        return s;
+    }
+
+    @Test public void permissionUpdatesNeedResolvedRecipientAndIdentifyPublicLinks() throws Exception {
+        String action = "DRIVE_UPDATE_PERMISSION";
+        JSONObject params = new JSONObject().put("accountId", "connection-1").put("fileId", "doc1")
+            .put("permissionId", "perm1").put("publicBadge", true).put("role", "reader");
+        assertNull(offer(action, params).tap);
+        assertNull(offer(action, params.put("targetLabel", " ")).tap);
+        Session valid = offer(action, params.put("targetLabel", "Anyone with the link"));
+        assertNotNull(valid.tap);
+        assertTrue(valid.title.contains("High risk"));
+        for (String field : List.of("Public link", "Anyone with the link", "reader", "perm1")) {
+            assertTrue(field, valid.detail.contains(field));
+        }
+    }
+
+    @Test public void proposalDenialNeedsRecipientAndAcceptanceAlsoNeedsRole() throws Exception {
+        String action = "DRIVE_RESOLVE_ACCESS_PROPOSAL";
+        JSONObject params = new JSONObject().put("accountId", "connection-1").put("fileId", "doc1")
+            .put("proposalId", "proposal1").put("accept", false);
+        assertNull(offer(action, params).tap);
+        params.put("targetLabel", "guest@example.test");
+        assertNotNull(offer(action, params).tap);
+        assertNull(offer(action, params.put("accept", true)).tap);
+        params.put("role", "writer").put("externalRecipient", true);
+        Session valid = offer(action, params);
+        assertNotNull(valid.tap);
+        assertTrue(valid.detail.contains("outside your organization"));
+        assertTrue(valid.detail.contains("guest@example.test"));
+        assertTrue(valid.detail.contains("writer"));
+        params.remove("targetLabel");
+        assertNull(offer(action, params).tap);
+    }
+
     @Test public void dismissingBoundedReadAlwaysDeclinesAndCheckingSharedTrashIsMandatory() throws Exception {
         for (String op : List.of("DRIVE_READ_FILE", "DRIVE_EMPTY_TRASH")) {
             Session s = new Session();

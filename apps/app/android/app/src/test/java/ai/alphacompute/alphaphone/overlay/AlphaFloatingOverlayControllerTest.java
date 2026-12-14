@@ -1388,6 +1388,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("voiceGeneration="));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("handoffPending=false turnGeneration="));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
@@ -3663,7 +3664,9 @@ public final class AlphaFloatingOverlayControllerTest {
             View staleDeny = getField(overlay, "leaseDenyButton");
             assertDecisionTarget(staleAllow);
             assertDecisionTarget(staleDeny);
-            assertTrue(staleAllow.getContentDescription().toString().contains("6 steps in Site"));
+            TextView prompt = getField(overlay, "leasePromptText");
+            assertEquals("Allow Alpha up to 6 steps in Site for 1 minute?", prompt.getText().toString());
+            assertEquals("Allow Alpha up to 6 steps in Site for 1 minute", staleAllow.getContentDescription().toString());
             overlay.onLeaseRequested(second, "Site");
             shadowOf(Looper.getMainLooper()).idle();
             staleAllow.performClick();

@@ -289,6 +289,56 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    // spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+    @Test public void longStandaloneReviewsScrollWithoutHidingEitherChoice() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            shadowOf(host.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+            var lock = shadowOf(host.getSystemService(android.app.KeyguardManager.class));
+            lock.setIsDeviceLocked(false);
+            lock.setKeyguardLocked(false);
+            var overlay = new AlphaFloatingOverlayController(host, () -> new AlphaAgentService.Session(5, "owner"));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+            try {
+                List<Boolean> choices = new ArrayList<>();
+                String detail = "Google account owner@example.test\n" + "Edit document line\n".repeat(160) + "Final edit";
+                overlay.externalReviewPresenter().showReview("drive:1", "drive", "Edit document?", detail,
+                    "Approve", "Decline", choices::add);
+                shadowOf(Looper.getMainLooper()).idle();
+                ViewGroup window = getField(overlay, "standaloneReviewWindow");
+                assertNotNull(window);
+                int size = Math.round(320 * host.getResources().getDisplayMetrics().density);
+                window.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.AT_MOST));
+                window.layout(0, 0, size, window.getMeasuredHeight());
+                TextView contents = findTextView(window, detail);
+                assertNotNull(contents);
+                assertTrue(contents.getParent() instanceof android.widget.ScrollView);
+                var scroll = (android.widget.ScrollView) contents.getParent();
+                assertTrue(scroll.getHeight() > 0 && scroll.canScrollVertically(1));
+                scroll.scrollTo(0, contents.getHeight());
+                assertTrue(scroll.getScrollY() > 0);
+                assertFalse(scroll.canScrollVertically(1));
+                for (String label : List.of("Approve", "Decline")) {
+                    TextView button = findTextView(window, label);
+                    assertNotNull(button);
+                    var bounds = new android.graphics.Rect();
+                    button.getDrawingRect(bounds);
+                    window.offsetDescendantRectToMyCoords(button, bounds);
+                    assertTrue(label, bounds.height() > 0 && bounds.top >= 0 && bounds.bottom <= window.getHeight());
+                }
+                assertTrue(choices.isEmpty());
+                assertTrue(findTextView(window, "Decline").performClick());
+                assertEquals(List.of(false), choices);
+                assertFalse(overlay.hasStandaloneReviewWindowForTest());
+            } finally {
+                callInstanceMethod(overlay, "dismissStandaloneReviewCards");
+                org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+                overlay.chatClientForTest().close();
+            }
+        }
+    }
+
     // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
     @Test public void delayedEmailReviewStaysAfterItsOwnReplyOrRequestWhenTheReplyWasEmpty() {
         for (String reply : List.of("Email prepared", "")) {

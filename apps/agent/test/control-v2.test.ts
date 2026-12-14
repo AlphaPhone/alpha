@@ -80,6 +80,15 @@ const observeFirefox = (coordinator: AlphaControlCoordinator, nodes: readonly Ob
 };
 
 describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a third-party app within an owner-approved lease\")", () => {
+  // spec/app/control/overlay.md, "Native Phone Use limits approval to six steps for one minute"
+  it("keeps the native six-step limit and revokes access at one minute", async () => {
+    const { coordinator } = await startLeasedFirefoxSession(10_000);
+    expect(coordinator.snapshot(69_999).lease).toMatchObject({
+      status: "LeaseActive", packageName: FIREFOX, maxOps: 6, usedOps: 0, expiresAtMs: 70_000,
+    });
+    expect(coordinator.snapshot(70_000).lease.status).toBe("LeaseRevoked");
+  });
+
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
   it("retires app actions on refresh and admits enabled actions only for the leased app", async () => {
     const { coordinator, clock } = await startLeasedFirefoxSession(10_000);
