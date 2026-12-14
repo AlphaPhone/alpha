@@ -287,7 +287,29 @@ describe("Notes", () => {
   it("See my notes (spec/app/notes/index.md, \"Story: See my notes\")", async () => {
     const world = scene();
     // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+    const owner = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    world.notes.beforeOwnerAuth = () => owner.promise;
+    world.notes.stateGate = read.promise;
     const { alpha, runtime } = await openNotesFromHome(world);
+    const waiting = () => {
+      expect(button("Reconnect")).toBeUndefined();
+      expect(document.querySelector('[aria-label="Notes"] [role="status"][aria-busy="true"]')).not.toBeNull();
+      expect(listed()).toEqual([]);
+    };
+    try {
+      await rendered(() => expect(document.querySelector('[aria-label="Notes"] [role="status"]')).not.toBeNull());
+      waiting();
+      delete world.notes.beforeOwnerAuth;
+      await drawn(() => owner.resolve());
+      await until(alpha, runtime, List, (s) => s.read.status === "Loading");
+      waiting();
+    } finally {
+      delete world.notes.beforeOwnerAuth;
+      delete world.notes.stateGate;
+      owner.resolve();
+      read.resolve();
+    }
     await until(alpha, runtime, List, (s) => s.read.status === "Loaded" && s.rows.length === 6);
 
     // spec/app/notes/index.md, "Pinned notes come first, then the rest, narrowed to the chosen folder"
