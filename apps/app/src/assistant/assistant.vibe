@@ -1140,6 +1140,59 @@ function outgoingLine(ticket: number, text: string, quote: string | undefined, f
   }
 }
 
+function turnStreamHooks(
+  board: Board,
+  seat: DraftSeat,
+  ticket: number,
+  initialLabel: string,
+  preview: (written: string, provisional: boolean) => void,
+  afterShown: (draw: () => void) => void,
+  show: (event: Reply.Event, draw: (sent: boolean) => void) => void,
+) {
+  let ready = false
+  let announced = initialLabel
+  // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": acknowledgment and step narration take precedence over generic tool and activity labels.
+  const showStatus = (label: string) => {
+    if (board.draftSeat === seat && announced === "" && board.snapshot().reply === "") board.change({ label })
+  }
+  return {
+    onPreview: preview,
+    onAcknowledgment: (said: string) => {
+      if (board.draftSeat !== seat) return
+      show({ type: "acknowledge", turn: ticket, units: said.length }, (sent) => {
+        if (!sent) return
+        announced = said
+        board.change({ reply: "", label: said })
+      })
+    },
+    onNarration: (line: string) => {
+      if (ready) return
+      show({ type: "toolStarts", turn: ticket }, (sent) => {
+        if (!sent || announced === line || board.snapshot().reply !== "") return
+        announced = line
+        board.change({ label: line })
+      })
+    },
+    onStatus: (activity: string) => afterShown(() => showStatus(activity)),
+    onTool: (name: string, label: string | undefined) => {
+      if (board.draftSeat !== seat) return
+      show({ type: "toolStarts", turn: ticket }, (sent) => { if (sent) showStatus(label ?? `Using ${name}`) })
+    },
+    // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
+    onSteps: (steps: readonly ShownStep[]) => {
+      if (board.draftSeat !== seat) return
+      show({ type: "showSteps", turn: ticket, told: steps.length }, (sent) => { if (sent) board.change({ steps }) })
+    },
+    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
+    // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement names its untold steps, drawn at once with its text.
+    onReady: (fullText: string, ran: ReadonlyArray<Ran>) => {
+      ready = true
+      if (board.draftSeat === seat) board.change({ replyUntold: untoldSteps(ran) })
+      if (fullText !== "") preview(fullText, false)
+    },
+  }
+}
+
 function postTurn(ticket: number, told: boolean, context: Conversation.Context) {
   return (queue: Queue.Queue<Conversation.Event, Cause.Done>, request: CommsRequest | undefined) => effect {
     const { controller } = try Turns
@@ -1272,9 +1325,8 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         .then((sent) => { if (board.draftSeat === seat) draw(sent) }))
     }
     let heard = false
-    let ready = false
     const views = try Views
-    let announced = context.sensitive ? "" : openingReceipt(text, try views.shown()) ?? ""
+    const announced = context.sensitive ? "" : openingReceipt(text, try views.shown()) ?? ""
     if (announced !== "") try ignore(reply.send({ type: "acknowledge", turn: ticket, units: announced.length }))
     board.change({ reply: "", replyUntold: [], label: announced, failure: undefined })
     const preview = (written: string, provisional: boolean) => {
@@ -1286,46 +1338,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         if (!provisional && (sent || written === "")) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
       })
     }
-    // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": acknowledgment and step narration take precedence over generic tool and activity labels.
-    const showStatus = (label: string) => {
-      if (board.draftSeat === seat && announced === "" && board.snapshot().reply === "") board.change({ label })
-    }
-    const hooks = {
-      onPreview: preview,
-      onAcknowledgment: (said: string) => {
-        if (board.draftSeat !== seat) return
-        show({ type: "acknowledge", turn: ticket, units: said.length }, (sent) => {
-          if (!sent) return
-          announced = said
-          board.change({ reply: "", label: said })
-        })
-      },
-      onNarration: (line: string) => {
-        if (ready) return
-        show({ type: "toolStarts", turn: ticket }, (sent) => {
-          if (!sent || announced === line || board.snapshot().reply !== "") return
-          announced = line
-          board.change({ label: line })
-        })
-      },
-      onStatus: (activity: string) => afterShown(() => showStatus(activity)),
-      onTool: (name: string, label: string | undefined) => {
-        if (board.draftSeat !== seat) return
-        show({ type: "toolStarts", turn: ticket }, (sent) => { if (sent) showStatus(label ?? `Using ${name}`) })
-      },
-      // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
-      onSteps: (steps: readonly ShownStep[]) => {
-        if (board.draftSeat !== seat) return
-        show({ type: "showSteps", turn: ticket, told: steps.length }, (sent) => { if (sent) board.change({ steps }) })
-      },
-      // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
-      // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement names its untold steps, drawn at once with its text.
-      onReady: (fullText: string, ran: ReadonlyArray<Ran>) => {
-        ready = true
-        if (board.draftSeat === seat) board.change({ replyUntold: untoldSteps(ran) })
-        if (fullText !== "") preview(fullText, false)
-      },
-    }
+    const hooks = turnStreamHooks(board, seat, ticket, announced, preview, afterShown, show)
     dropUnkeptReviews(board, chats.chosen)
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"

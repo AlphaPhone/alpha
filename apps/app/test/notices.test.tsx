@@ -269,8 +269,8 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect(shelf.snapshot().openedIds).toEqual(["n-2"]);
     const [secret, old] = shelf.snapshot().rows;
     expect(button("Ask Alpha about Message 1")).toBeUndefined();
-    expect(await runtime.runPromise(askAboutShadeRow(secret!, 1))).toBe(0);
-    expect(await runtime.runPromise(askAboutShadeRow(old!, 2))).toBe(0);
+    expect(await runtime.runPromise(askAboutShadeRow(secret, 1))).toBe(0);
+    expect(await runtime.runPromise(askAboutShadeRow(old, 2))).toBe(0);
 
     // spec/app/notices/collection.md, "The phone says when it locks, and a locked phone shows no rows"
     expect(document.body.textContent).toContain("History (20)");
@@ -289,11 +289,11 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await until(alpha, runtime, Collection, (c) => !c.locked && c.rows === 25);
 
     // spec/app/notices/collection.md, "A row is opened only through its own app, never when it is secret, and only while the phone is unlocked"
-    const current = shelf.snapshot().rows[1]!;
-    expect(current.id).toBe(old!.id);
-    expect(await runtime.runPromise(openShadeRow(old!))).toBe(false);
-    expect(await runtime.runPromise(dismissShadeRow(old!))).toBe(false);
-    expect(await runtime.runPromise(askAboutShadeRow(old!, 1))).toBe(0);
+    const current = shelf.snapshot().rows[1];
+    expect(current.id).toBe(old.id);
+    expect(await runtime.runPromise(openShadeRow(old))).toBe(false);
+    expect(await runtime.runPromise(dismissShadeRow(old))).toBe(false);
+    expect(await runtime.runPromise(askAboutShadeRow(old, 1))).toBe(0);
     expect(await runtime.runPromise(clearAllShadeRows(shown, From.owner))).toBe(false);
     await drawn(() => runtime.runPromise(dismissShadeRow(current)));
     await until(alpha, runtime, Collection, (c) => c.rows === 24);
@@ -309,7 +309,7 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect(shelf.snapshot().dismissedIds).toEqual(["n-2", ...batch.filter((item) => item.id !== "n-2").map((item) => item.id)]);
 
     await drawn(() => runtime.runPromise(showOwnNotices([{ id: 8, title: "Reminder", text: "Call dentist", at: 20 }], true, 1)));
-    await drawn(() => runtime.runPromise(dismissOwnRow(shelf.snapshot().ownRows[0]!, From.owner)));
+    await drawn(() => runtime.runPromise(dismissOwnRow(shelf.snapshot().ownRows[0], From.owner)));
     await until(alpha, runtime, Collection, (c) => c.own === 0);
 
     // spec/app/notices/collection.md, "Changing owner forgets everything collected, the consent, which is the new owner's to give, and the own rows of the owner before"
@@ -432,11 +432,11 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await until(alpha, runtime, Collection, (c) => c.own === rows.length && !c.on);
     await drawn(() => runtime.runPromise(openShade));
     const shelf = runtime.runSync(ShadeShelf);
-    const old = shelf.snapshot().ownRows[1]!;
+    const old = shelf.snapshot().ownRows[1];
     expect(await runtime.runPromise(showOwnNotices([old, old], true, 1))).toBe(false);
     expect(shelf.snapshot().ownRows).toEqual(rows);
     await drawn(() => runtime.runPromise(showOwnNotices(rows, true, 1)));
-    const selected = shelf.snapshot().ownRows[1]!;
+    const selected = shelf.snapshot().ownRows[1];
     expect(await runtime.runPromise(dismissOwnRow(old, From.owner))).toBe(false);
     expect(PostingGen.held(await runtime.runPromise(Posting.use((m) => m.get())), 52).closed).toBe(false);
     await press("Dismiss Tuesday brief");
@@ -488,7 +488,7 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await drawn(() => runtime.runPromise(chooseCollectionApp(From.owner)));
     await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
     await until(alpha, runtime, Collection, (c) => c.rows === 1);
-    await drawn(() => runtime.runPromise(askAboutShadeRow(shelf.snapshot().rows[0]!, 1)));
+    await drawn(() => runtime.runPromise(askAboutShadeRow(shelf.snapshot().rows[0], 1)));
     await until(alpha, runtime, Notices, (s) => s.review.showing);
     expect(document.body.textContent).toContain("Ask Alpha about this notice");
     expect(document.body.textContent).toContain("Contract draft");
@@ -512,7 +512,7 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const previousTicket = shelf.snapshot().ticket;
     await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
     await until(alpha, runtime, Collection, (s) => s.rows === 1 && s.listing.ticket !== previousTicket);
-    await drawn(() => runtime.runPromise(askAboutShadeRow(shelf.snapshot().rows[0]!, 1)));
+    await drawn(() => runtime.runPromise(askAboutShadeRow(shelf.snapshot().rows[0], 1)));
     await until(alpha, runtime, Notices, (s) => s.review.showing);
     const oldReview = runtime.runSync(NoticeDesk).snapshot().currentExcerpt!;
     const askToken = oldReview.token;
