@@ -139,6 +139,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TelegramScreen(
     uiState: TelegramUiState,
+    chatVisit: Long,
+    messageFields: ScreenPlacements<Long>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>? = null,
     onRetryStatus: () -> Unit,
     onSelectCountry: (TelegramCountry) -> Unit,
@@ -246,6 +248,8 @@ internal fun TelegramScreen(
             TelegramConversationScreen(
                 chat = uiState.activeChat!!,
                 uiState = uiState,
+                chatVisit = chatVisit,
+                messageFields = messageFields,
                 mediaLoader = mediaLoader,
                 onBack = onCloseChat,
                 onComposerChange = onComposerChange,
@@ -1304,6 +1308,8 @@ private fun TelegramReceiptIcon(
 private fun TelegramConversationScreen(
     chat: TelegramChat,
     uiState: TelegramUiState,
+    chatVisit: Long,
+    messageFields: ScreenPlacements<Long>,
     mediaLoader: TelegramMediaLoader<ImageBitmap>?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
@@ -1580,6 +1586,8 @@ private fun TelegramConversationScreen(
                         }
                     }
                     ChatComposerBar(
+                        visit = chatVisit,
+                        fieldModifier = Modifier.screenPlacement(messageFields, chatVisit, TELEGRAM_MESSAGE_FIELD_LABEL),
                         value = uiState.composerText,
                         placeholder = when {
                             uiState.editingMessage != null -> "Edit message"

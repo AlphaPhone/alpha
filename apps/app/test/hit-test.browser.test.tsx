@@ -560,13 +560,15 @@ describe("Browser hit-test", () => {
     await expect.element(sound).toHaveTextContent("Pulse");
     await sound.click();
     await expect.element(soundChoices.getByRole("option", { name: "Pulse", exact: true })).toHaveAttribute("aria-selected", "true");
-    await soundChoices.getByRole("button", { name: "Close Alarm sound", exact: true }).click();
+    await askFrom(soundDock, "close-alarm-sound", { type: "screen_press", label: "Close Alarm sound" });
     await expect.element(soundChoices).not.toBeInTheDocument();
+    await expect.element(sound).toHaveTextContent("Pulse");
     snooze.element().scrollIntoView({ block: "center" });
     await askFrom(draftDock, "open-alarm-snooze", { type: "screen_press", label: "Snooze duration" });
     await expect.element(choice.getByRole("option", { name: "20m", exact: true })).toHaveAttribute("aria-selected", "true");
-    await choice.getByRole("button", { name: "Close Snooze duration", exact: true }).click();
+    await askFrom(dock, "close-alarm-snooze", { type: "screen_press", label: "Close Snooze duration" });
     await expect.element(choice).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveTextContent("20m");
     await expect.element(draftLabel).toHaveValue("Morning walk");
     expect(world.clock.alarms).toEqual([saved]);
     await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1281,8 +1283,17 @@ describe("Browser hit-test", () => {
     ]) as unknown });
     expect(options?.controls.some(({ label }) => label === "Alarm label" || label === "Save")).toBe(false);
     const staleOption = options?.controls.find(({ label }) => label === "20m")?.id ?? "";
+    const staleClose = options?.controls.find(({ label }) => label === "Close Snooze duration")?.id ?? "";
+    expect(staleClose).not.toBe("");
     await userEvent.keyboard("{Escape}");
     await expect.element(chooser).not.toBeInTheDocument();
+    await snooze.click();
+    await expect.element(chooser).toBeVisible();
+    expect(thinBridge()?.perform(staleClose)).toBe("refused");
+    await actThin("Close Snooze duration");
+    await expect.element(chooser).not.toBeInTheDocument();
+    expect(draft.element()).toBe(sameDraft);
+    await expect.element(snooze).toHaveTextContent("15m");
     await actThin("Snooze duration");
     await expect.element(chooser).toBeVisible();
     expect(thinBridge()?.perform(staleOption)).toBe("refused");
@@ -1308,10 +1319,18 @@ describe("Browser hit-test", () => {
     expect(shownSounds).toMatchObject({ view: "clock", layer: "clock-alarm-sound" });
     expect(shownSounds?.controls.map(({ role, label }) => [role, label])).toEqual([
       ["option", "Radar"], ["option", "Chime"], ["option", "Pulse"], ["option", "Gentle"], ["option", "Classic"],
+      ["button", "Close Alarm sound"],
     ]);
     const formerSoundChoice = shownSounds?.controls.find(({ label }) => label === "Chime")?.id ?? "";
     await userEvent.keyboard("{Escape}");
     await expect.element(sounds).not.toBeInTheDocument();
+    await actThin("Alarm sound");
+    await actThin("Close Alarm sound");
+    await expect.element(sounds).not.toBeInTheDocument();
+    expect(draft.element()).toBe(sameDraft);
+    await expect.element(sound).toHaveTextContent("Pulse");
+    await expect.element(label).toHaveValue("Morning walk");
+    expect(clockWrites).toEqual([]);
     await actThin("Alarm sound");
     await expect.element(sounds).toBeVisible();
     expect(thinBridge()?.perform(formerSoundChoice)).toBe("refused");

@@ -1933,7 +1933,8 @@ private fun SignalConversationScreen(
                     else -> SIGNAL_MESSAGE_FIELD_LABEL
                 }
                 ChatComposerBar(
-                    modifier = Modifier.screenPlacement(mounts.buttons, Unit, placeholder),
+                    visit = uiState.chatVisit ?: chat.id,
+                    fieldModifier = Modifier.screenPlacement(mounts.buttons, Unit, placeholder),
                     value = uiState.composerText,
                     placeholder = placeholder,
                     onValueChange = onComposerChange,

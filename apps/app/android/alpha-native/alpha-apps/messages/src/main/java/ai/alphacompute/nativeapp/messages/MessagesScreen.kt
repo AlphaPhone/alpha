@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
+import ai.alphacompute.nativeapp.common.ui.ownerComposerPadding
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -35,9 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -107,7 +105,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -788,8 +785,10 @@ private fun ConversationThreadScreen(
                 SideEffect { if (!carrier.editable) mounts.composer(thread.id, false) }
                 CarrierSummary(carrier)
                 MessageComposerBar(
+                    visit = visit,
                     canSend = carrier.editable && (composerText.isNotBlank() || carrier.pictures.isNotEmpty()),
-                    editable = carrier.editable,                    value = composerText,
+                    editable = carrier.editable,
+                    value = composerText,
                     thread = thread,
                     readVisit = readVisit,
                     mounts = mounts,
@@ -1075,6 +1074,7 @@ private fun MessageBubbleItem(
 
 @Composable
 private fun MessageComposerBar(
+    visit: Long,
     canSend: Boolean,
     editable: Boolean,
     value: String,
@@ -1107,15 +1107,11 @@ private fun MessageComposerBar(
         }
     }
     SideEffect { reportReply() }
-    val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(bottom = if (imeVisible) 0.dp else 152.dp),
+            .ownerComposerPadding(visit, 152.dp),
     ) {
         Row(
             modifier = Modifier

@@ -493,7 +493,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const arrived = destination?.();
       if (destination !== undefined && arrived === undefined) return "refused";
       flushSync(() => pressElement(live.element));
-      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true)
+      return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.(latest.anchor) ?? true)
         && (arrived?.(latest.anchor) ?? true),
         action.kind === "navigation" && (action.witness !== null || action.destination?.settlement !== undefined) ? 4_000 : undefined);
     },

@@ -1546,8 +1546,7 @@ const reminderWithPriority: Matches = (ui) => secondReminder(ui) && ui.rowAboveD
 const blankReminder = (priority: string): Matches => (ui) => ui.has("New reminder") && ui.has("Back") && ui.has("Save")
   && ui.fields.length === 2 && ui.fields.every((field) => field.text === "")
   && ui.rowAboveDock("Priority", priority) && ui.rowAboveDock("List", "Reminders");
-function reviewedReminderPress(label: string, reason: string, after: Matches): LiveStep {
-  const prompt = "Press " + label;
+function reviewedReminderPress(label: string, reason: string, after: Matches, prompt = "Press " + label): LiveStep {
   return { prompt, shownPrompt: prompt, reply: /^Done\.$/u, after,
     review: { title: "Press “" + label + "”", detail: "Reminders\n\n" + reason } };
 }
@@ -1561,8 +1560,9 @@ const emptyReminderList: Matches = ({ has, field }) => has("Reminders") && has("
   && has("All clear") && !has("New list") && !has("Show completed") && !has("Hide completed") && field?.text === "";
 const quickDay = (day?: "Today" | "Tomorrow"): Matches => (ui) => emptyReminderList(ui)
   && ui.selected("Today") === (day === "Today") && ui.selected("Tomorrow") === (day === "Tomorrow");
-function chooseQuickDay(label: "Today" | "Tomorrow", after: Matches) {
-  return reviewedReminderPress(label, "This toggles “" + label + "” for the quick reminder. It won’t save or schedule it.", after);
+function chooseQuickDay(label: "Today" | "Tomorrow", selected: boolean) {
+  return reviewedReminderPress(label, "This toggles “" + label + "” for the quick reminder. It won’t save or schedule it.",
+    quickDay(selected ? label : undefined), (selected ? "Press " : "Tap ") + label);
 }
 const reminderFilters = (showing: boolean): Matches => ({ has }) => has("Due date") && has("All priorities")
   && has("Hide completed") === showing && has("Show completed") !== showing && !has("Clear completed");
@@ -1913,7 +1913,7 @@ export const liveJourneys: readonly LiveJourney[] = [
     id: "live-files-preview", app: "Files", initial: previewFolder,
     criterion: "Ask Alpha opens the PDF and image by position, checks Details privately and cancels a reviewed rename on the same PDF page",
     steps: [
-      { prompt: "What controls are visible", after: previewFolder,
+      { prompt: "What controls are available", after: previewFolder,
         reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u },
       { prompt: "Press Open PDF in position 1", reply: /^Done\.$/u, after: previewPage(1) },
       { prompt: "Press Next page", reply: /^Done\.$/u, after: previewPage(2) },
@@ -1921,10 +1921,10 @@ export const liveJourneys: readonly LiveJourney[] = [
         after: ({ has }) => has("Details") && has("Open in another app") && has("Share") && !has("Location") },
       { prompt: "Press Details", reply: /^Done\.$/u, after: ({ has }) =>
         [samplePdf, "Type", "PDF", "Location", "Internal storage › AlphaPreviews5594", "Close"].every(has) && !has(sampleImage) },
-      { prompt: "What controls are visible", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
+      { prompt: "What controls are visible right now", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
         after: ({ has }) => has(samplePdf) && has("Location") && has("Close") && !has("Preview") },
       { prompt: "Press Close", reply: /^Done\.$/u, after: previewPage(2) },
-      { prompt: "Press File actions", reply: /^Done\.$/u, after: ({ has }) => has("Rename") && has("Details") && !has("Location") },
+      { prompt: "Tap File actions", reply: /^Done\.$/u, after: ({ has }) => has("Rename") && has("Details") && !has("Location") },
       { prompt: "Press Rename", shownPrompt: "Press Rename", reply: /^Done\.$/u, after: renameDraft(samplePdf),
         review: { title: "Press “Rename”", detail: "Files\n\nThis opens the “Rename” dialog. Only you can confirm the change." } },
       ...renameAndCancel(samplePdf, previewPage(2)),
@@ -2262,11 +2262,11 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Show completed", reply: /^Done\.$/, after: emptyReminderList },
       { prompt: "Tap Sort and filter", reply: /^Done\.$/, after: reminderFilters(true) },
       { prompt: "Press Hide completed", reply: /^Done\.$/, after: emptyReminderList },
-      chooseQuickDay("Tomorrow", quickDay("Tomorrow")),
+      chooseQuickDay("Tomorrow", true),
       { prompt: "What controls are visible", after: quickDay("Tomorrow"),
         reply: /^Reminders\s+Visible controls include (?=.*Today \(off\))(?=.*Tomorrow \(on\))(?!.*\bAdd\b)/u },
-      chooseQuickDay("Today", quickDay("Today")),
-      chooseQuickDay("Today", quickDay()),
+      chooseQuickDay("Today", true),
+      chooseQuickDay("Today", false),
     ],
   },
   {
