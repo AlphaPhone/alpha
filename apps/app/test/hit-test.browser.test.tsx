@@ -32,6 +32,7 @@ import wallet from "../src/wallet/index.tsx";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, hardware, later, only, open, openOver, until } from "./alpha.tsx";
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
+import { agentEvent } from "./fakes/calendar.ts";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
@@ -6674,13 +6675,19 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+  // spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Resets Calendar search (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     calendar.calendar.granted = true;
-    const starts = dayStart(civilDay(calendar.now)) + 9 * 3_600_000;
-    calendar.calendar.phoneEvents.push({ id: "preview", calendarId: "local", title: "Afternoon design review", begin: starts, end: starts + 3_600_000, allDay: false, recurring: false });
-    const calendarView = await openOver(fakeWorld(calendar), only("view:Calendar", "notice"), { world: calendar, surface: { mode: "app", view: "Calendar" } });
+    const hour = 3_600_000;
+    const starts = dayStart(civilDay(calendar.now) + 1) + 9 * hour;
+    const title = "Afternoon design review";
+    calendar.calendar.phoneEvents.push({ id: "preview", calendarId: "local", title, begin: starts, end: starts + hour, allDay: false, recurring: false });
+    calendar.calendar.events.push(agentEvent("Private remote planning", starts - hour, starts),
+      ...Array.from({ length: 12 }, (_, at) => agentEvent(`Private remote slot ${at}`, starts + (at + 1) * hour, starts + (at + 2) * hour)));
+    const launch = () => openOver(fakeWorld(calendar), only("view:Calendar", "notice"), { world: calendar, surface: { mode: "app", view: "Calendar" } });
+    const calendarView = await launch();
     await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeVisible();
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
@@ -6719,11 +6726,63 @@ describe("Browser hit-test", () => {
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByRole("button", { name: "Reset event search", exact: true })).toBeVisible();
     await actThin("Reset event search");
-    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
-    await expect.element(page.getByRole("region", { name: "Search results" }).getByRole("button", { name: /Afternoon design review/ })).toBeVisible();
+    const field = page.getByRole("searchbox", { name: "Search events", exact: true });
+    await expect.element(field).toHaveValue("");
+    const results = page.getByRole("region", { name: "Search results" });
+    const local = results.getByRole("button", { name: /Afternoon design review/ });
+    const remote = results.getByRole("button", { name: /Private remote planning/ });
+    await expect.element(local).toBeVisible();
+    await expect.element(remote).toBeVisible();
+    const eventControls = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open event in position "));
+    const second = "Open event in position 2";
+    await expect.poll(eventControls).toEqual([{ role: "button", label: second, id: expect.any(String) as unknown }]);
+    const mixed = seeScreen(document);
+    expect(JSON.stringify([mixed?.text, mixed?.controls.map(({ control }) => control)])).not.toMatch(/Afternoon design review|Private remote/u);
+    const clipped = eventControls()?.[0]?.id ?? "";
+    expect(clipped).not.toBe("");
+    const list = results.element();
+    list.scrollTop += local.element().getBoundingClientRect().top - list.getBoundingClientRect().top + 5;
+    expect(thinBridge()?.perform(clipped)).toBe("refused");
+    await expect.poll(eventControls).toEqual([]);
+    list.scrollTop = 0;
+    await expect.poll(() => eventControls()?.[0]?.label).toBe(second);
+    await fillThin({ label: "Search events", value: "DESIGN", layer: "calendar-search", role: "searchbox" });
+    await expect.element(remote).not.toBeInTheDocument();
+    const first = "Open event in position 1";
+    await expect.poll(() => eventControls()?.[0]?.label).toBe(first);
+    const firstVisible = () => seeScreen(document)?.controls.some(({ control }) => control.label === first);
+    const stale = eventControls()?.[0]?.id ?? "";
+    expect(stale).not.toBe("");
+    await field.fill("REVIEW");
+    await field.fill("DESIGN");
+    await expect.poll(firstVisible).toBe(true);
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    const screen = seeScreen(document);
+    expect(JSON.stringify([thinOffer(), screen?.text, screen?.controls.map(({ control }) => control)])).not.toMatch(/Afternoon design review|Private remote|REVIEW|DESIGN/u);
+    const beforeReset = eventControls()?.[0]?.id ?? "";
+    expect(beforeReset).not.toBe("");
+    await page.getByRole("button", { name: "Reset event search", exact: true }).click();
+    await expect.element(field).toHaveValue("");
+    await field.fill("DESIGN");
+    await expect.poll(firstVisible).toBe(true);
+    expect(thinBridge()?.perform(beforeReset)).toBe("refused");
+    await actThin(first);
+    await expect.element(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("calendar-event-detail");
+    await actThin("Back to calendar");
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+      .toHaveAttribute("aria-current", "date");
+    await actThin("Search events");
     await actThin("Close search");
     expect(calendar.calendar.phoneEvents).toHaveLength(1);
     await calendarView.close();
+    calendar.calendar.truncated = true;
+    await launch();
+    await actThin("Search events");
+    await expect.element(local).toBeVisible();
+    await expect.element(page.getByText("Partial phone events", { exact: true })).toBeVisible();
+    expect(eventControls()).toEqual([]);
+    expect([calendar.calendar.phoneSaves, calendar.calendar.writes]).toEqual([0, []]);
   }, 30_000);
 
   function seedSavedPlace() {
@@ -9639,15 +9698,18 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+  // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works Calendars from the Launcher date chooser (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 900);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     holdHomeRole(world);
     world.calendar.granted = true;
     world.ask.metadata = [];
-    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const begin = dayStart(civilDay(world.now) + 1) + 9 * 3_600_000;
     const calendarId = "private-launcher-calendar-fixture";
-    world.calendar.phoneEvents.push({ id: "launcher-sources-event", calendarId, title: "Private Calendar Event", begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    const eventTitle = "Private Calendar Event";
+    world.calendar.phoneEvents.push({ id: "launcher-sources-event", calendarId, title: eventTitle, begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    world.calendar.events.push(agentEvent("Earlier private appointment", begin - 3_600_000, begin));
     const review = textReview(world.notes.owner, "calendars-open", { type: "screen_press", label: "Calendars" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
@@ -9660,14 +9722,11 @@ describe("Browser hit-test", () => {
     const sheet = page.getByRole("dialog", { name: "Calendars", exact: true });
     await expect.element(chooser.getByRole("button", { name: "Calendars", exact: true })).toBeEnabled();
     await chooser.getByRole("button", { name: "Open conversation", exact: true }).click();
-    const ask = async (id: string, label: string) => {
+    const ask = async (id: string, label: string, value?: string) => {
       const count = review.receipts.length;
       world.ask.nextReplyChunks = ["Opening the requested Calendar control."];
-      world.ask.nextActions = () => {
-        alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-        return [directProposal(id)];
-      };
-      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.nextActions = proposeDirect(world, review, id, value === undefined ? { type: "screen_press", label } : { type: "screen_fill", label, value });
+      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(value === undefined ? `Press ${label}` : `Fill ${label} with ${value}`);
       await page.getByRole("button", { name: "Send", exact: true }).click();
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
@@ -9686,6 +9745,36 @@ describe("Browser hit-test", () => {
       expect(JSON.stringify(metadata)).not.toContain(calendarId);
     };
     await visit("launcher");
+    const openEvent = async (source: "search" | "schedule", position: number) => {
+      const label = `Open event in position ${position}`;
+      await ask(`launcher-calendar-${source}-event`, label);
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([{ role: "button", label }]) as unknown);
+      expect(JSON.stringify(metadata)).not.toMatch(/Private Calendar Event|Earlier private appointment|private-launcher-calendar-fixture|CALENDAR EVENT/u);
+      await expect.element(page.getByRole("heading", { name: eventTitle, exact: true })).toBeVisible();
+      await ask(`launcher-calendar-${source}-back`, "Back to calendar");
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain(eventTitle);
+    };
+    await ask("launcher-calendar-search", "Search events");
+    await ask("launcher-calendar-query", "Search events", "CALENDAR EVENT");
+    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("CALENDAR EVENT");
+    const results = page.getByRole("region", { name: "Search results", exact: true });
+    await expect.element(results.getByRole("button", { name: /Private Calendar Event/ })).toBeVisible();
+    await expect.element(results.getByRole("button", { name: /Earlier private appointment/ })).not.toBeInTheDocument();
+    await openEvent("search", 1);
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+      .toHaveAttribute("aria-current", "date");
+    const choose = async (layout: "Schedule" | "Day") => {
+      await openAfterAskSheet(alpha, page.getByRole("button", { name: "Choose date: November", exact: true }));
+      await chooser.getByRole("button", { name: layout, exact: true }).click();
+      await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+    };
+    await choose("Schedule");
+    const schedule = page.getByRole("region", { name: "Schedule", exact: true });
+    await expect.element(schedule.getByRole("button", { name: /Earlier private appointment/ })).toBeVisible();
+    await openEvent("schedule", 2);
+    await expect.element(schedule.getByRole("button", { name: /Private Calendar Event/ })).toBeVisible();
+    await choose("Day");
     await page.viewport(390, 844);
     await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).toBeVisible();
     await visit("portrait");
@@ -9871,9 +9960,17 @@ describe("Browser hit-test", () => {
     await expect.element(scheduleView.getByRole("button", { name: /Private event on today's date$/ })).toBeVisible();
     expect(scheduleView.element().closest("[data-alpha-calendar-root]")).toBe(retainedCalendar);
     expect(JSON.stringify(thinOffer())).not.toContain("Private event on today's date");
-
+    const opened = await actThin("Open event in position 1");
+    await expect.element(page.getByRole("heading", { name: "Private event on today's date", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(opened)).toBe("refused");
+    expect(thinOffer()?.layer).toBe("calendar-event-detail");
+    await actThin("Back to calendar");
+    await expect.element(scheduleView).toBeVisible();
+    const previousSchedule = thinOffer()?.controls.find(({ label }) => label === "Open event in position 1")?.id ?? "";
+    expect(previousSchedule).not.toBe("");
     await page.getByRole("button", { name: "Choose date: November", exact: true }).click();
     await expect.element(scheduleChoice).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(previousSchedule)).toBe("refused");
     expect(thinOffer()?.controls.some(({ label }) => label === "Schedule")).toBe(false);
     await actThin("Day");
     await expect.element(scheduleView).not.toBeInTheDocument();

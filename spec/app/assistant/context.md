@@ -1046,6 +1046,13 @@ each fully visible result as **Open result in position N**. The number counts fr
 of the results even after scrolling. Only the same result in the same
 search can open its place card. The labels omit place details, recent
 searches, saved places and coordinates.
+In the launcher and the signed Calendar app, Ask Alpha can open a fully
+visible saved phone event by its position in Day, Schedule or Search.
+The position counts every row, including rows only the owner can open.
+The event and the reads behind the list must still match. Editing or
+resetting Search retires the previous offer. Event details, search
+words and identities stay on the phone. The matching event card must
+appear before Ask Alpha reports success.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes

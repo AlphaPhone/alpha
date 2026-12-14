@@ -3,6 +3,7 @@
 lemma concluded_ensures(c: Change, attempt: int, result: Result)
   ensures (inv(c) ==> canConcluded(c, attempt) ==> alwaysOneThingAtATime(concluded(c, attempt, result).state))
   ensures (inv(c) ==> canConcluded(c, attempt) ==> stepAChangeIsConfirmedOnlyAsQuoted(c, "concluded", concluded(c, attempt, result).state, concluded(c, attempt, result).out))
+  ensures (inv(c) ==> canConcluded(c, attempt) ==> stepEachCancellationAsksAgain(c, "concluded", concluded(c, attempt, result).state))
   ensures (inv(c) ==> canConcluded(c, attempt) ==> stepACancelIsConfirmed(c, concluded(c, attempt, result).state, concluded(c, attempt, result).out))
   ensures (inv(c) ==> canConcluded(c, attempt) ==> stepNothingUnconfirmedIsToldAsDone(c, "concluded", concluded(c, attempt, result).state))
   ensures (inv(c) ==> canConcluded(c, attempt) ==> stepEveryOutcomeIsCheckedNotTrusted(c, "concluded", concluded(c, attempt, result).state, concluded(c, attempt, result).out))
