@@ -545,16 +545,19 @@ public final class AlphaOverlayReviewQueueTest {
                 {"messages":[{"id":"reply","text":"Restored answer","role":"assistant"}]}
                 """);
             var paths = new java.util.concurrent.CopyOnWriteArrayList<String>();
-            var requested = new CompletableFuture<Void>();
-            var release = new CompletableFuture<Void>();
+            record DelayedRead(CompletableFuture<Void> requested, CompletableFuture<JSONObject> release) {}
+            var delayed = new AtomicReference<DelayedRead>();
             var channel = AlphaBrokerTurnBridgeTest.channelWithRoutes("""
-                [{"method":"GET","path":"/api/conversations"},{"method":"GET","path":"/api/conversations/private-1/messages"}]
+                [{"method":"GET","path":"/api/conversations"},{"method":"GET","path":"/api/conversations/private-1/messages"},
+                 {"method":"GET","path":"/api/conversations/private-2/messages"}]
                 """, null, (path, payload) -> {
                     paths.add(path);
                     if (path.equals("/api/conversations")) return chats;
-                    requested.complete(null);
-                    release.join();
-                    return messages;
+                    if (path.equals("/api/conversations/private-2/messages")) return null;
+                    var read = delayed.getAndSet(null);
+                    if (read == null) return messages;
+                    read.requested().complete(null);
+                    return read.release().join();
                 });
             try {
                 client.configureAgentForTest(() -> channel, null, null, 1000L, 20L);
@@ -596,19 +599,36 @@ public final class AlphaOverlayReviewQueueTest {
                 assertEquals(open, editor.getText().toString());
                 serving.set(owner);
                 assertEquals(List.of("/api/conversations"), paths);
-                try {
-                    submit.accept(open);
-                    requested.get(5, TimeUnit.SECONDS);
-                    scroll.scrollTo(0, 1);
-                    scroll.scrollTo(0, 0);
-                } finally {
-                    release.complete(null);
+                TextView status = getField(overlay, "sheetHistoryStatus");
+                String moved = "Chat moved out of view. Choose again.";
+                for (boolean fail : List.of(false, true)) {
+                    var read = new DelayedRead(new CompletableFuture<>(), new CompletableFuture<>());
+                    delayed.set(read);
+                    try {
+                        submit.accept(open);
+                        read.requested().get(5, TimeUnit.SECONDS);
+                        scroll.scrollTo(0, 1);
+                        scroll.scrollTo(0, 0);
+                        assertEquals(moved, status.getText().toString());
+                    } finally {
+                        read.release().complete(fail ? null : messages);
+                    }
+                    worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    assertEquals(moved, status.getText().toString());
+                    assertEquals("one", client.activeConversationId());
+                    assertTrue(list.isShown());
+                    assertNull(findTextView(transcript, "Restored answer"));
                 }
+                submit.accept(open);
+                assertTrue(list.getChildAt(1).performClick());
+                scroll.scrollTo(0, 1);
+                scroll.scrollTo(0, 0);
+                assertEquals("Opening chat…", status.getText().toString());
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("Could not open conversation.", status.getText().toString());
                 assertEquals("one", client.activeConversationId());
-                assertTrue(list.isShown());
-                assertNull(findTextView(transcript, "Restored answer"));
                 submit.accept(open);
                 editor.setText("Newer edit");
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
@@ -618,8 +638,9 @@ public final class AlphaOverlayReviewQueueTest {
                 submit.accept(open);
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 shadowOf(Looper.getMainLooper()).idle();
-                assertEquals(List.of("/api/conversations", "/api/conversations/private-1/messages",
-                    "/api/conversations/private-1/messages", "/api/conversations/private-1/messages"), paths);
+                String first = "/api/conversations/private-1/messages";
+                assertEquals(List.of("/api/conversations", first, first, first,
+                    "/api/conversations/private-2/messages", first, first), paths);
                 assertEquals("private-1", client.activeConversationId());
                 assertEquals("room-1", client.draftRoute().room());
                 assertFalse(list.isShown());
