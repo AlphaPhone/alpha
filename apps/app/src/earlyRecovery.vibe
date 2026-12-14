@@ -1,7 +1,7 @@
 // spec/app/startup/recovery.md, "Story: See that something went wrong, and get out of it"
 module early {
-  import * as Recovery from "../../gen/app__startup__recovery.ts"
-  import { launchIsHome, openHomeRecovery, recordLaunchFailure } from "../platform/homeRecovery.vibe"
+  import * as Recovery from "../gen/app__startup__recovery.ts"
+  import { launchIsHome, openHomeRecovery, recordLaunchFailure } from "./platform/homeRecovery.vibe"
 
   type Offer = {
     asHome: boolean
