@@ -631,6 +631,11 @@ public final class AlphaHeadlessDeviceActionClient {
         public static SystemVolumeResult unavailable(String stream) {
             return new SystemVolumeResult(false, stream, 0, false);
         }
+
+        static SystemVolumeResult observed(String stream, int level, int max, boolean muted) {
+            int percent = Math.max(0, Math.min(100, Math.round((level * 100.0f) / max)));
+            return new SystemVolumeResult(true, stream, percent, muted);
+        }
     }
 
     public record SystemAppearanceResult(boolean ok, String theme) {
@@ -5024,22 +5029,28 @@ public final class AlphaHeadlessDeviceActionClient {
         int max = audio.getStreamMaxVolume(streamType);
         if (max <= 0) return SystemVolumeResult.unavailable(op.stream());
         int before = audio.getStreamVolume(streamType);
+        if (before < 0 || before > max) return SystemVolumeResult.unavailable(op.stream());
         SharedPreferences prefs = appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE);
         String keptKey = "volume_before_mute_" + op.stream();
+        boolean rememberOnMute = false;
+        int step = Math.max(1, max / 7);
         int target = before;
         if (op.percent() != null) {
             target = Math.max(0, Math.min(max, Math.round((op.percent() / 100.0f) * max)));
         } else if ("max".equals(op.change())) {
             target = max;
         } else if ("up".equals(op.change())) {
-            target = Math.min(max, before + Math.max(1, Math.round(max / 8.0f)));
+            target = Math.min(max, before + step);
         } else if ("down".equals(op.change())) {
-            target = Math.max(0, before - Math.max(1, Math.round(max / 8.0f)));
+            target = Math.max(0, before - step);
         } else if ("mute".equals(op.change())) {
-            if (before > 0) prefs.edit().putInt(keptKey, before).apply();
+            rememberOnMute = before > 0 && !audio.isStreamMute(streamType);
             target = 0;
         } else if ("unmute".equals(op.change())) {
-            int kept = prefs.getInt(keptKey, Math.max(1, max / 2));
+            if (before > 0 && !audio.isStreamMute(streamType)) {
+                return SystemVolumeResult.observed(op.stream(), before, max, false);
+            }
+            int kept = prefs.getInt(keptKey, (max + 1) / 2);
             target = Math.max(1, Math.min(max, kept));
         }
         try {
@@ -5048,9 +5059,9 @@ public final class AlphaHeadlessDeviceActionClient {
             return SystemVolumeResult.unavailable(op.stream());
         }
         int after = audio.getStreamVolume(streamType);
-        int pct = Math.max(0, Math.min(100, Math.round((after * 100.0f) / max)));
         boolean muted = after == 0 || audio.isStreamMute(streamType);
-        return new SystemVolumeResult(true, op.stream(), pct, muted);
+        if (rememberOnMute && muted) prefs.edit().putInt(keptKey, before).apply();
+        return SystemVolumeResult.observed(op.stream(), after, max, muted);
     }
 
     // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
