@@ -324,6 +324,30 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(listOf("ALPHA-REF-7"), delivered)
         assertEquals(2, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_REFERRALS })
+
+        val oldControl = controller.state.value
+        controller.leaveBilling()
+        val cloud = bridge.cloudHandler
+        val replacement = CompletableDeferred<SettingsBrokerReply>()
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_REFERRALS) replacement.await()
+            else cloud(method, path, query, headers, body)
+        }
+        controller.onActivityResumed()
+        controller.enterBilling()
+        controller.useReferral(oldControl, { true }, delivered::add)
+        runCurrent()
+        assertNull(controller.state.value.referral)
+        controller.useReferral(controller.state.value, { true }, delivered::add)
+        replacement.complete(SettingsBrokerReply(
+            status = 200,
+            body = """{"code":"ALPHA-REF-8","total_referrals":5,"is_active":true}""",
+        ))
+        advanceUntilIdle()
+        assertEquals(listOf("ALPHA-REF-7"), delivered)
+        controller.useReferral(controller.state.value, { true }, delivered::add)
+        advanceUntilIdle()
+        assertEquals(listOf("ALPHA-REF-7", "ALPHA-REF-8"), delivered)
         controller.close()
     }
 
