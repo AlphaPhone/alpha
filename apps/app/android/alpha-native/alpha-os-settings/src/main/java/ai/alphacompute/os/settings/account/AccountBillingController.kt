@@ -373,6 +373,12 @@ class AccountBillingController(
     private var unsubscribeEvents: (() -> Unit)? = null
     private var lastSyncedAccount: SignInAccountInfo? = null
     private var wasSignedOutBeforeLogin: Boolean = false
+    /** A status bridge can echo this credential after its explicit signed-out receipt. */
+    private var retiredCredential: String? = null
+
+    private fun SignInAccountInfo.retired() = signedIn && retiredCredential != null &&
+        (credentialId.isNullOrBlank() || credentialId == retiredCredential)
+
     private sealed interface CheckoutAnswer {
         val command: String
         data class Open(
@@ -528,7 +534,10 @@ class AccountBillingController(
     private suspend fun confirmedAccount(): SignInAccountInfo? =
         confirmedAccount(bridge.signInCall("status", PRODUCTION_ENV_JSON))
 
-    private fun confirmedAccount(raw: String?): SignInAccountInfo? {
+    private fun confirmedAccount(raw: String?): SignInAccountInfo? =
+        decodedAccount(raw)?.takeUnless { it.retired() }
+
+    private fun decodedAccount(raw: String?): SignInAccountInfo? {
         val status = SettingsJson.parseObject(raw) ?: return null
         if (status.bool("ok") == false || !status.str("error").isNullOrBlank()) return null
         return parseSignInStatus(status).takeIf {
@@ -710,6 +719,11 @@ class AccountBillingController(
             val observedCodes = reservations.changes.value.codes
             val signInRaw = if (observedAccount == null) readSignIn() else null
             val signInInfo = observedAccount ?: parseSignInStatus(signInRaw)
+            if (signInInfo.retired()) {
+                currentCoroutineContext().ensureActive()
+                _state.update { it.copy(loading = false) }
+                return@launch
+            }
             if ((pendingCheckout != null || requireSignInCheck) && observedAccount == null && confirmedAccount(signInRaw) == null) {
                 currentCoroutineContext().ensureActive()
                 _state.value = AccountBillingUiState(loaded = true, errorMessage = "Could not verify the account. Refresh to check your plan.")
@@ -776,7 +790,8 @@ class AccountBillingController(
             var leaseUpgradeNeeded = false
             var cloudSignedOut = false
 
-            val shouldProbeUser = platformReachable && (signInInfo.signedIn || (observedAccount == null && signInRaw == null))
+            val shouldProbeUser = platformReachable && (signInInfo.signedIn ||
+                (retiredCredential == null && observedAccount == null && signInRaw == null))
             if (shouldProbeUser) {
                 val userReply = bridge.cloudRequest(
                     method = "GET",
@@ -1282,59 +1297,31 @@ class AccountBillingController(
             )
             val reply = SettingsJson.parseObject(bridge.signInCall("signOut", args))
             if (isSignOutConfirmed(reply)) {
-                reservations.forgetCodes(reviewed)
                 fun replaced() = _state.value.signIn.let { it.signedIn && !it.sameAccount(reviewed) }
+                retiredCredential = reviewed.credentialId
+                if (!replaced()) {
+                    refreshJob?.cancel()
+                    billingVisit = Any()
+                    lastSyncedAccount = null
+                    wasSignedOutBeforeLogin = true
+                    retireAccount(reviewed.copy(
+                        signedIn = false, userId = null, organizationId = null, credentialId = null, keyExpiresAtMs = null,
+                    ))
+                }
+                reservations.forgetCodes(reviewed)
                 if (replaced()) return@launchAction
                 bridge.setAgentGoogleConsentForAccount(reviewed.credentialId, false, false, false)
-                val current = confirmedAccount()
+                val current = decodedAccount(bridge.signInCall("status", PRODUCTION_ENV_JSON))
                 if (replaced()) return@launchAction
-                if (current?.signedIn != false) {
-                    val replacement = current?.takeUnless { it.sameAccount(reviewed) }
-                    retireAccount(replacement ?: SignInAccountInfo())
+                if (current == null || (current.signedIn && !current.sameAccount(reviewed))) {
+                    val replacement = current?.takeUnless { it.retired() }
+                    if (replacement != null) retireAccount(replacement)
                     refresh(force = true, triggerAgentRehandshake = false, retryAccountChange = true,
                         observedAccount = replacement, requireSignInCheck = true)
                     return@launchAction
                 }
-                pendingCheckout = null
-                lastSyncedAccount = null
-                wasSignedOutBeforeLogin = true
                 bridge.reconnectAgent()
-                _state.update {
-                    it.copy(
-                        signIn = it.signIn.copy(
-                            signedIn = false,
-                            userId = null,
-                            organizationId = null,
-                            credentialId = null,
-                            keyExpiresAtMs = null,
-                        ),
-                        profile = null,
-                        plan = null,
-                        offers = emptyList(),
-                        invoices = emptyList(),
-                        referral = null,
-                        googleAccounts = emptyList(),
-                        googleAccountsKnown = false,
-                        agentConnected = false,
-                        residentOwner = null,
-                        agentRecoveryStatus = AgentRecoveryStatus.SIGNED_OUT,
-                        agentGmailChangesAllowed = false,
-                        agentCalendarEditsAllowed = false,
-                        agentDriveChangesAllowed = false,
-                        awaitingGoogleReturn = false,
-                        awaitingSignInReturn = false,
-                        awaitingBillingPageReturn = false,
-                        checkoutPendingUntil = null,
-                        googleLeaseUpgradeNeeded = false,
-                        cloudPolicyNotice = null,
-                        billingManagementNotice = null,
-                        emailSignIn = EmailSignInFlowState(),
-                        codePending = false,
-                        checkedCode = null,
-                        statusMessage = "Signed out of Alpha Cloud. Session tokens cleared.",
-                        errorMessage = null,
-                    )
-                }
+                _state.update { it.copy(statusMessage = "Signed out of Alpha Cloud. Session tokens cleared.", errorMessage = null) }
                 onSignOutCompleted()
             } else {
                 matchesReviewedAccount(reviewed)
