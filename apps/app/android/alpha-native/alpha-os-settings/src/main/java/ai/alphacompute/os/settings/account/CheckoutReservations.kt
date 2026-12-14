@@ -41,7 +41,11 @@ class CheckoutReservations internal constructor(
                         (value == CHECKED || UUID.fromString(value).toString() == value)
                 })
                 val restoredHolds = (rows - receipts.keys).mapValues { (owner, value) ->
-                    Hold(owner, value.substringBefore(':'), value.substringAfter(':').toLong())
+                    val id = value.substringBefore(':')
+                    val deadline = value.substringAfter(':').toLong()
+                    require(owner.matches(Regex("[a-f0-9]{64}")) && UUID.fromString(id).toString() == id)
+                    require(deadline > 0 && value == "$id:$deadline")
+                    Hold(owner, id, deadline)
                 }
                 Journal(restoredHolds, receipts)
             }.getOrNull() ?: return false
