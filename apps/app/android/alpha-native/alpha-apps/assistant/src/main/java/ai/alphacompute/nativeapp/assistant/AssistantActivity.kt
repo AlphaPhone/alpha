@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AndroidTextToSpeechOutput
 import ai.alphacompute.nativeapp.common.ipc.ReplyQuestions
 import ai.alphacompute.ipc.AlphaVoiceContinuation
 import ai.alphacompute.ipc.ForegroundAppBar
