@@ -1393,6 +1393,7 @@ public final class ThinNotesObservation {
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
+                    || ("Recenter".equals(label) && (!canRecenter(profile, layer) || !namedButton))
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsCredits)
                         || (mapsSearch && control.length() != 3)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
@@ -1552,7 +1553,8 @@ public final class ThinNotesObservation {
                 || labels.contains("press Clear search") && labels.contains("press Telegram options"))) return null;
             if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
             if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
-                && allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label()))) return null;
+                && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
+            if (labels.contains("press Recenter") && labels.contains("press Retry map")) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
@@ -1676,9 +1678,16 @@ public final class ThinNotesObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
+    private static boolean canRecenter(Profile profile, String layer) {
+        return maps(profile) && "ai.alphacompute.maps".equals(profile.app().applicationId())
+            && ("maps-browse".equals(layer) || "maps-search".equals(layer));
+    }
+
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     public static boolean waitsForMapsSheet(Profile profile, String layer, String role, String label) {
-        return maps(profile) && "button".equals(role) && (("maps-place".equals(layer) && "Resize place sheet".equals(label))
+        return maps(profile) && "button".equals(role) && (("Recenter".equals(label) && canRecenter(profile, layer))
+            || ("maps-browse".equals(layer) && "Search".equals(label))
+            || ("maps-place".equals(layer) && "Resize place sheet".equals(label))
             || ("maps-search".equals(layer) && (MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
                 || MAPS_RESULT.matcher(label).matches()))
             || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
@@ -1687,10 +1696,10 @@ public final class ThinNotesObservation {
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-browse" -> maps(profile) && "button".equals(role)
-                && ("Search".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
+                && ("Search".equals(label) || "Recenter".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
             case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
-                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label)
+                || ("button".equals(role) && ("Back".equals(label) || "Recenter".equals(label) || "Clear search".equals(label)
                     || "Map credits".equals(label) || MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
                     || MAPS_RESULT.matcher(label).matches())));
             case "maps-place" -> maps(profile) && "button".equals(role)

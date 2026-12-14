@@ -36,7 +36,7 @@ import { agentEvent } from "./fakes/calendar.ts";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
-import { cloudPlace, cloudRoute, gallery, harbour as cafe } from "./fakes/maps.ts";
+import { cloudPlace, cloudRoute, gallery, harbour as cafe, move as movePhone } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -7465,14 +7465,16 @@ describe("Browser hit-test", () => {
       return answer();
     };
     try {
-      await openOver(fakeWorld(world), only("view:Maps", "notice"), { world, surface: { mode: "app", view: "Maps" } });
+      const { alpha } = await openOver(fakeWorld(world), only("view:Maps", "notice"), { world, surface: { mode: "app", view: "Maps" } });
       const parent = page.getByRole("region", { name: "Maps", exact: true });
       const map = page.getByRole("application", { name: "Map", exact: true });
       const retry = page.getByRole("button", { name: "Retry map", exact: true });
       const handle = () => thinOffer()?.controls.find(({ label }) => label === "Retry map")?.id;
+      const recenter = () => thinOffer()?.controls.find(({ label }) => label === "Recenter")?.id;
       await expect.element(retry).toBeEnabled();
       await expect.poll(() => styles).toBeGreaterThan(0);
       await expect.poll(handle, { timeout: 4_000 }).toBeDefined();
+      expect(recenter()).toBeUndefined();
       const before = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
       const activity = before();
       const section = parent.element();
@@ -7549,9 +7551,53 @@ describe("Browser hit-test", () => {
       expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
       expect(before()).toEqual(activity);
 
+      // spec/app/maps/index.md, "Story: Use my location"; spec/app/maps/index.md, "A fix goes to whoever holds the location"
+      const dot = map.getByRole("img", { name: "Your location", exact: true });
+      const recenterAt = async (latitude: number, longitude: number) => {
+        await expect.poll(recenter).toBeDefined();
+        world.maps.here = undefined;
+        const ticket = recenter() ?? "";
+        expect(thinBridge()?.perform(ticket)).toBe("pending");
+        await expect.poll(() => world.maps.watches.size).toBe(1);
+        expect(thinBridge()?.status(ticket)).toBe("pending");
+        movePhone(world.maps, latitude, longitude, 8, world.now);
+        await expect.poll(() => thinBridge()?.status(ticket), { timeout: 5_000 }).toBe("applied");
+        await expect.poll(() => world.maps.watches.size).toBe(0);
+        await expect.element(dot).toBeVisible();
+        await expect.poll(() => {
+          const phone = centerOf(dot.element());
+          const centre = centerOf(mounted);
+          return Math.hypot(phone.x - centre.x, phone.y - centre.y);
+        }).toBeLessThanOrEqual(1);
+        expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+        expect(JSON.stringify(thinOffer())).not.toMatch(/43\.7|7\.4|latitude|longitude/u);
+      };
+      await recenterAt(43.742, 7.435);
+      const replaced = recenter() ?? "";
+      expect(replaced).not.toBe("");
+      world.maps.here = undefined;
+      await page.getByRole("button", { name: "Recenter", exact: true }).click();
+      await expect.poll(() => world.maps.watches.size).toBe(1);
+      movePhone(world.maps, 43.735, 7.415, 8, world.now);
+      await expect.poll(() => world.maps.watches.size).toBe(0);
+      expect(thinBridge()?.perform(replaced)).toBe("refused");
+
       // spec/app/maps/index.md, "Story: Search for a place"
       await actThin("Search");
       const { mapsSearch, searchSheet } = mapSearchControls();
+      expect(recenter()).toBeUndefined();
+      await actThin("Raise the search");
+      expect(recenter()).toBeUndefined();
+      await actThin("Lower the search");
+      await recenterAt(43.736, 7.419);
+      await expect.element(mapsSearch).toHaveValue("");
+      expect(centerOf(dot.element()).y).toBeLessThan(searchSheet.element().getBoundingClientRect().top);
+      const beforeTyping = recenter() ?? "";
+      expect(beforeTyping).not.toBe("");
+      await mapsSearch.fill("owner edit");
+      expect(thinBridge()?.perform(beforeTyping)).toBe("refused");
+      expect(recenter()).toBeUndefined();
+      await actThin("Show half the search");
       await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
       await mapsSearch.click();
       await userEvent.keyboard("{Enter}");
@@ -7563,6 +7609,7 @@ describe("Browser hit-test", () => {
       const recent = result.element();
       const searchOffer = thinOffer();
       expect(searchOffer?.layer).toBe("maps-search");
+      expect(searchOffer?.controls.some(({ label }) => label === "Recenter")).toBe(false);
       expect(JSON.stringify(searchOffer)).not.toMatch(/harbour|openfreemap|43\.73/iu);
       await actThin("Map credits");
       await expect.element(panel).toBeVisible();
@@ -7587,6 +7634,18 @@ describe("Browser hit-test", () => {
       await actThin("Clear search");
       await expect.element(searchSheet.getByRole("button", { name: "Search harbour", exact: true })).toBeVisible();
       expect(before()).toEqual(searchActivity);
+      // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"
+      await actThin("Back");
+      await expect.poll(recenter).toBeDefined();
+      const revoked = recenter() ?? "";
+      expect(revoked).not.toBe("");
+      world.maps.allowed = "denied";
+      await mapsArea.runtime(alpha).runPromise(MapScreen.use((machine) => machine.send({ type: "observeLocation", grant: "Denied" })));
+      await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Recenter")).toBe(false);
+      expect(thinBridge()?.perform(revoked)).toBe("refused");
+      expect(recenter()).toBeUndefined();
+      expect(world.settings.opened).not.toContain("location");
+      expect(world.maps.watches.size).toBe(0);
     } finally {
       ownerRetry.resolve(unavailable());
       failed.resolve(unavailable());
@@ -7594,7 +7653,7 @@ describe("Browser hit-test", () => {
       if (originalFetch) Object.defineProperty(window, "fetch", originalFetch);
       else window.fetch = fetchFromPage;
     }
-  });
+  }, 30_000);
 
   // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
   it('Thin Camera controls (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {

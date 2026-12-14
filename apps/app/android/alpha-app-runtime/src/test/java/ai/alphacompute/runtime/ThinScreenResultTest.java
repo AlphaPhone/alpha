@@ -213,6 +213,9 @@ public final class ThinScreenResultTest {
             new Sheet("maps-directions", "Resize directions sheet", "Steps"),
             new Sheet("maps-search", "Raise the search", "Clear search"),
             new Sheet("maps-search", "Gas", "Back"),
+            new Sheet("maps-browse", "Recenter", "Map credits"),
+            new Sheet("maps-browse", "Search", "Map credits"),
+            new Sheet("maps-search", "Recenter", "Back"),
             new Sheet("maps-search", "Open result in position 2", "Clear search")
         )) {
             String layer = sheet.layer();
@@ -227,7 +230,8 @@ public final class ThinScreenResultTest {
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getLast(), false, false));
             assertFalse(ThinNotesObservation.waitsForMapsSheet(other, layer, "button", button));
             assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, layer, "field", button));
-            assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, "maps-browse", "button", button));
+            assertEquals("Recenter".equals(button) || "Search".equals(button), ThinNotesObservation.waitsForMapsSheet(maps, "maps-browse", "button", button));
+            assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, "maps-credits", "button", button));
             var pending = new WebViewBoundary();
             pending.start(expiry);
             pending.respond(0, "\"pending\"");
