@@ -4077,6 +4077,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["notes", "notes-link-remove-review", "Remove web source?", "Cancel", "“Remove web source?” is open in Notes."],
           ["workflows", "workflows-add-more", "Add to Workflows", "Clock alarms", "Add to Workflows is open in Workflows."],
           ["workflows", "workflows-automation-draft", "New automation", "Cancel", "New automation is open in Workflows."],
+          ["workflows", "workflows-detail", "Workflow details", "Edit steps", "Workflow details is open in Workflows."],
+          ["workflows", "workflows-step-draft", "Workflow steps", "Review workflow", "Workflow steps is open in Workflows."],
         ] as const) {
           const current = { view, displayed: [{ role: "button", label }] } as const;
           expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))

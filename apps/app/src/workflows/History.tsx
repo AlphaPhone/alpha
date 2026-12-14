@@ -304,9 +304,13 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
     }, `${state.history.ticket}/${runRevision}`, "read");
   };
   const describesHistory = ordinaryHistory && state.runId === 0;
+  const unfinished = state.history.status !== "Loaded" || history.all.some((run) => run.status === "Running");
+  const canEditSteps = row.kind === "Routine" && state.runId === 0 && history.owner === owner && !unfinished
+    && sameWorkflow(definition, runs) && definition !== undefined && changeable(definition) && !definition.removed
+    && runs?.reading.status === "Loaded" && !runPending(runs);
   const visibleRuns = history.all.slice(0, state.shown);
   const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
-  const visit = standalone && (offersDone || offersRetry || describesHistory) ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
+  const visit = standalone && (offersDone || offersRetry || describesHistory || canEditSteps) ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
   const openSource = { runtime, history, state, sameWorkflow: sameWorkflowNow, reviewsRun: reviewsRunNow };
   const bindOpen = (button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun, position: number) => {
     if (!standalone) return bindScreenControlVisit(button, openVisit);
@@ -341,7 +345,8 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
   const moreReady = describesHistory && nextShown > visibleRuns.length && sheet.can(more)
     ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
   const thin = {
-    "data-alpha-thin-layer": visit === undefined ? undefined : describesHistory ? "workflows-run-history" : "workflows-run-details",
+    "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details"
+      : describesHistory ? "workflows-run-history" : "workflows-detail",
     "data-alpha-thin-ready": visit,
     "data-alpha-thin-describe": visit === undefined ? undefined : "",
     "data-alpha-draft-revision": runRevision,
@@ -394,7 +399,6 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
       </section>
     );
   }
-  const unfinished = state.history.status !== "Loaded" || history.all.some((run) => run.status === "Running");
   const interrupted = history.all[0]?.status === "Interrupted";
   const routine = row.kind === "Routine";
   const status = row.removed ? "Removed" : row.on ? "On" : "Paused";
@@ -439,9 +443,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
   if (!routine) return runList || null;
   const description = history.workflow?.description ?? row.summary;
   // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
-  const editor = editSteps?.(definition?.version ?? 0, history.owner === owner && !unfinished && sameWorkflow(definition, runs)
-    && definition !== undefined && changeable(definition) && !definition.removed
-    && runs?.reading.status === "Loaded" && !runPending(runs));
+  const editor = editSteps?.(definition?.version ?? 0, canEditSteps);
   if (editing) return (
     <section className="flex flex-col gap-4">
       <h2 className="font-display text-headline font-light wrap-anywhere">Edit steps for {row.title}</h2>

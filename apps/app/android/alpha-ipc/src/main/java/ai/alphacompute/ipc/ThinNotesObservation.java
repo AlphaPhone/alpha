@@ -82,6 +82,8 @@ public final class ThinNotesObservation {
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + String.join("|", FILES_LIBRARY_POSITION_PREFIXES) + ") [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
+    private static final String WORKFLOWS_ROUTINE_POSITION = "Open routine in position";
+    private static final Pattern WORKFLOWS_ROUTINE_LABEL = Pattern.compile(WORKFLOWS_ROUTINE_POSITION + " [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_POSITION = "Open finished run in position";
     private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
     private static final String CALENDAR_EVENT_POSITION = "Open event in position";
@@ -491,6 +493,10 @@ public final class ThinNotesObservation {
             && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId());
     }
 
+    public static boolean isWorkflowRoutinePosition(String layer, String role, String label) {
+        return "workflows-list".equals(layer) && "button".equals(role) && label != null && WORKFLOWS_ROUTINE_LABEL.matcher(label).matches();
+    }
+
     public static boolean readsWorkflowRunPosition(Profile profile, String layer, String role, String label) {
         return signedWorkflowsApp(profile) && WORKFLOWS_RUN_HISTORY.equals(layer) && "button".equals(role)
             && label != null && WORKFLOWS_RUN_POSITION_LABEL.matcher(label).matches();
@@ -803,6 +809,7 @@ public final class ThinNotesObservation {
             boolean workflowsGenerated = "workflows-generated-draft".equals(layer);
             boolean workflowsDrafting = "workflows-drafting".equals(layer);
             boolean runHistory = WORKFLOWS_RUN_HISTORY.equals(layer);
+            boolean routineDetail = "workflows-detail".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
             boolean digestDraft = "workflows-digest-draft".equals(layer);
@@ -871,9 +878,10 @@ public final class ThinNotesObservation {
                 return controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), contactsTitle) : null;
             }
             if (runHistory && !workflows) return null;
+            if (routineDetail && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
-            if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
+            if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails && !routineDetail
                 && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder
                 && !cityOptionsMenu && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
@@ -964,6 +972,8 @@ public final class ThinNotesObservation {
                 case "telegram-profile" -> "Profile";
                 case "telegram-file" -> "File";
                 case WORKFLOWS_RUN_HISTORY -> "Run history";
+                case "workflows-detail" -> "Workflow details";
+                case "workflows-step-draft" -> workflows ? "Workflow steps" : null;
                 case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
                 case WORKFLOWS_AUTOMATION_DRAFT -> "New automation";
                 case WORKFLOWS_CLOCK -> "Clock alarms";
@@ -995,6 +1005,7 @@ public final class ThinNotesObservation {
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
                     || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
+                String id = control.opt(ID) instanceof String value ? value : null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if ("Close add city".equals(label) && !cityPicker) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
@@ -1019,14 +1030,18 @@ public final class ThinNotesObservation {
                 if (!voicemailPlayback && "phone".equals(profile.app().id()) && ("Play".equals(label) || "Pause".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 boolean runPosition = readsWorkflowRunPosition(profile, layer, role, label);
-                if (runHistory && !runPosition && !("button".equals(role) && "More history".equals(label))) return null;
+                if (label.stripLeading().regionMatches(true, 0, WORKFLOWS_ROUTINE_POSITION, 0, WORKFLOWS_ROUTINE_POSITION.length())
+                    && (!workflows || !isWorkflowRoutinePosition(layer, role, label) || control.length() != 3 || id == null)) return null;
+                boolean editSteps = "Edit steps".equals(label);
+                if (editSteps && (!(runHistory || routineDetail) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if (routineDetail && !editSteps) return null;
+                if (runHistory && !editSteps && !runPosition && !("button".equals(role) && "More history".equals(label))) return null;
                 if (label.regionMatches(true, 0, WORKFLOWS_RUN_POSITION, 0, WORKFLOWS_RUN_POSITION.length())
                     && (!runPosition || control.length() != 3)) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))
                     && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
-                String id = control.opt(ID) instanceof String value ? value : null;
                 if (browserFailed && (!"button".equals(role) || !"Edit address".equals(label) || id == null || control.length() != 3)) return null;
                 if (browserPositionLabel && (!opensBrowserTabPosition(profile, layer, role, label)
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;

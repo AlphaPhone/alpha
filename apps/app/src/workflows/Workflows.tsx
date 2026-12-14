@@ -5,13 +5,13 @@ import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Ph
 import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
-import { type Event, badge, canDismissFilters, canReadList, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
+import { type Event, type Listing, badge, canDismissFilters, canOpenRow, canReadList, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
 import type { Automations } from "../../gen/app__workflows__automations.ts";
 import type { Builder } from "../../gen/app__workflows__builder.ts";
 import type { Approvals } from "../../gen/app__workflows__approvals.ts";
-import type { Machine as RunSheet } from "../../gen/app__workflows__sheet.effect.vibe";
+import { Machine as RunSheet } from "../../gen/app__workflows__sheet.effect.vibe";
 import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
 import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
 import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
@@ -40,15 +40,15 @@ import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedu
 import { Digests, digestDraftLayer, digestListLayer, readyDigest } from "./Digests.tsx";
 import type { DigestWords } from "./digests.vibe";
 import { ApprovalWords } from "./approvals.vibe";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
-import type { HistoryWordsPort } from "./history.vibe";
+import { HistoryWordsPort } from "./history.vibe";
 import { DefinitionWords, toggleListRow } from "./lifecycle.vibe";
-import { Rows, type RefreshSource, type WorkflowRow, listReadVisit, refresh, shownUnder } from "./list.vibe";
+import { Rows, type RefreshSource, type Snapshot, type WorkflowRow, listReadVisit, refresh, shownUnder } from "./list.vibe";
 
 const remoteConnection = "Agent disconnected";
 const signedOutChoices = [
@@ -119,22 +119,74 @@ const selectBuilding = (b: Builder | undefined) => b?.open === true;
 /** What the list reads of the approvals: which digest of whose run waits for an answer. */
 const selectApproval = (a: Approvals | undefined) => (a === undefined ? undefined : { approval: a.approval, owner: a.owner, digest: a.digest });
 
-/** One row of the list: drawn again only when the row, its waiting approval or its switch change. */
-const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, waiting, canToggle, dispatch }: {
+type RoutineList = { readonly stamp: string; readonly source: Snapshot; readonly rows: readonly WorkflowRow[] };
+
+/** A position belongs to the filtered reading that put this routine under the owner's finger. */
+const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, waiting, canToggle, dispatch, visit, position }: {
   runtime: WorkflowsProps["runtime"];
   owner: number;
   row: WorkflowRow;
   waiting: boolean;
   canToggle: boolean;
   dispatch: (event: Event) => void;
+  visit: RoutineList | undefined;
+  position: number;
 }) {
-  const open = () => dispatch({ type: "openRow", row: row.number });
+  const prepared = useRef<(() => void) | undefined>(undefined);
+  const target = { type: "openRow", row: row.number } as const;
+  const open = () => {
+    const perform = prepared.current;
+    prepared.current = undefined;
+    if (perform) perform();
+    else dispatch(target);
+  };
+  const listed = visit !== undefined && row.kind === "Routine" && !row.removed && !waiting;
+  const bind = (button: HTMLButtonElement | null) => {
+    if (!button || !listed) return;
+    const release = thinScreenDestination(button, () => {
+      const list = button.closest("ul");
+      const frame = list?.closest("[data-alpha-workflows-read]");
+      if (!frame || !list) return undefined;
+      const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+      const before = read();
+      const same = (live: Listing) => live.owner === owner && live.kind === before.kind && live.status === before.status
+        && live.list.status === "Loaded" && live.list.ticket === before.list.ticket && !live.sheet
+        && runtime.runSync(Rows).snapshot() === visit.source && !runtime.runSync(DefinitionWords).snapshot().toggling.has(row.number);
+      const current = (live: Listing) => same(live) && canOpenRow(live, row.number) && listReadVisit(live) === visit.stamp
+        && frame.getAttribute("data-alpha-workflows-read") === visit.stamp && visit.rows[position] === row
+        && frame.contains(list) && thinScreenRowAt(list, button, position);
+      if (!current(before)) return undefined;
+      let accepted = false;
+      prepared.current = () => {
+        void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(target, current)))
+          .then((result) => { accepted = Exit.isSuccess(result); });
+      };
+      return (arrived) => {
+        if (!accepted || list.isConnected || !frame.contains(arrived) || !arrived.hasAttribute("data-alpha-workflows-run-pane")) return false;
+        const live = read();
+        const history = runtime.runSync(HistoryWordsPort).snapshot();
+        const sheet = runtime.runSync(Effect.flatMap(RunSheet, (machine) => machine.get()));
+        const seen = runtime.runSync(DefinitionWords).snapshot().seen;
+        return same(live) && live.place.tag === "ListingDetail" && live.place.row === row.number
+          && sheet.owner === owner && sheet.runId === 0 && sheet.history.status === "Loaded"
+          && history.owner === owner && history.row === row.number && history.workflow?.id === row.id
+          && history.workflow.versionId === row.record.versionId && seen?.row === row.number
+          && seen.workflow.id === row.id && seen.workflow.versionId === row.record.versionId;
+      };
+    }, visit, "read", "workflows-detail");
+    return () => { prepared.current = undefined; release(); };
+  };
   const onToggle = () => void runtime.runPromiseExit(toggleListRow(owner, row));
   const Icon = icons[row.kind];
   const canManage = !row.removed && (row.kind === "Routine" || row.kind === "Prompt");
   const failed = (row.kind === "Reminder" || row.kind === "Schedule") && row.record.state.status === "failed";
   return (
     <WorkflowRowView
+      ref={listed ? bind : undefined}
+      data-alpha-thin-row={visit ? "" : undefined}
+      data-alpha-thin-control={listed ? "workflows-run-history" : undefined}
+      data-screen-fully-visible={listed ? "" : undefined}
+      data-screen-label={listed ? `Open routine in position ${position + 1}` : undefined}
       title={row.title}
       summary={row.line}
       failed={failed}
@@ -397,6 +449,8 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     bindWorkflowFilterClose(button, filterVisit, readListing, screenRef, filterOpenerRef);
   const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
     && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
+  const rowVisit = useMemo(() => listPainted === undefined ? undefined : { stamp: listPainted, source: rowsSnapshot, rows },
+    [listPainted, rowsSnapshot, rows]);
   const read = (source: RefreshSource) => {
     const proposed = proposedReadRef.current?.source === source ? proposedReadRef.current : undefined;
     proposedReadRef.current = undefined;
@@ -514,8 +568,10 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           />
         )}
         {rows.length > 0 && <ul aria-label="Workflows" className="mx-2">
-          {rows.map((row) => <WorkflowListRow
+          {rows.map((row, position) => <WorkflowListRow
             key={row.number}
+            visit={rowVisit}
+            position={position}
             runtime={runtime}
             owner={state.owner}
             row={row}

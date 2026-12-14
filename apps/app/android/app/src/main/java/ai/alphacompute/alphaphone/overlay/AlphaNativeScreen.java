@@ -249,7 +249,6 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
     private static final String WORKFLOWS_LIST = "workflows-list";
     private static final String WORKFLOWS_FILTERS = "workflows-filters";
-    private static final Pattern WORKFLOW_ROUTINE_POSITION = Pattern.compile("Open routine in position " + ROW_ORDINAL);
     private static final Set<String> WORKFLOW_TYPES = Set.of("All workflows", "Workflows", "Automations", "Schedules");
     private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
     private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
@@ -711,7 +710,7 @@ final class AlphaNativeScreen {
                 && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
         }
         if (NATIVE_WORKFLOWS.equals(app.activity())) {
-            return WORKFLOWS_LIST.equals(layer) && WORKFLOW_ROUTINE_POSITION.matcher(control.label()).matches();
+            return ThinNotesObservation.isWorkflowRoutinePosition(layer, control.role(), control.label());
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());

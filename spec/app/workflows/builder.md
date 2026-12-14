@@ -148,6 +148,14 @@ in place and turns it off until the owner turns it on again. The
 review tells the owner this before confirmation. An edit never becomes
 a new workflow, even if the original version no longer exists.
 
+From that routine's details or finished run history, Ask Alpha can press
+**Edit steps**. It reports success only when the editor has loaded that
+owner's routine and version. Ask Alpha can fill **Name** in that local
+draft and open or cancel its review. The standalone screen offers the
+control labels without the routine name, identifiers or draft contents.
+Closing the editor or changing owners or versions ends the offer. Only
+the owner confirms a change to the saved workflow.
+
 A different version makes a restored draft read-only. The owner can
 check a pending save, release it after checking or discard an unlocked
 draft. No review, confirmation or resend can write a stale draft.

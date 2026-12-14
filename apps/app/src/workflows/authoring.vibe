@@ -418,7 +418,7 @@ type Needs = Agent | WorkflowsApi | DraftWords | Rows | KeyValueStore.KeyValueSt
   | NoteStore | PhoneCalendar | MediaReview | SystemSettings | Definition.Machine | DefinitionWords | Runs.Machine
 
 // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
-effect function editable(state: Build.Builder, target: DraftTarget): boolean!!Needs {
+export effect function editable(state: Build.Builder, target: DraftTarget): boolean!!(List.Machine | Definition.Machine | Runs.Machine | DefinitionWords) {
   const list = try (try List.Machine).get()
   const definition = try (try Definition.Machine).get()
   const runs = try (try Runs.Machine).get()
@@ -845,14 +845,13 @@ export effect function resolveDraft(choice: "keepMine" | "takeSaved"): void!!(Ag
   try ignore(machine.send({ type: "takeSaved", steps, name, when }, (live) => sameConflict(live) && box.replace(current, next)))
 }
 
-export effect function renameDraft(name: string): void!!(DraftWords | Build.Machine) {
+export effect function renameDraft(name: string, current?: (state: Build.Builder, draft: Draft) => boolean): void!!(DraftWords | Build.Machine) {
   const machine = try Build.Machine
-  const state = try machine.get()
   const box = try DraftWords
   const draft = try box.view()
-  if (draft.name === name || !Build.canRename(state, name.length)) return
-  try box.set({ ...draft, name })
-  try ignore(machine.send({ type: "rename", chars: name.length }))
+  if (draft.name === name) return
+  try ignore(machine.send({ type: "rename", chars: name.length }, (live) => live.owner === draft.owner
+    && (!current || current(live, draft)) && box.replace(draft, { ...draft, name })))
 }
 
 export effect function appendDraft(op: DraftOperation, source: number, text: string, ending: string, selected: readonly string[], runDays?: number): boolean!!(DraftWords | Build.Machine) {

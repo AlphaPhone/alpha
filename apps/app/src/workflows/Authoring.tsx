@@ -2,24 +2,27 @@
 import { Alert, Button, Checkbox, ChoiceSelect, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
-import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
+import { type RefObject, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
 import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type Builder, type Event, canReviewSave, canSetPreset, canSetTime, maxName, slotFree, unlocked } from "../../gen/app__workflows__builder.ts";
+import { type Builder, type Event, canRename, canReviewSave, canSetPreset, canSetTime, maxName, openBuilder, slotFree, unlocked } from "../../gen/app__workflows__builder.ts";
 import { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
 import { type Event as GenerateEvent, type Generate, maxDescription } from "../../gen/app__workflows__generate.ts";
+import type { Machine as ListMachine } from "../../gen/app__workflows__list.effect.vibe";
 import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
-import { bindScreenFill, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, reviewedSchedule, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, editable, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, reviewedSchedule, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
+import type { DefinitionWords } from "./lifecycle.vibe";
 import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
-interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
+interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords | WorkflowMachine | ListMachine | DefinitionWords>, "runtime"> {
   readonly owner: number;
   /** Add shows the Steps choice, or this exact saved workflow is ready for editing. */
   readonly offered?: boolean;
@@ -348,6 +351,7 @@ function useAuthoringScreenBindings({
   readonly tell: (event: Event) => void;
 }) {
   const builderRef = useRef<HTMLElement>(null);
+  const nameVisit = useRef({});
   const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
@@ -474,6 +478,40 @@ function useAuthoringScreenBindings({
       };
     }, `${draftRevision}:${preset}`);
   };
+  const typeName = (name: string) => {
+    nameVisit.current = {};
+    void runtime.runPromiseExit(renameDraft(name));
+  };
+  const bindName = (input: HTMLInputElement | null) => {
+    if (!input || !draft.target) return;
+    if (!mayOfferPrompt) return bindScreenControlVisit(input, false);
+    const target = draft.target;
+    const visit = nameVisit.current;
+    const release = bindScreenControlVisit(input, visit);
+    const unbind = bindScreenFill(input, (value) => {
+      const form = builderRef.current;
+      const mounted = () => nameVisit.current === visit && form !== null && form.isConnected
+        && form.contains(input) && builderRef.current === form && !input.disabled;
+      const current = (live: Builder, words: DraftSnapshot) => mounted() && input.value === draft.name
+        && words === draft && draftStamp(live) === draftRevision && !live.review.showing
+        && canRename(live, value.length) && runtime.runSync(editable(live, target));
+      const before = readBuilder();
+      if (!value.isWellFormed() || /[\p{Cc}\u2028\u2029]/u.test(value) || !current(before, draftWords.snapshot())) return;
+      return {
+        apply: () => { void runtime.runPromiseExit(renameDraft(value, current)); },
+        waitForReadback: true,
+        confirmed: () => {
+          const after = readBuilder();
+          const words = draftWords.snapshot();
+          return mounted() && input.value === value
+            && words.name === value && words.target === target && words.editor === draft.editor
+            && runtime.runSync(editable(after, target))
+            && (value === draft.name ? current(after, words) : confirmsDraftEdit(before, after));
+        },
+      };
+    });
+    return () => { unbind(); release(); };
+  };
   const bindTime = (input: HTMLInputElement | null) => {
     if (input === null || !thinSchedule) return;
     return bindScreenFill(input, (value) => {
@@ -493,7 +531,7 @@ function useAuthoringScreenBindings({
       };
     });
   };
-  return { builderRef, stepsRef, promptRef, promptInputRef, reviewRef, bindUseDraft, pendingReview, mayPrepareSave, bindReview, bindCancelReview, bindSaveReview, stepScreen, bindPreset, bindTime };
+  return { builderRef, stepsRef, promptRef, promptInputRef, reviewRef, bindUseDraft, pendingReview, mayPrepareSave, bindReview, bindCancelReview, bindSaveReview, stepScreen, bindPreset, bindName, typeName, bindTime };
 }
 
 export function Authoring({ runtime, owner, offered = true, standalone, edit }: AuthoringProps) {
@@ -503,6 +541,9 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
   const draftWords = runtime.runSync(DraftWords);
   const draft = useSyncExternalStore(draftWords.subscribe, draftWords.snapshot, draftWords.snapshot);
   const state = builder.state;
+  const target = useMemo(() => edit?.versionId
+    ? { owner, row: edit.row, version: edit.version, workflowId: edit.workflowId, versionId: edit.versionId } : undefined,
+  [owner, edit?.row, edit?.version, edit?.workflowId, edit?.versionId]);
   const model = generate.state;
   if (!state || state.owner !== owner) return <Spinner aria-label="Opening Workflows" />;
   const workflow = edit?.row ?? 0;
@@ -514,9 +555,42 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
     if (!slotFree(state, workflow)) return <Alert role="status">Save or discard your other draft first.</Alert>;
     const open = { type: "openBuilder", workflow, version: edit?.version ?? 0, unfinished: activeRun } as const;
     if (!builder.can(open)) return null;
-    return edit
-      ? <Button variant="secondary" className="mt-3" onClick={() => tell(open)}>Edit steps</Button>
-      : <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} />;
+    if (!edit) return <WorkflowChoice label="Steps" data-alpha-thin-control={builderLayer} icon={<ListChecks />} onClick={() => tell(open)} />;
+    const expected = openBuilder(state, workflow, edit.version, activeRun).state;
+    const eligible = target !== undefined && expected.version === edit.version && !state.save.offered
+      && (!draft.target || draft.target.workflowId === target.workflowId && draft.target.versionId === target.versionId);
+    const current = (live: Builder) => eligible && !live.open && draftStamp(live) === draftStamp(state)
+      && draftWords.snapshot() === draft && runtime.runSync(editable(expected, target));
+    const arrived = (anchor: Element) => {
+      const live = runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+      const words = draftWords.snapshot();
+      return target !== undefined && draftScope(live) === draftScope(expected) && unlocked(live)
+        && words.owner === owner && words.target?.workflowId === target.workflowId && words.target.versionId === target.versionId
+        && runtime.runSync(editable(live, target)) && anchor.getAttribute("data-alpha-draft-revision") === draftStamp(live)
+        && anchor.querySelector<HTMLInputElement>("input[data-alpha-workflow-name]")?.value === words.name;
+    };
+    const bind = (button: HTMLButtonElement | null) => {
+      if (!button || !eligible) return;
+      if (!standalone) return bindScreenControlVisit(button, target);
+      return thinScreenDestination(button, () => current(runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get())))
+        ? arrived : undefined, target, "read");
+    };
+    return <Button variant="secondary" className="mt-3" ref={bind} data-screen-observe-only={!eligible ? "" : undefined}
+      data-alpha-thin-control={standalone && eligible ? builderLayer : undefined} data-screen-press-receipt={!standalone && eligible ? "" : undefined}
+      onClick={({ currentTarget: button }) => {
+        const dispatch = () => runtime.runPromiseExit(Effect.flatMap(BuilderMachine, (machine) =>
+          machine.send(open, (live) => button.isConnected && current(live))));
+        if (claimScreenPress(button, async () => {
+          const front = seeScreen(button.ownerDocument)?.root;
+          if (!front?.contains(button) || Exit.isFailure(await dispatch())) return false;
+          return { destination: "same-view", confirmed: () => {
+            const editor = front.querySelector('[data-alpha-thin-layer="workflows-step-draft"]');
+            return editor !== null && seeScreen(button.ownerDocument)?.root === front && arrived(editor);
+          } };
+        })) return;
+        if (eligible) void dispatch();
+        else tell(open);
+      }}>Edit steps</Button>;
   }
   if (state.workflow !== workflow || state.offer.status === "Loading") return <Spinner aria-label="Reading available steps" />;
   if (draft.editProblem === "otherDraft") return <Alert role="status">Save or discard your other draft first.</Alert>;
@@ -613,7 +687,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
     runtime, state, draft, draftWords, draftRevision, mayOfferPrompt, thinSchedule,
     reviewedSuggestion, readBuilder, readGeneration, tell,
   });
-  const { builderRef, stepsRef, promptRef, promptInputRef, bindUseDraft, bindReview, stepScreen, bindPreset, bindTime } = bindings;
+  const { builderRef, stepsRef, promptRef, promptInputRef, bindUseDraft, bindReview, stepScreen, bindPreset, bindName, bindTime } = bindings;
   const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
     : thinScreenDestination(element, () => {
       const currentBuilder = builderRef.current;
@@ -688,7 +762,8 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
   const canUseGenerated = !blocked && model !== undefined && generate.can({ type: "useGenerated", edits: state.draft.edits })
     && builder.can({ type: "useGenerated", steps: model.drafted, baseline: model.baseline });
   return (
-    <section ref={builderRef} data-alpha-draft-revision={mayOfferPrompt ? draftRevision : undefined} className="flex flex-col gap-4">
+    <section ref={builderRef} data-alpha-draft-revision={mayOfferPrompt ? draftRevision : undefined}
+      data-alpha-thin-layer={state.workflow > 0 && mayOfferPrompt ? builderLayer : undefined} className="flex flex-col gap-4">
       {draft.editProblem === "changed" ? <Alert variant="warn" role="status">This workflow changed. Your draft is still on this phone.</Alert>
         : state.offer.status === "Failed" ? <Alert variant="warn" role="status">Options unavailable</Alert>
           : state.workflow > 0 && blocked && <Alert role="status">This workflow can’t be saved right now.</Alert>}
@@ -704,7 +779,8 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       )}
       <fieldset disabled={blocked} className="flex min-w-0 flex-col gap-4">
         <label className="grid gap-1 text-sm">Name
-          <Input data-alpha-thin-control="" disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => void runtime.runPromiseExit(renameDraft(event.currentTarget.value))} />
+          <Input ref={bindName} data-alpha-workflow-name="" data-alpha-thin-control="" data-screen-value-withheld={draft.target ? "" : undefined}
+            disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => bindings.typeName(event.currentTarget.value)} />
         </label>
         <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
           {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}

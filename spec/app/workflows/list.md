@@ -88,6 +88,13 @@ Anyone can open the Add page to see the available choices. Reading the
 agent's rows, creating a routine on the agent and opening hosted digests
 still depend on the signed-in owner.
 
+In standalone Workflows, Ask Alpha can open a fully visible routine by
+its position in the filtered list. Positions count all rows in display
+order. The offer omits the routine's name, instructions and identity.
+A new reading, filter change or owner change retires the offer. Opening
+succeeds only when the same owner's routine and version are shown, with
+the history belonging to that routine. Opening never toggles or runs it.
+
 ```quint
 pure def canOpenRow(l: Listing, row: int): bool = l.place == ListingRows and not(l.sheet) and l.owner >= 1 and l.count >= 1 and row >= 1
 

@@ -1216,6 +1216,13 @@ Name, Instructions or Time, or a press of Cancel. The offer identifies
 the visible controls without draft values. Save and Run now decisions
 remain with the owner, including inline reviews in the launcher.
 
+In that standalone React app, Ask Alpha can open a visible routine by
+position, press **Edit steps** when the current version can be edited,
+and fill **Name** in the local draft. The offer omits routine names,
+step text, versions and identifiers. Only the owner can save the edit.
+Closing an editor, changing the owner or replacing the draft retires
+its controls.
+
 Native Workflows can search routines and apply the visible
 [filter choices](../workflows/list.md) together. From Routines it can open
 a fully visible row by its position in the filtered list. The offer omits
