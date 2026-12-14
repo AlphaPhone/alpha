@@ -8,7 +8,7 @@ import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
 import { configurePlannerProfile, deviceOwner, deviceTurnPort, turnNotes, viewHostServiceKey } from "@elizaos/agent-host";
 import {
-  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
 } from "@elizaos/core";
 import { Effect } from "effect";
@@ -20,6 +20,7 @@ import {
   createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
+import { guardFilesPlaces } from "../src/plugins/screen-premodel.ts";
 import {
   AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
   compactLocalPromptText, compactLocalUdsMessages, type LocalToolCall,
@@ -195,6 +196,56 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
       { title: "Call at 5 PM", dueDate: "2026-11-26", dueMinute: 1080, alertMinutes: 0 },
     ]);
     expect(said).toEqual([]);
+  });
+
+  it("exposes named list creation to the planner and confirms only the saved list", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 13, 16) });
+    const { runtime, tasks } = makeFakeRuntime();
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime });
+    const reminders = actionOf(plugin, "REMINDERS_MANAGE");
+    const [tool] = buildPlannerToolsFromActions([reminders]);
+    expect(tool?.description).toMatch(/create_list.*name.*empty list/u);
+    const parameters = { op: "create_list", name: "Weekend supplies" };
+    expect(validateToolArgs(reminders, parameters).errors).toEqual([]);
+    const defaults = store.getReminders().lists;
+    const made = await reminders.handler(runtime, emptyMessage("Make a reminders list named Weekend supplies"), emptyState, { parameters });
+    const saved = store.getReminders();
+    expect(saved.lists).toEqual([...defaults, expect.objectContaining({ name: parameters.name, isDefault: false })]);
+    expect(made).toMatchObject({
+      success: true, turnComplete: true, data: { list: saved.lists.at(-1) },
+      effectReceipts: [{ operation: "alpha.reminder.create_list", resource: { id: saved.lists.at(-1)?.id }, outcome: "applied" }],
+    });
+    expect(made?.text).toContain(parameters.name);
+    expect([saved.items, tasks]).toEqual([[], []]);
+
+    const stale = vi.spyOn(store, "getReminders").mockReturnValue(saved);
+    try {
+      const unconfirmed = await reminders.handler(runtime, emptyMessage("Make a Packing list in Reminders"), emptyState,
+        { parameters: { op: "create_list", name: "Packing" } });
+      expect(unconfirmed?.success).toBe(false);
+      expect(unconfirmed?.effectReceipts).toBeUndefined();
+      expect(unconfirmed?.turnComplete).toBeUndefined();
+    } finally {
+      stale.mockRestore();
+    }
+    expect(store.getReminders().lists.filter((row) => row.name === "Packing")).toHaveLength(1);
+  });
+
+  it("keeps an explicit past PM time for the next ring in the phone’s zone", async () => {
+    const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 14, 3, 54) });
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
+    const alarm = actionOf(plugin, "CLOCK_ALARM");
+    const [tool] = buildPlannerToolsFromActions([alarm]);
+    expect(tool?.description).toMatch(/action=set.*passed.*AM or PM.*tomorrow/u);
+    const observation = { view: "home", revision: 0, sensitive: false, timeZone: "America/Los_Angeles" };
+    const original = emptyMessage("Set an alarm for 2:25 PM today");
+    const message = { ...original, content: { ...original.content, metadata: { observation } } };
+    const result = await alarm.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: { action: "set", hour: 14, minute: 25 } });
+    expect(result).toMatchObject({ success: true, turnComplete: true, verifiedUserFacing: true });
+    expect(result?.userFacingText).toMatch(/tomorrow.*2:25 PM/u);
+    expect(store.getClock().alarms).toMatchObject([
+      { hour: 14, minute: 25, daysMask: 0, enabled: true, fireAtMs: Date.UTC(2026, 11, 14, 22, 25) },
+    ]);
   });
 
   it("prefers dueTime over dueMinute, preserves explicit null clearing, and grounds update times", async () => {
@@ -2557,6 +2608,61 @@ describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product pl
   });
 });
 
+it('routes named Files places without substituting a category press (spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt")', async () => {
+  const agentId = stringToUuid("files-agent");
+  const owner = stringToUuid("files-owner");
+  const roomId = stringToUuid("files-room");
+  const proposed: AgentAction = {
+    name: "PROPOSE_DEVICE_ACTION", description: "Phone operation", validate: () => Promise.resolve(true),
+    handler: () => Promise.resolve({ success: true }),
+  };
+  const declared = ["files", "downloads", "all-files", "documents", "files-trash"];
+  const runtime = {
+    actions: [proposed, { name: "VIEWS" }], agentId, character: { name: "Alpha" }, adapter: {},
+    getService: (key: string) => key === viewHostServiceKey.key ? { views: { ask: () => undefined }, declaredNames: () => declared } : null,
+  } as unknown as AgentRuntime;
+  const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed: true, completesReads: false });
+  const headers = new Map([[capabilitiesHeader, "screen.control.v1"]]);
+  const observation = { view: "files", sensitive: false, revision: 7 };
+  const screen = { view: "files", revision: 7, truncated: false, text: "Files", controls: [{ role: "button", label: "Downloads" }] };
+  const voiceUi = { viewDelivery: "completed-action", uiClientId: "phone", uiViews: declared };
+  turnNotes.set(proposed, () => "Device note");
+  guardFilesPlaces(runtime);
+  const ask = async (text: string, label: string, changes: Record<string, unknown> = {}) => {
+    const id = stringToUuid(text + label + JSON.stringify(changes));
+    const metadata = { observation, screen, viewDelivery: "completed-action", viewClientId: "phone", voiceUi, ...changes };
+    const message = { id, roomId, agentId, entityId: owner, content: { source: "device", text, metadata } };
+    const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+    if (!session) throw new Error("Expected a live device turn");
+    try {
+      return await session.run(async () => ({
+        note: turnNotes.get(proposed)?.(runtime, message),
+        result: await proposed.handler(runtime, message, undefined, { parameters: { operation: { type: "screen_press", label } } }),
+      }));
+    } finally {
+      await session.end();
+    }
+  };
+  for (const [label, view] of [["Downloads", "downloads"], ["All files", "all-files"], ["Documents", "documents"], ["Trash", "files-trash"]] as const) {
+    const { note, result } = await ask("Show me " + label, label, { screen: { ...screen, controls: [{ role: "button", label }] } });
+    expect(note).toContain("Device note");
+    expect(note).toContain("VIEWS using view=" + view + ".");
+    expect(result).toMatchObject({ success: false, transcriptVisibility: "internal", data: { coachingFailure: true, proposalCreated: false, executed: false } });
+  }
+  expect((await ask("Open Downloads", "Downloads", {
+    observation: { ...observation, view: "home" }, screen: { ...screen, view: "home", controls: [] },
+  })).note).toContain("VIEWS using view=downloads.");
+  for (const text of ["Press Downloads", "What's in my downloads?", "Show me Browser downloads", "Show me downloads and delete them"]) {
+    expect((await ask(text, "Downloads")).note).toBe("Device note");
+  }
+  expect((await ask("Press Downloads", "Downloads")).result).toMatchObject({ success: true });
+  for (const changes of [{ screen: { ...screen, revision: 6 } }, { screen: { ...screen, truncated: true } },
+    { screen: { ...screen, layer: "files-preview" } }, { observation: { ...observation, sensitive: true } },
+    { pendingReviews: [{}] }, { viewClientId: "other" }, { voiceUi: { ...voiceUi, uiViews: ["files"] } }]) {
+    expect((await ask("Show me downloads", "Downloads", changes)).note).toBe("Device note");
+  }
+});
+
 describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("keeps short prompts untouched and compacts oversized prompts preserving persona header and latest turn tail", () => {
@@ -3253,6 +3359,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         }
         await expectUnavailable(tapAndType + " and submit", maps);
         const home = { view: "home", displayed: [{ role: "button", label: "Camera" }] } as const;
+        await ask("Search my contacts for Nguyen", { ...home, hosted: true, cloudProvider: true });
+        expect(currentNote).toContain("CONTACTS_SEARCH");
+        for (const text of ["Search my contacts for Pat and call", "What did Pat say?", "Open Contacts"]) {
+          await ask(text, { ...home, hosted: true, cloudProvider: true });
+          expect(currentNote ?? "").not.toContain("CONTACTS_SEARCH");
+        }
         for (const [words, step] of [
           ["Put Wallet on my Home screen", "choose Wallet"],
           ["Move the Camera tile to the first spot on my Home screen", "drag the Camera tile onto the first spot"],

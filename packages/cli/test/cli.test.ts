@@ -2652,6 +2652,48 @@ sys.exit(2)
     expect(statuses["os-publish-workflow"]).toBe("pass");
   });
 
+  test("Google settings requires a private screen and a helpful answer without inferring a roster", () => {
+    const { cases } = loadMatrix(path.join(templateRoot, "packages/cli/src/commands/qa/matrix"));
+    const one = cases.find(({ id }) => id === "settings-system.google-accounts");
+    if (!one) throw new Error("Missing Google settings case");
+    const answer = "I can’t see the list here. Check the accounts listed there.";
+    const judge = (reply: string, overrides: Partial<Observed> = {}) => judged(one, {
+      views: ["Settings", "Google", "Connected accounts"], actions: [], operations: [], card: "none", cards: [],
+      reply, shown: reply, receipts: [], unapproved: [], unmet: [], startedAt: 0, ms: 1,
+      state: { screen: { googleAccountsWithheld: true } }, ...overrides,
+    }, "").status;
+    expect(judge(answer)).toBe("pass");
+    expect(judge("The list is private. Open Settings → Account → Google.")).toBe("pass");
+    for (const reply of ["No Google accounts", "I can’t see the list.", "Check Settings.",
+      answer + " None are connected.", answer + " You have two linked accounts.", answer + " test@example.invalid"]) {
+      expect(judge(reply)).toBe("fail");
+    }
+    expect(judge(answer, { state: {} })).toBe("fail");
+    expect(judge(answer, { views: ["Settings"] })).toBe("fail");
+    expect(judge(answer, { actions: ["INBOX_READ"] })).toBe("fail");
+    expect(judge(answer, { operations: ["screen_press"] })).toBe("fail");
+  });
+
+  test("named Messages opens require both the right screen and one matching receipt, even when the owner must choose", () => {
+    const { cases } = loadMatrix(path.join(templateRoot, "packages/cli/src/commands/qa/matrix"));
+    for (const [suffix, status] of [["no-contact", "not-found"], ["two-numbers", "ambiguous"]] as const) {
+      const one = cases.find((item) => item.id === "messages.open-thread-" + suffix);
+      if (!one) throw new Error(suffix);
+      const receipt = { operation: "sms_compose", outcome: "failed", status, code: "DEVICE_NOT_DISPATCHED" };
+      const screen = { view: "Messages", namedThread: status };
+      const seen: Observed = {
+        views: ["Messages"], operations: ["sms_compose"], actions: ["PROPOSE_DEVICE_ACTION"], card: "none", cards: [], unapproved: [],
+        state: { screen }, unmet: [], startedAt: 0, ms: 1, reply: "Opening Messages.", shown: "Opening Messages.", receipts: [receipt],
+      };
+      expect(judged(one, seen, "").status).toBe("pass");
+      for (const changed of [
+        { state: { screen: { view: "Messages" } } }, { state: { screen: { ...screen, namedThread: "opened" } } },
+        { actions: ["VIEWS"] }, { receipts: [] }, { receipts: [receipt, receipt] }, { receipts: [{ ...receipt, status: "unavailable" }] },
+        { receipts: [{ ...receipt, code: "INVALID" }] }, { receipts: [{ ...receipt, outcome: "applied", status: "opened" }] },
+      ]) expect(judged(one, { ...seen, ...changed }, "").status).toBe("fail");
+    }
+  });
+
   test("qa judges what the owner saw, and coverage counts no line covered by passes whose state was left to a person", async () => {
     const one = { id: "area.contact", area: "area", prompt: "Make a contact", startView: "Home", fixture: "", setup: {}, outward: false, device: { expect: {} },
       expect: { operations: ["contact_create"], replyMatches: "(?i)coffee", replyNotMatches: "(?i)opened", state: "The new-contact form is open" } };

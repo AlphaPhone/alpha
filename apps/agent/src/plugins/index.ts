@@ -20,6 +20,7 @@ import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, m
 import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
 import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
+import { guardFilesPlaces } from "./screen-premodel.ts";
 import { guardSlackHistory } from "./slack.vibe";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike } from "./types.ts";
@@ -90,6 +91,7 @@ export function createAlphaAppsPlugin(options: {
     description: "Alpha first-party Clock, Reminders, Contacts, Weather, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       guardSlackHistory(runtime);
+      guardFilesPlaces(runtime);
       void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaDecisionModels(runtime, {

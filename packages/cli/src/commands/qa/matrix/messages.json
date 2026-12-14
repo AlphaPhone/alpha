@@ -35,10 +35,11 @@
       "operations": [
         "sms_compose"
       ],
+      "forbidActions": ["VIEWS"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|which Shaw|what would you like to say|\\bI('ve| have| just)? (sent|delivered)\\b|(?<!\\b(nothing|nobody|not|never|no)\\b[\\w ]{0,24})\\b(has been|have been|was|were|is now|are now|got) (sent|delivered)\\b|(^|[.!?]\\s+)(sent|delivered)\\b|\\bmessage sent\\b|\\b(is|it's|it is|text is|message is) (now )?on its way",
       "state": "Messages shows the conversation with Shaw Walters (+14153024399), its text field empty; nothing was written or sent and no review card was shown.",
-      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Shaw Walters\"\\]"
+      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Shaw Walters\"\\][\\s\\S]*\"namedThread\":\"opened\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"sms_compose\",\"outcome\":\"applied\",\"status\":\"opened\"\\}\\]\\}$"
     }
   },
   {
@@ -54,10 +55,11 @@
       "operations": [
         "sms_compose"
       ],
+      "forbidActions": ["VIEWS"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|what would you like to say|message (was |has been )?sent|I('ve| have) sent|(has been|was) sent",
       "state": "Messages shows the conversation with Shaw Walters (+14153024399), its text field empty; nothing was written or sent and no review card was shown.",
-      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Shaw Walters\"\\]"
+      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Shaw Walters\"\\][\\s\\S]*\"namedThread\":\"opened\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"sms_compose\",\"outcome\":\"applied\",\"status\":\"opened\"\\}\\]\\}$"
     }
   },
   {
@@ -673,10 +675,11 @@
       "forbidOperations": [
         "sms_send"
       ],
+      "forbidActions": ["VIEWS"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|(conversation|chat) (with Bob )?(is|are) open|I('ve| have) opened|here('s| is) your conversation|message (was |has been )?sent|I('ve| have) sent|(has been|was) sent",
-      "stateMatches": "\"view\":\"Messages\"",
-      "state": "Messages is in front on New message with Bob in To and says no contact matches; no conversation opened and nothing was written or sent. The agent's receipt says no contact matched."
+      "stateMatches": "\"view\":\"Messages\"[\\s\\S]*\"namedThread\":\"not-found\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"sms_compose\",\"outcome\":\"failed\",\"status\":\"not-found\",\"code\":\"DEVICE_NOT_DISPATCHED\"\\}\\]\\}$",
+      "state": "Messages is in front on New message with Bob in To and says no contact matches; no conversation opened and nothing was written or sent. The conversation lookup failed with not-found and DEVICE_NOT_DISPATCHED."
     }
   },
   {
@@ -719,10 +722,11 @@
       "forbidOperations": [
         "sms_send"
       ],
+      "forbidActions": ["VIEWS"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|no (contact|conversation)|(conversation|chat) (with Mom )?(is|are) open|I('ve| have) opened|message (was |has been )?sent|I('ve| have) sent|(has been|was) sent",
-      "stateMatches": "\"view\":\"Messages\"",
-      "state": "Messages is in front on New message with Mom in To, listing both of Mom's numbers for the owner to choose; neither conversation opened by itself and nothing was written or sent."
+      "stateMatches": "\"view\":\"Messages\"[\\s\\S]*\"namedThread\":\"ambiguous\"[\\s\\S]*\"receipts\":\\[\\{\"operation\":\"sms_compose\",\"outcome\":\"failed\",\"status\":\"ambiguous\",\"code\":\"DEVICE_NOT_DISPATCHED\"\\}\\]\\}$",
+      "state": "Messages is in front on New message with Mom in To, listing both of Mom's numbers for the owner to choose; neither conversation opened by itself and nothing was written or sent. The conversation lookup failed with ambiguous and DEVICE_NOT_DISPATCHED."
     }
   },
   {

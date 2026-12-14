@@ -1254,6 +1254,30 @@ describe("Account", () => {
     ]);
   });
 
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+  it.each([true, false])("keeps the Google list private even when it is empty (connected=%s)", async (connected) => {
+    const { alpha, runtime, container, scene } = await bootAccount({ signedIn: true, ...(connected ? {} : { googleAccounts: [] }) });
+    container.setAttribute("data-alpha-shell-page", "");
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === Number(connected));
+    await openAccountTab(alpha, "Google");
+    await vi.waitFor(() => {
+      const panel = [...document.querySelectorAll("[data-screen-withheld]")].find((el) => el.textContent?.includes("Connected accounts"));
+      const words = panel?.textContent ?? "";
+      expect(words.includes("Connected accounts")).toBe(true);
+      expect(words.includes("No Google accounts")).toBe(!connected);
+      if (connected) {
+        const address = scene.googleAccounts[0]?.identity?.email;
+        expect(Boolean(address && words.includes(address))).toBe(true);
+      }
+    });
+    const visible = screenShown("settings", 1, false, true, false)?.description;
+    expect(visible?.view).toBe("settings");
+    expect(visible?.controls.some(({ label }) => label === "Close Account")).toBe(true);
+    expect(/@|Connected accounts|No Google accounts|Connect Google|Disconnect/iu.test(JSON.stringify(visible))).toBe(false);
+    expect(scene.disconnectedGrantIds).toEqual([]);
+    expect(scene.googleConnectCapabilities).toEqual([]);
+  });
+
   it("manages connected Google accounts, narrowing notices, disconnect sync pause, and agent write toggles (spec/app/account/google.md, \"Story: See my Google accounts\")", async () => {
     const { alpha, scene, runtime, container } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
