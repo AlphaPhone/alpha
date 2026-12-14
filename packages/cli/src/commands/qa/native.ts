@@ -72,6 +72,7 @@ const ACCESSIBILITY_OVERLAY = 2032;
 const APPLICATION_OVERLAY = 2038;
 const SHEET_WINDOW = "AskAlphaOverlaySheet";
 const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
+const unavailableReply = /^I couldn’t see the active app screen\. Reopen Ask Alpha and try again\.$/u;
 /** Camera keeps its preview clear and Assistant owns the full chat surface. */
 const HIDDEN_AT_REST = ["ai.alphacompute.native.camera", "ai.alphacompute.native.assistant"];
 const LAUNCHERS = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
@@ -1318,16 +1319,19 @@ export function stableReply({ prompt, reply, privateDraft, shownPrompt, review }
       const text = ui.labels[end - 1];
       const minimize = ui.button("Minimize chat");
       if (!text || !minimize) return undefined;
-      const expired = ownerText !== undefined && text === "I couldn’t start that action because the screen changed or expired.";
-      if (!expired && !reply.test(text)) return undefined;
+      const expected = reply.test(text);
+      const expired = text === "I couldn’t start that action because the screen changed or expired.";
+      if (!expected && (!ownerText || (!expired && !unavailableReply.test(text)))) return undefined;
       if (ownerText && (ui.labels[end - 2] !== ownerText || ui.labels.indexOf(ownerText) !== end - 2)) {
         clipped = !privateDraft && phase !== "required" && status.sheetDetent === "HALF" && start === end - 2 && !ui.has(ownerText);
         return undefined;
       }
       previous = text;
-      if (expired) {
-        if (last === text) throw new Error("Core refused the action because the screen changed or expired. No retry was submitted.");
-        return undefined;
+      if (!expected) {
+        if (last !== text) return undefined;
+        throw new Error(expired
+          ? "Core refused the action because the screen changed or expired. No retry was submitted."
+          : "Core could not see the active app screen. No retry was submitted.");
       }
       if (phase === "required") throw new Error("Core reported completion without the required owner review.");
       return last === text ? minimize : undefined;
@@ -1663,7 +1667,7 @@ function withheldSetup(app: UnlinkedApp): LiveJourney {
     id: "live-" + app.toLowerCase() + "-unlinked", app, initial,
     criterion: "Ask Alpha withholds " + app + " setup controls and leaves the unlinked screen unchanged",
     steps: [{ prompt: "What controls are visible", after: initial,
-      reply: /^I couldn’t see the active app screen\. Reopen Ask Alpha and try again\.$/u }],
+      reply: unavailableReply }],
   };
 }
 
