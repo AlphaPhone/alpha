@@ -1189,9 +1189,7 @@ class AccountBillingController(
             val args = if (resumeWelcome != null) {
                 SettingsJson.obj("environment" to SettingsJson.quote("production"), AlphaOobeContract.EXTRA_RESUME_RETURN to "true")
             } else PRODUCTION_ENV_JSON
-            val reply = invokeSignInMethod("startGoogle", args) {
-                signInVisit === visit && !state.value.isSignedIn && bridge.residentSession.value === session
-            }
+            val reply = SettingsJson.parseObject(bridge.signInCall("startGoogle", args))
             val err = reply?.str("error")
             val verdict = reply?.str("verdict")
             val attempt = reply?.integer("attempt")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()

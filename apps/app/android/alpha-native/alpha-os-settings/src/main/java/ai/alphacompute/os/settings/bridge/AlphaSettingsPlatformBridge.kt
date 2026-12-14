@@ -462,7 +462,7 @@ class AndroidSettingsPlatformBridge(
     }
 
     override suspend fun signInCall(method: String, argsJson: String): String? = withContext(Dispatchers.IO) {
-        val broker = platform.await(2_000L) ?: return@withContext null
+        val broker = platform.await(if (method == "startGoogle") 4_000L else 2_000L) ?: return@withContext null
         runCatching { broker.signInCall(method, argsJson) }.getOrNull()
     }
 

@@ -3590,6 +3590,30 @@ class AccountBillingControllerTest {
         }
     }
 
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun missingOrRejectedGoogleRepliesWaitForTheOwnerToRetry() = runTest {
+        for (failure in listOf(null, """{"ok":false,"error":"rejected"}""")) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { _, _ -> failure }
+                corePluginHandler = { _, method, _ -> error("Unexpected fallback: $method") }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
+            assertFalse(controller.state.value.awaitingSignInReturn)
+            assertTrue(controller.state.value.canSkipSignIn)
+            assertNotNull(controller.state.value.errorMessage)
+            bridge.signInHandler = { _, _ -> """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" }
+            controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertEquals(listOf("startGoogle", "startGoogle"), bridge.recordedSignInCalls.map { it.first })
+            assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+            controller.close()
+        }
+    }
+
     // spec/app/account/signIn.md, "Story: Change my mind"
     @Test
     fun leavingGoogleBeforeTheBrowserRepliesNeverRequestsAFactorCode() = runTest {

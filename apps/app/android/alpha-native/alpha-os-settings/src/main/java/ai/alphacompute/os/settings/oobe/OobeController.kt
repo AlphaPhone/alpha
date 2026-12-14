@@ -270,6 +270,7 @@ class OobeController(
     }
 
     fun resetToWelcomePreview() {
+        if (_state.value.step == OobeStep.SIGN_IN) onAbandonSignIn()
         _state.update { current ->
             current.copy(
                 step = OobeStep.WELCOME,

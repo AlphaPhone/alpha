@@ -395,7 +395,7 @@ class OobeControllerTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun returningAfterBackAllowsOfflineSetupWhileTheOldGoogleVisitSettles() = runTest {
-        val browser = CompletableDeferred<String>()
+        var browser = CompletableDeferred<String>()
         val calls = mutableListOf<String>()
         val bridge = object : SettingsPlatformBridge by FakeCoreBridge(null, null) {
             override suspend fun signInCall(method: String, argsJson: String): String? {
@@ -430,6 +430,23 @@ class OobeControllerTest {
         assertEquals(listOf("startGoogle", "cancel"), calls)
         assertFalse(account.state.value.emailSignIn.active)
         assertTrue(wizard.state.value.skippedSignIn)
+
+        wizard.previousStep()
+        browser = CompletableDeferred()
+        calls.clear()
+        var resumed = false
+        account.startGoogleSignIn { resumed = true }
+        testScheduler.runCurrent()
+        assertEquals(listOf("startGoogle"), calls)
+        wizard.resetToWelcomePreview()
+        wizard.beginSetup()
+        wizard.skipScreenLock()
+        assertTrue(account.state.value.canSkipSignIn)
+        browser.complete("""{"attempt":74,"verdict":"factor-asked","factors":["sms"]}""")
+        testScheduler.runCurrent()
+        assertFalse(resumed)
+        assertEquals(listOf("startGoogle", "cancel"), calls)
+        assertFalse(account.state.value.emailSignIn.active)
         account.close()
     }
 

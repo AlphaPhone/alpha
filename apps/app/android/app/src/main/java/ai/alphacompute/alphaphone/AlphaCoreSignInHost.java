@@ -59,8 +59,6 @@ public final class AlphaCoreSignInHost {
     private final Set<EventListener> listeners = new CopyOnWriteArraySet<>();
 
     // spec/app/account/signIn.md, "Story: Sign in with Google"
-    // A manually reopened Welcome on a completed phone owns its return. Only that
-    // screen knows whether the owner has since left the sign-in step.
     static String browserReturnPackage(String caller, String method, JSONObject options) {
         if (caller == null || caller.isBlank() || AlphaIpcContract.CORE_PACKAGE.equals(caller)
             || !BROWSER_METHODS.contains(method)) return null;
@@ -266,8 +264,6 @@ public final class AlphaCoreSignInHost {
         }
     }
 
-    // Route the result of this request only. An overlapping rejection or a late reply
-    // must not take the first request's screen or reopen an expired browser visit.
     Consumer<JSONObject> resolvePending(String caller, CompletableFuture<String> pending) {
         return result -> {
             if (pending.complete((result == null ? new JSONObject() : result).toString())) {
