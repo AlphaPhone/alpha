@@ -62,6 +62,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const emptyFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Select all" }] as const;
     const singleFileControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Details" }, { role: "button", label: "Select all" }, { role: "button", label: "Rename" }] as const;
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
+    const alarmSoundControls = [{ role: "option", label: "Pulse" }, { role: "button", label: "Close Alarm sound" }] as const;
+    const alarmSnoozeControls = [{ role: "option", label: "20m" }, { role: "button", label: "Close Snooze duration" }] as const;
     const exactScreenRequests = [
       {
         text: "Press Smart bundles", view: "settings", layer: "settings-os-notifications",
@@ -249,6 +251,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         text: "Press Vibrate", view: "clock", layer: "clock-alarm-draft",
         controls: [{ role: "toggle", label: "Vibrate" }],
         operation: { type: "screen_press", label: "Vibrate" },
+      },
+      {
+        text: "Press Close Alarm sound", view: "clock", layer: "clock-alarm-sound",
+        controls: alarmSoundControls,
+        operation: { type: "screen_press", label: "Close Alarm sound" },
+      },
+      {
+        text: "Press Close Snooze duration", view: "clock", layer: "clock-alarm-snooze",
+        controls: alarmSnoozeControls,
+        operation: { type: "screen_press", label: "Close Snooze duration" },
       },
       {
         text: "Press More contacts", view: "contacts", layer: "contacts-list",
@@ -1102,6 +1114,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "New alarm is open in Clock. I can see Cancel." },
         { view: "clock", layer: "clock-alarm-draft", title: "Private alarm draft label", button: "Cancel",
           reply: "In Clock, I can see Cancel." },
+        { view: "clock", layer: "clock-alarm-sound", title: "Alarm sound", options: alarmSoundControls,
+          reply: "Alarm sound is open in Clock. I can see Pulse and Close Alarm sound." },
+        { view: "clock", layer: "clock-alarm-snooze", title: "Snooze duration", options: alarmSnoozeControls,
+          reply: "Snooze duration is open in Clock. I can see 20m and Close Snooze duration." },
+        { view: "clock", layer: "clock-alarm-sound", title: "Private alarm draft label", button: "Close Alarm sound",
+          reply: "In Clock, I can see Close Alarm sound." },
         { view: "clock", layer: "clock-add-city", title: "Add city", button: "Close add city",
           reply: "Add city is open in Clock. I can see Close add city." },
         { view: "clock", layer: "clock-add-city", title: "Private city query", button: "Close add city",

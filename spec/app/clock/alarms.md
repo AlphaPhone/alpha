@@ -11,15 +11,19 @@ sync with the resident agent.
 
 In the launcher, Ask Alpha can press **Alarm sound** or **Snooze duration**
 to open that chooser on the current draft. Filling either field with a
-displayed choice selects it directly. Neither action saves the alarm.
+displayed choice selects it directly. Closing the chooser keeps the
+current selection. None of these actions saves the alarm.
 
 In the packaged Clock renderer, Ask Alpha can open Alarms and describe the new
 draft by its fixed New alarm title. It can fill Alarm label, Alarm sound
 and Snooze duration. It can also press either chooser in the new draft
 to open its options, and select a visible option from the open sound or
 snooze picker. A selection returns to the same draft and shows the chosen
-value. Ask Alpha can press the hour and minute controls and switch AM or
-PM when the 12-hour control is shown. The hour and minute wrap independently,
+value. **Close Alarm sound** and **Close Snooze duration** return to the
+same draft with the original choice. Closing either picker retires its
+controls, even if the owner opens it again. Ask Alpha can press the hour
+and minute controls and switch AM or PM when the 12-hour control is shown.
+The hour and minute wrap independently,
 and the same draft must show the exact new time before a press is confirmed.
 The draft also lets Ask Alpha toggle individual repeat days or apply
 Weekdays, Weekends, Every day or One-time. Ask Alpha confirms the change

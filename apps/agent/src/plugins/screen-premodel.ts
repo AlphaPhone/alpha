@@ -537,7 +537,14 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-calendars", "Calendars"],
     ["Calendars", "Calendars"],
   ])],
-  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"], ["clock-add-city", "Add city"], ["clock-city-options", "City options"]])],
+  ["clock", new Map([
+    ["clock-alarm-edit", "Edit alarm"],
+    ["clock-alarm-draft", "New alarm"],
+    ["clock-alarm-sound", "Alarm sound"],
+    ["clock-alarm-snooze", "Snooze duration"],
+    ["clock-add-city", "Add city"],
+    ["clock-city-options", "City options"],
+  ])],
   ["phone", new Map([["phone-voicemail-playback", "Voicemail playback"], ["phone-contact-details", "Contact details"]])],
   ["contacts", new Map([
     ["contacts-detail", "Contact details"],
