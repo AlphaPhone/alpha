@@ -24,7 +24,7 @@ const labels = { TurnOn: "Turn on", TurnOff: "Turn off", Rename: "Rename", Remov
 
 function reviewCopy(change: Change, outcomeUnknown: boolean, name: string) {
   switch (change) {
-    case "TurnOn": return "Runs on schedule while device is on.";
+    case "TurnOn": return "Keep this phone on. Android may delay scheduled runs.";
     case "Rename": return `Rename to “${name}”`;
     case "Remove": return outcomeUnknown
       ? "Last run outcome unknown. Keeps history."
