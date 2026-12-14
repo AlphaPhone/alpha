@@ -1140,17 +1140,17 @@ function outgoingLine(ticket: number, text: string, quote: string | undefined, f
   }
 }
 
-function replyStreamHooks(
+function turnStreamHooks(
   board: Board,
-  post: PostedMessage,
-  opening: string,
+  seat: DraftSeat,
+  ticket: number,
+  initialLabel: string,
   preview: (written: string, provisional: boolean) => void,
+  afterShown: (draw: () => void) => void,
   show: (event: Reply.Event, draw: (sent: boolean) => void) => void,
-  afterShown: (draw: () => void | Promise<void>) => void,
 ) {
-  const { turn: ticket, seat } = post
-  let announced = opening
   let ready = false
+  let announced = initialLabel
   // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": acknowledgment and step narration take precedence over generic tool and activity labels.
   const showStatus = (label: string) => {
     if (board.draftSeat === seat && announced === "" && board.snapshot().reply === "") board.change({ label })
@@ -1338,7 +1338,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         if (!provisional && (sent || written === "")) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
       })
     }
-    const hooks = replyStreamHooks(board, post, announced, preview, show, afterShown)
+    const hooks = turnStreamHooks(board, seat, ticket, announced, preview, afterShown, show)
     dropUnkeptReviews(board, chats.chosen)
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
