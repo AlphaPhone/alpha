@@ -92,6 +92,8 @@ export interface AccountScene {
   agentStopCalls: number;
   agentStopRefused: boolean;
   holdAgentStop?: Promise<void>;
+  /** Delay delivery of the next native status snapshot, keeping what the phone read. */
+  holdAgentStatus?: Promise<void>;
   /** Holds the next answer to the phone's sign-in status read until it settles. */
   holdSignInStatus?: Promise<void>;
   emitSignInSettledOnVerify?: boolean;
@@ -656,7 +658,15 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       emit("status", currentStatus());
     };
     return {
-      getStatus: () => Promise.resolve(currentStatus()),
+      getStatus: async () => {
+        const snapshot = currentStatus();
+        const held = scene.holdAgentStatus;
+        if (held) {
+          delete scene.holdAgentStatus;
+          await held;
+        }
+        return snapshot;
+      },
       start: (options?: { readonly resident?: boolean; readonly explicit?: boolean }) => {
         scene.agentStartCalls += 1;
         const answered = currentStatus();

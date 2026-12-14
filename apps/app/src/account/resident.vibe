@@ -110,7 +110,11 @@ function carryResident(fx: Resident.Effect): Job<Resident.Event, ResidentPorts, 
   }
 }
 
+// spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
 function residentTimers(state: Resident.Resident) {
+  if (Resident.waitsForCheck(state)) {
+    return [due<Resident.Event, SentBy<Resident.Changer>>("recheck", Resident.nextCheck(state), { type: "recheck", ticket: state.liveness.ticket, now: untimed }, residentBy)]
+  }
   return Resident.waitsForRetry(state)
     ? [due<Resident.Event, SentBy<Resident.Changer>>("retry", state.downAt + Resident.wait(state.tries), { type: "retry", now: untimed }, residentBy)]
     : []
@@ -138,7 +142,7 @@ const watchAgentStatus = started(effect {
       }
       return
     }
-    if (state.phase === "Up") try contained(resident.send({ type: "doubt", now: untimed }, residentBy), "resident doubt")
+    if (Resident.canDoubt(state)) try contained(resident.send({ type: "doubt", now: untimed }, residentBy), "resident doubt")
   })
 }, "resident status watcher")
 
