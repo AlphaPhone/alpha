@@ -7,6 +7,8 @@ import static org.robolectric.Shadows.shadowOf;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import android.Manifest;
+import android.app.Notification;
 import android.content.Context;
 import android.content.pm.ServiceInfo;
 import android.os.Looper;
@@ -121,11 +123,34 @@ public final class AlphaOverlayReadAloudForegroundTest {
         var replacement = Robolectric.buildService(AlphaFloatingOverlayService.class).create();
         try {
             shadowOf(Looper.getMainLooper()).idle();
+            old.onStartCommand(null, 0, 2);
             assertEquals(0, old.currentForegroundTypes() & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             assertTrue((replacement.get().currentForegroundTypes() & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) != 0);
         } finally {
             first.destroy();
             replacement.destroy();
+        }
+    }
+
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    public void losingMicPermissionStopsAdvertisingCaptureButKeepsPlayback() {
+        var app = RuntimeEnvironment.getApplication();
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO);
+        var controller = Robolectric.buildService(AlphaFloatingOverlayService.class).create();
+        var service = controller.get();
+        try {
+            AlphaFloatingOverlayService.updateVoiceForegroundState(app, true, true);
+            var listening = shadowOf(service).getLastForegroundNotification().extras.getString(Notification.EXTRA_TEXT);
+            assertTrue((service.currentForegroundTypes() & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0);
+            shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO);
+            AlphaFloatingOverlayService.updateVoiceForegroundState(app, true, true);
+            assertEquals(0, service.currentForegroundTypes() & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            assertTrue((service.currentForegroundTypes() & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) != 0);
+            var withoutMic = shadowOf(service).getLastForegroundNotification().extras.getString(Notification.EXTRA_TEXT);
+            assertTrue(withoutMic != null && !withoutMic.equals(listening));
+        } finally {
+            controller.destroy();
         }
     }
 
