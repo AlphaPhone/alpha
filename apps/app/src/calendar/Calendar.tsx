@@ -2201,8 +2201,12 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       {a.complete ? null : <p className="text-meta text-muted-foreground">Incomplete change</p>}
       {a.stage === "Sending" || a.stage === "ReadingBack" ? <Spinner size="sm" /> : null}
       <div className="mt-3 flex flex-wrap gap-2">
-        {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")} onClick={() => void agent.send(decline, From.owner)}>Decline</button> : null}
-        {!expired && agent.can(approve, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-alpha px-4 py-2 font-semibold text-alpha-foreground")} onClick={() => void agent.send(approve, From.owner)}>Approve</button> : null}
+        {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")}
+          data-story='spec/app/calendar/agent.md, "Story: Approve what the agent changes"' data-quint="decline"
+          onClick={() => void agent.send(decline, From.owner)}>Decline</button> : null}
+        {!expired && agent.can(approve, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-alpha px-4 py-2 font-semibold text-alpha-foreground")}
+          data-story='spec/app/calendar/agent.md, "Story: Approve what the agent changes"' data-quint="approve"
+          onClick={() => void agent.send(approve, From.owner)}>Approve</button> : null}
       </div>
     </section>
   );
