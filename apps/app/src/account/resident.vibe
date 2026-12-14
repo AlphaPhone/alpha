@@ -7,7 +7,7 @@ import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Records from "../../gen/app__account__records.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { Agent, type Cloud } from "../platform/index.vibe"
+import { Agent, agentStartBlocked, type Cloud } from "../platform/index.vibe"
 import { type Job, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { AccountShelf, readSignInStatus } from "./bridge.vibe"
 import { From } from "../runtime/index.vibe"
@@ -19,7 +19,7 @@ type ResidentPorts = Agent | Session.Machine | Provider.Machine | Binding.Machin
 function landed(status: AgentStatus): Resident.Outcome {
   if (status.state === "running") return "Came"
   if (status.state === "failed" && status.failure === "storage") return "KeptRecords"
-  if (status.state === "unavailable" || (status.state === "failed" && status.failure === "credential")) return "RefusedToStart"
+  if (status.state === "unavailable" || agentStartBlocked(status) || (status.state === "failed" && status.failure === "credential")) return "RefusedToStart"
   return "Crashed"
 }
 
@@ -41,11 +41,13 @@ effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!A
   if (answered === undefined) {
     return { type: "started", ticket, result: before?.state === "running" ? "Came" : "Crashed", now: untimed }
   }
-  if (answered.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
-  if (answered.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
-  if (answered.state === "failed" && answered.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
+  // spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+  if (answered.state === "running" || answered.state === "unavailable" || agentStartBlocked(answered) ||
+      (answered.state === "failed" && (answered.failure === "storage" || (before !== undefined && answered.epoch > before.epoch)))) {
+    return { type: "started", ticket, result: landed(answered), now: untimed }
+  }
   const since = answered.state === "starting" ? answered.epoch - 1 : answered.epoch
-  const settled = (status: AgentStatus) => status.state === "unavailable" || (status.state !== "starting" && status.epoch > since)
+  const settled = (status: AgentStatus) => status.state === "unavailable" || agentStartBlocked(status) || (status.state !== "starting" && status.epoch > since)
   const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), settled)), "8 minutes") catch () => Option.none()
   const last = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
   return { type: "started", ticket, result: last === undefined ? "Crashed" : landed(last), now: untimed }

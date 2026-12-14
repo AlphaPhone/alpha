@@ -515,6 +515,8 @@ and stays out of its label and the screen description.
 
 In the native Android editor, Ask Alpha can read the selected schedule
 of a new automation and press another visible schedule choice after review.
+Opening Ask Alpha's keyboard keeps the editor and the filters at the
+height the owner saw, so a visible choice stays available to Ask Alpha.
 Choosing One-time reveals Date. Selecting another schedule hides Date
 and keeps the typed date in the draft for a return to One-time.
 Ask Alpha may fill the visible Time and Date fields. The owner reviews

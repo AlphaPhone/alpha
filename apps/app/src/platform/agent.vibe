@@ -429,6 +429,11 @@ function plugged(plugin: ElizaAgentPlugin): Remote {
   }
 }
 
+// spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once"
+export function agentStartBlocked(status: AgentStatus): boolean {
+  return status.state === "failed" && status.epoch === 0 && (status.failure === "credential" || status.failure === "config")
+}
+
 /** The phone's agent as eliza's client knows one: stopped until it runs, and gone where it failed or the build has none. */
 function statusOf(status: AgentStatus): RuntimeStatus {
   const state = status.state === "running" || status.state === "starting" ? status.state : "stopped"
@@ -440,7 +445,7 @@ function statusOf(status: AgentStatus): RuntimeStatus {
  * taking it, so an agent that was stopped, or failed in a way a start can fix, is now starting.
  */
 function taken(before: AgentStatus): RuntimeStatus {
-  const startable = before.state === "stopped" || (before.state === "failed" && before.failure !== "storage")
+  const startable = before.state === "stopped" || (before.state === "failed" && before.failure !== "storage" && !agentStartBlocked(before))
   return startable ? { available: before.available, state: "starting", requestBodyLimit: before.requestBodyLimit } : statusOf(before)
 }
 

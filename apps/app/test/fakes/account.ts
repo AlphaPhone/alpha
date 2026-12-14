@@ -78,7 +78,8 @@ export interface AccountScene {
   agentConsentCalls: Array<{ readonly expectedCredentialId?: string; readonly gmailChanges: boolean; readonly calendarEdits: boolean; readonly driveChanges: boolean }>;
   agentConsentRefused: boolean;
   agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
-  agentFailure: "storage" | "credential" | undefined;
+  agentFailure: "storage" | "credential" | "config" | "payload" | undefined;
+  immediateAgentFailure?: "credential" | "config" | "payload";
   agentStartFailuresLeft: number;
   requireCredentialForAgent?: boolean;
   agentStartCalls: number;
@@ -621,7 +622,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
     scene.emitAgentStatus = (status) => emit("status", status);
-    let epoch = 1;
+    let epoch = scene.immediateAgentFailure === "config" || scene.immediateAgentFailure === "credential" ? 0 : 1;
     const currentStatus = (): AgentStatus => {
       const base = { available: scene.agentState !== "unavailable", epoch, requestBodyLimit: 1_048_576 } as const;
       if (scene.agentState === "failed") {
@@ -646,6 +647,13 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         scene.agentStartCalls += 1;
         const answered = currentStatus();
         if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(answered);
+        if (scene.immediateAgentFailure !== undefined) {
+          scene.agentState = "failed";
+          scene.agentFailure = scene.immediateAgentFailure;
+          epoch = scene.immediateAgentFailure === "payload" ? epoch + 1 : 0;
+          delete scene.immediateAgentFailure;
+          return Promise.resolve(currentStatus());
+        }
         const missingCredential = scene.requireCredentialForAgent === true && !scene.signedIn;
         const fails = missingCredential || scene.agentStartFailuresLeft > 0;
         if (!missingCredential && scene.agentStartFailuresLeft > 0) scene.agentStartFailuresLeft -= 1;

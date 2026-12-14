@@ -1443,14 +1443,17 @@ test('live journeys distinguish missing Files access and the opposite map style 
       .map((label) => liveNode(label)).join("") + liveField("Name", name) + liveField("Instructions") + editor
       + liveField("Time (e.g. 09:00 or 8:30 AM)", "09:00") + liveNode("Review", 'clickable="true" enabled="false"', "Button"));
   expect(liveStep("workflows-schedule", 1).after(schedule(""))).toBe(true);
-  const once = liveStep("workflows-schedule", 2);
+  const daily = liveStep("workflows-schedule", 2);
+  expect(daily.reply.test("New workflow\n\nVisible controls include Close editor, Cancel, Name, Instructions.")).toBe(false);
+  expect(daily.reply.test("New workflow\n\nVisible controls include Close editor, Cancel, Daily (selected), Weekdays, Weekends, Mondays, One-time, Name, Instructions, Time (e.g. 09:00 or 8:30 AM).")).toBe(true);
+  const once = liveStep("workflows-schedule", 3);
   expect(once.after(schedule(""))).toBe(false);
   expect(once.after(schedule(liveField(date)))).toBe(true);
-  const scheduled = liveStep("workflows-schedule", 3);
+  const scheduled = liveStep("workflows-schedule", 4);
   const controls = "New workflow\n\nVisible controls include Close editor, Cancel, Daily, Weekdays, Weekends, Mondays, One-time (selected), Name, Instructions, Date (YYYY-MM-DD).";
   expect(scheduled.reply.test(controls)).toBe(true);
   expect(scheduled.reply.test(controls.replace(" (selected)", ""))).toBe(false);
-  const filledDate = liveStep("workflows-schedule", 4);
+  const filledDate = liveStep("workflows-schedule", 5);
   const caption = fieldCaption(date).replace("[2,4][12,16]", "[2,7][12,12]");
   const focused = nestedField(caption, "2032-02-29").replace('enabled="true"', 'enabled="true" focused="true"');
   expect(filledDate.after(schedule(focused))).toBe(true);
@@ -1856,6 +1859,11 @@ test('live replies settle only on repeated idle answers and keep private drafts 
   expect(action.observe(expired(resume.prompt), idleSheet)).toBeUndefined();
   expect(action.observe(unavailable(resume.prompt), idleSheet)).toBeUndefined();
   expect(() => action.observe(unavailable(resume.prompt), idleSheet)).toThrow("Core could not see the active app screen. No retry");
+  const preset = liveStep("workflows-schedule", 3);
+  const selectPreset = stableReply(preset);
+  const missing = liveAnswer(liveNode(preset.prompt) + liveNode("That control isn’t available to Ask Alpha on this screen."));
+  expect(selectPreset.observe(missing, idleSheet)).toBeUndefined();
+  expect(() => selectPreset.observe(missing, idleSheet)).toThrow("Core could not use the requested control on this screen. No retry");
   const unlinked = liveStep("telegram-unlinked", 0);
   const withheld = stableReply(unlinked);
   expect(withheld.observe(unavailable(unlinked.prompt), idleSheet)).toBeUndefined();
