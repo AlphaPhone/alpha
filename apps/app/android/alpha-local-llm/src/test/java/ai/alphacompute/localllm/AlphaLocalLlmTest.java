@@ -2807,6 +2807,116 @@ public final class AlphaLocalLlmTest {
         }
     }
 
+    @Test public void piiBatchScanServesLruCacheHitsInOrderAndCapsThreads() throws Exception {
+        assertEquals(4, AlphaLocalInferenceHost.resolvePiiThreads(null, 8));
+        assertEquals(2, AlphaLocalInferenceHost.resolvePiiThreads(null, 2));
+        assertEquals(6, AlphaLocalInferenceHost.resolvePiiThreads("6", 8));
+        assertEquals(8, AlphaLocalInferenceHost.resolvePiiThreads("32", 8));
+        assertEquals(1, AlphaLocalInferenceHost.resolvePiiThreads("0", 8));
+
+        String[] unpacked = AlphaLocalInferenceHost.parseNativePiiBatchEnvelope(
+            "{\"ok\":true,\"results\":[{\"routed\":false,\"spans\":[]},{\"routed\":true,\"spans\":[{\"kind\":\"EMAIL\",\"value\":\"a@b.c\",\"startByte\":0,\"endByte\":5,\"score\":0.99}]}]}",
+            2
+        );
+        assertNotNull(unpacked);
+        assertEquals(2, unpacked.length);
+        assertTrue(new JSONObject(unpacked[0]).getBoolean("ok"));
+        assertFalse(new JSONObject(unpacked[0]).getBoolean("routed"));
+        assertTrue(new JSONObject(unpacked[1]).getBoolean("ok"));
+        assertEquals(1, new JSONObject(unpacked[1]).getJSONArray("spans").length());
+        assertNull(AlphaLocalInferenceHost.parseNativePiiBatchEnvelope("{\"ok\":false,\"results\":[]}", 1));
+        assertNull(AlphaLocalInferenceHost.parseNativePiiBatchEnvelope("{\"ok\":true,\"results\":[{\"routed\":false,\"spans\":[]}]}", 2));
+
+        Path tempDir = Files.createTempDirectory("pii-batch-");
+        Path socketPath = tempDir.resolve("pb.sock");
+        Path detector = tempDir.resolve("nym-pii-multilingual-small.gguf");
+        Files.writeString(detector, "fake-detector-gguf", StandardCharsets.UTF_8);
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8_192L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+                @Override public long availableRamMb() { return 4_096L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+        AtomicInteger batchCalls = new AtomicInteger();
+        AtomicInteger batchItems = new AtomicInteger();
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean isPiiAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 1L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) { return 2L; }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) { return "{\"text\":\"ok\",\"done\":true,\"nout\":1}"; }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+            @Override public long openPii(String detectorPath, String routerPathOrNull) { return 99L; }
+            @Override public void closePii(long contextHandle) {}
+            @Override public String scanPii(long contextHandle, byte[] utf8, float routeThreshold, float nerThreshold, boolean recallFirst) {
+                return "{\"ok\":true,\"routed\":true,\"spans\":[]}";
+            }
+            @Override public String[] scanPiiBatch(long contextHandle, byte[][] utf8Batch, float routeThreshold, float nerThreshold, boolean recallFirst) {
+                batchCalls.incrementAndGet();
+                batchItems.addAndGet(utf8Batch.length);
+                String[] out = new String[utf8Batch.length];
+                for (int i = 0; i < utf8Batch.length; i++) {
+                    String s = new String(utf8Batch[i], StandardCharsets.UTF_8);
+                    int idx = s.indexOf("jane@example.org");
+                    if (idx >= 0) {
+                        int startByte = s.substring(0, idx).getBytes(StandardCharsets.UTF_8).length;
+                        int endByte = startByte + "jane@example.org".getBytes(StandardCharsets.UTF_8).length;
+                        out[i] = "{\"ok\":true,\"routed\":true,\"spans\":[{\"kind\":\"EMAIL\",\"value\":\"jane@example.org\",\"startByte\":"
+                            + startByte + ",\"endByte\":" + endByte + ",\"score\":0.99}]}";
+                    } else {
+                        out[i] = "{\"ok\":true,\"routed\":true,\"spans\":[]}";
+                    }
+                }
+                return out;
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory(), 0L);
+        host.start();
+        try {
+            JSONObject firstBatch = firstFrame(socketPath, new JSONObject()
+                .put("id", "b1")
+                .put("op", "scanPiiBatch")
+                .put("file", detector.toString())
+                .put("mode", "recall_first")
+                .put("texts", new JSONArray(Arrays.asList("Email jane@example.org", "Plain text"))));
+            assertTrue(firstBatch.getBoolean("ok"));
+            JSONArray firstResults = firstBatch.getJSONArray("results");
+            assertEquals(2, firstResults.length());
+            assertEquals(1, firstResults.getJSONObject(0).getJSONArray("spans").length());
+            assertFalse(firstResults.getJSONObject(0).getBoolean("cached"));
+            assertEquals(0, firstResults.getJSONObject(1).getJSONArray("spans").length());
+            assertEquals(1, batchCalls.get());
+            assertEquals(2, batchItems.get());
+
+            JSONObject secondBatch = firstFrame(socketPath, new JSONObject()
+                .put("id", "b2")
+                .put("op", "scanPiiBatch")
+                .put("mode", "recall_first")
+                .put("texts", new JSONArray(Arrays.asList("Plain text", "Contact jane@example.org now", "Email jane@example.org"))));
+            assertTrue(secondBatch.getBoolean("ok"));
+            JSONArray secondResults = secondBatch.getJSONArray("results");
+            assertEquals(3, secondResults.length());
+            assertTrue(secondResults.getJSONObject(0).getBoolean("cached"));
+            assertFalse(secondResults.getJSONObject(1).getBoolean("cached"));
+            assertEquals(1, secondResults.getJSONObject(1).getJSONArray("spans").length());
+            assertTrue(secondResults.getJSONObject(2).getBoolean("cached"));
+            assertEquals(2, batchCalls.get());
+            assertEquals(3, batchItems.get());
+        } finally {
+            host.stop();
+        }
+    }
+
     private static JSONObject findCatalogModel(JSONArray models, String modelId) throws Exception {
         for (int i = 0; i < models.length(); i++) {
             JSONObject item = models.getJSONObject(i);

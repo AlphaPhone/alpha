@@ -15,9 +15,11 @@ import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
-  AlphaAppsStore, AlphaControlCoordinator, AlphaLocalPiiController, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, MAX_LEASE_OPS,
+  AlphaAppsStore, AlphaControlCoordinator, AlphaLocalPiiController, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME,
+  KNOWN_SECRET_REDACTOR_SERVICE_NAME, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, MAX_LEASE_OPS,
   MEMORY_GRAPH_ACTION_NAME, PII_ENTITY_RECOGNIZER_SERVICE_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
-  createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
+  createAlphaAppsPlugin, createAlphaKnownSecretRedactorService, createLoopbackPasswordsRedactorBackend,
+  isBlockedTarget, isSensitiveSafariDomain, localInferenceEngineFor, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import { guardFilesPlaces } from "../src/plugins/screen-premodel.ts";
@@ -4890,5 +4892,182 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const failed = new AlphaLocalPiiController({ stateDirectory: dir, runtime: after.runtime });
     expect((await failed.setEnabled(false)).available).toBe(false);
     expect(after.service.isEnabled()).toBe(false);
+  });
+
+  // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+  it("routes warmPii, scanPii, scanPiiBatch, and unloadPii over one keep-alive UDS even without a speech engine", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pii-uds-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const socketPath = path.join(dir, "local-llm.sock");
+    let connections = 0;
+    const ops: string[] = [];
+    const activeSockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      connections += 1;
+      activeSockets.add(socket);
+      socket.on("close", () => { activeSockets.delete(socket); });
+      socket.setEncoding("utf8");
+      let buf = "";
+      socket.on("data", (chunk: string) => {
+        buf += chunk;
+        while (true) {
+          const nl = buf.indexOf("\n");
+          if (nl < 0) break;
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const req = JSON.parse(line) as { id: string; op: string; text?: string; texts?: string[] };
+          ops.push(req.op);
+          if (req.op === "warmPii" || req.op === "unloadPii") {
+            socket.write(`${JSON.stringify({ id: req.id, ok: true })}\n`);
+          } else if (req.op === "scanPii") {
+            const text = req.text ?? "";
+            const needle = "alice@example.com";
+            const idx = text.indexOf(needle);
+            const startByte = idx >= 0 ? Buffer.byteLength(text.slice(0, idx), "utf8") : 0;
+            const endByte = idx >= 0 ? startByte + Buffer.byteLength(needle, "utf8") : 0;
+            const spans = idx >= 0 ? [{ kind: "EMAIL", value: needle, startByte, endByte, score: 0.99 }] : [];
+            socket.write(`${JSON.stringify({ id: req.id, ok: true, routed: spans.length > 0, spans })}\n`);
+          } else if (req.op === "scanPiiBatch") {
+            const results = (req.texts ?? []).map((text) => {
+              const needle = "555-0199";
+              const idx = text.indexOf(needle);
+              const startByte = idx >= 0 ? Buffer.byteLength(text.slice(0, idx), "utf8") : 0;
+              const endByte = idx >= 0 ? startByte + Buffer.byteLength(needle, "utf8") : 0;
+              const spans = idx >= 0 ? [{ kind: "PHONE", value: needle, startByte, endByte, score: 0.95 }] : [];
+              return { ok: true, routed: spans.length > 0, spans };
+            });
+            socket.write(`${JSON.stringify({ id: req.id, ok: true, results })}\n`);
+          }
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    onTestFinished(() => new Promise<void>((resolve) => {
+      for (const s of activeSockets) s.destroy();
+      server.close(() => resolve());
+    }));
+
+    const engine = localInferenceEngineFor(undefined, socketPath);
+    if (!engine || !engine.scanPiiBatch) throw new Error("expected local PII engine with batch scan");
+    const detector = { model: { name: "pii-detector" }, directory: dir, files: ["detector.gguf"] };
+    await Effect.runPromise(engine.warmPii({ detector }));
+
+    const emojiText = "👋 reach alice@example.com soon";
+    const single = await Effect.runPromise(engine.scanPii({ detector, text: emojiText }));
+    expect(single.routed).toBe(true);
+    expect(single.spans).toHaveLength(1);
+    const singleSpan = single.spans[0];
+    if (!singleSpan) throw new Error("expected single PII span");
+    expect(emojiText.slice(singleSpan.start, singleSpan.end)).toBe("alice@example.com");
+
+    const batch = await Effect.runPromise(engine.scanPiiBatch({
+      detector,
+      texts: ["no secrets here", "call 555-0199 today"],
+    }));
+    expect(batch.results).toHaveLength(2);
+    expect(batch.results[0]?.spans).toEqual([]);
+    expect(batch.results[1]?.spans).toHaveLength(1);
+    const batchSpan = batch.results[1]?.spans[0];
+    if (!batchSpan) throw new Error("expected batch PII span");
+    expect("call 555-0199 today".slice(batchSpan.start, batchSpan.end)).toBe("555-0199");
+
+    await Effect.runPromise(engine.unloadPii());
+    expect(connections).toBe(1);
+    expect(ops).toEqual(["warmPii", "scanPii", "scanPiiBatch", "unloadPii"]);
+  });
+
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("fails closed when pii_entity_recognizer reports isLoaded() false", async () => {
+    const { runtime, service } = piiRuntime();
+    let loaded = false;
+    const serviceWithLoaded = {
+      ...service,
+      isLoaded: () => loaded,
+    };
+    const runtimeWithLoaded = {
+      ...runtime,
+      getService: (name: string) => name === PII_ENTITY_RECOGNIZER_SERVICE_NAME ? serviceWithLoaded : null,
+    };
+    const { plugin } = createAlphaAppsPlugin({ runtime: runtimeWithLoaded as never });
+    const post = (enabled: boolean) => callRoute(plugin.routes ?? [], "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled } });
+    expect((await post(true)).status).toBe(503);
+    loaded = true;
+    const okRes = await post(true);
+    expect(okRes.status).toBe(200);
+    expect(okRes.body).toEqual({ enabled: true, loaded: true, available: true });
+    loaded = false;
+    const statusRes = await callRoute(plugin.routes ?? [], "GET", LOCAL_PII_ROUTE_PATH);
+    expect(statusRes.body).toEqual({ enabled: true, loaded: false, available: true });
+  });
+
+  // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+  it("redacts known vault secrets via the loopback passwords bridge with bearer auth and fails safe when unreachable", async () => {
+    const token = "a".repeat(64);
+    const seenAuth: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenAuth.push(req.headers.authorization ?? "");
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "UNAUTHORIZED" }));
+        return;
+      }
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const { text } = JSON.parse(body) as { text: string };
+        const secret = "s3cr3t-vau1t-pw";
+        const start = text.indexOf(secret);
+        if (start < 0) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, redacted: text, replacementCount: 0, matches: [] }));
+          return;
+        }
+        const end = start + secret.length;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true,
+          redacted: `${text.slice(0, start)}__ELIZA_SECRET_1__${text.slice(end)}`,
+          replacementCount: 1,
+          matches: [{ start, end, kind: "password", key: "entry-1" }],
+        }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const addr = server.address() as net.AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    expect(createLoopbackPasswordsRedactorBackend("https://evil.example", token)).toBeUndefined();
+    const backend = createLoopbackPasswordsRedactorBackend(baseUrl, token);
+    expect(backend).toBeDefined();
+    const ServiceCtor = createAlphaKnownSecretRedactorService(backend!);
+    expect(ServiceCtor.serviceType).toBe(KNOWN_SECRET_REDACTOR_SERVICE_NAME);
+    const svc = await ServiceCtor.start({} as never);
+
+    const custom = await svc.redactKnownSecrets("my password is s3cr3t-vau1t-pw!", (_value, kind) => `<REDACTED:${kind}>`);
+    expect(custom).toEqual({ redacted: "my password is <REDACTED:password>!", replacementCount: 1 });
+    const nativeRedacted = await svc.redactKnownSecrets("my password is s3cr3t-vau1t-pw!");
+    expect(nativeRedacted).toEqual({ redacted: "my password is __ELIZA_SECRET_1__!", replacementCount: 1 });
+    const redactor = svc.getRedactor();
+    expect(redactor.name).toBe("alpha-native-vault-redactor");
+    expect(redactor.redactKnownSecrets("my password is s3cr3t-vau1t-pw!").replacementCount).toBe(0);
+    const asyncResult = await redactor.redactKnownSecretsAsync?.(
+      "my password is s3cr3t-vau1t-pw!",
+      (span) => `<${span.kind}:${span.rawMatch.length}>`,
+    );
+    expect(asyncResult).toMatchObject({
+      redacted: "my password is <password:15>!",
+      replacementCount: 1,
+    });
+    const session = new SecretSwapSession({ knownSecretRedactor: redactor });
+    const swapped = await session.applyExternalKnownRedactorAsync("use s3cr3t-vau1t-pw now");
+    expect(swapped).not.toContain("s3cr3t-vau1t-pw");
+    expect(swapped).toMatch(/__ELIZA_SECRET_/);
+    expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
+
+    const badAuthSvc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, "wrong")!).start({} as never);
+    expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });
   });
 });

@@ -827,7 +827,13 @@ describe("Browser hit-test", () => {
       await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     };
     await openAsk();
-    await expect.poll(() => seeScreen(document)?.controls.filter(({ control }) => ["Add to Home", "Done", "Notes"].includes(control.label)).map(({ control }) => control.label), { timeout: 3_000 }).toEqual(["Add to Home", "Done"]);
+    await expect.poll(() => seeScreen(document)?.controls
+      .filter(({ control }) => ["Add to Home", "Done", "Notes"].includes(control.label))
+      .map(({ control }) => control), { timeout: 3_000 }).toEqual([
+      { role: "button", label: "Add to Home" },
+      { role: "button", label: "Done" },
+      { role: "button", label: "Notes", disabled: true },
+    ]);
     for (const locator of [add, done]) {
       const control = locator.element();
       const { x, y } = centerOf(control);

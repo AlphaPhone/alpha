@@ -1,6 +1,6 @@
 // spec/app/settings/index.md, "Story: Find a setting and come back"
 import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, ListenerStatus, PasswordEditorInput, PasswordEntrySummary, PasswordsStatus, LaunchTarget, LauncherAppsChange, MirrorChoice, MirrorHistoryRow, MirrorPolicyChange, MirrorStatus, NativeCrashEntry, NoticeRow, SystemFacts, SystemHostPlugin, SystemPlugin, SystemSettingsPage, SystemVolumeStatus, ApprovedJoinResult, ConnectOptions, ConnectivityResult, WiFiNetwork, WiFiPlugin } from "@elizaos/os-bridges";
-import type { PasswordProvider, PasswordProviderAction } from "../../src/platform/systemSettings.vibe";
+import type { PasswordProvider, PasswordProviderAction, SavedPaymentCardSummary } from "../../src/platform/systemSettings.vibe";
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
 import { answered, type Faked, plugin, rejection } from "./phone.ts";
@@ -71,6 +71,9 @@ export interface SettingsScene {
   readonly passwords: PasswordEntrySummary[];
   readonly passwordEdits: Array<PasswordEditorInput | undefined>;
   readonly passwordRowActions: Array<{ choice: "copy" | "reveal" | "remove"; id: string; revision: number }>;
+  readonly paymentCards: SavedPaymentCardSummary[];
+  readonly paymentCardEdits: Array<PasswordEditorInput | undefined>;
+  readonly matchedLoginOrigins: string[];
   mirror: MirrorStatus;
   readonly mirrorChoices: MirrorChoice[];
   readonly mirrorHistory: MirrorHistoryRow[];
@@ -134,6 +137,7 @@ export function settingsScene(): SettingsScene {
     launcher: true, version: "1.4.0",
     hostFacts: { androidRelease: "16", permissions: { Microphone: false, Calendar: true } },
     passwordsUnlocked: false, passwords: [], passwordEdits: [], passwordRowActions: [],
+    paymentCards: [], paymentCardEdits: [], matchedLoginOrigins: [],
     mirror: { revision: "policy-1", enabled: false, paused: false, accessGranted: true, connected: true, history: false, historyUnavailable: false, apps: [] },
     mirrorChoices: [{ packageName: "example.reader", label: "News reader" }], mirrorHistory: [], mirrorRows: [],
     autofill: { supported: true, selected: "none" }, autofillDestination: "autofill-picker",
@@ -457,6 +461,44 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       await page(scene, scene.autofillDestination);
       return { status: "opened", destination: scene.autofillDestination };
     },
+    listCards: () => answered(() => {
+      if (!scene.passwordsUnlocked) throw rejection("locked");
+      return { cards: structuredClone(scene.paymentCards) };
+    }),
+    openCardEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput> = {}) => answered(() => {
+      if (!scene.passwordsUnlocked) throw rejection("locked");
+      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
+      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+      if (entryId === undefined && expectedRevision === undefined) {
+        scene.paymentCardEdits.push(undefined);
+        scene.paymentCards.push({
+          id: "card-new", revision: 1, label: "Personal Visa", brand: "Visa", last4: "4242",
+          cardholderName: "Alpha Owner", expiryMonth: 12, expiryYear: 2029, billingZip: "94107", updatedAt: 1000,
+        });
+        return { status: "saved" as const, id: "card-new", revision: 1 };
+      }
+      if (entryId === undefined || expectedRevision === undefined) throw rejection("invalid");
+      scene.paymentCardEdits.push({ entryId, expectedRevision });
+      const found = scene.paymentCards.find(({ id }) => id === entryId);
+      if (!found || found.revision !== expectedRevision) throw rejection("conflict");
+      const updated: SavedPaymentCardSummary = { ...found, label: "Updated Visa", revision: found.revision + 1 };
+      scene.paymentCards.splice(scene.paymentCards.indexOf(found), 1, updated);
+      return { status: "saved" as const, id: updated.id, revision: updated.revision };
+    }),
+    removeCard: ({ id, expectedRevision }: { id: string; expectedRevision?: number }) => answered(() => {
+      if (!scene.passwordsUnlocked) throw rejection("locked");
+      const idx = scene.paymentCards.findIndex((card) => card.id === id && card.revision === expectedRevision);
+      if (expectedRevision === undefined || idx < 0) throw rejection("conflict");
+      scene.paymentCards.splice(idx, 1);
+      return { removed: true };
+    }),
+    matchingLogin: ({ origin }: { origin: string }) => Promise.resolve({
+      matched: scene.matchedLoginOrigins.includes(origin),
+    }),
+    redactKnownSecrets: ({ text }: { text: string }) => Promise.resolve({
+      redacted: text,
+      replacementCount: 0,
+    }),
   });
 }
 

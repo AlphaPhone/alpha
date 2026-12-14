@@ -2,6 +2,7 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
+import ai.alphacompute.alphaphone.passwords.AlphaPasswordsBridge;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
@@ -1158,6 +1159,7 @@ public final class AlphaAgentService extends AgentService {
     SignalLaunch launch = injected ? new SignalLaunch(new Session(epoch, owner.scope()), current) : null;
     signalLaunch.updateAndGet(previous -> current.getAsBoolean() ? launch : previous);
     AlphaContactsBridge.injectEnvironment(app, variables, current);
+    AlphaPasswordsBridge.injectEnvironment(app, variables, current);
   }
 
   static void retireStaleBridges() {
@@ -1165,6 +1167,7 @@ public final class AlphaAgentService extends AgentService {
     if (bridge != null && !bridge.current().getAsBoolean()) signalLaunch.compareAndSet(bridge, null);
     AlphaSignalBridge.retireIfStale();
     AlphaContactsBridge.retireIfStale();
+    AlphaPasswordsBridge.retireIfStale();
   }
 
   private static void launchLocalRunner(Context context, boolean restart, TextSelection selected) {
@@ -1504,6 +1507,8 @@ public final class AlphaAgentService extends AgentService {
     variables.remove(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
     variables.remove(AlphaContactsBridge.ENV_BRIDGE_URL);
     variables.remove(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
+    variables.remove(AlphaPasswordsBridge.ENV_BRIDGE_URL);
+    variables.remove(AlphaPasswordsBridge.ENV_BRIDGE_TOKEN);
     variables.remove(SPEECH_SOCKET);
     if (variables.containsKey(VOICE_MODE_ENV)) {
       String speechName = ensureSpeechHost(context, owner, true, current);
@@ -1753,6 +1758,7 @@ public final class AlphaAgentService extends AgentService {
     signalLaunch.set(null);
     AlphaSignalBridge.stopIfRunning();
     AlphaContactsBridge.stopIfRunning();
+    AlphaPasswordsBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;

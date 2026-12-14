@@ -9,6 +9,7 @@ import * as Developer from "../gen/app__settings__developer.effect.vibe";
 import * as Facts from "../gen/app__settings__facts.effect.vibe";
 import * as Licences from "../gen/app__settings__licences.effect.vibe";
 import * as LocalPii from "../gen/app__settings__localPii.effect.vibe";
+import * as PaymentCards from "../gen/app__settings__paymentCards.effect.vibe";
 import * as Network from "../gen/app__settings__network.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
@@ -1979,5 +1980,45 @@ describe("Settings", () => {
     await until(alpha, machines, LocalPii.Machine, (s) => s.enabled && s.modelStatus === "PiiLoaded" && s.loadCount === 2);
     expect(world.settings.localPii.toggles).toEqual([false, true, false, true]);
     expect(titled("Local PII redaction")?.textContent).toContain("Local protection ready");
+  });
+
+  it('Manage saved payment cards from Password manager while unlocked and clear metadata on lock (spec/app/settings/paymentCards.md, "Story: Manage saved payment cards from Password manager")', async () => {
+    const { alpha, machines, world } = await settingsOpen();
+    world.settings.paymentCards.push({
+      id: "card-1", revision: 2, label: "Work Amex", brand: "Amex", last4: "1004",
+      cardholderName: "Alpha Owner", expiryMonth: 9, expiryYear: 2028, billingZip: "94107", updatedAt: 1000,
+    });
+    await press("Privacy");
+    await press("Password manager");
+    await vi.waitFor(() => expect(titled("Unlock")).toBeDefined());
+    expect(titled("Work Amex")).toBeUndefined();
+
+    await tap("Unlock");
+    await until(alpha, machines, PaymentCards.Machine, (s) => s.unlocked && s.front && !s.loading && s.rows.length === 1);
+    await vi.waitFor(() => expect(titled("Work Amex")).toBeDefined());
+
+    await tap("Work Amex");
+    await vi.waitFor(() => expect(titled("Updated Visa")).toBeDefined());
+    await press("Add card");
+    await vi.waitFor(() => expect(titled("Personal Visa")).toBeDefined());
+    expect(world.settings.paymentCardEdits).toEqual([{ entryId: "card-1", expectedRevision: 2 }, undefined]);
+
+    await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    const deleteItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent === "Delete card");
+    await vi.waitFor(() => expect(deleteItem()).toBeDefined());
+    await drawn(() => deleteItem()?.click());
+    await press("Cancel");
+    expect(world.settings.paymentCards.some(({ id }) => id === "card-new")).toBe(true);
+
+    await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await vi.waitFor(() => expect(deleteItem()).toBeDefined());
+    await drawn(() => deleteItem()?.click());
+    await press("Delete");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Payment card deleted"));
+    expect(world.settings.paymentCards.some(({ id }) => id === "card-new")).toBe(false);
+
+    await tap("Lock");
+    await until(alpha, machines, PaymentCards.Machine, (s) => !s.unlocked && s.rows.length === 0);
+    expect(titled("Updated Visa")).toBeUndefined();
   });
 });

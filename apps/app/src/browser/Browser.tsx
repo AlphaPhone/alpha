@@ -40,6 +40,9 @@ import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./li
 import { askAboutPage, PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
 import type { SiteRows } from "./site.vibe";
+import { offerOf } from "../../gen/app__browser__autofill.ts";
+import type { Machine as AutofillMachine } from "../../gen/app__browser__autofill.effect.vibe";
+import { useMachine as useAutofill } from "../../gen/app__browser__autofill.react.ts";
 import type { Machine as SafariCopilotMachine } from "../../gen/app__browser__safariCopilot.effect.vibe";
 import type { SafariCopilotShelf } from "./safariCopilot.vibe";
 import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
@@ -47,7 +50,7 @@ import { BrowserReadingSheet } from "./BrowserReadingSheet.tsx";
 
 export interface BrowserProps {
   /** Provides the Browser's tabs and each tab's page, `browser` of browser.vibe, over the resident machines and the phone's tab host. */
-  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | BrowserDownloadsHandoff | Shell | Resident, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | AutofillMachine | SafariCopilotMachine | SafariCopilotShelf | TabHost | BrowserDownloadsHandoff | Shell | Resident, unknown>;
   alpha: Alpha;
 }
 
@@ -783,6 +786,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
             <Button variant="outline" consequence="outward" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
           </div>
         )}
+        <BrowserAutofillPill runtime={runtime} />
       </div>
       <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
         {state.phase === "Blank"
@@ -846,6 +850,25 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
         {native ? "History, cookies, and tabs" : "History and tabs"}
       </BrowserReview>
     </div>
+    </div>
+  );
+}
+
+function BrowserAutofillPill({ runtime }: Pick<BrowserProps, "runtime">) {
+  const { state, can, send } = useAutofill(runtime);
+  const offer = state === undefined ? { tag: "NoOffer" as const } : offerOf(state);
+  if (offer.tag !== "OfferLogin") return null;
+  const dismiss = { type: "dismissOffer" } as const;
+  return (
+    <div className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5" data-story='spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"'>
+      <Button variant="outline" size="sm" onClick={() => void runtime.runPromise(openPasswords)}>
+        <Lock aria-hidden className="size-3.5" />Fill {offer.host} login
+      </Button>
+      {can(dismiss) && (
+        <Button variant="ghost" size="sm" aria-label="Dismiss login autofill" data-quint="dismissOffer" onClick={() => void send(dismiss)}>
+          Dismiss
+        </Button>
+      )}
     </div>
   );
 }
