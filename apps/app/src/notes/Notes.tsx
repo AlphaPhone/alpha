@@ -645,7 +645,7 @@ function checklistFields({ current, creation, content, pending, readEditor, noMe
   if (!note || note.format?.kind !== "list" || sourced(note).source.tie !== "NoLink" || !draft || draft.kind !== "Checklist"
     || draft.id !== note.id || draft.creation !== creation || draft.owner !== collection.owner || numberOf("owner", draft.owner) !== current.owner
     || draft.base !== collection.version || draft.base !== current.draft.base) return undefined;
-  const available = (live: Editor.Editor) => openSavedNote(live) && !live.failed && !live.full && !live.unreadable && !live.dropping
+  const available = (live: Editor.Editor) => openSavedNote(live) && !live.full && !live.unreadable && !live.dropping
     && !live.asked && !live.binning && live.pinning === "Unasked";
   if (!available(current)) return undefined;
   const sameSave = (words: DraftWords) => {

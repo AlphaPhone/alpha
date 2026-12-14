@@ -2123,6 +2123,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const beforeRename = structuredClone(savedChecklist());
   const priorEdits = editsSent;
   const renameGate = Promise.withResolvers<void>();
+  let failedSaveTitle: string;
   world.notes.interactGate = renameGate.promise;
   try {
     const applied = host.alphaThinScreen?.perform(titleChange, renamed, true);
@@ -2136,9 +2137,29 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
     await later(alpha, 1_000);
     await expect.poll(() => editsSent).toBe(priorEdits + 1);
     expect([world.notes.revision, savedChecklist()]).toEqual([revision + 2, beforeRename]);
+    await expect.poll(titleHandle).not.toBe("");
+    failedSaveTitle = titleHandle();
+    world.notes.refusing = true;
   } finally {
     delete world.notes.interactGate;
     renameGate.resolve();
+  }
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await expect.element(retry).toBeEnabled();
+  world.notes.refusing = false;
+  const retryGate = Promise.withResolvers<void>();
+  world.notes.interactGate = retryGate.promise;
+  try {
+    await retry.click();
+    await expect.poll(() => editsSent).toBe(priorEdits + 2);
+    expect(host.alphaThinScreen?.perform(failedSaveTitle, "Replay", true)).toBe("refused");
+    await expect.poll(titleHandle).not.toBe("");
+    expect(host.alphaThinScreen?.perform(titleHandle(), "Unreviewed")).toBe("refused");
+    await expect.element(title).toHaveValue(renamed);
+    await expect.element(field).toHaveValue(ownerItem);
+  } finally {
+    delete world.notes.interactGate;
+    retryGate.resolve();
   }
   await expect.poll(() => savedChecklist()?.title).toBe(renamed);
   expect(savedChecklist()?.format?.data.items).toEqual(beforeRename?.format?.data.items);
