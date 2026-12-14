@@ -295,12 +295,12 @@ final class AlphaNativeScreen {
     }
 
     sealed interface AssistantCommand {
-        String layer();
+        Set<String> layers();
         Control control();
 
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
-                this == AssistantNavigation.SEARCH || ASSISTANT_SEARCH.equals(layer());
+                this == AssistantNavigation.SEARCH || layers().contains(ASSISTANT_SEARCH);
         }
 
         static AssistantCommand parse(String request) {
@@ -322,35 +322,35 @@ final class AlphaNativeScreen {
     }
 
     record AssistantFill(AssistantDraftField field, String value) implements AssistantCommand {
-        @Override public String layer() { return field.layer; }
+        @Override public Set<String> layers() { return Set.of(field.layer); }
         @Override public Control control() { return field.control; }
 
         boolean valid() { return !value.isBlank() && value.length() <= MAX_FIELD_LENGTH; }
     }
 
     private enum AssistantNavigation implements AssistantCommand {
-        READ("", null),
-        ATTACH(ASSISTANT_CHAT, "Attach"),
-        SEARCH(ASSISTANT_ATTACH, "Search chat"),
-        PREVIOUS_MATCH(ASSISTANT_SEARCH, "Previous match"),
-        NEXT_MATCH(ASSISTANT_SEARCH, "Next match"),
-        CLOSE_SEARCH(ASSISTANT_SEARCH, "Close search"),
-        THREADS(ASSISTANT_CHAT, "Threads"),
-        CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
-        NEW_THREAD(ASSISTANT_THREADS, "New"),
-        RUNTIME(ASSISTANT_CHAT, "Runtime status"),
-        CLOSE_RUNTIME(ASSISTANT_RUNTIME, "Close runtime status"),
-        CLOSE_VOICE_INPUT(ASSISTANT_VOICE_FALLBACK, "Close voice input");
+        READ(null),
+        ATTACH("Attach", ASSISTANT_CHAT),
+        SEARCH("Search chat", ASSISTANT_ATTACH),
+        PREVIOUS_MATCH("Previous match", ASSISTANT_SEARCH),
+        NEXT_MATCH("Next match", ASSISTANT_SEARCH),
+        CLOSE_SEARCH("Close search", ASSISTANT_SEARCH),
+        THREADS("Threads", ASSISTANT_CHAT),
+        CLOSE_THREADS("Close threads", ASSISTANT_THREADS),
+        NEW_THREAD("New", ASSISTANT_THREADS),
+        RUNTIME("Runtime status", ASSISTANT_CHAT, ASSISTANT_THREADS),
+        CLOSE_RUNTIME("Close runtime status", ASSISTANT_RUNTIME),
+        CLOSE_VOICE_INPUT("Close voice input", ASSISTANT_VOICE_FALLBACK);
 
-        private final String layer;
+        private final Set<String> layers;
         private final Control control;
 
-        AssistantNavigation(String layer, String label) {
-            this.layer = layer;
+        AssistantNavigation(String label, String... layers) {
+            this.layers = Set.of(layers);
             this.control = label == null ? null : new Control("button", label);
         }
 
-        @Override public String layer() { return layer; }
+        @Override public Set<String> layers() { return layers; }
         @Override public Control control() { return control; }
     }
 
@@ -434,15 +434,7 @@ final class AlphaNativeScreen {
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
             "launcher-apps", Set.of(new Control("field", "Search apps")))),
-        new App(NATIVE_ASSISTANT, "Assistant", Map.of(
-            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(),
-                AssistantNavigation.ATTACH.control(), AssistantDraftField.COMPOSER.control),
-            ASSISTANT_ATTACH, Set.of(AssistantNavigation.SEARCH.control()),
-            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control(),
-                AssistantNavigation.PREVIOUS_MATCH.control(), AssistantNavigation.NEXT_MATCH.control()),
-            AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
-            AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
-            ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
+        new App(NATIVE_ASSISTANT, "Assistant", assistantLayers()),
         new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
             HUD_COLLAPSED, Set.of(new Control("button", "Expand HUD sheet")),
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
@@ -609,6 +601,20 @@ final class AlphaNativeScreen {
             WORKFLOWS_EDITOR, withButtons(Set.of(new Control("field", "Name"), new Control("field", "Instructions"),
                 WORKFLOW_DATE, new Control("field", "Time (e.g. 09:00 or 8:30 AM)")), "Close editor", "Cancel", "Review workflow"))),
         new App(SETTINGS_HUB, "Settings", settingsLayers()));
+
+    private static Map<String, Set<Control>> assistantLayers() {
+        var layers = new LinkedHashMap<String, Set<Control>>();
+        for (var field : AssistantDraftField.values()) {
+            layers.computeIfAbsent(field.layer, ignored -> new HashSet<>()).add(field.control);
+        }
+        for (var command : AssistantNavigation.values()) {
+            for (String layer : command.layers()) {
+                layers.computeIfAbsent(layer, ignored -> new HashSet<>()).add(command.control());
+            }
+        }
+        layers.replaceAll((layer, controls) -> Set.copyOf(controls));
+        return Map.copyOf(layers);
+    }
 
     private static Map<String, Set<Control>> settingsLayers() {
         Set<Control> back = Set.of(new Control("button", "Back"));
@@ -1838,7 +1844,7 @@ final class AlphaNativeScreen {
                 reply.accept(offer.localAssistantSummary());
                 return;
             }
-            OfferedAction action = command.layer().equals(offer.layer()) ? offer.actions().get(command.control()) : null;
+            OfferedAction action = command.layers().contains(offer.layer()) ? offer.actions().get(command.control()) : null;
             if (action == null || action.action() == null) {
                 reply.accept("That control isn’t available on the Assistant app’s current screen.");
                 return;

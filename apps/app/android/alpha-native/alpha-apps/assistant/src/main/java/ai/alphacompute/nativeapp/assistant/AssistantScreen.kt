@@ -138,6 +138,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -178,6 +179,7 @@ internal fun AssistantScreen(
     connectionState: AgentConnectionState,
     inferenceProvider: HostedInference?,
     navigation: AssistantScreenNavigation,
+    keyboardViewportBottom: () -> Int,
     onSelectThread: (String) -> Unit,
     onPage: (String) -> Unit = {},
     onNewThread: () -> Unit,
@@ -241,6 +243,8 @@ internal fun AssistantScreen(
         if (!searchOpen) changeSearch(AssistantSearch(""))
         onAttachSheetOpenChange(false)
     }
+    fun drawerClosed() = drawerState.isClosed && !drawerState.isAnimationRunning && drawerState.targetValue == DrawerValue.Closed &&
+        navigation.drawerWidth > 0 && drawerState.currentOffset == -navigation.drawerWidth.toFloat()
     val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
         when (control) {
             AssistantNavigationControl.OPEN_ATTACH -> onAttachSheetOpenChange(true)
@@ -249,6 +253,14 @@ internal fun AssistantScreen(
             AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
             AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
             AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
+            AssistantNavigationControl.OPEN_RUNTIME_FROM_THREADS -> return@navigate navigation.openRuntimeFromThreads(
+                uiState,
+                closeDrawer = {
+                    drawerState.close()
+                    drawerClosed() && search === drawnSearch
+                },
+                openRuntime = { onRuntimeSheetOpenChange(true) },
+            )
             AssistantNavigationControl.CLOSE_RUNTIME -> onRuntimeSheetOpenChange(false)
             AssistantNavigationControl.CLOSE_VOICE_INPUT ->
                 return@navigate onCloseVoice(uiState.voiceVisit, uiState)
@@ -265,8 +277,7 @@ internal fun AssistantScreen(
         voiceSheetState.targetValue == SheetValue.Expanded
     SideEffect {
         navigation.committed(uiState, {
-            val chatDrawn = drawerState.isClosed && navigation.drawerWidth > 0 &&
-                drawerPosition == -navigation.drawerWidth.toFloat()
+            val chatDrawn = drawerClosed()
             when {
                 !drawerSettled || search !== drawnSearch -> null
                 attachSheetState != null -> AssistantPanel.ATTACH.takeIf {
@@ -275,7 +286,7 @@ internal fun AssistantScreen(
                 voiceSheetState != null && uiState.canFillVoicePrompt -> AssistantPanel.VOICE_FALLBACK.takeIf {
                     voiceExpanded && chatDrawn && runtimeSheetState == null
                 }
-                runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
+                runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded && chatDrawn }
                 drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
                 chatDrawn && searchOpen -> AssistantPanel.SEARCH
                 chatDrawn -> AssistantPanel.CHAT
@@ -437,14 +448,13 @@ internal fun AssistantScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant,
                 )
+                val runtime = AssistantNavigationControl.OPEN_RUNTIME_FROM_THREADS
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClickLabel = AssistantNavigationControl.OPEN_RUNTIME.label) {
-                            scope.launch { drawerState.close() }
-                            onRuntimeSheetOpenChange(true)
-                        }
+                        .assistantControl(navigation, runtime, keyboardViewportBottom)
+                        .clickable(role = Role.Button, onClickLabel = runtime.label) { scope.launch { navigate(runtime) } }
                         .padding(horizontal = 24.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2245,11 +2255,17 @@ private fun RuntimeInfoBottomSheet(
     }
 }
 
-private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantScreenControl): Modifier =
+private fun Modifier.assistantControl(
+    navigation: AssistantScreenNavigation,
+    control: AssistantScreenControl,
+    visibleBottom: (() -> Int)? = null,
+): Modifier =
     onGloballyPositioned { coordinates ->
         navigation.placed(control) {
-            coordinates.isAttached && coordinates.size.width > 0 && coordinates.size.height > 0 && coordinates.boundsInRoot().let {
-                it.width >= coordinates.size.width && it.height >= coordinates.size.height
+            coordinates.isAttached && coordinates.size.width > 0 && coordinates.size.height > 0 && run {
+                val bounds = if (visibleBottom == null) coordinates.boundsInRoot() else coordinates.boundsInWindow()
+                bounds.width >= coordinates.size.width && bounds.height >= coordinates.size.height &&
+                    (visibleBottom == null || bounds.bottom <= visibleBottom())
             }
         }
     }

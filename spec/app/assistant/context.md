@@ -1440,9 +1440,12 @@ one empty local conversation only while there is no composer draft,
 attachment or attachment import, send, retry, or open voice input. The
 receipt waits for the drawer to close and the new chat and empty composer
 to be drawn. Earlier conversations stay intact. **Press Runtime status**
-opens its actual status sheet and **Press Close runtime status** returns
-to the same conversation. Each receipt waits for the destination to be
-drawn.
+opens the status sheet from chat or the fully visible button at the foot
+of Threads. The drawer must finish closing in the same visit before the
+sheet opens. A change of conversation or draft during that move stops it.
+The phone confirms only once the expanded sheet is drawn over the closed
+drawer. **Press Close runtime status** returns to the same conversation
+and draft.
 **Press Attach in the Assistant app** opens Actions. While it covers
 chat, only **Search chat** is offered to the agent, once the sheet is
 fully open. On a short screen or with larger text, Search chat stays
