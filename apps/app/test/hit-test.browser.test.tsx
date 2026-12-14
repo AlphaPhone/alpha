@@ -2635,6 +2635,7 @@ describe("Browser hit-test", () => {
         ? Response.json({ ...status, hostedNativeSourceProtocol: 1, hostedNativeEveningProtocol: 1 }) : response;
     } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
 
+    await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
     await actThin("Add to Workflows");
     const digest = page.getByRole("button", { name: "Scheduled digest", exact: true });
     await expect.element(digest).toBeEnabled();
