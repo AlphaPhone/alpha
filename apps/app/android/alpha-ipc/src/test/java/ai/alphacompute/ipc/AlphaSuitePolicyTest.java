@@ -3252,6 +3252,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(otherCarrier, menuOffer));
         assertNull(ThinNotesObservation.offer(browser, menuOffer.replace("Close menu", "Share")));
         assertNotNull(ThinNotesObservation.offer(browser, menuOffer.replace("Close menu", "Find in page")));
+        String fullMenu = menuOffer.replace("]}", """
+            ,{"role":"button","label":"New tab","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+             {"role":"button","label":"Find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c5"}]}
+            """);
+        assertEquals(4, ThinNotesObservation.offer(browser, fullMenu).controls().size());
+        assertNull(ThinNotesObservation.offer(otherCarrier, fullMenu));
+        assertNull(ThinNotesObservation.offer(browser, fullMenu.replace("New tab", "New private tab")));
+        assertNull(ThinNotesObservation.offer(browser, fullMenu.replace("\"button\",\"label\":\"New tab\"", "\"field\",\"label\":\"New tab\"")));
 
         String findOffer = offered.replace("browser-switcher", "browser-find").replace("Back to page", "Close find in page")
             .replace("\"role\":\"button\",\"label\":\"New tab\"", "\"role\":\"field\",\"label\":\"Find in page\"");
@@ -3320,6 +3328,7 @@ public final class AlphaSuitePolicyTest {
         assertTrue(ThinNotesObservation.retriesCalendarDay(calendar, offered.layer(), control.role(), control.label()));
         assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", "calendar-search")));
+        assertNotNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", "calendar-search").replace("Retry", "New event")));
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"button\"", "\"field\"")));
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }

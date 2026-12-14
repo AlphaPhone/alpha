@@ -690,7 +690,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
             <CalendarHeaderAction key={calendarsKey} aria-label="Calendars" {...calendarsControl}><Layers aria-hidden /></CalendarHeaderAction>
           ) : null}
-          {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" data-alpha-thin-control={!searching ? "calendar-new-event" : undefined} onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
+          {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" data-alpha-thin-control={newEventLayer} onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
         </CalendarHeader>
       </div>
       <div data-alpha-subview="calendar-list" inert={month || pageCovered} className="relative flex min-h-0 flex-1 flex-col">
@@ -1866,8 +1866,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const currentRow = editingEvent ? shown.find(e.target) : undefined;
   const editingRow = currentRow ?? (editingEvent ? shown.lastSeen(e.target) : undefined);
   const returnsToEvent = currentRow !== undefined && view.state?.open === currentRow.id;
-  const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0
-    && (view.state.overlay === "NoOverlay" || view.state.overlay === "Search");
+  const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0 && view.state.overlay === "NoOverlay";
   const thinEdit = (returnsToEvent || returnsToCalendar) && e.owner === viewOwner && currentRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
   const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? newEventLayer : undefined;
@@ -2014,7 +2013,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
       data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : reminderDraft ? reminderDraftLayer : undefined}
       data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={reminderDraft ? "" : undefined}
-      backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
+      backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
       {noAccess ? <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>No access</CalendarNotice> : null}

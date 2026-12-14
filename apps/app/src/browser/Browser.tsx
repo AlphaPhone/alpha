@@ -456,10 +456,11 @@ function useBrowserThinBindings({
     });
   };
   const bindNewTab = (button: HTMLButtonElement | null) => {
-    if (button === null || loadedPage === undefined) return;
+    const source = tabs.layer;
+    if (button === null || loadedPage === undefined || (source !== "Switcher" && source !== "Menu")) return;
     return thinScreenDestination(button, () => {
       const root = browserRootRef.current;
-      const before = root === null ? undefined : currentLoadedVisit(root, loadedPage, "Switcher")?.tabs;
+      const before = root === null ? undefined : currentLoadedVisit(root, loadedPage, source)?.tabs;
       if (before === undefined || !canOpenTab(before, "Normal")) return undefined;
       const started = openTab(before, "Normal");
       return (anchor) => {
@@ -695,7 +696,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   const edit = () => { setRefusal(undefined); setDraft((current) => ({ text: shownAddress ?? "", revision: current.revision + 1, page: addressTarget })); void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions); };
   const offered: BrowserMenuItem[] = [];
   if (native || can({ type: "reload" })) offered.push({ label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } });
-  if (canOpenTab(tabs, "Normal")) offered.push({ label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() });
+  if (canOpenTab(tabs, "Normal")) offered.push({ label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.(),
+    thin: menuInFront ? { layer: "browser-address", ref: bindNewTab } : undefined });
   if (canOpenTab(tabs, "Private")) offered.push({ label: "Private tab", name: "New private tab", icon: <PrivateMark aria-hidden className="size-5" />, onSelect: () => opening("Private")?.() });
   if (hasLibrary) offered.push({ label: booked ? "Bookmarked" : "Bookmark", icon: <Star fill={booked ? "currentColor" : "none"} />, disabled: !canBookmark, onSelect: chooseBookmark }, { label: "Library", name: "Library, bookmarks and history", icon: <Clock />, onSelect: openLibrary, thin: menuInFront ? { layer: "browser-library", ref: bindMenuDestination } : undefined });
   if (native) offered.push({ label: "Find in page", icon: <Search />, onSelect: () => void runtime.runPromise(openFindFromMenu(tab)), thin: menuInFront ? { layer: "browser-find", ref: bindFindOpen } : undefined });

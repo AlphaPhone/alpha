@@ -819,9 +819,9 @@ public final class ThinNotesObservation {
                     : !scanDocument && controls.length() > 1))) return null;
             if (fileScannedLinks && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (browserFailed && (!browser || controls.length() != 1)) return null;
-            if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
+            if (browserAddress && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > MAX_BROWSER_OTHER_TABS + 2)) return null;
-            if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
+            if ((browserMenu || browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
@@ -1003,7 +1003,7 @@ public final class ThinNotesObservation {
                     && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
                 boolean browserPositionLabel = label.stripLeading().regionMatches(true, 0, BROWSER_TAB_POSITION, 0, BROWSER_TAB_POSITION.length());
                 if (browserSwitcher && !browserPositionLabel && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
-                if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Find in page".equals(label)
+                if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "New tab".equals(label) || "Find in page".equals(label)
                     || "Library, bookmarks and history".equals(label)))) return null;
                 boolean browserFindStep = browser && BROWSER_FIND_STEPS.contains(label);
                 if (browserFind && !("field".equals(role) && "Find in page".equals(label))

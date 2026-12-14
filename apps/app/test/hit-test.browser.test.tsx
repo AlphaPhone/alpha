@@ -6459,6 +6459,17 @@ describe("Browser hit-test", () => {
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
+    expect(JSON.stringify(thinOffer())).not.toContain("zzzz");
+    await actThin("New event");
+    await expect.element(page.getByRole("group", { name: "Calendar draft", exact: true })).toBeVisible();
+    await actThin("Title", "Draft from search");
+    expect(JSON.stringify(thinOffer())).not.toContain("Draft from search");
+    await actThin("Back to calendar");
+    await expect.element(page.getByRole("button", { name: "Resume event draft", exact: true })).toBeEnabled();
+    expect(thinOffer()?.layer).toBe("calendar-day");
+    expect([calendar.calendar.phoneSaves, calendar.calendar.writes]).toEqual([0, []]);
+    await actThin("Search events");
+    await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByRole("button", { name: "Reset event search", exact: true })).toBeVisible();
     await actThin("Reset event search");
     await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
@@ -9781,7 +9792,7 @@ describe("Browser hit-test", () => {
       const offered = thinOffer();
       const labels = layer === "browser-page" ? ["Edit address", label, "Menu"]
         : layer === "browser-switcher" ? [label, "New tab"]
-          : layer === "browser-menu" ? ["Close menu", label, "Find in page"] : [label];
+          : layer === "browser-menu" ? ["Close menu", "New tab", label, "Find in page"] : [label];
       expect(offered).toMatchObject({ view: "browser", layer });
       expect(offered?.controls.map(({ role, label }) => ({ role, label }))).toEqual(labels.map((label) => ({ role: "button", label })));
       expect(offered?.controls.every(({ id }) => typeof id === "string")).toBe(true);
@@ -9874,6 +9885,7 @@ describe("Browser hit-test", () => {
     await openMenu();
     await expect.element(menuPanel.getByRole("button", { name: "Reload page", exact: true })).toHaveFocus();
     const earlierClose = thinOffer()?.controls.find(({ label }) => label === "Close menu")?.id;
+    const earlierNewTab = thinOffer()?.controls.find(({ label }) => label === "New tab")?.id;
     await closeMenuAsOwner();
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(before);
@@ -9881,11 +9893,18 @@ describe("Browser hit-test", () => {
     await menu.click();
     await expect.element(menuPanel).toBeVisible();
     expect(thinBridge()?.perform(earlierClose ?? "")).toBe("refused");
+    expect(earlierNewTab).toBeTypeOf("string");
+    expect(thinBridge()?.perform(earlierNewTab ?? "")).toBe("refused");
     await actThin("Close menu");
     await expect.element(menuPanel).not.toBeInTheDocument();
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(before);
 
+    await openMenu();
+    await actThin("New tab");
+    await expect.element(address).toHaveValue("");
+    expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-address" });
+    await returnToLoaded();
     const findMenu = menuPanel.getByRole("button", { name: "Find in page", exact: true });
     const findBar = page.getByRole("search", { name: "Find in page", exact: true });
     const findField = findBar.getByRole("searchbox", { name: "Find in page", exact: true });

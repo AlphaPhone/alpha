@@ -12,7 +12,7 @@ type BrowserMenuRow = {
 };
 
 export type BrowserMenuItem = BrowserMenuRow & (
-  | { onSelect: () => void; disabled?: boolean; reason?: never; thin?: { readonly layer: "browser-library" | "browser-find"; readonly ref: Ref<HTMLButtonElement> } }
+  | { onSelect: () => void; disabled?: boolean; reason?: never; thin?: { readonly layer: "browser-library" | "browser-find" | "browser-address"; readonly ref: Ref<HTMLButtonElement> } }
   | { reason: string; onSelect?: never; disabled?: never; thin?: never }
 );
 
