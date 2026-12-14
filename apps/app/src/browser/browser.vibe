@@ -379,11 +379,15 @@ effect function went(tab: number, load: number, way: Address.Way): PageEvent!!(T
     if (!s.native.includes(tab) && !(try tellTabs({ type: "load", tab }))) return failed
     try made(tab, Tabs.kindOf(s, tab))
     const id = idOf(tab)
-    if (way === "Address" || way === "Query") {
+    const current = try (try Tabs.Machine).get()
+    if (!current.open.includes(tab) || !current.native.includes(tab) || (host.web === undefined && !host.session.has(id))) return failed
+    const now = try pageOf(tab)
+    if (now.phase !== "Loading" || now.load !== load) return failed
+    if (way === "Address" || way === "Query" || (way === "Again" && !s.native.includes(tab))) {
       const aimed = try (try Pages).aimed(tab)
       if (Option.isNone(aimed)) return failed
       if (host.web === undefined) {
-        host.session.beginNavigation(id, aimed.value)
+        if (host.session.beginNavigation(id, aimed.value) === undefined) return failed
         try hosted("navigate", (plugin, session) => plugin.navigate({ session, id, url: aimed.value }))
       } else if (!(try sync(() => host.web?.navigate(id, load, aimed.value)))) return failed
     } else {
