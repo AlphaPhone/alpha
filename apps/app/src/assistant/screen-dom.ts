@@ -90,9 +90,9 @@ export function layerVisit(root: Element): number | undefined {
   if (Observer === undefined) return undefined;
   let visit = 0;
   const observer = new Observer((changes) => { visit += changes.length; });
-  observer.observe(root, { attributes: true, attributeFilter: root.hasAttribute("data-alpha-subview")
-    ? ["data-state", "hidden", "data-alpha-thin-layer", "data-alpha-subview", "inert", "aria-hidden"]
-    : ["data-state", "hidden", "data-alpha-thin-layer"] });
+  const attributeFilter = ["data-state", "hidden", "data-alpha-thin-layer", "data-screen-observe-only"];
+  if (root.hasAttribute("data-alpha-subview")) attributeFilter.push("data-alpha-subview", "inert", "aria-hidden");
+  observer.observe(root, { attributes: true, attributeFilter });
   const current = () => { visit += observer.takeRecords().length; return visit; };
   layerVisits.set(root, current);
   return current();

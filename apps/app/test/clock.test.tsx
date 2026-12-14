@@ -779,8 +779,15 @@ describe("Clock journeys", () => {
     return { runtime, remote, saved, records, alarm, settings, fillLabel, visit, waitFor, startMs, edit };
   }
 
-  it('Retires label approval when a saved alarm loses its settings (spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded")', async () => {
+  it('Retires label, save and discard approvals when a saved alarm loses its settings (spec/app/clock/alarms.md, "Ask Alpha can review a saved alarm only while it is idle and its settings are loaded")', async () => {
     const { records, alarm, settings, fillLabel, visit, remote, startMs } = await openBlankAlarm();
+    await pressOnTop("Increase minute");
+    const request = (label: string) => screenVisit(screenShown("clock", 1, false, true, false), `Press ${label}`);
+    const edits = ["Save", "Cancel"].map((label) => ({
+      operation: { type: "screen_press", label } satisfies ScreenOperation,
+      before: request(label),
+    }));
+    for (const { operation, before } of edits) expect(screenRunNow(operation, false, before)).toBe("ControlNeedsReview");
     const original = visit();
     expect(screenRunNow(fillLabel, false, original)).toBe("ControlNeedsReview");
     await drawn(() => records.deleteAlarm(alarm.id));
@@ -798,6 +805,10 @@ describe("Clock journeys", () => {
     await drawn(() => records.setAlarm(alarm.id, settings));
     expect(screenRunNow(fillLabel, true, original)).toBe("ControlNotRun");
     expect(screenRunNow(fillLabel, false, visit())).toBe("ControlNeedsReview");
+    for (const { operation, before } of edits) {
+      expect(screenRunNow(operation, true, before)).toBe("ControlNotRun");
+      expect(screenRunNow(operation, false, request(operation.label))).toBe("ControlNeedsReview");
+    }
     expect(remote.puts).toBe(0);
   });
 
