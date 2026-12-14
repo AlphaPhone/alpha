@@ -6,6 +6,7 @@
       "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
       "CALENDAR",
       "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+      "DRIVE_READ", "DRIVE_EDIT", "DRIVE_ORGANIZE", "DRIVE_SHARE",
       "DRIVE_SHOW_DRIVE", "DRIVE_LIST_FILES", "DRIVE_SEARCH_FILES", "DRIVE_GET_FILE_METADATA", "DRIVE_READ_FILE",
       "DRIVE_LIST_COMMENTS", "DRIVE_LIST_PERMISSIONS", "DRIVE_LIST_ACCESS_PROPOSALS", "DRIVE_STORAGE_QUOTA",
       "DRIVE_CREATE_DOC", "DRIVE_CREATE_SHEET", "DRIVE_CREATE_SLIDE", "DRIVE_EDIT_DOC", "DRIVE_EDIT_SHEET", "DRIVE_EDIT_SLIDE", "DRIVE_ADD_COMMENT",
@@ -40,10 +41,6 @@
       "INBOX_SNOOZE": "Snoozing stays with the owner's Inbox controls.",
       "INBOX_SUMMARIZE": "The assistant starts an Inbox summary with Alpha's Inbox read action.",
       "INBOX_TRIAGE": "The owner's Inbox controls handle triage.",
-      "DRIVE_READ": "The assistant uses the promoted per-operation Google Drive read actions.",
-      "DRIVE_EDIT": "The assistant uses the promoted per-operation Google Docs, Sheets, and Slides edit actions.",
-      "DRIVE_ORGANIZE": "The assistant uses the promoted per-operation Google Drive organization actions.",
-      "DRIVE_SHARE": "The assistant uses the promoted per-operation Google Drive sharing and access actions.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
     }
   },

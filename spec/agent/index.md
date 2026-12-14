@@ -553,6 +553,10 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
 `REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
 `SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's resident actions.
+Eliza checks the Drive category and the individual action together.
+The phone and Mac grant `DRIVE_READ`, `DRIVE_EDIT`, `DRIVE_ORGANIZE`
+and `DRIVE_SHARE` for that check. Direct calls to those four categories
+cannot read or change Drive data.
 The 30 promoted `DRIVE_*` actions cover navigation, eight reads and 21
 mutations. Copying as a shortcut uses `DRIVE_COPY_FILE`. Every data read
 or change requires an owner tap on the exact, current phone review card.
@@ -676,6 +680,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
   "CALENDAR",
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+  "DRIVE_READ", "DRIVE_EDIT", "DRIVE_ORGANIZE", "DRIVE_SHARE",
   "DRIVE_SHOW_DRIVE", "DRIVE_LIST_FILES", "DRIVE_SEARCH_FILES", "DRIVE_GET_FILE_METADATA", "DRIVE_READ_FILE",
   "DRIVE_LIST_COMMENTS", "DRIVE_LIST_PERMISSIONS", "DRIVE_LIST_ACCESS_PROPOSALS", "DRIVE_STORAGE_QUOTA",
   "DRIVE_CREATE_DOC", "DRIVE_CREATE_SHEET", "DRIVE_CREATE_SLIDE", "DRIVE_EDIT_DOC", "DRIVE_EDIT_SHEET", "DRIVE_EDIT_SLIDE", "DRIVE_ADD_COMMENT",
