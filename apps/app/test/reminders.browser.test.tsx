@@ -475,7 +475,6 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
     await expect.poll(() => id(label)).toBeDefined();
     const handle = id(label) ?? "";
     const outcome = bridge()?.perform(handle, value);
-    // A search across 200 reminders can take the bridge's full four-second readback window.
     await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome, { timeout: 4_000 }).toBe("applied");
   };
   const firstPosition = "Open reminder in position 1";
