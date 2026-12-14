@@ -820,7 +820,7 @@ function bootPrototype(config = {}) {
       const name = native ? el.dataset.nativeControl : (el.getAttribute("aria-label") || labelled || el.labels?.[0]?.innerText ||
         el.querySelector(".home-tile-label,.list-row-title")?.innerText || el.placeholder || el.innerText || el.title || "").replace(/\s+/g, " ").trim();
       if (!name || name.length > 120 || (field && /password|passcode|recovery|verification code|one.time code|secret|private key|card number|security code|\bpin\b|token|api key/i.test(name + " " + action))) continue;
-      const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]');
+      const disabled = el.matches(':disabled,[readonly],[aria-disabled="true"]') || el.closest("[data-screen-observe-only]") !== null;
       if (native && controls.length >= limit) break;
       const choice = native && !field && (S.view === "Settings" || S.view === "Workflows" || action === "phone-filter" ||
         action === "clk-ed-day" || action === "clk-ed-vibrate" || action === "clk-ed-choice-pick");

@@ -31,6 +31,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
   }
 
   const status = seenLabels[seen(shelf.online, resState)];
+  // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
   const canStart = resident.can({ type: "start", found: false, origin: "ByOwner" }, "SignInChange");
   const canRetryStop = resident.can({ type: "retryStop" }, "SignInChange");
   const canArchive = records.can({ type: "archive", review: recState.review.ticket, reviewing, held });
@@ -45,6 +46,9 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
         {ownerIsAsked(resState) ? (
           <Button
             size="sm"
+            data-story='spec/app/account/index.md, "Story: Have the agent running"'
+            data-quint="start"
+            data-screen-observe-only=""
             disabled={!canStart}
             onClick={() => { void resident.send({ type: "start", found: false, origin: "ByOwner" }, From.signInChange); }}
           >

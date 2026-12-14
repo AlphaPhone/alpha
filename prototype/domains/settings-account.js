@@ -485,7 +485,10 @@ function renderAccountOverview(S) {
       <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Kept on-device records: ${rec.count} items</div>
       ${rec.archiveUnconfirmed ? ui.banner({ id: "account-archive-unconfirmed", variant: "warn", text: "Archive unconfirmed. Restart your phone." }) : ""}
       <div class="sys-inline-actions">
-        ${agentStatus === "Stopped" || agentStatus === "Offline" ? ui.button({ label: "Start agent", size: "sm", variant: "primary", act: "acct-agent-start", id: "acct-agent-start-btn" }) : ""}
+        ${agentStatus === "Stopped" || agentStatus === "Offline" ? ui.button({
+          label: "Start agent", size: "sm", variant: "primary", act: "acct-agent-start", id: "acct-agent-start-btn",
+          attrs: { "data-story": 'spec/app/account/index.md, "Story: Have the agent running"', "data-quint": "start", "data-screen-observe-only": "" },
+        }) : ""}
         ${agentStatus === "Recovering" ? ui.button({ label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn" }) : ""}
         ${reviewable ? ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" }) : ""}
       </div>

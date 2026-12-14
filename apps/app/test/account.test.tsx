@@ -1523,7 +1523,7 @@ describe("Account", () => {
   });
 
   it("reviews and archives kept records after an agent storage failure and renders Account sheet UI (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {
-    const { alpha, scene, runtime, advance } = await bootAccount({
+    const { alpha, scene, runtime, advance, container } = await bootAccount({
       signedIn: true,
       agentState: "failed",
       agentFailure: "storage",
@@ -1555,7 +1555,17 @@ describe("Account", () => {
       await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "StartFailed" && r.tries === tries + 1);
     }
     expect(scene.agentStartFailuresLeft).toBe(0);
-    await vi.waitFor(() => expect(button("Start agent")).toBeTruthy());
+    await vi.waitFor(() => expect(button("Start agent")?.disabled).toBe(false));
+
+    // spec/app/account/outside.md, "The agent starts nothing in the account, and a card only opens the owner's own screen"
+    container.setAttribute("data-alpha-shell-page", "");
+    const account = screenShown("settings", 1, false, true, false, "Press Start agent");
+    expect(account?.description.controls.find(({ label }) => label === "Start agent")).toMatchObject({ role: "button", disabled: true });
+    const visit = screenVisit(account, "Press Start agent");
+    expect(screenRunNow({ type: "screen_press", label: "Close Account" }, false, visit)).toBe("ControlRunsNow");
+    const start = { type: "screen_press", label: "Start agent" } as const;
+    expect(screenRunNow(start, false, visit)).toBe("ControlNotRun");
+    expect(screenRunNow(start, true, visit)).toBe("ControlNotRun");
     await press("Start agent");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
     expect(scene.agentState).toBe("running");
