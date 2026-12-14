@@ -130,13 +130,16 @@ effect function readGoogleAccounts(check: number, requestedBy: number | undefine
   const shelf = try AccountShelf
   const machine = try Google.Machine
   const consent = try GoogleConsent
-  const owner = shelf.snapshot().identity
   const refused: Google.Event = { type: "listed", ticket: check, ok: false, links: [] }
   // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
   const session = try Session.Machine
+  if (requestedBy !== undefined && (try session.get()).store.status === "Loading") {
+    try Stream.runHead(Stream.filter(session.changes, (state) => state.store.status !== "Loading" || Session.currentSignIn(state) !== requestedBy))
+  }
   const bound = try session.get()
   const signIn = Session.currentSignIn(bound)
   if (requestedBy !== undefined && requestedBy !== signIn) return refused
+  const owner = shelf.snapshot().identity
   if (owner === undefined || signIn <= 0 || bound.account !== owner.id || bound.authority !== authorityOf(owner) ||
       !Google.canListed(try machine.get(), check)) return refused
   let heldForLease = false
