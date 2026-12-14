@@ -1821,7 +1821,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"
-  it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
+  it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.workflows.catalogGeneration = 1;
