@@ -1,6 +1,6 @@
 // spec/kit/read.md, "Story: Read from outside"; spec/app/account/index.md, "Story: Have the agent running"; spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "A request or stream Alpha stops waiting for is withdrawn from the phone, and may still have reached the agent"; spec/app/platform/index.md, "A failed view request is recorded by its step and a fingerprint of its id, never by its path or body"; spec/app/platform/feed.md, "Story: Follow what my agent does on my screen"
 import { type DeviceOperation, type DeviceOperationType, type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame, type TurnResult, NOT_DISPATCHED, RuntimeRequestError, createRuntimeJsonClient, readResult } from "@elizaos/agent"
-import { BridgeUnavailable } from "@elizaos/os-bridges"
+import { BridgeUnavailable, MalformedReply, rejectionCode } from "@elizaos/os-bridges"
 import type { AgentEvent, AgentMethod, AgentRecoveryArchive, AgentRecoveryReview, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin, ScheduledMessagesReviewOutcome, ScheduledMessagesReviewSelection } from "@elizaos/os-bridges"
 import { type ViewStep, agentStatusOf, chunkTaken, deliveryOf, fingerprintWritten, replied } from "../../gen/app__platform.effect.vibe"
 import { Machine as Feed, type FrameKind, machine as feedMachine } from "../../gen/app__platform__feed.effect.vibe"
@@ -102,6 +102,8 @@ export type Runtime = ReturnType<typeof createRuntimeJsonClient>
  */
 export interface Reached extends Remote {
   readonly runtime: Runtime
+  /** A remote request received no answer. Local hosts have no agent transport to monitor. */
+  readonly unanswered?: Stream.Stream<void>
   /**
    * The agent's live events of `topic` for this page, as eliza's agent sends them: `view` the steps it takes on the
    * screen whose client id is `clientId`, each step's frame, and `voice` each transcript event, until the reader stops.
@@ -151,6 +153,32 @@ export function wire<Wire>() {
 
 /** How long eliza's client waits for a stopped agent to run, between two looks at it, and for one answer. */
 const waits = { startupTimeoutMs: 30_000, pollMs: 250, requestTimeoutMs: 10_000 }
+
+// spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+/** Observe only the wait for a reply or stream head. Keep the subscriber from dispatch, so a new launch never hears the old one's failures. */
+function requestWatch() {
+  const listeners = new Set<() => void>()
+  const unanswered = Stream.callback<void>((queue) => acquireRelease(sync(() => {
+    const notify = () => { Queue.offerUnsafe(queue, undefined) }
+    listeners.add(notify)
+    return notify
+  }), (notify) => sync(() => { listeners.delete(notify) })))
+  effect function observe<A, E, R>(request: A!E!R): A!E!R {
+    const current = [...listeners]
+    return try Effect.tapError(request, (failure) => sync(() => {
+      if (failure instanceof Unreachable) {
+        const cause = failure.cause
+        const code = rejectionCode(cause)
+        if (cause instanceof MalformedReply || (code !== undefined && code !== "Broken")) return
+        if (typeof cause === "object" && cause !== null && "kind" in cause && cause.kind === "aborted") return
+      } else if (!Cause.isTimeoutError(failure)) return
+      for (const notify of current) if (listeners.has(notify)) notify()
+    }))
+  }
+  return { unanswered, observe }
+}
+
+type Observe = ReturnType<typeof requestWatch>["observe"]
 
 schema Health { readonly ready: boolean }
 
@@ -224,10 +252,10 @@ const naming = (request: HttpClientRequest.HttpClientRequest, headers: RuntimeRe
  * eliza's bridge to an agent that `direct` reaches over HTTP: it is running once its health route says it is ready,
  * and nothing on this side can start it.
  */
-function httpBridge(direct: Wired): RuntimeJsonBridge {
+function httpBridge(direct: Wired, healthService: Wired): RuntimeJsonBridge {
   const status = (): Promise<RuntimeStatus> => runPromise(effect {
     return effect {
-      const health = try Schema.decodeUnknownEffect(Health)(try direct.call(HttpClientRequest.get("/api/health")))
+      const health = try Schema.decodeUnknownEffect(Health)(try healthService.call(HttpClientRequest.get("/api/health")))
       return { available: true, state: health.ready ? "running" as const : "starting" as const }
     } catch () => ({ available: true, state: "starting" as const })
   })
@@ -250,10 +278,11 @@ function httpBridge(direct: Wired): RuntimeJsonBridge {
  * stream that is not a POST) goes to `direct`. A refusal carries the reason eliza's client read from its body, the
  * `error` it names, as the wallet's sentence for the owner is.
  */
-function over(bridge: RuntimeJsonBridge, direct: Remote, feed: Reached["feed"], life: Life): Reached {
+function over(bridge: RuntimeJsonBridge, direct: Remote, feed: Reached["feed"], life: Life, unanswered: Stream.Stream<void>): Reached {
   const runtime = createRuntimeJsonClient({ bridge: () => bridge, ...waits })
   return {
     runtime,
+    unanswered,
     feed,
     life,
     call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
@@ -333,8 +362,10 @@ function reachedOnly(direct: Wired): Life {
 /** The agent over HTTP at `base`: in a browser the page's own `/agent`, which the dev server answers, adding the token the page never holds. */
 export function agentAt(base: string) {
   return Layer.effect(Agent, effect {
-    const direct = try remoteAt(base)
-    return over(httpBridge(direct), direct, unfed, reachedOnly(direct))
+    const { observe, unanswered } = requestWatch()
+    const direct = try remoteAt(base, observe)
+    const health = try remoteAt(base)
+    return over(httpBridge(direct, health), direct, unfed, reachedOnly(health), unanswered)
   })
 }
 
@@ -427,26 +458,34 @@ effect function opened(plugin: ElizaAgentPlugin, route: AgentRoute): Opened!(Uns
   return { status: head.status, headers: head.headers, body, text: Stream.mkString(Stream.decodeText(body)) }
 }
 
+/** The phone's first answer, before the runtime client collapses unsent and unanswered calls to the same error. */
+effect function waitForReply<A, R>(observe: Observe, asked: A!(Unsent | Unreachable)!R): A!(Unsent | Unreachable)!R {
+  return observe(timeout(asked, patience)) catch effect (cause) => match (cause) {
+    when Unsent: throw cause;
+    when Unreachable: throw cause;
+    default: throw new Unreachable({ cause });
+  }
+}
+
+function phoneRequest(plugin: ElizaAgentPlugin, observe: Observe, route: AgentRoute) {
+  const id = fresh()
+  return waitForReply(observe, onInterrupt(
+    tryPromise({ try: () => asAgentAnswers(plugin, { ...route, id }), catch: undelivered }),
+    () => ignore(tryPromise(() => plugin.abort({ id }))),
+  ))
+}
+
 /** The plugin as a `Remote`, for what eliza's client does not carry. */
-function plugged(plugin: ElizaAgentPlugin): Remote {
+function plugged(plugin: ElizaAgentPlugin, observe: Observe): Remote {
   return {
     effect call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
-      const route = try relayed(request)
-      const id = fresh()
-      const asked = onInterrupt(tryPromise({ try: () => asAgentAnswers(plugin, { ...route, id }), catch: undelivered }), () => ignore(tryPromise(() => plugin.abort({ id }))))
-      const answered = timeout(asked, patience) catch effect (cause) => match (cause) {
-        when Unsent: throw cause;
-        default: throw new Unreachable({ cause });
-      }
+      const answered = try phoneRequest(plugin, observe, try relayed(request))
       if (!replied(answered.status)) throw refusal(answered.status, undefined, undefined, answered.data === undefined || answered.data === null ? undefined : JSON.stringify(answered.data))
       return answered.data
     },
     events(request: HttpClientRequest.HttpClientRequest, listening?: Listening) {
       return Stream.unwrap(effect {
-        const { status, headers, body } = timeout(opened(plugin, try relayed(request)), patience) catch effect (cause) => match (cause) {
-          when Unsent: throw cause;
-          default: throw new Unreachable({ cause });
-        }
+        const { status, headers, body } = try waitForReply(observe, opened(plugin, try relayed(request)))
         if (!replied(status)) throw refusal(status, headers["retry-after"])
         return sse(body, listening)
       })
@@ -484,22 +523,13 @@ function routed(input: { readonly path: string; readonly method: "GET" | "POST";
 }
 
 /** eliza's bridge to the agent the phone runs, over eliza's own client of the `ElizaAgent` plugin, which decodes each answer. */
-function pluginBridge(plugin: ElizaAgentPlugin): RuntimeJsonBridge {
+function pluginBridge(plugin: ElizaAgentPlugin, observe: Observe): RuntimeJsonBridge {
   return {
     status: async () => statusOf(await plugin.getStatus()),
     start: async () => taken(await plugin.start()),
     restart: async () => statusOf(await plugin.restart()),
-    request: (input) => {
-      const id = fresh()
-      return runPromise(timeout(
-        onInterrupt(
-          tryPromise({ try: () => asAgentAnswers(plugin, { ...routed(input), id }), catch: undelivered }),
-          () => ignore(tryPromise(() => plugin.abort({ id }))),
-        ),
-        patience,
-      ))
-    },
-    requestStream: (input, signal) => framed(opened(plugin, routed(input)), signal),
+    request: (input) => runPromise(phoneRequest(plugin, observe, routed(input))),
+    requestStream: (input, signal) => framed(waitForReply(observe, opened(plugin, routed(input))), signal),
   }
 }
 
@@ -591,7 +621,8 @@ function fed(plugin: ElizaAgentPlugin, topic: AgentTopic, clientId: string | und
  */
 export const relayedAgent = Layer.sync(Agent, () => {
   const { plugin, automatic, owner } = client()
-  return over(pluginBridge(plugin), plugged(plugin), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin, automatic, owner))
+  const { observe, unanswered } = requestWatch()
+  return over(pluginBridge(plugin, observe), plugged(plugin, observe), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin, automatic, owner), unanswered)
 })
 
 /** What a form the agent asked to open with the owner's draft came to: applied when it opened or when another unsaved draft held it, refused as not dispatched when it could not open, and nothing when the operation takes no such result. */

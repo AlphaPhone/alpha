@@ -145,10 +145,10 @@ export interface Wired extends Remote {
   open(request: HttpClientRequest.HttpClientRequest): Opened!Unreachable
 }
 
-/** The service at `base`, reached through whatever `HttpClient` the platform gives: fetch in a browser, a fake in tests. */
-export effect function remoteAt(base: string): Wired!!HttpClient.HttpClient {
+/** The service at `base` through the platform's HTTP client. `observe` watches only the wait for a response head. */
+export effect function remoteAt(base: string, observe: (read: Opened!Unreachable) => Opened!Unreachable = (read) => read): Wired!!HttpClient.HttpClient {
   const client = HttpClient.mapRequest(try HttpClient.HttpClient, HttpClientRequest.prependUrl(base))
-  effect function open(request: HttpClientRequest.HttpClientRequest): Opened!Unreachable {
+  effect function readHead(request: HttpClientRequest.HttpClientRequest): Opened!Unreachable {
     const response = timeout(client.execute(request), patience) catch effect (cause) => { throw new Unreachable({ cause }) }
     return {
       status: response.status, headers: response.headers,
@@ -156,6 +156,7 @@ export effect function remoteAt(base: string): Wired!!HttpClient.HttpClient {
       text: mapError(response.text, (cause) => new Unreachable({ cause })),
     }
   }
+  const open = (request: HttpClientRequest.HttpClientRequest) => observe(readHead(request))
   effect function answered(request: HttpClientRequest.HttpClientRequest): Opened!(Unreachable | Refused) {
     const opened = try open(request)
     if (!replied(opened.status)) throw refusal(opened.status, opened.headers["retry-after"], undefined, try (opened.text |> timeout(%, patience) |> Effect.orElseSucceed(%, () => "")))

@@ -41,6 +41,7 @@ import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } f
 import { engagements } from "../src/update/activity.vibe";
 import { button, closeAll, drawn, fill, press, pressOnTop, seen, typeInto, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
+import { rejection } from "./fakes/phone.ts";
 
 const typedCode = Schema.decodeUnknownSync(SignIn.Schemas.SecretCode);
 
@@ -3306,6 +3307,61 @@ describe("Account", () => {
     scene.emitAgentStatus?.({ available: true, epoch: 3, requestBodyLimit: 1_048_576, state: "running" });
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
     expect(scene.agentStartCalls).toBe(1);
+  });
+
+  // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+  it.each(["request", "stream"])('checks an unanswered agent %s without waiting for a status report (spec/app/account/index.md, "Story: Come back after a failure")', async (kind) => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound");
+    const agent = await alpha.runtime.runPromise(Agent);
+    scene.agentRequest = () => {
+      scene.agentState = "failed";
+      return Promise.reject(rejection("Broken"));
+    };
+    scene.agentStreamEnd = () => {
+      scene.agentState = "failed";
+      return "error";
+    };
+    const pending = kind === "stream" ? agent.runtime.stream("/api/chat", {}) : agent.runtime.request("/api/agents");
+    await expect(pending).rejects.toThrow("TransportFailed");
+    await vi.waitFor(async () => expect(await runtime.runPromise(Resident.Machine.use((m) => m.get()))).toMatchObject({
+      phase: "Down", why: "FoundDead", liveness: { ticket: 1 }, checkPending: false,
+    }));
+    await advance(3_000);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  it('ignores agent refusals, aborted streams and unanswered requests from a previous launch (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound");
+    const agent = await alpha.runtime.runPromise(Agent);
+    const read = () => agent.runtime.request("/api/agents");
+    const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    scene.agentRequest = () => Promise.resolve({ status: 503, data: { error: "TransportFailed" } });
+    await expect(read()).rejects.toMatchObject({ status: 503 });
+    for (const code of ["Busy", "Restarted"]) {
+      scene.agentRequest = () => Promise.reject(rejection(code));
+      await expect(read()).rejects.toThrow("TransportFailed");
+    }
+    scene.agentStreamEnd = () => "aborted";
+    await expect(agent.runtime.stream("/api/chat", {})).rejects.toThrow("TransportFailed");
+    await advance(10_000);
+    expect((await resident()).liveness.ticket).toBe(0);
+
+    const sent = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<never>();
+    scene.agentRequest = () => { sent.resolve(); return delayed.promise; };
+    const previous = expect(read()).rejects.toThrow("TransportFailed");
+    await sent.promise;
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.forSignIn);
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.launch === 2);
+    delayed.reject(rejection("Broken"));
+    await previous;
+    await advance(10_000);
+    expect(await resident()).toMatchObject({ phase: "Up", liveness: { ticket: 0 }, checkPending: false });
   });
 
   // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
