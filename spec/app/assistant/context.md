@@ -1045,7 +1045,7 @@ new normal tab at its blank Address editor, keeping the previous tabs and
 their pages. Close menu and Back to page from the Library return to the
 same tab and visit. Only the loaded page offers Find in page, whose
 search field and Close find in page stay bound to that page.
-In the launcher and standalone Browser on Android, a fully visible
+In the launcher and standalone Browser renderer on Android, a fully visible
 [tab card](../browser/index.md) can open a settled blank tab or a
 retained secure page. A saved page waiting to load stays unavailable.
 When the signed Browser offers both Previous match
@@ -1070,7 +1070,9 @@ the new blank tab when explicitly opened. From the tab switcher it can
 [choose another retained page](../browser/index.md) by the position of a
 fully visible card. Both normal pages must still have permission, and the
 same loaded page must appear again without a new navigation. The offer
-omits titles and addresses. A switcher with private tabs is withheld.
+omits titles and addresses. A blank tab cannot be the source or target
+of a signed native tab pick. Any private tab withholds both the Tabs
+button and the switcher from Ask Alpha.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.

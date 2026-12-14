@@ -464,8 +464,8 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
   };
 }
 
-/** Press a hardware button, as Alpha's Android host does: Back reaches the page only while the page says it can go back, and is Home otherwise. */
+/** Android hands Back to a ready standalone task or a page with a step to take. */
 export function pressButton(button: "back" | "home") {
-  const back = button === "back" && document.documentElement.dataset.alphaCanGoBack === "true";
+  const back = button === "back" && (document.documentElement.dataset.alphaCanGoBack === "true" || document.querySelector("[data-alpha-app-back]"));
   window.dispatchEvent(new Event(back ? "alpha-back" : "launcher-home"));
 }

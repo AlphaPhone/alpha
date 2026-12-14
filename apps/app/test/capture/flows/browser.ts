@@ -203,11 +203,11 @@ export const browser: AreaFlows = {
         await shot("suggestions narrowed as I type");
         await page.getByLabel("Address", { exact: true }).fill("https://owner:example@private.example");
         await page.getByLabel("Address", { exact: true }).press("Enter");
-        await page.getByRole("alert").first().waitFor();
+        await page.getByRole("alert").filter({ hasText: "Remove the username or password from this address." }).waitFor();
         await shot("an address with a password is refused");
         await page.getByLabel("Address", { exact: true }).fill(`https://news.example/${"a".repeat(8200)}`);
         await page.getByLabel("Address", { exact: true }).press("Enter");
-        await told(page, "This address is too long.");
+        await page.getByRole("alert").filter({ hasText: "Address too long" }).waitFor();
         await shot("an address too long is refused");
         await tap(page, "Cancel editing");
         await go(page, "news.example/on-device-agents");
@@ -218,12 +218,13 @@ export const browser: AreaFlows = {
         await page.getByRole("progressbar", { name: "Loading website" }).waitFor();
         await shot("a search under way");
         await release(capture);
+        const results = page.locator("[data-fake-browser-page]");
+        await results.getByText("keys in hardware", { exact: true }).waitFor();
         await go(page, "on device agents");
-        await shown(page);
-        await page.waitForTimeout(500);
+        await results.getByText("on device agents", { exact: true }).waitFor();
         await shot("words typed become a search");
         await press("back");
-        await shown(page);
+        await results.getByText("keys in hardware", { exact: true }).waitFor();
         await shot("Back: the page before");
       },
     },

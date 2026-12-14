@@ -2700,6 +2700,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
+  // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
   it(`Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/sheet.md, "Story: See a workflow's history")`, async () => {
     await page.viewport(390, 844);
     const workflows = { ...scene(), phone: true };
@@ -2739,6 +2740,11 @@ describe("Browser hit-test", () => {
     await expect.element(monthly).toBeVisible();
     const back = page.getByRole("button", { name: "Back", exact: true });
     await expect.element(back).not.toBeInTheDocument();
+    workflows.launcher.refuseNextFinish = true;
+    await opened.alpha.back();
+    const afterRefusal = await opened.alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+    expect([workflows.launcher.refuseNextFinish, workflows.launcher.finishedTasks, afterRefusal.trail]).toEqual([false, 0, ["Workflows"]]);
+    await expect.element(monthly).toBeVisible();
     await opened.alpha.back();
     await expect.poll(() => workflows.launcher.finishedTasks).toBe(1);
     await actThin("Filter workflows");
@@ -7487,7 +7493,8 @@ describe("Browser hit-test", () => {
     }
     await photosView.close();
 
-    const settings = { ...scene(), phone: true };
+    const settings = { ...scene(), phone: true, image: true };
+    settings.launcher.standalone = true;
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
     const networkName = "Fixture private Wi-Fi";
     settings.settings.networks = settings.settings.networks.map((network) => ({ ...network, ssid: networkName }));
@@ -7527,7 +7534,7 @@ describe("Browser hit-test", () => {
         return { ok };
       },
     });
-    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
+    const settingsView = await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
       if (request.method !== "GET") settingsCloudWrites += 1;
       if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") {
         settingsConnectionReads += 1;
@@ -7535,10 +7542,21 @@ describe("Browser hit-test", () => {
       }
       return cloud(request);
     } }), only("view:Settings", "notice"), {
-      world: settings, surface: { mode: "app", view: "Settings" },
+      world: settings, requireNativeSignIn: true, surface: { mode: "app", view: "Settings" },
     });
+    // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
     const general = page.getByRole("heading", { name: "General", exact: true });
-    await expect.element(page.getByRole("button", { name: "General", exact: true })).toBeVisible();
+    const generalRow = page.getByRole("button", { name: "General", exact: true });
+    await expect.element(generalRow).toBeVisible();
+    await generalRow.click();
+    const phoneRow = page.getByRole("button", { name: "Phone", exact: true });
+    await phoneRow.click();
+    await expect.element(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Back to General", exact: true })).toBeEnabled();
+    await hardware("back");
+    await expect.element(phoneRow).toHaveFocus();
+    await hardware("back");
+    await expect.element(generalRow).toHaveFocus();
     await actThin("General");
     await expect.element(general).toBeVisible();
     await actThin("Sound");
@@ -7865,6 +7883,18 @@ describe("Browser hit-test", () => {
     await expect.element(networkRow).toHaveFocus();
     expect([settings.settings.wifiScans, settings.settings.joins.length, settings.settings.opened.length])
       .toEqual([previousScans + 1, previousJoins, previousAndroid]);
+    await hardware("back");
+    await expect.element(generalRow).toHaveFocus();
+    expect(settings.launcher.finishedTasks).toBe(0);
+    // spec/app/shell/index.md, "A standalone task keeps only its own app in its trail"
+    expect(settings.launcher.siblings).toEqual([]);
+    await settingsView.alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Photos" })));
+    await expect.poll(() => settings.launcher.siblings).toEqual(["Photos"]);
+    await expect.poll(async () => (await settingsView.alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual(["Settings"]);
+    await hardware("back");
+    await expect.poll(() => settings.launcher.finishedTasks).toBe(1);
+    expect(settings.launcher.siblings).toEqual(["Photos"]);
+    await expect.element(generalRow).toBeVisible();
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -9774,6 +9804,40 @@ describe("Browser hit-test", () => {
     expect([...world.browser.tabs.values()].flatMap(({ history }) => history)).toEqual([latest]);
     await unloaded.click();
     await expect.poll(() => world.browser.shown && world.browser.tabs.get(world.browser.shown.id)?.history).toEqual([requested]);
+  });
+
+  it('Retires a stale Browser offer (spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    world.browser.saved = { history: [], tabs: [], cur: "" };
+    const { alpha } = await open(world, only("home", "notice", "view:Browser"));
+    await coverLifted(alpha);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Browser" })));
+    await expect.poll(() => world.browser.calls, { timeout: 4_000 }).toContain("browsingState");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Menu").click();
+    await button("New tab").click();
+    const url = "https://example.org/start";
+    await page.getByRole("textbox", { name: "Address", exact: true }).fill(url);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    await expect.poll(() => world.browser.shown?.id).toBeDefined();
+    const selected = world.browser.shown?.id;
+    if (!selected) throw new Error("Missing selected Browser page");
+    await button("Tabs, 2 open").click();
+    const pick = { type: "screen_press", label: "Open tab in position 1" } as const;
+    const visit = () => screenVisit(screenShown("browser", 1, false, true, false), "Press " + pick.label);
+    await expect.poll(() => screenRunNow(pick, false, visit())).toBe("ControlRunsNow");
+    const offered = visit();
+    expect(screenRunNow(pick, false, offered)).toBe("ControlRunsNow");
+    const changed = url + "#next";
+    world.browser.readdressFromPage?.(selected, changed);
+    await expect.element(page.getByText(changed, { exact: true })).toBeVisible();
+    expect(screenRunNow(pick, false, offered)).toBe("ControlNotRun");
+    world.browser.readdressFromPage?.(selected, url);
+    await expect.element(page.getByText(url, { exact: true })).toBeVisible();
+    expect(screenRunNow(pick, false, offered)).toBe("ControlNotRun");
+    expect(screenRunNow(pick, false, visit())).toBe("ControlRunsNow");
   });
 
   it('Works thin Browser tabs (spec/app/browser/index.md, "Story: Open, pick and close tabs")', async () => {

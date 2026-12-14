@@ -35,7 +35,7 @@ async function pinch(page: Page, from: number, to: number) {
 
 /** Video mode, with a recording running. */
 async function recordVideo(page: Page) {
-  await button(page, "Video mode").click();
+  await page.getByRole("radio", { name: "Video mode", exact: true }).click();
   await button(page, "Start recording").click();
   await button(page, "Stop recording").waitFor();
 }
@@ -232,39 +232,46 @@ export const camera: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await openCamera(capture);
+        await page.getByRole("radio", { name: "Photo mode", exact: true, checked: true }).waitFor();
         await shot("the viewfinder in Photo mode");
-        await button(page, "Zoom 2x").click();
+        await page.getByRole("radio", { name: "Zoom 2x", exact: true }).click();
+        await page.getByRole("radio", { name: "Zoom 2x", exact: true, checked: true }).waitFor();
         await shot("zoomed to 2x");
         await pinch(page, 120, 180);
-        await page.waitForTimeout(600);
+        await page.getByRole("radio", { name: "Zoom 2x", exact: true, disabled: false }).waitFor();
         await shot("pinched out between the chips");
-        for (const label of ["flash cycled once", "flash cycled twice"]) {
-          await page.getByRole("button", { name: /^Flash/ }).click();
+        for (const label of ["Flash auto", "Flash on"]) {
+          await page.getByRole("radio", { name: label, exact: true }).click();
+          await page.getByRole("radio", { name: label, exact: true, checked: true }).waitFor();
           await shot(label);
         }
-        await page.getByRole("button", { name: "Viewfinder. Tap to focus or pinch to zoom" }).click({ position: { x: 120, y: 260 } });
+        await viewfinder(page).click({ position: { x: 120, y: 260 } });
+        await page.getByRole("status", { name: "Camera focus applied", exact: true }).waitFor();
         await shot("tapped to focus");
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await shot("Video mode with its light");
-        await page.getByRole("button", { name: /^Light/ }).click();
+        await page.getByRole("radio", { name: "Light on", exact: true }).click();
+        await page.getByRole("radio", { name: "Light on", exact: true, checked: true }).waitFor();
         await shot("the torch on");
-        await button(page, "Photo mode").click();
-        await button(page, "Switch camera").click();
-        await page.waitForTimeout(800);
+        await page.getByRole("radio", { name: "Photo mode", exact: true }).click();
+        await button(page, "Switch to front camera").click();
+        await button(page, "Switch to back camera").waitFor();
+        await page.getByText("Front camera has no flash", { exact: true }).waitFor();
         await shot("the front lens: no flash, no zoom");
-        await button(page, "Switch camera").click();
-        await page.waitForTimeout(1200);
+        await button(page, "Switch to back camera").click();
+        await page.getByRole("radio", { name: "Flash off", exact: true, checked: true }).waitFor();
+        await page.getByRole("radio", { name: "Zoom 1x", exact: true, checked: true }).waitFor();
         await shot("the back lens again: flash off, one time");
         await viewfinder(page).click({ position: { x: 90, y: 160 } });
         await viewfinder(page).click({ position: { x: 290, y: 360 } });
-        await page.waitForTimeout(400);
+        await page.getByRole("status", { name: "Camera focus applied", exact: true }).waitFor();
         await shot("tapped twice: the focus at the newest tap");
         await recordVideo(page);
-        await button(page, "Zoom 5x").click();
-        await page.waitForTimeout(400);
+        await page.getByRole("radio", { name: "Zoom 5x", exact: true }).click();
+        await page.getByRole("radio", { name: "Zoom 5x", exact: true, checked: true }).waitFor();
         await shot("zoomed to 5x while recording");
         await pinch(page, 180, 90);
-        await page.waitForTimeout(600);
+        await page.getByRole("radio", { name: "Zoom 2x", exact: true, checked: true, disabled: false }).waitFor();
         await shot("pinched in while recording: no chip lit");
       },
     },
@@ -298,19 +305,19 @@ export const camera: AreaFlows = {
           const own = globalThis as unknown as { cameraGate?: Promise<void>; cameraRelease?: () => void };
           own.cameraGate = new Promise((resolve) => { own.cameraRelease = resolve; });
         });
-        await button(page, "Flash off").click();
-        await page.waitForTimeout(600);
+        await page.getByRole("radio", { name: "Flash on", exact: true }).click();
+        await page.getByRole("radio", { name: "Flash on", exact: true, disabled: true }).waitFor();
         await shot("the light asked: the control waits for the camera");
         await page.evaluate(release);
-        await button(page, "Flash on").waitFor();
+        await page.getByRole("radio", { name: "Flash on", exact: true, checked: true }).waitFor();
         await shot("the camera confirmed the light");
-        await button(page, "Video mode").click();
-        await page.waitForTimeout(600);
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
+        await page.getByRole("radio", { name: "Light on", exact: true, checked: true }).waitFor();
         await shot("Video mode keeps the light on");
         await page.evaluate(() => { (globalThis as unknown as { cameraRefuses?: boolean }).cameraRefuses = true; });
-        await button(page, "Light on").click();
-        await page.getByText("Camera light did not change").waitFor();
-        await shot("the camera refused: Camera light did not change");
+        await page.getByRole("radio", { name: "Light off", exact: true }).click();
+        await button(page, "Dismiss camera message").filter({ hasText: "Light unchanged" }).waitFor();
+        await shot("the camera refused to turn the light off");
         await button(page, "Dismiss camera message").click();
         await page.waitForTimeout(600);
         await shot("dismissed: the light still on");
@@ -350,7 +357,7 @@ export const camera: AreaFlows = {
         await onPhone(() => { window.dispatchEvent(new Event("alpha:volume-shutter")); });
         await page.waitForTimeout(1500);
         await shot("the volume key took another photo: the newest last capture");
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await button(page, "Start recording").click();
         await button(page, "Stop recording").waitFor();
         await page.waitForTimeout(2200);
@@ -408,7 +415,7 @@ export const camera: AreaFlows = {
         const { page, shot } = capture;
         await page.clock.install();
         await openCamera(capture);
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await button(page, "Start recording").click();
         await button(page, "Stop recording").waitFor();
         await shot("recording begins: no tenths on the timer");
@@ -575,7 +582,7 @@ export const camera: AreaFlows = {
         await page.waitForTimeout(1200);
         await shot("a photo not taken: Not saved");
         await button(page, "Dismiss camera message").click();
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await button(page, "Start recording").click();
         await page.waitForTimeout(1200);
         await shot("a recorder that did not start: Save unconfirmed");
@@ -658,7 +665,7 @@ export const camera: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone } = capture;
         await openCamera(capture);
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await shot("mic off in Video mode");
         await button(page, "Record without sound").click();
         await button(page, "Stop recording").waitFor();
@@ -695,7 +702,7 @@ export const camera: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone } = capture;
         await openCamera(capture);
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await page.waitForTimeout(800);
         await shot("the microphone never asked for: Allow or No sound");
         await onPhone((world) => {
@@ -757,7 +764,7 @@ export const camera: AreaFlows = {
         await onPhone(kept, ["image", 1, "#0b6b3a"]);
         await openCamera(capture);
         await shot("the viewfinder beside the capture rail");
-        await button(page, "Zoom 2x").click();
+        await page.getByRole("radio", { name: "Zoom 2x", exact: true }).click();
         await page.waitForTimeout(800);
         await shot("zoomed to 2x");
         await button(page, "Take photo").click();
@@ -771,7 +778,7 @@ export const camera: AreaFlows = {
         await button(page, "Start recording").waitFor();
         await page.waitForTimeout(800);
         await shot("Video mode after it, the video saved");
-        await button(page, "Photo mode").click();
+        await page.getByRole("radio", { name: "Photo mode", exact: true }).click();
         await onPhone(previewGone);
         await button(page, "Take photo").click();
         await button(page, "Dismiss camera message").waitFor();
@@ -795,7 +802,7 @@ export const camera: AreaFlows = {
         await onPhone((world) => { world.camera.permission = "granted"; });
         await hidden(page, true);
         await hidden(page, false);
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await page.waitForTimeout(1200);
         await shot("Mic off: the card beside the rail");
       },
@@ -953,7 +960,7 @@ export const camera: AreaFlows = {
         await button(page, "Take photo").click();
         await page.waitForTimeout(1500);
         await shot("a photo taken in the browser");
-        await button(page, "Video mode").click();
+        await page.getByRole("radio", { name: "Video mode", exact: true }).click();
         await button(page, "Start recording").click();
         await page.waitForTimeout(2200);
         await shot("recording in the browser");
@@ -1317,10 +1324,10 @@ export const camera: AreaFlows = {
         await approve(page);
         await page.waitForTimeout(2500);
         await shot("the conversation lowered for the request");
-        await button(page, "Switch camera").click();
+        await button(page, "Switch to front camera").click();
         await page.waitForTimeout(1500);
         await shot("the front lens shown: the back-camera request cannot be approved");
-        await button(page, "Switch camera").click();
+        await button(page, "Switch to back camera").click();
         await page.waitForTimeout(1500);
         await shot("the back lens again: the request asked again");
         await pinch(page, 100, 180);

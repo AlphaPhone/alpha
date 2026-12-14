@@ -195,13 +195,13 @@ public final class AlphaFloatingOverlayService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (activeInstance != this) return START_NOT_STICKY;
         if (!isForegroundPrimaryUser(this)) {
             promoteForeground();
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }
-        activeInstance = this;
         promoteForeground();
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(this);
         controller.attachFallbackService(this);
@@ -275,7 +275,7 @@ public final class AlphaFloatingOverlayService extends Service {
         int types = resolveForegroundServiceTypes(hasRecordAudio, voiceMicActive, voicePlaybackActive);
         boolean listening = (types & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0;
         String contentText = voiceMicActive
-            ? (listening || !microphoneRefused ? "Listening across apps" : "Open Ask Alpha to keep listening")
+            ? (listening ? "Listening across apps" : "Open Ask Alpha to keep listening")
             : (voicePlaybackActive ? "Speaking across apps" : "Ready on screen");
         Notification notification = notification(contentText);
         if (Build.VERSION.SDK_INT >= 34) {

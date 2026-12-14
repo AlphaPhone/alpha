@@ -13,7 +13,19 @@ export async function awayAndBack(page: Page, pause: number) {
 
 export const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).last().click();
 
-export const launch = (page: Page, view: string) => page.locator(`[data-alpha-home-layer]:not([inert]) [data-home-tile="view:${view}"]`).first().click();
+export function standalone(page: Page, view: string) {
+  const search = new URL(page.url()).searchParams;
+  if (search.get("surface") !== "app") return false;
+  if (search.get("view") !== view) throw new Error("This journey leaves the standalone app");
+  return true;
+}
+
+export async function launch(page: Page, view: string) {
+  if (standalone(page, view)) return page.locator(`[data-alpha-surface="app"][data-alpha-view="${view}"]`).waitFor();
+  const tile = view === "Contacts" ? "Phone" : view;
+  await page.locator(`[data-alpha-home-layer]:not([inert]) [data-home-tile="view:${tile}"]`).first().click();
+  if (view === "Contacts") await page.getByRole("tab", { name: "Contacts", exact: true }).click();
+}
 
 export const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
 

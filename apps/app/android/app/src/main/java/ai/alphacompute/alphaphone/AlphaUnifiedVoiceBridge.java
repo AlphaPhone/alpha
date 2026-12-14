@@ -351,6 +351,8 @@ final class AlphaUnifiedVoiceBridge {
    throw new SecurityException("Disallowed voice origin");
   }
   CredentialInfo info = host.readCredentialInfo(env, cred, epoch);
+  if (destroyed || host.authorityEpoch() != epoch) throw new SecurityException("Voice authority changed");
+  now = System.currentTimeMillis();
   if (info == null || info.token == null || info.token.isBlank() || info.expiresAt <= now) {
    throw new SecurityException("Missing or expired cloud voice credential");
   }
@@ -409,12 +411,15 @@ final class AlphaUnifiedVoiceBridge {
   try {
    requireAdmission(context, config, epoch, current);
    if (activeSession != created) throw new IllegalStateException("Voice start cancelled");
-   submit(controlExecutor, created::connectWebSocket);
+   created.requestAudioFocus();
+   requireAdmission(context, config, epoch, current);
+   if (activeSession != created) throw new IllegalStateException("Voice start cancelled");
    created.openAudioCapture();
    if (activeSession != created || !current.getAsBoolean() || !created.valid()) {
     throw new IllegalStateException("Voice start cancelled");
    }
    created.startPlaybackWorker();
+   submit(controlExecutor, created::connectWebSocket);
    return new StartResult(created.config.sessionId, INPUT_RATE, created.echoCancelled, created.muted);
   } catch (Exception | Error failure) {
    synchronized (sessionLock) {
@@ -516,8 +521,8 @@ final class AlphaUnifiedVoiceBridge {
    if (sessionId != null && !sessionId.isBlank() && !sessionId.equals(activeSession.config.sessionId)) return;
    own = activeSession;
    activeSession = null;
+   closeAsync(own, true);
   }
-  closeAsync(own, true);
  }
 
  void retireAllAsync(String reasonCode) {
@@ -542,7 +547,7 @@ final class AlphaUnifiedVoiceBridge {
    }
   }
   if (own != null && reasonCode != null && !reasonCode.isBlank()) {
-   own.emitError(reasonCode, "Unified voice session retired", 0, own.activeTurnId, 0L);
+   own.emitError(reasonCode, "Unified voice session retired", 0, "call-active".equals(reasonCode) ? "" : own.activeTurnId, 0L);
   }
  }
 
@@ -912,9 +917,6 @@ final class AlphaUnifiedVoiceBridge {
   volatile String armedTurnId = "";
   volatile boolean contextArmed;
   volatile String pendingContextFrame;
-  volatile String resolvedOrigin;
-  volatile String resolvedToken;
-  volatile long resolvedExpiresAt;
   volatile long wsLastFailureMs;
   volatile int outputSampleRate = AlphaUnifiedVoiceWire.DEFAULT_OUTPUT_SAMPLE_RATE;
   volatile WebSocket socket;
@@ -941,16 +943,15 @@ final class AlphaUnifiedVoiceBridge {
   }
 
   boolean valid() {
-   if (closed.get() || activeSession != this || !host.foreground() || host.sensitiveSurfaceActive()) return false;
+   if (destroyed || closed.get() || activeSession != this || !host.foreground() || host.sensitiveSurfaceActive()) return false;
    try {
-    return host.authorityEpoch() == epoch;
+    return host.authorityEpoch() == epoch && activeSession == this && !closed.get();
    } catch (RuntimeException unavailable) {
     return false;
    }
   }
 
   void openAudioCapture() throws Exception {
-   requestAudioFocus();
    Context context = host.context();
    boolean hasMicPermission = context != null
     && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
@@ -1331,16 +1332,20 @@ final class AlphaUnifiedVoiceBridge {
   void connectWebSocket() {
    if (!valid() || wsReady.get() || !wsConnecting.compareAndSet(false, true)) return;
    try {
-    ensureCredentialsResolved();
-    String wsUrl = AlphaUnifiedVoiceWire.streamUrl(resolvedOrigin);
+    CachedCredential credential = resolveCredential(config.environment, config.credentialId, epoch);
+    if (!valid()) {
+     wsConnecting.set(false);
+     return;
+    }
+    String wsUrl = AlphaUnifiedVoiceWire.streamUrl(credential.origin);
     Request request = new Request.Builder()
      .url(wsUrl)
-     .header("Authorization", "Bearer " + resolvedToken)
+     .header("Authorization", "Bearer " + credential.token)
      .build();
     WebSocket opened = http.newWebSocket(request, new UnifiedRelayListener());
     WebSocket previous = null;
     synchronized (uplinkLock) {
-     if (wsConnecting.get() && !closed.get()) {
+     if (wsConnecting.get() && activeSession == this && !closed.get()) {
       previous = socket;
       socket = opened;
      }
@@ -1348,7 +1353,7 @@ final class AlphaUnifiedVoiceBridge {
     if (previous != null && previous != opened) {
      previous.cancel();
     }
-    if (closed.get()) {
+    if (closed.get() || activeSession != this) {
      wsConnecting.set(false);
      opened.cancel();
     }
@@ -1356,7 +1361,7 @@ final class AlphaUnifiedVoiceBridge {
     wsConnecting.set(false);
     wsFailed.set(true);
     wsLastFailureMs = System.currentTimeMillis();
-    emitError("signed-out", "Cloud voice credential unavailable", 401, activeTurnId, 0L);
+    if (valid()) emitError("signed-out", "Cloud voice credential unavailable", 401, activeTurnId, 0L);
    } catch (Exception unavailable) {
     wsConnecting.set(false);
     wsFailed.set(true);
@@ -1370,19 +1375,6 @@ final class AlphaUnifiedVoiceBridge {
    if (now - wsLastFailureMs < WS_RECONNECT_COOLDOWN_MS) return;
    wsFailed.set(false);
    submit(controlExecutor, this::connectWebSocket);
-  }
-
-  private void ensureCredentialsResolved() throws Exception {
-   long now = System.currentTimeMillis();
-   if (resolvedOrigin != null && resolvedToken != null && resolvedExpiresAt > now + CREDENTIAL_REFRESH_MARGIN_MS) {
-    return;
-   }
-   resolvedToken = null;
-   resolvedExpiresAt = 0L;
-   CachedCredential cred = resolveCredential(config.environment, config.credentialId, epoch);
-   resolvedOrigin = cred.origin;
-   resolvedToken = cred.token;
-   resolvedExpiresAt = cred.expiresAt;
   }
 
   private void flushRingBufferToWsLocked() {
@@ -1469,7 +1461,8 @@ final class AlphaUnifiedVoiceBridge {
   ) {
    try {
     if (!valid() || !turnId.equals(activeTurnId)) return;
-    ensureCredentialsResolved();
+    CachedCredential credential = resolveCredential(config.environment, config.credentialId, epoch);
+    if (!valid() || !turnId.equals(activeTurnId)) return;
     String bodyJson = AlphaUnifiedVoiceWire.httpTurnBody(
      turnId,
      pcm16,
@@ -1482,8 +1475,8 @@ final class AlphaUnifiedVoiceBridge {
      maxTokens
     );
     Request request = new Request.Builder()
-     .url(AlphaUnifiedVoiceWire.turnUrl(resolvedOrigin))
-     .header("Authorization", "Bearer " + resolvedToken)
+     .url(AlphaUnifiedVoiceWire.turnUrl(credential.origin))
+     .header("Authorization", "Bearer " + credential.token)
      .header("Accept", "application/x-ndjson")
      .post(RequestBody.create(bodyJson, JSON_MEDIA))
      .build();
@@ -1491,6 +1484,11 @@ final class AlphaUnifiedVoiceBridge {
     synchronized (uplinkLock) {
      if (closed.get() || !turnId.equals(activeTurnId)) return;
      activeHttpCall.set(call);
+    }
+    if (!valid() || !turnId.equals(activeTurnId)) {
+     activeHttpCall.compareAndSet(call, null);
+     call.cancel();
+     return;
     }
     try (Response response = call.execute()) {
      if (!valid() || !turnId.equals(activeTurnId)) return;
@@ -1500,8 +1498,6 @@ final class AlphaUnifiedVoiceBridge {
       if (!valid() || !retireTurn(turnId)) return;
       if (status == 401) {
        invalidateCredential(config.environment, config.credentialId);
-       resolvedToken = null;
-       resolvedExpiresAt = 0L;
        host.reportCredentialRefused(config.environment, config.credentialId, "unauthorized");
        emitError("unauthorized", "Cloud speech credential refused", 401, turnId, 0L);
       } else {
@@ -1536,11 +1532,11 @@ final class AlphaUnifiedVoiceBridge {
      activeHttpCall.compareAndSet(call, null);
     }
    } catch (SecurityException refused) {
-    if (retireTurn(turnId)) {
+    if (valid() && retireTurn(turnId)) {
      emitError("signed-out", "Cloud voice credential unavailable", 401, turnId, 0L);
     }
    } catch (Exception failure) {
-    if (retireTurn(turnId)) {
+    if (valid() && retireTurn(turnId)) {
      emitError("connect", "Unified voice stream failed", 0, turnId, 0L);
     }
    } finally {
@@ -2025,8 +2021,6 @@ final class AlphaUnifiedVoiceBridge {
     turnAudioBackup.clear();
    }
    preRollBuffer.clear();
-   resolvedToken = null;
-   resolvedExpiresAt = 0L;
    if (notifyEnded) {
     try {
      host.emit("unifiedVoiceEvent", new JSONObject()
@@ -2100,28 +2094,38 @@ final class AlphaUnifiedVoiceBridge {
    }
   }
 
-  private void requestAudioFocus() {
-   if (audioManager == null) return;
-   try {
-    AudioAttributes attrs = new AudioAttributes.Builder()
-     .setUsage(AudioAttributes.USAGE_ASSISTANT)
-     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-     .build();
-    AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-     .setAudioAttributes(attrs)
-     .setOnAudioFocusChangeListener(change -> {
-      if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-       interruptPlaybackImmediate();
-      }
-     })
-     .build();
-    focusRequest = request;
-    audioManager.requestAudioFocus(request);
-   } catch (RuntimeException ignored) {
+  // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+  private synchronized void requestAudioFocus() {
+   if (activeSession != this || closed.get()) throw new IllegalStateException("Voice start cancelled");
+   if (audioManager == null) throw new IllegalStateException("Audio focus unavailable");
+   AudioAttributes attrs = new AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build();
+   AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+    .setAudioAttributes(attrs)
+    .setOnAudioFocusChangeListener(change -> {
+     if (activeSession != this || closed.get() || change >= 0) return;
+     boolean call;
+     try {
+      call = isCallActive(audioManager);
+     } catch (RuntimeException unavailable) {
+      retireAsync(this, "audio-unavailable");
+      return;
+     }
+     if (call) retireAsync(this, "call-active");
+     else if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+      interruptPlaybackImmediate();
+     }
+    })
+    .build();
+   focusRequest = request;
+   if (audioManager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+    throw new IllegalStateException(isCallActive(audioManager) ? "call-active" : "Audio focus unavailable");
    }
   }
 
-  private void abandonAudioFocus() {
+  private synchronized void abandonAudioFocus() {
    if (audioManager == null || focusRequest == null) return;
    try {
     audioManager.abandonAudioFocusRequest(focusRequest);
@@ -2293,8 +2297,6 @@ final class AlphaUnifiedVoiceBridge {
        if ("invalid_credentials".equals(code) || "unauthorized".equals(code) || "authentication_required".equals(code)) {
         status = 401;
         invalidateCredential(config.environment, config.credentialId);
-        resolvedToken = null;
-        resolvedExpiresAt = 0L;
         host.reportCredentialRefused(config.environment, config.credentialId, code);
        } else if ("insufficient_credits".equals(code)) {
         status = 402;
@@ -2354,12 +2356,10 @@ final class AlphaUnifiedVoiceBridge {
    }
 
    private void notifyMidTurnWsDisconnect(String droppedTurn, int closeCode, Response response) {
-    if (closed.get()) return;
+    if (!valid()) return;
     int httpStatus = response != null ? response.code() : 0;
     if (httpStatus == 401 || closeCode == 4401) {
      invalidateCredential(config.environment, config.credentialId);
-     resolvedToken = null;
-     resolvedExpiresAt = 0L;
      retireTurn(droppedTurn);
      host.reportCredentialRefused(config.environment, config.credentialId, "unauthorized");
      emitError("unauthorized", "Cloud speech credential refused", 401, droppedTurn, 0L);

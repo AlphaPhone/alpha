@@ -898,9 +898,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         if (capture != null) capture.close();
     }
 
-    private void leaveAppTask() {
-        if (isCameraCaptureTask()) finishCameraCapture();
-        else moveTaskToBack(true);
+    final boolean leaveAppTask() {
+        if (!isCameraCaptureTask()) return moveTaskToBack(true);
+        finishCameraCapture();
+        return true;
     }
 
     private void registerBackDispatcher() {
@@ -912,10 +913,11 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     leaveAppTask();
                     return;
                 }
-                String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true') { "
+                String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true'"
+                    + " || document.querySelector('[data-alpha-app-back]')) { "
                     + BACK_EVENT + "; return true; } return false; })()";
                 view.evaluateJavascript(script, handled -> {
-                    if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) {
+                    if (!"true".equals(handled) && getBridge() == bridge && bridge.getWebView() == view && isForegroundFocused()) {
                         leaveAppTask();
                     }
                 });
