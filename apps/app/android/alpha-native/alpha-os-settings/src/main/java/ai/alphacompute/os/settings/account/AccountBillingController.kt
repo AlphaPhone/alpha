@@ -1163,6 +1163,9 @@ class AccountBillingController(
         }
     }
 
+    private fun SettingsJsonValue.Obj.failedGoogleSignIn(): Boolean =
+        hasFailure() || ("ok" in entries && bool("ok") != true)
+
     fun startGoogleSignIn() {
         val shown = _state.value
         if (shown.isSignedIn || !shown.signIn.googleEnabled || shown.emailSignIn.busy || shown.emailSignIn.attemptId != null) return
@@ -1178,13 +1181,13 @@ class AccountBillingController(
             val verdict = reply?.str("verdict")
             val attempt = reply?.integer("attempt")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
             if (visit !== signInVisit) {
-                if (reply != null && attempt != null && verdict == "factor-asked" && !reply.hasFailure() && reply.bool("ok") != false) {
+                if (reply != null && attempt != null && verdict == "factor-asked" && !reply.failedGoogleSignIn()) {
                     cancelClosedEmailAttempt(attempt, shown.signIn, session)
                 }
                 return@launchAction
             }
             when {
-                reply == null || !err.isNullOrBlank() || reply.bool("ok") == false -> {
+                reply == null || reply.failedGoogleSignIn() -> {
                     _state.update {
                         it.copy(
                             awaitingSignInReturn = false,
@@ -1201,7 +1204,6 @@ class AccountBillingController(
                         _state.update { it.copy(errorMessage = "Restart Google sign-in to verify your account.") }
                         return@launchAction
                     }
-                    // Only this browser call owns the challenge. Its platform event carries the same receipt.
                     emailSession = session
                     requestSecondFactor(EmailSignInFlowState(active = true, fromGoogle = true, attemptId = attempt), attempt, reply)
                 }
@@ -1254,7 +1256,7 @@ class AccountBillingController(
 
     private suspend fun cancelClosedEmailAttempt(attempt: Int, owner: SignInAccountInfo, session: ResidentSession?) {
         fun canCancel() = _state.value.let {
-            !it.emailSignIn.active && !it.isSignedIn && it.signIn == owner && bridge.residentSession.value === session
+            !it.emailSignIn.active && !it.isSignedIn && it.signIn.sameIdentity(owner) && bridge.residentSession.value === session
         }
         if (canCancel()) invokeSignInMethod("cancel", SettingsJson.obj("attempt" to attempt.toString()), ::canCancel)
     }
@@ -1495,9 +1497,12 @@ class AccountBillingController(
             ?: bridge.corePluginCall("ElizaSignIn", "status", args).result?.let { SettingsJson.encode(it) }
     }
 
-    private fun SignInAccountInfo.sameAccount(other: SignInAccountInfo): Boolean =
-        signedIn && other.signedIn && credentialId == other.credentialId &&
+    private fun SignInAccountInfo.sameIdentity(other: SignInAccountInfo): Boolean =
+        signedIn == other.signedIn && credentialId == other.credentialId &&
             userId == other.userId && organizationId == other.organizationId
+
+    private fun SignInAccountInfo.sameAccount(other: SignInAccountInfo): Boolean =
+        signedIn && sameIdentity(other)
 
     private suspend fun matchesReviewedAccount(reviewed: SignInAccountInfo): Boolean {
         fun active() = _state.value.signIn == reviewed && !_state.value.loading

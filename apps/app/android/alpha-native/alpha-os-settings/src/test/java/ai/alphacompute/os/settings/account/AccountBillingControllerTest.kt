@@ -3573,6 +3573,55 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun readinessChangesDoNotStrandAnAbandonedGoogleChallengeOrCancelAReplacement() = runTest {
+        for (scenario in listOf("closed", "new session", "new form", "different owner")) {
+            val result = CompletableDeferred<String>()
+            var owner = "original"
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { operation, _ ->
+                    when (operation) {
+                        "status" -> """{"account":{"signedIn":false,"userId":"$owner"},"methodsKnown":true,"google":true}"""
+                        "startGoogle" -> result.await()
+                        "cancel" -> """{"cancelled":true}"""
+                        else -> error("Unexpected sign-in call: $operation")
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            runCurrent()
+            controller.startGoogleSignIn()
+            runCurrent()
+            assertTrue(controller.state.value.awaitingSignInReturn)
+            bridge.emitPlatformEvent("signInReadinessChanged",
+                """{"environment":"production","methodsKnown":true,"google":true,"email":true}""")
+            runCurrent()
+            assertTrue(controller.state.value.signIn.emailEnabled)
+            controller.closeEmailSignInForm()
+            when (scenario) {
+                "new session" -> bridge.residentSession.value = bridge.session(2)
+                "new form" -> controller.openEmailSignInForm()
+                "different owner" -> {
+                    owner = "replacement"
+                    controller.refresh(force = true)
+                    runCurrent()
+                    assertEquals(owner, controller.state.value.signIn.userId)
+                }
+            }
+            result.complete("""{"attempt":73,"verdict":"factor-asked","factors":["sms"]}""")
+            advanceUntilIdle()
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+            val cancelled = bridge.recordedSignInCalls.filter { it.first == "cancel" }
+            if (scenario == "closed") assertEquals(73, SettingsJson.parseObject(cancelled.single().second)?.int("attempt"))
+            else assertTrue(cancelled.isEmpty())
+            assertEquals(scenario == "new form", controller.state.value.emailSignIn.active)
+            assertNull(controller.state.value.emailSignIn.attemptId)
+            controller.close()
+        }
+    }
+
     // spec/app/account/signIn.md, "Story: Choose how to sign in"
     @Test
     fun readinessUpdatesOnlyAvailableMethodsAndDoesNotRestartAnAttempt() = runTest {
@@ -3611,6 +3660,9 @@ class AccountBillingControllerTest {
             """{"attempt":0,"verdict":"factor-asked","factors":["sms"]}""",
             """{"attempt":4294967297,"verdict":"factor-asked","factors":["sms"]}""",
             """{"attempt":73,"verdict":"factor-asked","factors":["other"]}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["sms"],"success":false}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["sms"],"error":{"code":"unavailable"}}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["sms"],"ok":"false"}""",
         )) {
             val bridge = FakeSettingsPlatformBridge().apply {
                 signInHandler = { operation, _ -> if (operation == "startGoogle") receipt else null }
