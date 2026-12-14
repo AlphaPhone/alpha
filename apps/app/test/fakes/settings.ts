@@ -401,6 +401,12 @@ export function elizaSense(scene: SettingsScene, listener: ListenerScene): Faked
 
 /** Android's autofill status and provider picker through the native Passwords bridge. */
 export function elizaPasswords(scene: SettingsScene): Faked {
+  const checkEditor = () => {
+    if (!scene.passwordsUnlocked) throw rejection("locked");
+    if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
+    if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+    return undefined;
+  };
   const check = (choice: "copy" | "reveal" | "remove", id: string, revision: number | undefined) => {
     if (!scene.passwordsUnlocked) throw rejection("locked");
     const index = scene.passwords.findIndex((entry) => entry.id === id && entry.revision === revision);
@@ -440,9 +446,8 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       return { removed: true };
     }),
     openEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput>): ReturnType<ElizaPasswordsPlugin["openEditor"]> => answered(() => {
-      if (!scene.passwordsUnlocked) throw rejection("locked");
-      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
-      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+      const declined = checkEditor();
+      if (declined) return declined;
       if (entryId === undefined && expectedRevision === undefined) {
         scene.passwordEdits.push(undefined);
         scene.passwords.push({ id: "entry-new", label: "New account", username: "owner", updatedAt: 1000, revision: 1,
@@ -466,9 +471,8 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       return { cards: structuredClone(scene.paymentCards) };
     }),
     openCardEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput> = {}) => answered(() => {
-      if (!scene.passwordsUnlocked) throw rejection("locked");
-      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
-      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+      const declined = checkEditor();
+      if (declined) return declined;
       if (entryId === undefined && expectedRevision === undefined) {
         scene.paymentCardEdits.push(undefined);
         scene.paymentCards.push({

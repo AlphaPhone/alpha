@@ -33,22 +33,18 @@ interface PiiModelsLike {
   readonly detector: InstalledModelLike;
 }
 
-interface PiiScanRequestLike {
-  readonly router?: InstalledModelLike;
-  readonly detector: InstalledModelLike;
-  readonly text: string;
+interface PiiScanOptions extends PiiModelsLike {
   readonly routeThreshold?: number;
   readonly nerThreshold?: number;
   readonly mode?: "recall_first" | "argmax";
 }
 
-interface PiiBatchScanRequestLike {
-  readonly router?: InstalledModelLike;
-  readonly detector: InstalledModelLike;
+interface PiiScanRequestLike extends PiiScanOptions {
+  readonly text: string;
+}
+
+interface PiiBatchScanRequestLike extends PiiScanOptions {
   readonly texts: readonly string[];
-  readonly routeThreshold?: number;
-  readonly nerThreshold?: number;
-  readonly mode?: "recall_first" | "argmax";
 }
 
 export interface PiiDetectedSpanLike {
@@ -312,6 +308,25 @@ export function localInferenceEngineFor(
       }),
     );
 
+  const scan = (
+    request: PiiScanOptions,
+    payload: { op: "scanPii"; text: string } | { op: "scanPiiBatch"; texts: readonly string[] },
+  ) => {
+    const paths = piiPaths(request);
+    if (paths === undefined) return Effect.fail(engineUnavailable("pii", `${request.detector.model.name} has no GGUF file`));
+    const recallFirst = request.mode !== "argmax";
+    return askPii({
+      ...payload,
+      detectorPath: paths.detectorPath,
+      file: paths.detectorPath,
+      ...(paths.routerPath === undefined ? {} : { routerPath: paths.routerPath, routerFile: paths.routerPath }),
+      ...(request.routeThreshold === undefined ? {} : { routeThreshold: request.routeThreshold }),
+      ...(request.nerThreshold === undefined ? {} : { nerThreshold: request.nerThreshold }),
+      mode: recallFirst ? "recall_first" : "argmax",
+      recallFirst,
+    });
+  };
+
   return {
     load: (model) => speechEngine?.load(model) ?? Effect.fail(engineFailed("text", "Speech host unavailable")),
     unload: () => speechEngine?.unload() ?? Effect.void,
@@ -337,20 +352,7 @@ export function localInferenceEngineFor(
         Effect.asVoid,
       ),
     scanPii: (request) => {
-      const paths = piiPaths({ detector: request.detector, router: request.router });
-      if (paths === undefined) return Effect.fail(engineUnavailable("pii", `${request.detector.model.name} has no GGUF file`));
-      const recallFirst = request.mode !== "argmax";
-      return askPii({
-        op: "scanPii",
-        detectorPath: paths.detectorPath,
-        file: paths.detectorPath,
-        ...(paths.routerPath === undefined ? {} : { routerPath: paths.routerPath, routerFile: paths.routerPath }),
-        text: request.text,
-        ...(request.routeThreshold === undefined ? {} : { routeThreshold: request.routeThreshold }),
-        ...(request.nerThreshold === undefined ? {} : { nerThreshold: request.nerThreshold }),
-        mode: recallFirst ? "recall_first" : "argmax",
-        recallFirst,
-      }).pipe(
+      return scan(request, { op: "scanPii", text: request.text }).pipe(
         Effect.flatMap((reply) => {
           const decoded = decodePiiResult(request.text, reply);
           return decoded === undefined
@@ -361,20 +363,7 @@ export function localInferenceEngineFor(
     },
     scanPiiBatch: (request) => {
       if (request.texts.length === 0) return Effect.succeed({ results: [] });
-      const paths = piiPaths({ detector: request.detector, router: request.router });
-      if (paths === undefined) return Effect.fail(engineUnavailable("pii", `${request.detector.model.name} has no GGUF file`));
-      const recallFirst = request.mode !== "argmax";
-      return askPii({
-        op: "scanPiiBatch",
-        detectorPath: paths.detectorPath,
-        file: paths.detectorPath,
-        ...(paths.routerPath === undefined ? {} : { routerPath: paths.routerPath, routerFile: paths.routerPath }),
-        texts: request.texts,
-        ...(request.routeThreshold === undefined ? {} : { routeThreshold: request.routeThreshold }),
-        ...(request.nerThreshold === undefined ? {} : { nerThreshold: request.nerThreshold }),
-        mode: recallFirst ? "recall_first" : "argmax",
-        recallFirst,
-      }).pipe(
+      return scan(request, { op: "scanPiiBatch", texts: request.texts }).pipe(
         Effect.flatMap((reply) => {
           if (!Array.isArray(reply.results) || reply.results.length !== request.texts.length) {
             return Effect.fail(engineFailed("pii", "Local PII batch reply length mismatch"));
