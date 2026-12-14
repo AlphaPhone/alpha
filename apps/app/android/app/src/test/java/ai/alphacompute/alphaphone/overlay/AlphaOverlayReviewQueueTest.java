@@ -495,11 +495,16 @@ public final class AlphaOverlayReviewQueueTest {
                 {"messages":[{"id":"reply","text":"Restored answer","role":"assistant"}]}
                 """);
             var paths = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            var requested = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
             var channel = AlphaBrokerTurnBridgeTest.channelWithRoutes("""
                 [{"method":"GET","path":"/api/conversations"},{"method":"GET","path":"/api/conversations/private-1/messages"}]
                 """, null, (path, payload) -> {
                     paths.add(path);
-                    return path.equals("/api/conversations") ? chats : messages;
+                    if (path.equals("/api/conversations")) return chats;
+                    requested.complete(null);
+                    release.join();
+                    return messages;
                 });
             try {
                 client.configureAgentForTest(() -> channel, null, null, 1000L, 20L);
@@ -541,6 +546,19 @@ public final class AlphaOverlayReviewQueueTest {
                 assertEquals(open, editor.getText().toString());
                 serving.set(owner);
                 assertEquals(List.of("/api/conversations"), paths);
+                try {
+                    submit.accept(open);
+                    requested.get(5, TimeUnit.SECONDS);
+                    scroll.scrollTo(0, 1);
+                    scroll.scrollTo(0, 0);
+                } finally {
+                    release.complete(null);
+                }
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("one", client.activeConversationId());
+                assertTrue(list.isShown());
+                assertNull(findTextView(transcript, "Restored answer"));
                 submit.accept(open);
                 editor.setText("Newer edit");
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
@@ -551,7 +569,7 @@ public final class AlphaOverlayReviewQueueTest {
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals(List.of("/api/conversations", "/api/conversations/private-1/messages",
-                    "/api/conversations/private-1/messages"), paths);
+                    "/api/conversations/private-1/messages", "/api/conversations/private-1/messages"), paths);
                 assertEquals("private-1", client.activeConversationId());
                 assertEquals("room-1", client.draftRoute().room());
                 assertFalse(list.isShown());
