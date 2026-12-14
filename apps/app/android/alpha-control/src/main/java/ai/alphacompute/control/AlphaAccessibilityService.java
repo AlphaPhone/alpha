@@ -2734,16 +2734,19 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static boolean isNodeSensitive(AccessibilityNodeInfo node) {
-        CharSequence hint = node.getHintText();
-        CharSequence desc = node.getContentDescription();
+        return isNodeSensitive(node, isEditableNode(node));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private static boolean isNodeSensitive(AccessibilityNodeInfo node, boolean editable) {
         return AlphaControlPolicy.isSensitiveField(
             node.isPassword(),
             isNodeAccessibilityDataSensitive(node),
             node.getInputType(),
-            node.isEditable(),
+            editable,
             node.getViewIdResourceName(),
-            hint == null ? null : hint.toString(),
-            desc == null ? null : desc.toString()
+            screenNodeHint(node, editable),
+            nodeText(node.getContentDescription())
         );
     }
 
@@ -2781,8 +2784,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (current == null) continue;
             visited++;
             if (current.getWindowId() != windowId || !nodeBelongsTo(current, packageName)) continue;
-            if (owner && isNodeSensitive(current)) continue;
             boolean editable = isEditableNode(current);
+            if (owner && isNodeSensitive(current, editable)) continue;
             boolean visible = current.isVisibleToUser();
             String resId = current.getViewIdResourceName();
             ScreenNodeWords words = screenNodeWords(current, editable);
@@ -2794,7 +2797,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             boolean interactive = clickable || editable || scrollable;
             boolean hasContent = (rawText != null && !rawText.isBlank()) || (rawDesc != null && !rawDesc.isBlank());
             if (shouldEmitNode(visible, includeNonInteractive, interactive, hasContent, owner)) {
-                boolean sensitive = isNodeSensitive(current);
+                boolean sensitive = !owner && isNodeSensitive(current, editable);
                 if (!owner && detectedUrl == null && !editable && !sensitive && nodeBelongsTo(current, packageName)
                     && AlphaControlPolicy.isFirefoxPackage(packageName)) {
                     detectedUrl = extractFirefoxUrl(resId, rawText, rawDesc);
@@ -2869,12 +2872,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return node.isEditable() || node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
     }
 
+    /** The placeholder Android exposes for both privacy classification and screen descriptions. */
+    private static String screenNodeHint(AccessibilityNodeInfo node, boolean editable) {
+        CharSequence hint = node.getHintText();
+        return nodeText(editable && hint == null && node.isShowingHintText() ? node.getText() : hint);
+    }
+
     private static ScreenNodeWords screenNodeWords(AccessibilityNodeInfo node, boolean editable) {
         String text = editable ? null : nodeText(node.getText());
         String description = editable ? editableFieldLabel(node) : nodeText(node.getContentDescription());
-        String hint = nodeText(node.getHintText());
-        if (editable && hint == null && node.isShowingHintText()) hint = nodeText(node.getText());
-        return new ScreenNodeWords(text, description, hint);
+        return new ScreenNodeWords(text, description, screenNodeHint(node, editable));
     }
 
     private static String editableFieldLabel(AccessibilityNodeInfo node) {
