@@ -14,7 +14,7 @@ module held {
     updateNavigation(input: { sessionId: string; title: string; text: string }): Promise<{ active: boolean }>
     navigationArrived(input: { title: string; text: string }): Promise<{ shown: boolean }>
     stopNavigation(input: { sessionId: string }): Promise<{ stopped: boolean }>
-    consumeNavigationOpen(): Promise<{ open: boolean }>
+    consumeNavigationOpen(): Promise<{ open: boolean; sessionId?: string }>
     addListener(event: "navigationStopped", listener: (stopped: Stopped) => void): Promise<PluginListenerHandle>
   }
 
@@ -59,8 +59,8 @@ export service Navigation {
   say(text: string): void!!
   /** Stop any spoken turn instruction. */
   hush(): void!!
-  /** Whether the owner opened Alpha from the notification since it was last asked. */
-  opened(): boolean!!
+  /** The journey named by the owner's tap, consumed once. */
+  opened(): (number | undefined)!!
   /** Each journey whose service Android ended. */
   readonly ended: Stream.Stream<Ended>
 }
@@ -80,7 +80,7 @@ const unavailableNavigation = {
   stop: () => Effect.void,
   say: (text: string) => sync(() => said(text)),
   hush: () => sync(hushed),
-  opened: () => succeed(false),
+  opened: () => succeed(undefined),
   ended: Stream.empty,
 }
 
@@ -97,7 +97,9 @@ export const phoneNavigation = Layer.sync(Navigation, () => {
     stop: (journey: number) => tryPromise(() => native.stopNavigation({ sessionId: sessionOf(journey) })) |> Effect.ignore(%),
     say: (text: string) => sync(() => said(text)),
     hush: () => sync(hushed),
-    opened: () => tryPromise(() => native.consumeNavigationOpen()) |> Effect.map(%, (r) => r.open === true) |> Effect.orElseSucceed(%, () => false),
+    opened: () => tryPromise(() => native.consumeNavigationOpen())
+      |> Effect.map(%, (r) => r.open === true && typeof r.sessionId === "string" ? journeyOf(r.sessionId) : undefined)
+      |> Effect.orElseSucceed(%, () => undefined),
     ended: Stream.callback<Ended>((queue) => Effect.asVoid(acquireRelease(
       Effect.orElseSucceed(tryPromise(() => native.addListener("navigationStopped", (stopped: Stopped) => {
         const journey = journeyOf(stopped.sessionId)
