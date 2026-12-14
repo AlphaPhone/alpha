@@ -1146,8 +1146,11 @@ In the native viewer, **Video position** takes seconds to one decimal
 place on a paused, ready video. The slider and player must confirm the
 same seek. Playing, changing videos or hiding the slider retires the field.
 Files can move between categories and the library, use the tools and
-filter panels, and navigate a preview. Private paths, filenames and
-drafts stay off the offer. Wallet offers the section, manual pass and
+filter panels, and navigate a preview. A visible PDF or image in a
+native folder can open by position in the built-in viewer. Only the
+first page or image drawn for that file confirms the press. Private
+paths, filenames, contents and drafts stay off the offer.
+Wallet offers the section, manual pass and
 close controls described below. It withholds account details, balances
 and transfer inputs. On the signed native Calendar, Clock, Contacts,
 Reminders and Wallet screens the owner reviews a proposed draft text
@@ -1178,6 +1181,12 @@ Restore to Inbox requires review of a change to the same open message.
 Undo requires review while the same notice is visible on the list.
 If the notice disappears or changes, that approval expires. Moving a
 message to Trash and sending it stay with the owner.
+In the standalone React Workflows app, Add to Workflows can open
+**Automation**. On **New automation** the owner can review a fill of
+Name, Instructions or Time, or a press of Cancel. The offer identifies
+the visible controls without draft values. Save and Run now decisions
+remain with the owner, including inline reviews in the launcher.
+
 Native Workflows can search routines and apply the visible
 [filter choices](../workflows/list.md) together. From Routines it can open
 a fully visible row by its position in the filtered list. The offer omits

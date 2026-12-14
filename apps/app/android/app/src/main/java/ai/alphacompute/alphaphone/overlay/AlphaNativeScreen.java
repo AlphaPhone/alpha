@@ -216,7 +216,8 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
-    private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open (?:folder in position |breadcrumb in position (?!1$))" + ROW_ORDINAL);
+    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image) in position (" + ROW_ORDINAL + ")");
+    private static final Pattern FILES_BREADCRUMB_POSITION = Pattern.compile("Open breadcrumb in position (?!1$)" + ROW_ORDINAL);
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
     private static final String WALLET_SECTIONS = "wallet-sections";
@@ -713,10 +714,6 @@ final class AlphaNativeScreen {
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
         }
-        if (NATIVE_FILES.equals(app.activity())) {
-            return ("files-library".equals(layer) || "files-filter".equals(layer))
-                && FILES_FOLDER_POSITION.matcher(control.label()).matches();
-        }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return switch (layer) {
                 case "photos-albums" -> PHOTOS_ALBUM_POSITION.matcher(control.label()).matches();
@@ -875,7 +872,7 @@ final class AlphaNativeScreen {
             if (thin != null) return thinWeb(app, thin, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
-            Set<Integer> recentPositions = new HashSet<>();
+            Set<Integer> rowPositions = new HashSet<>();
             String workflowType = null;
             boolean workflowStatusSelected = false;
             boolean workflowStatusVisible = false;
@@ -982,6 +979,16 @@ final class AlphaNativeScreen {
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = calendarDate || recent != null || opensNativeContactPosition(app, place, control)
                     || targetsNativeRow(app, place, control);
+                if (NATIVE_FILES.equals(activity) && ("files-library".equals(place) || "files-filter".equals(place))
+                    && "button".equals(control.role())) {
+                    var entry = FILES_ENTRY_POSITION.matcher(label);
+                    if (entry.matches()) {
+                        if (!rowPositions.add(Integer.parseInt(entry.group(1)))) return null;
+                        position = true;
+                    } else {
+                        position = FILES_BREADCRUMB_POSITION.matcher(label).matches();
+                    }
+                }
                 boolean clockRow = clockRows != null && "button".equals(control.role()) && switch (place) {
                     case "clock-alarms" -> clockRows.addAlarm(label);
                     case "clock-timer" -> clockRows.addTimer(label);
@@ -991,7 +998,7 @@ final class AlphaNativeScreen {
                 if (position && NATIVE_CLOCK.equals(activity)) cityResult = true;
                 if (position && NATIVE_REMINDERS.equals(activity)) reminderRow = true;
                 if (recent != null) {
-                    if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
+                    if (!rowPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
                 }
                 if (hasChoices) {
@@ -1436,6 +1443,9 @@ final class AlphaNativeScreen {
                 if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer) && INBOX_CLOSE.equals(control)) {
                     return "Inbox\n\nClosing the composer can discard this unsent email.";
                 }
+                if ("workflows".equals(app) && ThinNotesObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
+                    return "Cancel".equals(control.label()) ? "Workflows\n\nCancel discards the unsaved automation." : null;
+                }
                 if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
                     if (WORKFLOW_PRESETS.contains(control.label())) {
                         return "Workflows\n\nThis changes the schedule to “" + control.label()
@@ -1503,7 +1513,7 @@ final class AlphaNativeScreen {
             if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer)) {
                 return text + "\n\nInbox\n\nThis replaces the field in the open draft. It won’t send the email.";
             }
-            if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
+            if ("workflows".equals(app) && (WORKFLOWS_EDITOR.equals(layer) || ThinNotesObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer))) {
                 return text + "\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it.";
             }
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";

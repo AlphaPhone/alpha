@@ -530,6 +530,59 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close file", "Retry")));
     }
 
+    // spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
+    @Test public void admitsOnlyTheSignedAutomationOpenerAndReviewedDraft() {
+        var workflows = ThinNotesObservation.profileFor("ai.alphacompute.workflows", AlphaSuitePolicy.THIN_ACTIVITY);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String opener = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-add","revision":1,"controls":[
+              {"role":"button","label":"Automation","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(workflows, opener));
+        assertNotNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-add-more")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, opener));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-list")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("\"id\"", "\"disabled\":true,\"id\"")));
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-automation-draft","revision":2,"controls":[
+              {"role":"field","label":"Time","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"field","label":"Name","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+              {"role":"field","label":"Instructions","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+              {"role":"button","label":"Cancel","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5"}]}
+            """;
+        var offer = ThinNotesObservation.offer(workflows, draft);
+        assertNotNull(offer);
+        assertEquals("New automation", offer.publicTitle());
+        var layer = offer.layer();
+        for (var control : offer.controls()) {
+            assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(workflows, layer, control.role(), control.label()));
+            assertNull(ThinNotesObservation.offer(workflows, draft.replace(",\"id\":\"" + control.id() + "\"", "")));
+        }
+        assertNull(ThinNotesObservation.offer(wrongCarrier, draft));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace(layer, "workflows-step-draft")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("63c5", "63c2")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("\"consequence\":\"destructive\",", "")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("\"Name\"", "\"Name\",\"value\":\"private\"")));
+        for (String label : List.of("Review", "Save", "Run now", "Schedule")) {
+            assertNull(ThinNotesObservation.offer(workflows, draft.replace("Cancel", label)));
+        }
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", ""));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", "a".repeat(80)));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", "a".repeat(81)));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Name", "a\nb"));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Instructions", "\n\t" + "a".repeat(1_998)));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Instructions", "a".repeat(2_001)));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Time", "23:59"));
+        for (String value : List.of("24:00", "09:60", "9:00", "09:30 AM", "")) {
+            assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "field", "Time", value));
+        }
+        assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, layer, "field", "Name", "Wake up"));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, layer, "button", "Cancel", ""));
+    }
+
     @Test public void admitsOnlyTheSignedWorkflowsClockOpenDraftAndClose() {
         var workflows = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);

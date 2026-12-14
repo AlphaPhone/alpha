@@ -120,6 +120,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -267,6 +268,7 @@ fun FilesScreen(
     onOpenInfo: (FileEntry) -> Unit,
     onCloseInfo: () -> Unit,
     onPreviewEntry: (FileEntry) -> Unit,
+    onPreviewDrawn: (Bitmap) -> Unit = {},
     onClosePreview: () -> Unit,
     onStepPdfPage: (Int) -> Unit,
     onCopyPreviewText: (String) -> Unit,
@@ -321,6 +323,7 @@ fun FilesScreen(
             actionsMenuOpen = uiState.menu == FilesMenu.PREVIEW,
             onMenuChange = onMenuChange,
             bitmap = previewBitmap,
+            onPreviewDrawn = onPreviewDrawn,
             onClose = onClosePreview,
             onOpenExternal = { onOpenExternal(preview.entry) },
             onShare = { onShare(preview.entry) },
@@ -1625,7 +1628,7 @@ private fun FilesDirectoryContent(
                     FilesGridTile(
                         palette = palette,
                         entry = entry,
-                        modifier = entry.folderLabel(index)?.let { label ->
+                        modifier = FilesRow.label(entry, index)?.let { label ->
                             Modifier.fileTarget(label) { grid.showsItem(entry.id, index) }
                         } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
@@ -1647,7 +1650,7 @@ private fun FilesDirectoryContent(
                     FilesItemRow(
                         palette = palette,
                         entry = entry,
-                        modifier = entry.folderLabel(index)?.let { label ->
+                        modifier = FilesRow.label(entry, index)?.let { label ->
                             Modifier.fileTarget(label) { list.showsItem(entry.id, index) }
                         } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
@@ -2205,6 +2208,7 @@ private fun QuickPreviewScreen(
     actionsMenuOpen: Boolean,
     onMenuChange: (FilesMenu?) -> Unit,
     bitmap: Bitmap?,
+    onPreviewDrawn: (Bitmap) -> Unit,
     onClose: () -> Unit,
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
@@ -2215,6 +2219,13 @@ private fun QuickPreviewScreen(
     onCopyText: (String) -> Unit,
 ) {
     val entry = previewState.entry
+    fun previewImage(bitmap: Bitmap, scale: Float) = Modifier
+        .fillMaxSize()
+        .graphicsLayer(scaleX = scale, scaleY = scale)
+        .drawWithContent {
+            drawContent()
+            onPreviewDrawn(bitmap)
+        }
 
     Surface(
         color = palette.background,
@@ -2495,9 +2506,7 @@ private fun QuickPreviewScreen(
                                     bitmap = bitmap.asImageBitmap(),
                                     contentDescription = entry.name,
                                     contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer(scaleX = scale, scaleY = scale),
+                                    modifier = previewImage(bitmap, scale),
                                 )
                             } else {
                                 CircularProgressIndicator(
@@ -2534,9 +2543,7 @@ private fun QuickPreviewScreen(
                                         bitmap = bitmap.asImageBitmap(),
                                         contentDescription = "Page ${previewState.pageIndex + 1} of ${previewState.pageCount}",
                                         contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer(scaleX = scale, scaleY = scale),
+                                        modifier = previewImage(bitmap, scale),
                                     )
                                 } else {
                                     CircularProgressIndicator(

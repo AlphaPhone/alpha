@@ -515,7 +515,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           showClock={showClock} onPhoneReminder={() => void runtime.runPromiseExit(newPhoneReminder())} />
       )}
       {state !== undefined && state.owner > 0 && place?.tag === "ListingAdd" && <div ref={addRef} className={cn(inset, "gap-0.5")}>
-        {!editingWorkflow && <Automation runtime={runtime} owner={state.owner} />}
+        {!editingWorkflow && <Automation runtime={runtime} owner={state.owner} addLayer={standalone ? addLayer : undefined} />}
         {!editingAutomation && !editingWorkflow && <>
           {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} ref={mayOpenDigest ? bindDigestOpen : undefined}
             data-alpha-thin-control={mayOpenDigest ? digestListLayer : undefined}

@@ -435,24 +435,57 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await phone.getByText(original, { exact: true }).first().waitFor();
 });
 
-it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
-  const { phone, page, submit } = await preview("index");
+it('Lets Ask Alpha inspect local PDFs and images and return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { phone, page, submit, ask } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
   const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
   const options = phone.getByRole("button", { name: "Files options" });
   const browse = phone.getByRole("button", { name: "Browse storage" });
+  const inspect = async (kind: "PDF" | "image", name: string) => {
+    const open = `Open ${kind} in position 2`;
+    const listing = await ask("What controls are visible");
+    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual([open]);
+    expect(listing).not.toMatch(/\.pdf|\.txt|\.jpg|\.mp4|\.m4a/i);
+    await submit(`Press ${open}`);
+    const previewTitle = phone.getByRole("dialog").getByRole("button", { name, exact: true });
+    await previewTitle.waitFor();
+    const previewControls = await ask("What controls are visible");
+    expect(previewControls).toContain("File actions");
+    expect(previewControls).not.toContain(name);
+    await submit("Press File actions");
+    const menu = await ask("What controls are visible");
+    expect(menu).toContain("Details");
+    expect(menu).not.toMatch(/Share|Email|Android|Messages/);
+    await submit("Press Details");
+    await phone.getByRole("dialog").filter({ hasText: name }).getByRole("button", { name: "Close", exact: true }).waitFor();
+    expect((await ask("What controls are visible")).trim()).toMatch(/^File details\s+Close$/);
+    await submit("Press Close");
+    await previewTitle.waitFor();
+    await submit("Press Close preview");
+    expect(await ask("What controls are visible")).toBe(listing);
+  };
   await storage.click();
   await options.click();
   expect(await browse.count()).toBe(0);
   await phone.getByRole("button", { name: "Grid view" }).click();
-  await phone.locator('[data-native-control="Open folder in position 1"]').click();
+  await submit("Press Open folder in position 1");
+  expect(await ask("Press Open PDF in position 1")).toContain("couldn’t find");
+  await inspect("PDF", "Q4-Release-Spec.pdf");
+  await submit("Press Parent folder");
+  await submit("Press Open folder in position 3");
+  await options.click();
+  await phone.getByRole("button", { name: "List view" }).click();
+  await inspect("image", "GoldenGate-Export.jpg");
   await options.click();
   await browse.waitFor();
   await submit("Press Browse storage");
   await storage.waitFor();
   await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
   expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
+  await phone.locator('[data-proto-id="fl-home-trash-row"]').click();
+  expect(await ask("What controls are visible")).not.toMatch(/in position|\.jpg|\.txt/i);
 });
 
 it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/trash.md, "Story: See what I deleted")', async () => {

@@ -51,13 +51,15 @@ function thinOffer() {
   return thinBridge()?.read()?.offer;
 }
 
-async function actThin(label: string, value?: string) {
+async function actThin(label: string, value?: string, reviewed?: true) {
   const offeredId = () => thinOffer()?.controls.find((control) => control.label === label && (control.role === "field") === (value !== undefined))?.id;
   const poll = { timeout: 4_000, message: label };
   await expect.poll(offeredId, poll).toBeDefined();
   const id = offeredId() ?? "";
-  const outcome = thinBridge()?.perform(id, value);
+  if (reviewed) expect(thinBridge()?.perform(id, value)).toBe("refused");
+  const outcome = thinBridge()?.perform(id, value, reviewed);
   await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome, poll).toBe("applied");
+  if (reviewed) expect(thinBridge()?.perform(id, value, reviewed)).toBe("refused");
   return id;
 }
 
@@ -1866,7 +1868,65 @@ describe("Browser hit-test", () => {
     expect(alarmOpener.element()).toBe(parentAlarmOpener);
     expect(parentAlarmOpener.closest("[data-alpha-thin-layer='workflows-add']")).toBe(parentAdd);
     expect([currentClock().open, currentClock().handoff, world.clock.alarms]).toEqual([false, handoff, []]);
+
+    // spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
+    await actThin("Automation");
+    const automation = page.getByRole("region", { name: "Automation", exact: true });
+    const automationName = automation.getByRole("textbox", { name: "Name", exact: true });
+    const instructions = automation.getByRole("textbox", { name: "Instructions", exact: true });
+    const automationTime = automation.getByLabelText("Time", { exact: true });
+    const automationCancel = automation.getByRole("button", { name: "Cancel", exact: true });
+    const draftControl = (target: string) => {
+      const control = thinOffer()?.controls.find(({ label }) => label === target);
+      if (!control?.id || control.consequence !== "destructive") throw new Error(`No reviewed automation control for ${target}`);
+      return control.id;
+    };
+    await expect.element(automationName).toBeEnabled();
+    const beforeAutomationTyping = draftControl("Cancel");
+    await automationName.fill("Temporary title");
+    await automationName.fill("");
+    expect(thinBridge()?.perform(beforeAutomationTyping, undefined, true)).toBe("refused");
+    const beforeScheduleChange = draftControl("Name");
+    await automation.getByRole("button", { name: "Weekdays", exact: true }).click();
+    await automation.getByRole("button", { name: "Every day", exact: true }).click();
+    expect(thinBridge()?.perform(beforeScheduleChange, "Stale name", true)).toBe("refused");
+    await expect.element(automationName).toHaveValue("");
+    for (const [field, invalid] of [
+      ["Time", "24:00"], ["Time", "08:10:00"], ["Name", "A\nB"], ["Name", "X".repeat(81)], ["Instructions", "x".repeat(2001)],
+    ] as const) {
+      expect(thinBridge()?.perform(draftControl(field), invalid, true)).toBe("refused");
+    }
+    const privateName = "Private morning draft";
+    const privateInstructions = "Check private fixture\n\tDraft a summary";
+    await actThin("Time", "06:23", true);
+    await expect.element(automationTime).toHaveValue("06:23");
+    await actThin("Name", privateName, true);
+    await actThin("Instructions", privateInstructions, true);
+    await expect.element(automationName).toHaveValue(privateName);
+    await expect.element(instructions).toHaveValue(privateInstructions);
+    await expect.element(automation.getByRole("button", { name: "Review", exact: true })).toBeEnabled();
+    const offeredDraft = thinBridge()?.read();
+    expect(offeredDraft?.offer?.layer).toBe("workflows-automation-draft");
+    expect(offeredDraft?.offer?.controls).toEqual(["Time", "Name", "Instructions", "Cancel"].map((label) => ({
+      role: label === "Cancel" ? "button" : "field", label, consequence: "destructive", id: expect.any(String) as unknown,
+    })));
+    expect(offeredDraft?.reviewOffer).toBeUndefined();
+    expect(JSON.stringify(offeredDraft)).not.toMatch(/06:23|Private morning|private fixture/u);
+    await actThin("Instructions", "", true);
+    await expect.element(instructions).toHaveValue("");
+    await actThin("Cancel", undefined, true);
+    expect(thinOffer()?.layer).toBe("workflows-add");
     await actThin("More options");
+    await actThin("Automation");
+    await expect.element(automationName).toHaveValue("");
+    const oldTime = draftControl("Time");
+    await automationCancel.click();
+    await page.getByRole("button", { name: "Automation", exact: true }).click();
+    await expect.element(automationTime).toBeEnabled();
+    expect(thinBridge()?.perform(oldTime, "12:30", true)).toBe("refused");
+    await actThin("Cancel", undefined, true);
+    expect(thinOffer()?.layer).toBe("workflows-add-more");
+    expect(mutations).toEqual([]);
     await actThin("Steps");
 
     const name = page.getByRole("textbox", { name: "Name", exact: true });

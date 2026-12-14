@@ -46,6 +46,7 @@ type Readback = {
     | { readonly kind: "applied"; readonly visit: ScreenVisit };
 };
 
+export const automationDraftLayer = "workflows-automation-draft";
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const rowSelector = "[data-alpha-thin-row]";
@@ -218,6 +219,9 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "workflows" && layer === automationDraftLayer
+    && ((role === "field" && (label === "Name" || label === "Instructions" || label === "Time"))
+      || (role === "button" && label === "Cancel"))) return "destructive";
   if (view === "contacts" && (layer === "contacts-new" || layer === "contacts-edit") && role === "button" && label === "Cancel") return "destructive";
   if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
   if (view === "notes" && layer === "notes-checklist-draft" && role === "button"

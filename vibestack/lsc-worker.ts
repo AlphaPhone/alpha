@@ -452,17 +452,22 @@ if (import.meta.main) {
   forwardIpcStream("stdout", send);
   forwardIpcStream("stderr", send);
   process.once("disconnect", () => process.exit(0));
+  const home = process.cwd();
   process.on("message", async ({ cwd, args }: Job) => {
+    let said: Said;
     try {
       process.chdir(cwd);
-      send({ status: await answer(args) });
+      said = { status: await answer(args) };
     } catch (error) {
       console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
       sharedProjects.clear();
       genCache.clear();
       genCacheBytes = 0;
-      send({ status: 1, retire: true });
+      said = { status: 1, retire: true };
+    } finally {
+      process.chdir(home);
     }
+    send(said);
   });
   send({ ready: true });
 }

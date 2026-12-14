@@ -64,7 +64,7 @@ internal sealed interface FilesRequestedAction {
     }
 }
 
-internal data class FilesEntryIdentity(
+data class FilesEntryIdentity(
     val device: Long,
     val inode: Long,
     val size: Long,

@@ -99,6 +99,7 @@ data class FileEntry(
     val isMediaStore: Boolean = false,
     val trashOrigin: String? = null,
     val trashRevision: String? = null,
+    internal val previewIdentity: FilesEntryIdentity? = null,
 ) {
     val displayLocation: String
         get() = path?.takeIf { it.isNotBlank() } ?: uriString.orEmpty()

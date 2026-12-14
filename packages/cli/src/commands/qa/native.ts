@@ -1153,6 +1153,15 @@ function offeredFolders(ui: LiveWindow): readonly number[] {
 const firstFolders: Matches = (ui) => folderList(ui) && ui.overlapsFolder && ui.visibleRows[0] === 1;
 const deepFolders: Matches = (ui) => folderList(ui) && !ui.has("Row 01")
   && [61, 62, 63].every((position) => ui.visibleRows.includes(position)) && offeredFolders(ui).includes(61);
+const samplePdf = "AlphaPages5594.pdf";
+const sampleImage = "BetaIcon5594.png";
+const previewFolder: Matches = ({ has, fields, labels }) => !fields.length
+  && ["AlphaPreviews5594", "Parent folder", "Files options", "Internal storage", samplePdf, sampleImage].every(has)
+  && labels.indexOf(samplePdf) < labels.indexOf(sampleImage) && labels.filter((label) => label === "File details").length === 2
+  && !has("Close preview") && !has("Close filter");
+const previewPage = (page: 1 | 2): Matches => ({ has, fields }) => !fields.length && has(samplePdf) && !has(sampleImage)
+  && has("Close preview") && has("File actions") && has("Page " + page + " of 2") && !has("Page " + (3 - page) + " of 2")
+  && has("Previous page") && has("Next page") && !has("Details") && !has("Location");
 
 function readFolders(prompt: string, ready: Matches) {
   return (before: LiveWindow): LiveStep => {
@@ -1877,6 +1886,27 @@ export const liveJourneys: readonly LiveJourney[] = [
       { prompt: "Press Open breadcrumb in position 2", reply: /^Done\.$/u, after: firstFolders },
       { prompt: "Press Internal storage", reply: /^Done\.$/u,
         after: ({ has, fields }) => has("All files") && has("Internal storage") && has("Files options") && !has("Row 01") && !fields.length },
+    ],
+  },
+  {
+    id: "live-files-preview", app: "Files", initial: previewFolder,
+    criterion: "Ask Alpha opens the PDF and image by position, changes page, checks Details privately and returns to the same listing",
+    steps: [
+      { prompt: "What controls are visible", after: previewFolder,
+        reply: /^Files\s+Visible controls include (?:Files options, Parent folder|Parent folder, Files options), Internal storage, Open PDF in position 1, Open image in position 2\.$/u },
+      { prompt: "Press Open PDF in position 1", reply: /^Done\.$/u, after: previewPage(1) },
+      { prompt: "Press Next page", reply: /^Done\.$/u, after: previewPage(2) },
+      { prompt: "Press File actions", reply: /^Done\.$/u,
+        after: ({ has }) => has("Details") && has("Open in another app") && has("Share") && !has("Location") },
+      { prompt: "Press Details", reply: /^Done\.$/u, after: ({ has }) =>
+        [samplePdf, "Type", "PDF", "Location", "Internal storage › AlphaPreviews5594", "Close"].every(has) && !has(sampleImage) },
+      { prompt: "What controls are visible", reply: /^File details\s+Visible controls include Close(?:, Rename, Delete)?\.$/u,
+        after: ({ has }) => has(samplePdf) && has("Location") && has("Close") && !has("Preview") },
+      { prompt: "Press Close", reply: /^Done\.$/u, after: previewPage(2) },
+      { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
+      { prompt: "Press Open image in position 2", reply: /^Done\.$/u, after: ({ has, labels }) => has("Close preview") && has("File actions")
+        && !has(samplePdf) && !has("Next page") && labels.filter((label) => label === sampleImage).length === 2 },
+      { prompt: "Press Close preview", reply: /^Done\.$/u, after: previewFolder },
     ],
   },
   {

@@ -27,7 +27,9 @@ import android.net.Uri;
 import android.os.SystemClock;
 import android.service.voice.VoiceInteractionSession;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import android.os.Bundle;
 import android.os.Looper;
 import android.provider.Settings;
@@ -2704,6 +2706,24 @@ public final class AlphaFloatingOverlayControllerTest {
             var storage = nativeAction("files", layer, "button", "Internal storage");
             var crumb = nativeAction("files", layer, "button", "Open breadcrumb in position 2");
             assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb), 8));
+            for (String type : List.of("PDF", "image")) {
+                String prefix = "Open " + type + " in position ";
+                var file = nativeAction("files", layer, "button", prefix + "2");
+                var listing = AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb, file), 8);
+                assertNotNull(listing);
+                var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                    .put("role", "button").put("label", prefix + "2");
+                assertNotNull(listing.measured(AlphaNativeScreen.Operation.parse(request)));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(row, nativeAction("files", layer, "button", prefix + "61")), 8));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "field", prefix + "2")), 8));
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", "files-home", "button", prefix + "2")), 8));
+                file.getExtras().putString("name", "private");
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(file), 8));
+            }
+            for (String invalid : List.of("Open text in position 1", "Open PDF in position 0", "Open image in position 02",
+                "Open PDF in position 1000000000", "Open image in position 2 private")) {
+                assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "button", invalid)), 8));
+            }
             crumb.getExtras().putString("path", "private");
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(crumb), 8));
             assertNull(AlphaNativeScreen.Offer.parse(files, List.of(
@@ -2888,6 +2908,42 @@ public final class AlphaFloatingOverlayControllerTest {
         assertEquals("destructive", controls.getJSONObject(0).getString("consequence"));
         assertEquals("destructive", controls.getJSONObject(1).getString("consequence"));
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Send")), 4));
+    }
+
+    // spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
+    @Test public void reviewsOnlyTheVisibleAutomationEditAndDiscardInStandaloneWorkflows() throws Exception {
+        var workflows = new ComponentName("ai.alphacompute.workflows", AlphaSuitePolicy.THIN_ACTIVITY);
+        Bundle extras = new Bundle();
+        extras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-automation-draft","revision":9,"controls":[
+              {"role":"field","label":"Instructions","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"button","label":"Cancel","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """);
+        var action = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var offer = AlphaNativeScreen.Offer.parse(workflows, List.of(action), 1);
+        assertNotNull(offer);
+        var screen = AlphaNativeScreen.metadata(offer, null, null, 0L).getJSONObject("screen");
+        assertEquals("New automation", screen.getString("text"));
+        var controls = screen.getJSONArray("controls");
+        assertEquals(2, controls.length());
+        for (int i = 0; i < controls.length(); i++) {
+            var control = controls.getJSONObject(i);
+            assertEquals("destructive", control.getString("consequence"));
+            assertFalse(control.has("id"));
+            assertFalse(control.has("value"));
+        }
+        String text = "  Read the notes\n\tKeep the formatting  ";
+        var input = new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "field").put("label", "Instructions").put("value", text);
+        var fill = AlphaNativeScreen.Operation.parse(input);
+        assertNotNull(offer.measured(fill));
+        assertEquals(text + "\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it.",
+            fill.draftReviewDetail(offer.view(), offer.layer()));
+        assertNull(offer.measured(AlphaNativeScreen.Operation.parse(input.put("label", "Name"))));
+        input.remove("value");
+        var cancel = AlphaNativeScreen.Operation.parse(input.put("role", "button").put("label", "Cancel"));
+        assertNotNull(offer.measured(cancel));
+        assertEquals("Workflows\n\nCancel discards the unsaved automation.", cancel.draftReviewDetail(offer.view(), offer.layer()));
     }
 
     @Test public void offersRoutineFiltersAndReviewedDraftsWithoutSchedulingOrRunning() throws Exception {

@@ -76,6 +76,9 @@ export async function runGroupedReplayBatch<TPrep extends object>(
   return outcomes;
 }
 
+/** What a program's file name ends in: `.exe` on Windows, nothing elsewhere. */
+export const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
+
 export function findBinaryIn(name: string, extraDirs: readonly string[] = []): string | undefined {
   const fromPath = onPath(name);
   if (fromPath) return fromPath;
@@ -466,10 +469,9 @@ export function resolveCargoTargetExecutable(
       ? path.resolve(cwd, env.CARGO_TARGET_DIR)
       : path.join(resolveCargoWorkspaceRoot(baseDir), "target");
   const profileDir = parsed.profile ?? (parsed.release ? "release" : "debug");
-  const ext = process.platform === "win32" ? ".exe" : "";
   return parsed.target
-    ? path.join(targetDir, parsed.target, profileDir, `${parsed.binName}${ext}`)
-    : path.join(targetDir, profileDir, `${parsed.binName}${ext}`);
+    ? path.join(targetDir, parsed.target, profileDir, `${parsed.binName}${EXE_SUFFIX}`)
+    : path.join(targetDir, profileDir, `${parsed.binName}${EXE_SUFFIX}`);
 }
 
 function shellQuoteArg(arg: string): string {

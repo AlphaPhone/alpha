@@ -47,6 +47,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     { view: "telegram", label: "Message", layer: "telegram-composer", noun: "message" },
     { view: "maps", label: "Place name", layer: "maps-place-name", noun: "place name" },
     { view: "workflows", label: "Date (YYYY-MM-DD)", layer: "workflows-editor", noun: "workflow" },
+    { view: "workflows", label: "Time", layer: "workflows-automation-draft", noun: "workflow" },
     { view: "messages", label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
     { view: "files", label: "Folder name", layer: "files-folder-draft", noun: "folder name" },
     { view: "files", label: "Name", layer: "files-rename-draft", noun: "rename" },
@@ -121,7 +122,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [
             { role: "field", label: activeDraft.label, consequence: "destructive", value: draft },
-            ...(view === "workflows" ? [{ role: "option", label: "One-time", value: "selected" }] : []),
+            ...(activeDraft.layer === "workflows-editor" ? [{ role: "option", label: "One-time", value: "selected" }] : []),
           ],
         } : notesPanel === "editor" ? {
           view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
@@ -330,7 +331,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const previous = `Private ${noun} draft`;
       draft = previous;
       const value = app === "messages" ? "Bring a jacket, then meet at the station"
-        : app === "workflows" ? "2032-02-29"
+        : layer === "workflows-editor" ? "2032-02-29"
+        : layer === "workflows-automation-draft" ? "17:31"
         : layer === "clock-edit-alarm" ? "Reviewed existing alarm" : `Reviewed ${app} ${noun}`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
@@ -348,7 +350,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const turn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
       expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
-      if (app === "workflows") {
+      if (layer === "workflows-editor") {
         const body: unknown = JSON.parse(turn?.asked ?? "{}");
         expect(body).toMatchObject({ metadata: { screen: { controls: [
           { role: "field", label },
