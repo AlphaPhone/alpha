@@ -209,6 +209,8 @@ private class DrawnPlacement {
     var drawn = false
 }
 
+private data class ClockDrawingKey(val label: String, val row: ClockRow?, val drawing: Any?)
+
 @Composable
 private fun Modifier.clockControl(
     label: String,
@@ -222,7 +224,7 @@ private fun Modifier.clockControl(
         remember { derivedStateOf { check.value() } }
     }
     if (visible?.value == false) return this
-    val token = remember(label, row, drawing, visible) { ClockControlMount(label, row, visible) }
+    val token = remember(ClockDrawingKey(label, row, drawing), visible) { ClockControlMount(label, row, visible) }
     DisposableEffect(mounts, token) {
         onDispose { mounts.remove(token) }
     }
