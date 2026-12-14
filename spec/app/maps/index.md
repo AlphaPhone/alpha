@@ -260,10 +260,16 @@ pure def withoutFinder(c: C::Connection): C::Connection =
 pure def finderStops(c: C::Connection): List[Effect] =
   if (c.locator == C::Finder) List(StopLocation) else List()
 
+pure def leftDirections(review: V::Review, m: Maps): Stepped =
+  { state: { ...m, directions: false, link: withoutFinder(m.link), quiet: false, owedLocate: false,
+      trip: { ...m.trip, plan: N::withdrawn(m.trip.plan) }, origins: cleared(m.origins), originsFound: 0,
+      question: NoQuestion, review: review, explaining: false, guideNotice: Quiet },
+    out: finderStops(m.link) }
+
 pure def canGoBack(m: Maps): bool = layers(m) > 0
 
 pure def goBack(m: Maps): Stepped =
-  val dropped = { ...m, question: NoQuestion, review: V::dismiss(m.review), explaining: false, notice: unnamed(m.notice) }
+  val dropped = { ...m, question: NoQuestion, review: V::dismiss(m.review), explaining: false, notice: unnamed(m.notice), guideNotice: Quiet }
   if (m.trip.guidance != N::Stopped) endGuidance(dropped)
   else if (m.renaming) { state: { ...dropped, renaming: false }, out: List() }
   else if (choosingStart(m)) { state: { ...dropped, origins: cleared(m.origins), originsFound: 0 }, out: List() }
@@ -272,11 +278,7 @@ pure def goBack(m: Maps): Stepped =
         copyNotice: Uncopied, copying: false, fromEvent: 0, startPlace: 0, origins: cleared(m.origins), originsFound: 0,
         link: withoutFinder(m.link), quiet: false, owedLocate: false },
       out: finderStops(m.link).concat(List(OpenEvent({ meeting: m.fromEvent }))) }
-  else if (m.directions)
-    { state: { ...dropped, directions: false, link: withoutFinder(m.link),
-        trip: { ...m.trip, plan: N::withdrawn(m.trip.plan) },
-        origins: cleared(m.origins), originsFound: 0, guideNotice: Quiet, quiet: false },
-      out: finderStops(m.link) }
+  else if (m.directions) leftDirections(dropped.review, dropped)
   else if (m.place != 0)
     { state: { ...dropped, place: 0, restricted: false, details: cleared(m.details), trip: N::forgetRoute(m.trip), sheet: if (m.searching) Half else Peek,
         review: voided(m.review), copyNotice: Uncopied, copying: false, startPlace: 0, origins: cleared(m.origins), originsFound: 0,
@@ -966,9 +968,12 @@ to use it. An agent proposal still uses its own review, and Google Maps
 refuses coordinate origins.
 
 ```quint
+pure def offeredStart(google: bool, origin: N::Origin): bool =
+  origin == N::SomePlace or (origin == N::Coordinates and not(google))
+
 pure def canPlanFrom(m: Maps, origin: N::Origin, lat: int, lng: int): bool =
-  mode(m) == Directions and onScreen(m) and (origin == N::Coordinates or origin == N::SomePlace) and C::working(m.link)
-    and not(C::holding(m.link)) and coordinatesValid(lat, lng) and not(origin == N::Coordinates and m.link.google)
+  mode(m) == Directions and onScreen(m) and offeredStart(m.link.google, origin) and C::working(m.link)
+    and not(C::holding(m.link)) and coordinatesValid(lat, lng)
 
 pure def asked(m: Maps, trip: N::Trip, place: int): Effect =
   PlanRoute({ ticket: trip.plan.ticket, origin: trip.origin, travel: trip.travel, place: place,
@@ -979,8 +984,8 @@ pure def planFrom(m: Maps, origin: N::Origin, lat: int, lng: int): Stepped =
   val started = { ...m, trip: trip, link: withoutFinder(m.link), startLat: lat, startLng: lng, startPlace: 0, quiet: false }
   { state: started, out: List(asked(started, trip, m.place)).concat(finderStops(m.link)) }
 
-pure def lawGoogleOffersNoCoordinatePrompt(m: Maps, lat: int, lng: int): bool =
-  m.link.google implies not(canPlanFrom(m, N::Coordinates, lat, lng))
+pure def lawGoogleOffersNoCoordinatePrompt(m: Maps, place: int, lat: int, lng: int): bool =
+  m.link.google implies (not(canPlanFrom(m, N::Coordinates, lat, lng)) and not(canProposeRoute(m, place, N::Coordinates, lat, lng)))
 ```
 
 ### Directions are asked for a way of travelling the provider offers, and another way asks again from the same start
@@ -1110,8 +1115,8 @@ the coordinates of the place the route went to.
 pure def canSwapEnds(m: Maps, lat: int, lng: int): bool =
   m.startPlace > 0 and not(m.restricted) and canPlanFrom(m, N::SomePlace, lat, lng)
 
-pure def lawARestrictedDestinationNeverBecomesTheStart(m: Maps, lat: int, lng: int): bool =
-  m.restricted implies (not(canOpenDirections(m)) and not(canSwapEnds(m, lat, lng)))
+pure def lawARestrictedDestinationNeverBecomesTheStart(m: Maps, origin: N::Origin, lat: int, lng: int): bool =
+  m.restricted implies (not(canOpenDirections(m)) and not(canSwapEnds(m, lat, lng)) and not(canProposeRoute(m, m.place, origin, lat, lng)))
 
 pure def swapEnds(m: Maps, lat: int, lng: int): Stepped =
   val turned = { ...m, place: m.startPlace, details: cleared(m.details), question: NoQuestion, review: voided(m.review),
@@ -1483,11 +1488,12 @@ kept." Starting again, Back or another place clears what was told.
 
 ```quint
 pure def stepGuidanceNoticesNameTheirCause(before: Maps, via: str, after: Maps): bool =
-  (after.guideNotice != before.guideNotice and after.guideNotice != Quiet) implies
+  (via == "goBack" implies after.guideNotice == Quiet)
+  and ((after.guideNotice != before.guideNotice and after.guideNotice != Quiet) implies
     ((after.guideNotice == StoppedFromNotification and via == "stopFromNotification")
       or (after.guideNotice == PausedAway and (via == "leaveMaps" or via == "serviceReport"))
       or (after.guideNotice == AccountChanged and via == "changeAccount")
-      or (after.guideNotice == RerouteKept and via == "agentReroute"))
+      or (after.guideNotice == RerouteKept and via == "agentReroute")))
 
 pure def sometimesPausedAway(m: Maps): bool = m.guideNotice == PausedAway and mode(m) == Directions
 
@@ -1813,9 +1819,14 @@ The shell brings Maps forward first.
 pure def canEnterFromEvent(m: Maps, meeting: int, place: int): bool =
   meeting > 0 and place > 0 and m.trip.guidance == N::Stopped and not(m.trip.away)
 
-pure def enterFromEvent(m: Maps, meeting: int, place: int): Maps =
+pure def placeCard(place: int, m: Maps): Stepped =
   val there = chosen(place, m)
-  { ...there, fromEvent: meeting }
+  if (m.directions) leftDirections(voided(m.review), { ...there, sheet: Half })
+  else { state: there, out: List() }
+
+pure def enterFromEvent(m: Maps, meeting: int, place: int): Stepped =
+  val card = placeCard(place, m)
+  { ...card, state: { ...card.state, fromEvent: meeting } }
 ```
 
 ### Back to the event opens the event Maps came from, once, and not while navigating
@@ -1872,7 +1883,7 @@ card, the card does not bring Maps forward again.
 pure def canOpenFromChat(m: Maps, place: int): bool =
   place > 0 and m.trip.guidance == N::Stopped and not(m.trip.away)
 
-pure def openFromChat(m: Maps, place: int): Maps = chosen(place, m)
+pure def openFromChat(m: Maps, place: int): Stepped = placeCard(place, m)
 ```
 
 ### While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only
@@ -1933,10 +1944,10 @@ Start begins guidance.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =
-  place > 0 and m.trip.guidance == N::Stopped
+  place > 0 and not(m.restricted and m.place == place) and m.trip.guidance == N::Stopped
     and onScreen(m) and C::working(m.link) and not(C::holding(m.link)) and m.question == NoQuestion
     and coordinatesValid(lat, lng)
-    and ((origin == N::Coordinates or origin == N::SomePlace)
+    and (offeredStart(m.link.google, origin)
       or (origin == N::MyLocation and P::allows(m.link.location) and C::canLocate(C::stopLocating(m.link), C::Finder)))
 
 pure def proposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): Stepped =
