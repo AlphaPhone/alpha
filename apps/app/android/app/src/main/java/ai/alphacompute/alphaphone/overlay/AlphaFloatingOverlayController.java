@@ -759,6 +759,7 @@ public final class AlphaFloatingOverlayController implements
     private TextView sheetHistoryStatus;
     private LinearLayout sheetHistoryList;
     private long sheetHistoryGeneration;
+    private int pendingHistoryPosition = -1;
     private HorizontalScrollView pendingAttachmentsScroll;
     private LinearLayout pendingAttachmentsRow;
     private LinearLayout quoteEditBar;
@@ -6426,6 +6427,10 @@ public final class AlphaFloatingOverlayController implements
         scroll.setNestedScrollingEnabled(true);
         LinearLayout list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (list == sheetHistoryList && pendingHistoryPosition >= 0
+                && !fullyVisibleHistoryRow(list.getChildAt(pendingHistoryPosition))) pendingHistoryPosition = -1;
+        });
         scroll.addView(list, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -6477,6 +6482,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void closeSheetHistoryPanel() {
+        pendingHistoryPosition = -1;
         sheetHistoryGeneration++;
         if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
         if (sheetHistoryPanel != null) {
@@ -9135,9 +9141,12 @@ public final class AlphaFloatingOverlayController implements
         View row = sheetHistoryList.getChildAt(index);
         if (!currentComposerControl(visit, row) || !row.isClickable() || !(row.getTag() instanceof HistoryRow entry)
             || entry.index() != index || !entry.binding().equals(currentDraftBinding()) || entry.chat().roomId().isBlank()) return null;
+        return fullyVisibleHistoryRow(row) ? entry : null;
+    }
+
+    private static boolean fullyVisibleHistoryRow(View row) {
         Rect visible = new Rect();
-        return row.getGlobalVisibleRect(visible) && visible.width() == row.getWidth() && visible.height() == row.getHeight()
-            ? entry : null;
+        return row != null && row.getGlobalVisibleRect(visible) && visible.width() == row.getWidth() && visible.height() == row.getHeight();
     }
 
     private void pressHistoryRow(ComposerVisit visit, String name, String request) {
@@ -9150,7 +9159,8 @@ public final class AlphaFloatingOverlayController implements
             BooleanSupplier consent = ambientScreenConsent();
             BooleanSupplier current = () -> consent.getAsBoolean() && !composerBusy() && visibleHistoryRow(visit, row.index()) == row;
             if (clearSheetCommand(visit, request) && generation == sheetHistoryGeneration && current.getAsBoolean()) {
-                selectHistoryConversation(row.chat(), current);
+                pendingHistoryPosition = index;
+                selectHistoryConversation(row.chat(), () -> pendingHistoryPosition == row.index() && current.getAsBoolean());
             }
             return;
         }
