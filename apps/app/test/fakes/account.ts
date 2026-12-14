@@ -94,6 +94,10 @@ export interface AccountScene {
   holdAgentStop?: Promise<void>;
   /** Delay delivery of the next native status snapshot, keeping what the phone read. */
   holdAgentStatus?: Promise<void>;
+  /** The phone's reply to a request relayed to its agent. */
+  agentRequest?: ElizaAgentPlugin["request"];
+  /** End a relayed stream before the agent sends a head. */
+  agentStreamEnd?: () => "error" | "aborted";
   /** Holds the next answer to the phone's sign-in status read until it settles. */
   holdSignInStatus?: Promise<void>;
   emitSignInSettledOnVerify?: boolean;
@@ -714,8 +718,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         if (!scene.agentOwnerStopped) scene.agentState = "running";
         return Promise.resolve(currentStatus());
       },
-      request: () => Promise.resolve({ status: 200, data: { ready: scene.agentState === "running" } }),
-      requestStream: ({ id }) => Promise.resolve({ id }),
+      request: (route) => scene.agentRequest?.(route) ?? Promise.resolve({ status: 200, data: { ready: scene.agentState === "running" } }),
+      requestStream: ({ id }) => {
+        if (scene.agentStreamEnd) emit("streamEnd", { id, kind: scene.agentStreamEnd() });
+        return Promise.resolve({ id });
+      },
       abort: () => Promise.resolve({ aborted: false }),
       subscribeEvents: ({ id }) => Promise.resolve({ id }),
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
