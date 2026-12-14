@@ -645,10 +645,11 @@ When `TURBO_TOKEN` is unavailable, CI uses Turborepo's local cache. Branch
 pushes also restore and save that cache in GitHub Actions, so a new
 repository can reuse completed tasks before configuring a remote cache.
 A job restores only the Turborepo results a job of its name saved.
-Pushes to one branch run one at a time. A run that has started finishes and
-shares its completed tasks through the cache, and the newest pushed commit
-replaces any run still waiting. Re-run a specific commit when you need the
-results for that revision; a re-run starts at once.
+On `develop`, each new push replaces the previous ordinary CI and Android
+runs. To finish checking a specific release candidate, rerun its cancelled
+push checks. Later pushes leave those retries alone. Android has one shared
+retry slot for `develop`, so retrying another revision replaces the earlier
+retry. Manual Core builds use a separate slot.
 Local `pnpm` task commands read the operator's cache credential from
 `~/.config/vibestack/turbo-cache.json`, outside the repository. Credentials
 are never part of a task fingerprint.
