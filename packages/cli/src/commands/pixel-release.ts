@@ -579,10 +579,6 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
     ...(signedCopy === undefined ? {} : { output: signedCopy }) });
 }
 
-function isUpdaterVersionResolver(value: unknown): value is (buildDate: number) => unknown {
-  return typeof value === "function";
-}
-
 function isUpdaterVersionCode(code: unknown): code is number {
   return typeof code === "number" && Number.isSafeInteger(code) && code > 37 && code <= 2147483647;
 }
@@ -596,10 +592,7 @@ export async function verifyImageUpdater({ archive, work, profile, expectedIncre
   const dates = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.date.utc="));
   const date = dates.length === 1 ? /^ro\.build\.date\.utc=([1-9][0-9]*)$/.exec(dates[0] ?? "")?.[1] : undefined;
   const os = await import("@elizaos/os");
-  if (!("systemUpdaterVersionCode" in os) || !isUpdaterVersionResolver(os.systemUpdaterVersionCode)) {
-    throw new Error("The pinned @elizaos/os cannot verify a system updater version against its Pixel build date");
-  }
-  const expectedVersionCode: unknown = date === undefined ? undefined : os.systemUpdaterVersionCode(Number(date));
+  const expectedVersionCode = date === undefined ? undefined : os.systemUpdaterVersionCode(Number(date));
   if (!isUpdaterVersionCode(expectedVersionCode)) throw new Error("The Pixel build date cannot identify a strictly ordered Android updater version");
   if (expectedIncremental !== undefined) {
     const incrementals = props.split(/\r?\n/).filter((line) => line.startsWith("ro.build.version.incremental="));

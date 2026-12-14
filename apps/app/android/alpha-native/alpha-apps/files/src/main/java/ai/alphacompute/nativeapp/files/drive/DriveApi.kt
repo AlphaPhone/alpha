@@ -158,11 +158,13 @@ internal data class DriveReview(
 
 internal data class DrivePage(val items: List<DriveEntry>, val next: String?, val incomplete: Boolean)
 internal data class DriveQuota(val used: Long, val limit: Long?)
-internal class DriveFailure(
+internal open class DriveFailure(
     val status: Int,
     val transportFailure: Boolean = false,
     val lostAccess: Boolean = status == 401 || status == 403 || status == 409,
 ) : Exception()
+
+internal class DriveMailLeaseRequired : DriveFailure(403)
 
 internal enum class DrivePreviewKind(val key: String, val limit: Int) {
     TEXT("text", 2 shl 20), HTML("html", 512 shl 10), IMAGE("image", 10 shl 20), PDF("pdf", 10 shl 20),
@@ -208,7 +210,11 @@ internal class DriveApi(private val transport: DriveTransport) {
         currentCoroutineContext().ensureActive()
         require(reply.callId == frame.callId)
         when (reply.errorCode) {
-            "sign-in-required", "mail-lease-upgrade-required", "reauth-required", "cancelled" -> throw DriveFailure(401)
+            "mail-lease-upgrade-required" -> {
+                if (method == "GET" && reply.status == 0) throw DriveMailLeaseRequired()
+                throw DriveFailure(401)
+            }
+            "sign-in-required", "reauth-required", "cancelled" -> throw DriveFailure(401)
             "reply-too-large", "body-too-large" -> throw DriveFailure(413)
         }
         if (!reply.isSuccess || (reply.status != 200 && !(method == "POST" && reply.status == 201))) {
@@ -236,6 +242,7 @@ internal class DriveApi(private val transport: DriveTransport) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            if (failure is DriveMailLeaseRequired) throw failure
             throw DriveFailure((failure as? DriveFailure)?.status ?: 0, lostAccess = true)
         }
         if (current != account) throw DriveFailure(403)
