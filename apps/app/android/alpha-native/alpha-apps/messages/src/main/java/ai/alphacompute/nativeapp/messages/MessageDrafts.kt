@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -94,6 +95,10 @@ internal class MessageDrafts private constructor(context: Context) : SQLiteOpenH
 
     private fun args(id: DraftIdentity) = arrayOf(id.scope, id.target)
 
+    fun vacant(id: DraftIdentity): Boolean = readableDatabase.query(
+        "draft", arrayOf("revision"), selection, args(id), null, null, null,
+    ).use { !it.moveToFirst() }
+
     fun addresses(owner: String): List<String> {
         val scope = SmsSendJournal.sha256(owner)
         return readableDatabase.query(
@@ -131,16 +136,15 @@ internal class MessageDrafts private constructor(context: Context) : SQLiteOpenH
     fun save(id: DraftIdentity, draft: MessageDraft, writePictures: Boolean): String? {
         require(draft.text.length <= 32768 && id.address.length <= 512)
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        val revision = db.transaction {
             val existing = db.query(
                 "draft", arrayOf("revision", "pending"), selection, args(id), null, null, null,
             ).use { c ->
                 if (c.moveToFirst()) MessageDraft(revision = c.getString(0), pending = c.getString(1)) else MessageDraft()
             }
             if (!existing.replaceable(draft.revision)) throw DraftConflict()
-            val revision = if (draft.empty) {
-                db.delete("draft", selection, args(id))
+            if (draft.empty) {
+                if (existing.revision != null) check(db.delete("draft", selection, args(id)) == 1)
                 null
             } else {
                 val count = db.rawQuery("SELECT count(*) FROM draft", null).use { it.moveToFirst(); it.getInt(0) }
@@ -162,12 +166,9 @@ internal class MessageDrafts private constructor(context: Context) : SQLiteOpenH
                 else check(db.update("draft", values, selection, args(id)) == 1)
                 next
             }
-            db.setTransactionSuccessful()
-            return revision
-        } finally {
-            db.endTransaction()
-            changes.update { it + 1 }
         }
+        if (draft.revision != null || revision != null) changes.update { it + 1 }
+        return revision
     }
 
     fun settle(operation: String, sent: Boolean) {

@@ -2096,6 +2096,20 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
         [1, said.map((entry) => `${file}:${line(text, `pure val ${named}`)}${entry}`).sort(), false], refused.said);
     }));
     const same = till([reading, reading.replace("readRoute", "otherReadRoute")]);
+    const rateKind = ruleSpec(`type Fare = Flexible | Fixed(int)
+type Rate = { fare: Fare, stops: List[str], zones: Set[int], fares: str -> int, note: { tag: str, value: str } }
+pure def wfAllUnique(rs: List[Rate]): bool =
+  rs.indices().forall(i => rs.indices().forall(j => i == j or rs.nth(i) != rs.nth(j)))`, "No repeated rate");
+    const rates = (declarations: string[]) => till([]).replace('import endpoint.* from "./kinds/endpoint"', [
+      'import rate as R from "./kinds/rate"', ...declarations,
+    ].join("\n"));
+    const fixed = 'pure val fare: R::Rate = { fare: R::Fixed(-3), stops: List("east", "east"), zones: Set(1, 2), fares: Map("west" -> -3), note: { tag: "Fixed", value: "local" } }';
+    const flexible = 'pure val flex: R::Rate = { fare: R::Flexible, stops: List(), zones: Set(), fares: Map(), note: { tag: "Flexible", value: "local" } }';
+    const alpha = rates([flexible, fixed]);
+    const checked = await generating({ "spec/kinds/rate.md": rateKind, "spec/alpha.md": alpha });
+    assert.equal(checked.status, 0, checked.said);
+    const duplicate = await generating({ "spec/kinds/rate.md": rateKind, "spec/alpha.md": alpha, "spec/beta.md": rates([fixed]) });
+    assert.deepEqual([duplicate.status, duplicate.said], [1, `spec/alpha.md:${line(alpha, "pure val fare")}: fare breaks wfAllUnique beside the project's other Rates, "No repeated rate" (spec/kinds/rate.md:${line(rateKind, "### No repeated rate")}): it does not hold`]);
     const aliased = till([]).replace('import endpoint.* from "./kinds/endpoint"', 'import endpoint as E from "./kinds/endpoint"')
       .replace("```\n", 'pure val takeRoute: E::Endpoint = { method: E::Post, path: List("/take").nthOr(0, ""), does: "take", as: senderName(Clerk), machine: reflected }\n```\n');
     const shaped = async (ruleText: string) => {
@@ -3221,34 +3235,55 @@ pure val amountValues = Set(0, 1)`;
 
   test("check phase timings end a simulation before later definitions finish generating", { skip: process.platform === "win32" }, async () => {
     const root = toolchain(scratch({
-      "spec/counter.md": ruleSpec("pure val initial: int = 0\npure def bump(n: int): int = n + 1\npure def alwaysPositive(n: int): bool = n > 0"),
+      "spec/counter.md": ruleSpec([
+        "pure val initial: int = 0",
+        "pure def bump(n: int): int = n + 1",
+        "pure def alwaysPositive(n: int): bool = n > 0",
+        "pure def sometimesOne(n: int): bool = n == 1",
+        'pure val eval_witness_sometimesOne = "bump"',
+      ].join("\n")),
       "spec/definitions.md": ruleSpec("pure val answer: int = 42"),
-    }));
-    stockQuint(root, `if (args.out && args.input === "definitions.qnt") {
-      const fs = require("node:fs");
-      const marker = ${JSON.stringify(path.join(root, "simulation-finished"))};
-      const signal = new Int32Array(new SharedArrayBuffer(4));
-      const deadline = performance.now() + 60_000;
-      while (!fs.existsSync(marker) && performance.now() < deadline) Atomics.wait(signal, 0, 0, 20);
-      if (!fs.existsSync(marker)) throw new Error("no simulation result was saved");
-      Atomics.wait(signal, 0, 0, 300);
-    }`);
+    }), "quint");
     const child = await exec(process.execPath, ["--input-type=module", "--eval", `
       import assert from "node:assert/strict";
       import { channel } from "node:diagnostics_channel";
       import fs from "node:fs";
+      import { registerHooks } from "node:module";
       import path from "node:path";
+      import { setTimeout as delay } from "node:timers/promises";
       import { check } from "./vibestack/pipeline.ts";
+      const replay = path.resolve("gen/traces/counter.ordinary/counter.run.qnt");
+      const restored = Promise.withResolvers();
       const rename = fs.renameSync;
       fs.renameSync = (from, to) => {
         rename(from, to);
-        if (/^simulate-.*\\.json\\./.test(path.basename(to))) fs.writeFileSync("simulation-finished", "");
+        if (to === replay) restored.resolve();
       };
+      globalThis.waitForCounterReplay = async () => {
+        const timeout = new AbortController();
+        try {
+          await Promise.race([
+            restored.promise,
+            delay(60_000, undefined, { signal: timeout.signal }).then(() => { throw new Error("the counterexample replay inputs were not restored"); }),
+          ]);
+        } finally {
+          timeout.abort();
+        }
+        await delay(300);
+      };
+      registerHooks({
+        load(url, context, nextLoad) {
+          const result = nextLoad(url, context);
+          if (!/\\/\\.spec-cache\\/run-\\d+\\/definitions\\.ts$/.test(url)) return result;
+          const source = typeof result.source === "string" ? result.source : Buffer.from(result.source).toString("utf8");
+          return { ...result, source: source + "\\nawait globalThis.waitForCounterReplay();\\n" };
+        },
+      });
       const events = [];
       channel("vibestack:check:phase").subscribe(event => events.push(event));
       const result = await check(process.cwd());
-      assert.ok(result.results.some(r => r.ok && r.stage === "model" && r.where === "spec/definitions.md" && r.summary.includes("definitions only")));
-      assert.ok(result.results.some(r => !r.ok && r.stage === "always" && r.where === "spec/counter.md" && r.summary.includes("fix the model")), JSON.stringify(result.results));
+      assert.ok(result.results.some(r => r.ok && r.stage === "model" && r.where === "spec/definitions.md" && r.summary.includes("definitions only")), JSON.stringify(result.results));
+      assert.ok(result.results.some(r => !r.ok && r.stage === "always" && r.where === "spec/counter.md" && r.summary.includes("fix the model") && r.detail.includes("gen/traces/counter.ordinary/counter.run.qnt")), JSON.stringify(result.results));
       const time = (phase, event) => events.find(e => e.phase === phase && e.event === event).elapsedMs;
       assert.ok(time("simulation", "start") <= time("simulation", "end"));
       assert.ok(time("generation", "end") - time("simulation", "end") >= 200, JSON.stringify(events));

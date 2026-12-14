@@ -99,7 +99,12 @@ function windows(scene: Scene["launcher"], emit: (event: string, data: unknown) 
     showFront: ({ view }: { view?: string }) => { scene.fronts.push(view); take(view); return Promise.resolve(); },
     frontDrawn: ({ ticket: drawn }: { ticket: number }) => { scene.drawn.push(drawn); return Promise.resolve(); },
     currentFront: () => Promise.resolve(front === undefined ? { ticket } : { view: front, ticket }),
-    finishTask: () => { scene.finishedTasks += 1; return Promise.resolve({ finished: true }); },
+    finishTask: () => {
+      const finished = !scene.refuseNextFinish;
+      scene.refuseNextFinish = false;
+      if (finished) scene.finishedTasks += 1;
+      return Promise.resolve({ finished });
+    },
     launchSiblingApp: ({ targetPackage }: { targetPackage: string }) => {
       if (scene.standalone) scene.siblings.push(targetPackage);
       return Promise.resolve({ launched: scene.standalone });

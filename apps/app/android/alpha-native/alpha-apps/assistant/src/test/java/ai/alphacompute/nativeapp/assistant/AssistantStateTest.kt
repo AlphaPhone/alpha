@@ -450,7 +450,16 @@ class AssistantStateTest {
         val owner = Any()
         fun offer() = actions.offer(owner, navigation.current())
         suspend fun press(id: String) = actions.perform(owner, navigation.current(), id, ScreenInput.Press)
-        val navigate: suspend (AssistantNavigationControl) -> Boolean = { control ->
+        var drawerClosed = CompletableDeferred<Boolean>()
+        val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
+            if (control == AssistantNavigationControl.OPEN_RUNTIME_FROM_THREADS) {
+                val opened = navigation.openRuntimeFromThreads(
+                    store.uiState.value,
+                    closeDrawer = { drawerClosed.await() },
+                    openRuntime = { store.setRuntimeSheetOpen(true) },
+                )
+                if (!opened) return@navigate false
+            }
             if (control == AssistantNavigationControl.OPEN_RUNTIME || control == AssistantNavigationControl.CLOSE_RUNTIME) {
                 store.setRuntimeSheetOpen(control == AssistantNavigationControl.OPEN_RUNTIME)
             }
@@ -506,6 +515,52 @@ class AssistantStateTest {
         assertFalse(returnReceipt.isCompleted)
         navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
         assertTrue(returnReceipt.await() == true)
+        assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        var footerVisible = false
+        navigation.placed(AssistantNavigationControl.OPEN_RUNTIME_FROM_THREADS) { footerVisible }
+        assertEquals(true, press(requireNotNull(offer()).targets.single { it.label == "Threads" }.id))
+        assertEquals("Close threads", requireNotNull(offer()).targets.single().label)
+        fun footerId() = requireNotNull(offer()).targets.single { it.label == "Runtime status" }.id
+        footerVisible = true
+        val clipped = footerId()
+        footerVisible = false
+        assertEquals(false, press(clipped))
+        footerVisible = true
+        val retiredDrawer = async(start = CoroutineStart.UNDISPATCHED) { press(footerId()) }
+        navigation.retire()
+        commit()
+        drawerClosed.complete(true)
+        assertEquals(false, retiredDrawer.await())
+        assertFalse(store.uiState.value.isRuntimeSheetOpen)
+
+        drawerClosed = CompletableDeferred()
+        val editedDrawer = async(start = CoroutineStart.UNDISPATCHED) { press(footerId()) }
+        store.updateComposer("Edited while closing")
+        drawerClosed.complete(true)
+        assertEquals(false, editedDrawer.await())
+        assertEquals(false to "Edited while closing", store.uiState.value.let { it.isRuntimeSheetOpen to it.composerText })
+        store.updateComposer("Private unsent fixture")
+        commit()
+
+        drawerClosed = CompletableDeferred()
+        val fromThreads = async(start = CoroutineStart.UNDISPATCHED) { press(footerId()) }
+        assertFalse(fromThreads.isCompleted)
+        assertFalse(store.uiState.value.isRuntimeSheetOpen)
+        drawerClosed.complete(true)
+        runCurrent()
+        assertTrue(store.uiState.value.isRuntimeSheetOpen)
+        commit()
+        assertNull(offer())
+        assertFalse(fromThreads.isCompleted)
+        navigation.placed(AssistantNavigationControl.CLOSE_RUNTIME) { true }
+        assertEquals(true, fromThreads.await())
+        val fromDrawer = requireNotNull(offer())
+        assertEquals("assistant-runtime" to "Close runtime status", fromDrawer.layer to fromDrawer.targets.single().label)
+        val closeStatus = async(start = CoroutineStart.UNDISPATCHED) { press(fromDrawer.targets.single().id) }
+        commit()
+        navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
+        assertEquals(true, closeStatus.await())
         assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
 
         navigation.placed(AssistantNavigationControl.OPEN_ATTACH) { true }

@@ -366,8 +366,13 @@ public final class AlphaAgentBrokerService extends Service {
             if (command == null || command.isEmpty()) {
                 throw new IllegalArgumentException("Lifecycle command is required");
             }
-            if (command.startsWith("ensureAccount:") || command.startsWith("reviewSignOut:")) {
+            if (command.startsWith("ensureAccount:") || command.startsWith("reviewSignOut:") || command.startsWith("startAccount:")) {
                 if (!OS_SETTINGS_PACKAGE.equals(callingPkg)) throw new SecurityException("Settings account required");
+                if (command.startsWith("startAccount:")) {
+                    String[] parts = command.split(":", 3);
+                    boolean requested = parts.length == 3 && AlphaAgentService.startSettingsAgent(AlphaAgentBrokerService.this, parts[1], parts[2]);
+                    return requested ? "{\"requested\":true}" : "{\"requested\":false}";
+                }
                 String credential = command.substring(command.indexOf(':') + 1);
                 if (command.startsWith("reviewSignOut:")) {
                     if (!policy.isSignInMethodAllowed(callingPkg, "signOut")) throw new SecurityException("Sign-out not allowed");

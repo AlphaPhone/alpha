@@ -24,6 +24,7 @@ lemma started_ensures(s: Resident, ticket: int, result: Outcome, now: int)
   ensures (inv(s) ==> canStarted(s, ticket) ==> stepAChangeEndsWithTheAgentStarted(s, "started", started(s, ticket, result, now).state, started(s, ticket, result, now).out))
   ensures (inv(s) ==> canStarted(s, ticket) ==> stepNothingStartsAfterErasing(s, started(s, ticket, result, now).state, started(s, ticket, result, now).out))
   ensures (inv(s) ==> canStarted(s, ticket) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "started", started(s, ticket, result, now).state))
+  ensures (inv(s) ==> canStarted(s, ticket) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "started", started(s, ticket, result, now).state, started(s, ticket, result, now).out))
 {
   if inv(s) && canStarted(s, ticket) {
     var after := started(s, ticket, result, now);
@@ -59,6 +60,7 @@ lemma retry_ensures(s: Resident, now: int)
   ensures (inv(s) ==> canRetry(s, now) ==> stepAChangeEndsWithTheAgentStarted(s, "retry", retry(s, now).state, retry(s, now).out))
   ensures (inv(s) ==> canRetry(s, now) ==> stepNothingStartsAfterErasing(s, retry(s, now).state, retry(s, now).out))
   ensures (inv(s) ==> canRetry(s, now) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "retry", retry(s, now).state))
+  ensures (inv(s) ==> canRetry(s, now) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "retry", retry(s, now).state, retry(s, now).out))
 {
   if inv(s) && canRetry(s, now) {
     var after := retry(s, now);
@@ -91,6 +93,7 @@ lemma cleared_ensures(s: Resident)
   ensures (inv(s) ==> canCleared(s) ==> stepAChangeEndsWithTheAgentStarted(s, "cleared", cleared(s).state, cleared(s).out))
   ensures (inv(s) ==> canCleared(s) ==> stepNothingStartsAfterErasing(s, cleared(s).state, cleared(s).out))
   ensures (inv(s) ==> canCleared(s) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "cleared", cleared(s).state))
+  ensures (inv(s) ==> canCleared(s) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "cleared", cleared(s).state, cleared(s).out))
 {
   if inv(s) && canCleared(s) {
     var after := cleared(s);
@@ -125,6 +128,7 @@ lemma probed_ensures(s: Resident, ticket: int, alive: bool, kept: bool, now: int
   ensures (inv(s) ==> canProbed(s, ticket) ==> stepAChangeEndsWithTheAgentStarted(s, "probed", probed(s, ticket, alive, kept, now).state, probed(s, ticket, alive, kept, now).out))
   ensures (inv(s) ==> canProbed(s, ticket) ==> stepNothingStartsAfterErasing(s, probed(s, ticket, alive, kept, now).state, probed(s, ticket, alive, kept, now).out))
   ensures (inv(s) ==> canProbed(s, ticket) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "probed", probed(s, ticket, alive, kept, now).state))
+  ensures (inv(s) ==> canProbed(s, ticket) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "probed", probed(s, ticket, alive, kept, now).state, probed(s, ticket, alive, kept, now).out))
 {
   if inv(s) && canProbed(s, ticket) {
     var after := probed(s, ticket, alive, kept, now);
@@ -159,6 +163,7 @@ lemma hold_ensures(s: Resident, by_: Changer)
   ensures (inv(s) ==> canHold(s, by_) ==> stepAChangeEndsWithTheAgentStarted(s, "hold", hold(s, by_).state, hold(s, by_).out))
   ensures (inv(s) ==> canHold(s, by_) ==> stepNothingStartsAfterErasing(s, hold(s, by_).state, hold(s, by_).out))
   ensures (inv(s) ==> canHold(s, by_) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "hold", hold(s, by_).state))
+  ensures (inv(s) ==> canHold(s, by_) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "hold", hold(s, by_).state, hold(s, by_).out))
 {
   if inv(s) && canHold(s, by_) {
     var after := hold(s, by_);
@@ -194,6 +199,7 @@ lemma erase_ensures(s: Resident)
   ensures (inv(s) ==> canErase(s) ==> stepAChangeEndsWithTheAgentStarted(s, "erase", erase(s).state, erase(s).out))
   ensures (inv(s) ==> canErase(s) ==> stepNothingStartsAfterErasing(s, erase(s).state, erase(s).out))
   ensures (inv(s) ==> canErase(s) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "erase", erase(s).state))
+  ensures (inv(s) ==> canErase(s) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "erase", erase(s).state, erase(s).out))
 {
   if inv(s) && canErase(s) {
     var after := erase(s);
@@ -229,6 +235,7 @@ lemma reopened_ensures(s: Resident, rebooted: bool)
   ensures (inv(s) ==> stepAChangeEndsWithTheAgentStarted(s, "reopened", reopened(s, rebooted).state, reopened(s, rebooted).out))
   ensures (inv(s) ==> stepNothingStartsAfterErasing(s, reopened(s, rebooted).state, reopened(s, rebooted).out))
   ensures (inv(s) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "reopened", reopened(s, rebooted).state))
+  ensures (inv(s) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "reopened", reopened(s, rebooted).state, reopened(s, rebooted).out))
 {
   var after := reopened(s, rebooted);
   assert after.out[|after.out| - 1] == Effect.Unbind;
@@ -259,6 +266,7 @@ lemma boot_ensures(s: Resident, found: bool)
   ensures (inv(s) ==> canBoot(s) ==> stepAChangeEndsWithTheAgentStarted(s, "boot", boot(s, found).state, boot(s, found).out))
   ensures (inv(s) ==> canBoot(s) ==> stepNothingStartsAfterErasing(s, boot(s, found).state, boot(s, found).out))
   ensures (inv(s) ==> canBoot(s) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "boot", boot(s, found).state))
+  ensures (inv(s) ==> canBoot(s) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "boot", boot(s, found).state, boot(s, found).out))
 {
   if inv(s) && canBoot(s) {
     var after := boot(s, found);
@@ -292,6 +300,7 @@ lemma start_ensures(s: Resident, found: bool, origin: app__account__outside_Orig
   ensures (inv(s) ==> canStart(s, origin) ==> stepAChangeEndsWithTheAgentStarted(s, "start", start(s, found, origin).state, start(s, found, origin).out))
   ensures (inv(s) ==> canStart(s, origin) ==> stepNothingStartsAfterErasing(s, start(s, found, origin).state, start(s, found, origin).out))
   ensures (inv(s) ==> canStart(s, origin) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "start", start(s, found, origin).state))
+  ensures (inv(s) ==> canStart(s, origin) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "start", start(s, found, origin).state, start(s, found, origin).out))
 {
   if inv(s) && canStart(s, origin) {
     var after := start(s, found, origin);
@@ -325,6 +334,7 @@ lemma halted_ensures(s: Resident, ticket: int, confirmed: bool, now: int)
   ensures (inv(s) ==> canHalted(s, ticket) ==> stepAChangeEndsWithTheAgentStarted(s, "halted", halted(s, ticket, confirmed, now).state, halted(s, ticket, confirmed, now).out))
   ensures (inv(s) ==> canHalted(s, ticket) ==> stepNothingStartsAfterErasing(s, halted(s, ticket, confirmed, now).state, halted(s, ticket, confirmed, now).out))
   ensures (inv(s) ==> canHalted(s, ticket) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "halted", halted(s, ticket, confirmed, now).state))
+  ensures (inv(s) ==> canHalted(s, ticket) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "halted", halted(s, ticket, confirmed, now).state, halted(s, ticket, confirmed, now).out))
 {
   if inv(s) && canHalted(s, ticket) && confirmed && s.why.ForChange? && !held(s) {
     var after := halted(s, ticket, confirmed, now);
@@ -358,6 +368,7 @@ lemma release_ensures(s: Resident, by_: Changer)
   ensures (inv(s) ==> canRelease(s, by_) ==> stepAChangeEndsWithTheAgentStarted(s, "release", release(s, by_).state, release(s, by_).out))
   ensures (inv(s) ==> canRelease(s, by_) ==> stepNothingStartsAfterErasing(s, release(s, by_).state, release(s, by_).out))
   ensures (inv(s) ==> canRelease(s, by_) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "release", release(s, by_).state))
+  ensures (inv(s) ==> canRelease(s, by_) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "release", release(s, by_).state, release(s, by_).out))
 {
   var m := marked(false, by_, s);
   if inv(s) && canRelease(s, by_) && !held(m) && m.phase.Down? && m.why.ForChange? {
@@ -399,6 +410,7 @@ lemma cancelStart_ensures(s: Resident, ticket: int)
   ensures (inv(s) ==> canCancelStart(s, ticket) ==> stepAChangeEndsWithTheAgentStarted(s, "cancelStart", cancelStart(s, ticket).state, cancelStart(s, ticket).out))
   ensures (inv(s) ==> canCancelStart(s, ticket) ==> stepNothingStartsAfterErasing(s, cancelStart(s, ticket).state, cancelStart(s, ticket).out))
   ensures (inv(s) ==> canCancelStart(s, ticket) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "cancelStart", cancelStart(s, ticket).state))
+  ensures (inv(s) ==> canCancelStart(s, ticket) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "cancelStart", cancelStart(s, ticket).state, cancelStart(s, ticket).out))
 {
   if inv(s) && canCancelStart(s, ticket) && s.owned {
     var after := cancelStart(s, ticket);
@@ -431,6 +443,7 @@ lemma retryStop_ensures(s: Resident)
   ensures (inv(s) ==> canRetryStop(s) ==> stepAChangeEndsWithTheAgentStarted(s, "retryStop", retryStop(s).state, retryStop(s).out))
   ensures (inv(s) ==> canRetryStop(s) ==> stepNothingStartsAfterErasing(s, retryStop(s).state, retryStop(s).out))
   ensures (inv(s) ==> canRetryStop(s) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "retryStop", retryStop(s).state))
+  ensures (inv(s) ==> canRetryStop(s) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "retryStop", retryStop(s).state, retryStop(s).out))
 {
   if inv(s) && canRetryStop(s) {
     var after := retryStop(s);

@@ -46,11 +46,9 @@ import ai.alphacompute.os.settings.vault.VaultCredentialDraft
 import ai.alphacompute.os.settings.vault.VaultRow
 import android.app.Application
 import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -104,13 +102,6 @@ object AlphaSettingsRoute {
 object SensitiveClipboard {
     const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
 
-    fun sensitiveExtraKey(sdkInt: Int = Build.VERSION.SDK_INT): String =
-        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-            ClipDescription.EXTRA_IS_SENSITIVE
-        } else {
-            EXTRA_IS_SENSITIVE_COMPAT
-        }
-
     internal fun setupCopyFeedback(copied: Boolean): String =
         if (copied) "Copied Debian setup command. Paste in Linux Terminal."
         else "Could not copy the Debian setup command."
@@ -139,7 +130,7 @@ object SensitiveClipboard {
         val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
         val clip = ClipData.newPlainText(label, secretText)
         clip.description.extras = PersistableBundle().apply {
-            putBoolean(sensitiveExtraKey(), true)
+            putBoolean(EXTRA_IS_SENSITIVE_COMPAT, true)
         }
         clipboard.setPrimaryClip(clip)
         return true
@@ -152,7 +143,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val settingsPrefs = AndroidSettingsPreferenceStore(appContext)
     private val client = AlphaOsClient(context = appContext)
     private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
-    private val accountController = AccountBillingController(
+    private val accountController: AccountBillingController = AccountBillingController(
         bridge = platformBridge,
         reservations = CheckoutReservations.forSettings(appContext),
         onSignOutCompleted = {
@@ -175,6 +166,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val oobeController = OobeController(
         preferences = oobePreferences,
         systemAdapter = oobeSystemAdapter,
+        onAbandonSignIn = accountController::closeEmailSignInForm,
     )
     private val providerKeysController = ProviderKeysController(
         keyStore = AlphaByokKeyStore.forAndroid(appContext),
@@ -380,6 +372,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         accountController.onActivityResumed()
     }
 
+    fun startResidentAgent(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.startResidentAgent(reviewed, unlocked(current))
+
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
 
     fun upgradeGoogleMailLease(reviewed: SignInAccountInfo, current: () -> Boolean) =
@@ -389,17 +384,31 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun startGoogleSignIn() = accountController.startGoogleSignIn()
 
+    fun startWelcomeGoogleSignIn() {
+        if (!oobePreferences.isOobeCompleted()) {
+            startGoogleSignIn()
+            return
+        }
+        accountController.startGoogleSignIn {
+            if (oobeState.value.step == OobeStep.SIGN_IN) showWelcome(resume = true)
+        }
+    }
+
     fun openEmailSignInForm() = accountController.openEmailSignInForm()
 
     fun closeEmailSignInForm() = accountController.closeEmailSignInForm()
 
     fun sendEmailSignInCode(email: String) = accountController.startEmailSignIn(email)
 
+    fun retrySmsCode() = accountController.retrySmsCode()
+
     fun verifyEmailSignInCode(code: String) = accountController.verifyEmailCode(code)
 
     fun signOutAccount(reviewed: SignInAccountInfo) = accountController.signOut(reviewed)
 
     fun chooseBillingPlan(planKey: String, reviewed: AccountBillingUiState) = accountController.chooseBillingPlan(planKey, reviewed)
+
+    fun checkPayment(reviewed: AccountBillingUiState) = accountController.checkPayment(reviewed)
 
     fun decidePlanSwitch(review: PlanSwitchReview, confirm: Boolean) = accountController.decidePlanSwitch(review, confirm)
 
@@ -573,7 +582,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun goToOobeStep(step: OobeStep) = oobeController.goToStep(step)
 
-    fun skipOobeSignIn() = oobeController.skipSignIn()
+    fun skipOobeSignIn() {
+        if (accountController.state.value.canSkipSignIn) oobeController.skipSignIn()
+    }
 
     fun selectOobeAiOption(option: OobeAiOption) = oobeController.selectAiOption(option)
 
@@ -639,10 +650,16 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         oobeSystemAdapter.disableFirstBootReceiver()
     }
 
-    fun openWelcomeSetup() {
+    fun openWelcomeSetup() = showWelcome(resume = false)
+
+    private fun showWelcome(resume: Boolean) {
         val intent = Intent(AlphaOobeContract.ACTION_WELCOME_SETUP)
             .setClass(appContext, AlphaWelcomeActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (resume) {
+            intent.putExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
         runCatching { appContext.startActivity(intent) }
     }
 

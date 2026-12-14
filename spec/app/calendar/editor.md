@@ -753,6 +753,17 @@ pure def restart(s: Editor): Editor =
 
 ### The owner restores the draft offered, read against the event as it now is, or discards it
 
+In the launcher and standalone Calendar, I can ask Alpha to press
+**Resume event draft** on the day or in Search. The offer for an unsent
+new event follows the visible banner even when I have moved to a different
+day. It keeps my draft fields on the phone. The press belongs to this
+visit, owner and exact kept draft. A changed draft, another owner or a
+discard question cancels the offer. A draft kept by an earlier build
+without a form number still matches form zero. Missing fields never
+count as that draft. Alpha confirms only when the same draft opens
+and its fully visible Title field shows the kept text. Opening it
+closes Search and neither saves nor submits the event.
+
 An existing event draft resumed over Calendar keeps its named screen
 controls while the current event still matches the draft. Back returns to
 the Calendar view beneath it. An open event detail remains the return

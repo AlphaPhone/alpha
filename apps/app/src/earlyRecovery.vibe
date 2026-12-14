@@ -1,0 +1,79 @@
+// spec/app/startup/recovery.md, "Story: See that something went wrong, and get out of it"
+module early {
+  import * as Recovery from "../gen/app__startup__recovery.ts"
+  import { launchIsHome, openHomeRecovery, recordLaunchFailure } from "./platform/homeRecovery.vibe"
+
+  type Offer = {
+    asHome: boolean
+    switching: boolean
+    switchFailed: boolean
+    onSwitchHome?: () => void
+  }
+
+  /** Before a runtime exists, drive the same ticketed Recovery transitions for this screen only. @throws {never} */
+  export function watchLaunchFailure(show: (offer: Offer) => void): () => void {
+    let shown = true
+    let visit = 0
+    const broken = Recovery.breaks(Recovery.initial, "HomeSide", "FailedToStart")
+    let at = broken
+    let launcher = false
+
+    function draw(): void {
+      show({
+        asHome: launcher,
+        switching: at.state.switch.status === "Loading",
+        switchFailed: launcher && at.state.switch.status === "Failed",
+        onSwitchHome: Recovery.canSwitchHome(at.state, "Owner", launcher) ? () => { void press() } : undefined,
+      })
+    }
+
+    async function press(): Promise<void> {
+      if (!shown || !Recovery.canSwitchHome(at.state, "Owner", launcher)) return
+      const current = ++visit
+      at = Recovery.switchHome(at.state, "Owner", launcher)
+      draw()
+      while (shown && current === visit) {
+        const action = at.out[0]
+        if (action?.tag !== "SwitchHome") return
+        const held = await launchIsHome()
+        if (!shown || current !== visit) return
+        if (!held) {
+          launcher = false
+          at = broken
+          draw()
+          return
+        }
+        const opened = await openHomeRecovery(action.route)
+        if (!shown || current !== visit) return
+        if (opened ? !Recovery.canOpened(at.state, action.ticket) : !Recovery.canNotOpened(at.state, action.ticket)) return
+        at = opened ? Recovery.opened(at.state, action.ticket) : Recovery.notOpened(at.state, action.ticket)
+        draw()
+      }
+    }
+
+    function refresh(): void {
+      if (!shown) return
+      const current = ++visit
+      launcher = false
+      at = broken
+      draw()
+      if (!document.hidden) void launchIsHome().then((home) => {
+        if (!shown || current !== visit) return
+        launcher = home
+        draw()
+      })
+    }
+
+    void Promise.resolve().then(() => {
+      if (!shown) return
+      void recordLaunchFailure()
+      refresh()
+    })
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      shown = false
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }
+}
+export { watchLaunchFailure } from early

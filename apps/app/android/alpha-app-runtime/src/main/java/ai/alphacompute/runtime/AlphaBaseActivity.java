@@ -481,6 +481,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
             || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
             || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
+            || ThinNotesObservation.resumesCalendarEventDraft(profile, layer, role, label)
             || ThinNotesObservation.resizesMapsSheet(profile, layer, role, label)
             || ThinNotesObservation.opensReminderPosition(profile, layer, role, label)
             || ThinNotesObservation.returnsFromReminderEditor(profile, layer, role, label)
@@ -897,9 +898,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         if (capture != null) capture.close();
     }
 
-    private void leaveAppTask() {
-        if (isCameraCaptureTask()) finishCameraCapture();
-        else moveTaskToBack(true);
+    final boolean leaveAppTask() {
+        if (!isCameraCaptureTask()) return moveTaskToBack(true);
+        finishCameraCapture();
+        return true;
     }
 
     private void registerBackDispatcher() {
@@ -911,10 +913,11 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     leaveAppTask();
                     return;
                 }
-                String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true') { "
+                String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true'"
+                    + " || document.querySelector('[data-alpha-app-back]')) { "
                     + BACK_EVENT + "; return true; } return false; })()";
                 view.evaluateJavascript(script, handled -> {
-                    if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) {
+                    if (!"true".equals(handled) && getBridge() == bridge && bridge.getWebView() == view && isForegroundFocused()) {
                         leaveAppTask();
                     }
                 });

@@ -130,9 +130,20 @@ class BrowserLogicTest {
         assertEquals("new address", restored(bound).omniboxText)
         assertFalse(restored(local).isEditingOmnibox)
         assertTrue(db.loadTabs().isEmpty())
+        sessions.value = null
+        first.ownerChanged()
+        sessions.value = session(2L)
+        first.ownerChanged()
+        assertEquals("new address", first.uiState.value.omniboxText)
+        assertEquals("local words", first.uiState.value.activeTab?.homeQuery)
         for (replacement in listOf(session(owner = "b"), null, session())) {
             sessions.value = replacement
             first.ownerChanged()
+            assertFalse(first.uiState.value.isEditingOmnibox)
+            assertEquals("", first.uiState.value.omniboxText)
+            assertEquals("", first.uiState.value.activeTab?.homeQuery)
+            assertFalse(first.submitAddress(id, null))
+            assertFalse(first.submitAddress(id, "local words"))
             assertNull(first.forRecreation())
             assertFalse(restored(bound).isEditingOmnibox)
             assertEquals("", restored(bound).activeTab?.homeQuery)
@@ -1136,6 +1147,175 @@ class BrowserLogicTest {
         assertEquals(BrowserLibraryStatus.READY, store.uiState.value.libraryStatus)
     }
 
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    @Test
+    fun failedAddressOnlyOffersEditingAndNeverSubmitsOrReusesAVisit() = runTest {
+        val store = createStore()
+        val assistant = Any()
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        val actions = ScreenActions<Any, BrowserScreenFrame> { store.browserScreenSurface(it, frames) }
+        fun render() = frames.capture(store.uiState.value)
+        fun offer() = requireNotNull(actions.offer(assistant, render()))
+        suspend fun act(label: String, input: ScreenInput = ScreenInput.Press) {
+            val target = offer().targets.single { it.label == label }
+            val completion = async(start = CoroutineStart.UNDISPATCHED) {
+                actions.perform(assistant, render(), target.id, input)
+            }
+            assertFalse(completion.isCompleted)
+            render()
+            assertEquals(true, completion.await())
+        }
+
+        val tab = store.uiState.value.activeTabId
+        val url = "https://example.org/article"
+        fun fail() {
+            assertTrue(store.navigateActiveTab(url))
+            val load = requireNotNull(store.onWebPageStarted(tab, url))
+            assertNull(render())
+            store.onWebNavigationError(tab, "Offline", load)
+        }
+        fail()
+        val failed = requireNotNull(store.uiState.value.activeTab)
+        val first = offer()
+        assertEquals("browser-failed", first.layer)
+        assertEquals(listOf("Edit address"), first.targets.map { it.label })
+        assertFalse(first.toString().contains("example.org"))
+        assertFalse(first.toString().contains("Offline"))
+        assertFalse(failed.canAskAlpha)
+        assertNull(BrowserContextBuilder.fromState(store.uiState.value, true).browserPage)
+        act("Edit address")
+        assertEquals(url, store.uiState.value.omniboxText)
+        assertEquals(listOf("Address", "Clear address", "Cancel editing"), offer().targets.map { it.label })
+        act("Address", ScreenInput.Fill("draft.example"))
+        assertEquals("draft.example", store.uiState.value.omniboxText)
+        assertFalse(offer().toString().contains("draft.example"))
+        act("Clear address")
+        assertEquals("", store.uiState.value.omniboxText)
+        act("Cancel editing")
+        assertEquals("browser-failed", offer().layer)
+        assertEquals(url, store.uiState.value.omniboxText)
+        assertEquals(failed, store.uiState.value.activeTab)
+        assertTrue(store.uiState.value.history.isEmpty())
+
+        val oldEdit = offer().targets.single().id
+        fail()
+        assertEquals(false, actions.perform(assistant, render(), oldEdit, ScreenInput.Press))
+        act("Edit address")
+        val oldField = offer().targets.single { it.label == "Address" }.id
+        fail()
+        store.setEditingOmnibox(true)
+        assertEquals(false, actions.perform(assistant, render(), oldField, ScreenInput.Fill("retired")))
+        assertEquals(url, store.uiState.value.omniboxText)
+        val field = offer().targets.single { it.label == "Address" }.id
+        assertEquals(false, actions.perform(assistant, render(), field, ScreenInput.Fill("https://example.org/login")))
+        assertEquals(url, store.uiState.value.omniboxText)
+        store.updateOmniboxText("password: withheld")
+        assertNull(render())
+        store.setEditingOmnibox(false)
+        val covered = offer().targets.single().id
+        frames.foregroundChanged(false)
+        assertNull(render())
+        frames.foregroundChanged(true)
+        assertEquals(false, actions.perform(assistant, render(), covered, ScreenInput.Press))
+        val switched = offer().targets.single().id
+        requireNotNull(store.openNewTab(isPrivate = true))
+        assertNull(render())
+        store.selectTab(tab)
+        assertEquals(false, actions.perform(assistant, render(), switched, ScreenInput.Press))
+    }
+
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun failedAddressRequiresARealOrdinaryLoadAndCurrentSharingConsent() = runTest {
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        val store = createStore(sessions = sessions)
+        val tab = store.uiState.value.activeTabId
+        val url = "https://example.org/article"
+        val frames = BrowserScreenFrames().apply { foregroundChanged(true) }
+        var allowed = false
+        val sharing = BrowserPageSharing(backgroundScope, sessions, store.uiState, { allowed }, {}, {})
+        fun start(address: String = url): BrowserLoad {
+            assertTrue(store.navigateActiveTab(address))
+            return requireNotNull(store.onWebPageStarted(tab, address))
+        }
+        sharing.resume()
+        runCurrent()
+        store.onWebNavigationError(tab, "Unattributed", null)
+        assertNull(frames.capture(store.uiState.value))
+        for (address in listOf("http://example.org/article", "https://example.org/login")) {
+            store.onWebNavigationError(tab, "Offline", start(address))
+            assertNull(frames.capture(store.uiState.value))
+        }
+        // spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
+        assertTrue(store.navigateActiveTab(url))
+        val requested = requireNotNull(store.uiState.value.activeTab)
+        assertNull(requested.createNativePage<Any>(store::onWebNavigationError) {
+            throw IllegalStateException("WebView provider missing")
+        })
+        val first = store.uiState.value
+        val unavailable = requireNotNull(first.activeTab)
+        assertEquals(url, unavailable.url)
+        assertTrue(unavailable.errorMessage.orEmpty().startsWith("Browser unavailable."))
+        assertEquals("browser-failed", frames.capture(first)?.layer?.key)
+        assertFalse(sharing.permitsScreen(unavailable))
+        assertNull(BrowserContextBuilder.fromState(first, true).browserPage)
+        assertNull(unavailable.createNativePage<Any>(store::onWebNavigationError) {
+            throw AssertionError("An ordinary redraw must not create a new tab")
+        })
+        assertTrue(first === store.uiState.value)
+        val other = requireNotNull(store.openUrlInNewTab("https://example.com/other"))
+        val changed = store.uiState.value
+        store.retryFailedPage(first)
+        assertTrue(changed === store.uiState.value)
+        store.closeTab(other)
+        val returned = store.uiState.value
+        assertEquals(tab, returned.activeTabId)
+        store.retryFailedPage(returned)
+        val retry = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(retry.isLoading)
+        assertEquals(BrowserNavAction.LoadUrl(url), retry.lastCommand?.action)
+        assertTrue(retry.navigationGeneration > unavailable.navigationGeneration)
+        store.retryFailedPage(returned)
+        assertTrue(retry === store.uiState.value.activeTab)
+        assertTrue(retry.createNativePage(store::onWebNavigationError) { true } == true)
+        val started = requireNotNull(store.onWebPageStarted(tab, url, retry.lastCommand?.seq))
+        store.onWebNavigationError(tab, "Offline", started)
+        val page = requireNotNull(store.uiState.value.activeTab)
+        assertFalse(sharing.permitsScreen(page))
+        allowed = true
+        sharing.choiceChanged()
+        runCurrent()
+        assertTrue(sharing.permitsScreen(page))
+        assertFalse(sharing.permits(page))
+        assertFalse(sharing.permitsReview(page))
+        assertFalse(sharing.permitsSelection(page))
+        store.setActiveSheet(BrowserSheet.MENU)
+        assertNull(frames.capture(store.uiState.value))
+        store.setActiveSheet(BrowserSheet.NONE)
+        val previous = start()
+        sessions.value = session(2L, "b")
+        runCurrent()
+        store.onWebNavigationError(tab, "Late", previous)
+        assertFalse(sharing.permitsScreen(requireNotNull(store.uiState.value.activeTab)))
+        assertTrue(store.navigateActiveTab(url))
+        val seq = requireNotNull(store.uiState.value.activeTab?.lastCommand).seq
+        sessions.value = session(3L, "c")
+        runCurrent()
+        val delayed = requireNotNull(store.onWebPageStarted(tab, url, seq))
+        store.onWebNavigationError(tab, "Late start", delayed)
+        assertFalse(sharing.permitsScreen(requireNotNull(store.uiState.value.activeTab)))
+        store.onWebNavigationError(tab, "Offline", start())
+        val fresh = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(sharing.permitsScreen(fresh))
+        sharing.pause()
+        assertFalse(sharing.permitsScreen(fresh))
+        val privateTab = requireNotNull(store.openNewTab(isPrivate = true))
+        assertTrue(store.navigateActiveTab(url))
+        store.onWebNavigationError(privateTab, "Private", requireNotNull(store.onWebPageStarted(privateTab, url)))
+        assertNull(frames.capture(store.uiState.value))
+    }
+
     // spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"
     @Test
     fun screenActionsFollowRenderedBrowserLayersAndKeepAddressDraftsUnsubmitted() = runTest {
@@ -1334,6 +1514,17 @@ class BrowserLogicTest {
         act("Tabs")
         val card = "Open tab in position 3"
         fun target(label: String) = requireNotNull(offer()).targets.single { it.label == label }.id
+        assertFalse(requireNotNull(offer()).targets.any { it.label == card })
+        val origin = RetainedPage(Any(), 1)
+        retained[tabId] = origin
+        val oldAddress = target(card)
+        retained[tabId] = origin.copy(navigation = 2)
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), oldAddress, ScreenInput.Press))
+        val unshared = target(card)
+        retained.remove(tabId)
+        assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), unshared, ScreenInput.Press))
+        assertFalse(requireNotNull(offer()).targets.any { it.label == card })
+        retained[tabId] = origin.copy(navigation = 3)
         val covered = target(card)
         visible.remove(other)
         assertEquals(false, actions.perform(assistant, frames.capture(store.uiState.value), covered, ScreenInput.Press))
@@ -1363,6 +1554,7 @@ class BrowserLogicTest {
         assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
         assertEquals(before.tabs, store.uiState.value.tabs)
         assertEquals(before.history, store.uiState.value.history)
+        retained.remove(tabId)
         act("Tabs")
         assertEquals(setOf("Back to page", "New tab"), requireNotNull(offer()).targets.map { it.label }.toSet())
         retained[tabId] = RetainedPage(Any(), 1)
@@ -1380,6 +1572,37 @@ class BrowserLogicTest {
         store.openNewTab(isPrivate = true)
         render()
         assertNull(offer())
+    }
+
+    @Test
+    fun tabCardsKeepOriginalPositionsWithinTheSignedControlsEvenWithLaterTabs() {
+        val store = createStore()
+        repeat(6) { requireNotNull(store.openNewTab()) }
+        val retained = mutableMapOf<String, RetainedPage>()
+        fun addPage(index: Int): String {
+            val url = "https://example.org/page/$index"
+            val id = requireNotNull(store.openUrlInNewTab(url))
+            store.onWebPageFinished(id, url, "Page $index", false, false)
+            store.onWebPageTextExtracted(id, url, "Local page")
+            retained[id] = RetainedPage(Any(), 1)
+            return id
+        }
+        val eighth = addPage(8)
+        val ninth = addPage(9)
+        val current = addPage(10)
+        val visible = mutableSetOf(eighth, ninth)
+        val frames = BrowserScreenFrames({ visible }, { retained[it.id] }).apply { foregroundChanged(true) }
+        store.setActiveSheet(BrowserSheet.TABS)
+        fun labels(): Set<String> {
+            val frame = requireNotNull(frames.capture(store.uiState.value))
+            return requireNotNull(store.browserScreenSurface(frame, frames)).controls.map { it.label }.toSet()
+        }
+        assertEquals(setOf("New tab", "Back to page", "Open tab in position 8"), labels())
+        visible.remove(eighth)
+        assertEquals(setOf("New tab", "Back to page"), labels())
+        assertEquals(current, store.uiState.value.activeTabId)
+        store.selectTab(ninth)
+        assertEquals(ninth, store.uiState.value.activeTabId)
     }
 
     @Test
@@ -1526,6 +1749,18 @@ class BrowserLogicTest {
         val first = page("https://en.example.org/wiki/Cats", "Cats")
         val second = page("https://search.test/?q=opaque", "Search title")
         val original = store.uiState.value.tabs.map { it.id }
+        val fromOldAddress = requireNotNull(bind())
+        assertTrue(fromOldAddress.send("browser_tab_new"))
+        fromOldAddress.addressChanged(second)
+        assertFalse(fromOldAddress.send("browser_tab_new", commit = true))
+        for (operation in listOf("browser_tab_switch", "browser_tab_close")) {
+            val target = requireNotNull(bind())
+            assertTrue(target.send(operation, "Example"))
+            target.addressChanged(first)
+            assertFalse(target.send(operation, "Example", commit = true))
+        }
+        assertEquals(original, store.uiState.value.tabs.map { it.id })
+        assertEquals(second, store.uiState.value.activeTabId)
         val switch = requireNotNull(bind())
         assertFalse(switch.send("browser_tab_switch", "Example", commit = true))
         assertFalse(switch.send("browser_tab_switch", "Example", currentOwner = session(2)))
@@ -2517,6 +2752,21 @@ class BrowserLogicTest {
         assertFalse(sharing.permitsReview(prior))
         assertNull(shown?.browserPage)
         assertFalse(requireNotNull(shown).toBoundedSnapshotJson().contains("Delayed result"))
+        // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+        requireNotNull(store.openNewTab())
+        val released = requireNotNull(store.releaseBackgroundPage(id))
+        store.selectTab(id)
+        val seq = requireNotNull(released.lastCommand).seq
+        assertNotNull(store.onWebPageStarted(id, url, seq))
+        val redirected = "https://reader.example.org/continued"
+        val old = requireNotNull(store.onWebPageStarted(id, redirected, seq))
+        assertTrue(store.onWebPageFinished(old, redirected, "Restored page", false, false, true))
+        store.onWebPageTextExtracted(id, redirected, "Restored result")
+        runCurrent()
+        val restored = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(restored.canAskAlpha)
+        assertFalse(sharing.permits(restored))
+        assertNull(shown?.browserPage)
         store.onWebPageStarted(id, url)
         store.onWebPageFinished(id, url, "New page", false, false)
         store.onWebPageTextExtracted(id, url, "Fresh result")
@@ -2524,6 +2774,56 @@ class BrowserLogicTest {
         assertTrue(sharing.permits(requireNotNull(store.uiState.value.activeTab)))
         assertTrue(requireNotNull(shown?.browserPage).text.contains("Fresh result"))
         sharing.pause()
+    }
+
+    // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun automaticTabRestorationDoesNotGiveANewOwnerPageAccessOrAddressControls() = runTest {
+        val db = InMemoryBrowserPersistence()
+        val sessions = MutableStateFlow<ResidentSession?>(session())
+        var shown: ForegroundContextSnapshot? = null
+        fun share(store: BrowserStore) = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, { true }, { shown = it }, { shown = null },
+        ).also { it.resume() }
+        val first = createStore(db, sessions = sessions)
+        val sharing = share(first)
+        val id = first.uiState.value.activeTabId
+        val url = "https://reader.example.org/article"
+        assertTrue(first.navigateActiveTab(url))
+        first.onWebPageFinished(id, url, "Article", false, false)
+        first.onWebPageTextExtracted(id, url, "First visit")
+        runCurrent()
+        assertEquals(id, shown?.browserPage?.tabId)
+        sessions.value = session(2, "b")
+        first.ownerChanged()
+        runCurrent()
+        assertNull(shown?.browserPage)
+        sharing.pause()
+
+        for (offline in listOf(false, true)) {
+            val next = createStore(db, sessions = sessions)
+            next.enter(true, first.forRecreation()) { error("Replayed the launch") }
+            val restored = share(next)
+            runCurrent()
+            fun finish() {
+                val load = requireNotNull(next.onWebPageStarted(id, url))
+                if (offline) next.onWebNavigationError(id, "Offline", load)
+                else {
+                    assertTrue(next.onWebPageFinished(load, url, "Article", false, false, true))
+                    next.onWebPageTextExtracted(id, url, "New visit")
+                }
+                runCurrent()
+            }
+            finish()
+            assertNull(shown?.browserPage)
+            assertFalse(restored.permitsScreen(requireNotNull(next.uiState.value.activeTab)))
+            if (offline) next.retryFailedPage(next.uiState.value) else next.reloadOrStop()
+            finish()
+            assertTrue(restored.permitsScreen(requireNotNull(next.uiState.value.activeTab)))
+            assertEquals(if (offline) null else id, shown?.browserPage?.tabId)
+            restored.pause()
+        }
     }
 
     @Test

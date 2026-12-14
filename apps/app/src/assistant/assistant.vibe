@@ -1236,7 +1236,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
     const effectiveTold = choice === undefined && (try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined))
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
-    if (!mailReview.ok) return try endRefused(queue, ticket, true)
+    if (!mailReview.ok || (held.transcript && !effectiveTold)) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
     const observed = files.length === 0 ? undefined : try attachmentAuthority()
     if (files.length > 0 && (authority === undefined || observed === undefined || !Attachments.sameArchiveAuthority(authority, observed))) {

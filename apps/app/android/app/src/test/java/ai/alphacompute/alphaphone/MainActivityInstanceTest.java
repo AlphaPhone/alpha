@@ -44,6 +44,7 @@ public final class MainActivityInstanceTest {
   int finishedCount;
   int finishedAndRemovedCount;
   int webViewRecoveryRestartCalls;
+  int webViewFailureScreens;
   WebView stubWebView;
   PackageInfo stubSelfPackage;
   PackageInfo stubWebViewPackage;
@@ -97,6 +98,10 @@ public final class MainActivityInstanceTest {
 
   @Override SharedPreferences webViewRecoveryPrefs() {
    return RuntimeEnvironment.getApplication().getSharedPreferences("alpha_webview_recovery", Context.MODE_PRIVATE);
+  }
+
+  @Override void showWebViewFailure() {
+   webViewFailureScreens++;
   }
 
   @Override void scheduleWebViewRecoveryRestart() {
@@ -353,6 +358,28 @@ public final class MainActivityInstanceTest {
   assertEquals(1, afterWebViewUpdate.webViewRecoveryRestartCalls);
   assertFalse(afterWebViewUpdate.recoverStaleWebViewIfInstalled());
   assertEquals(1, afterWebViewUpdate.webViewRecoveryRestartCalls);
+ }
+
+ @Test public void unavailableWebViewExplainsOnlyWhenNoRestartIsScheduled() {
+  TestMainActivity failed = new TestMainActivity(10, true);
+  failed.stubSelfPackage = pkg("ai.alphacompute.alphaphone", 1383L, 1_000L);
+  failed.missingWebView();
+  assertEquals(0, failed.webViewRecoveryRestartCalls);
+  assertEquals(1, failed.webViewFailureScreens);
+
+  TestMainActivity installed = new TestMainActivity(11, true);
+  installed.stubSelfPackage = failed.stubSelfPackage;
+  installed.stubWebViewPackage = pkg("com.android.webview", 763221801L, 2_000L);
+  installed.missingWebView();
+  assertEquals(1, installed.webViewRecoveryRestartCalls);
+  assertEquals(0, installed.webViewFailureScreens);
+
+  TestMainActivity stillBroken = new TestMainActivity(12, true);
+  stillBroken.stubSelfPackage = installed.stubSelfPackage;
+  stillBroken.stubWebViewPackage = installed.stubWebViewPackage;
+  stillBroken.missingWebView();
+  assertEquals(0, stillBroken.webViewRecoveryRestartCalls);
+  assertEquals(1, stillBroken.webViewFailureScreens);
  }
 
  @Test public void missingBridgeWithoutInstalledWebViewProviderNeverRestarts() {

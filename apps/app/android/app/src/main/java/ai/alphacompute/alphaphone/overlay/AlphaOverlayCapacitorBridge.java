@@ -217,6 +217,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  { name: 'ElizaAgent', methods: ["
             + "   { name: 'getStatus', rtype: 'promise' }, { name: 'start', rtype: 'promise' },"
             + "   { name: 'stop', rtype: 'promise' }, { name: 'restart', rtype: 'promise' },"
+            + "   { name: 'checkStop', rtype: 'promise' },"
             + "   { name: 'request', rtype: 'promise' }, { name: 'requestStream', rtype: 'promise' },"
             + "   { name: 'abort', rtype: 'promise' }, { name: 'subscribeEvents', rtype: 'promise' },"
             + "   { name: 'unsubscribeEvents', rtype: 'promise' }, { name: 'reviewRecovery', rtype: 'promise' },"
@@ -718,7 +719,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             case "getStatus" -> resolveAgentStatus(callId);
             case "start" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, ClassicLifecycle.request(
                 Boolean.TRUE.equals(options.opt("resident")), Boolean.TRUE.equals(options.opt("explicit")))));
-            case "stop" -> runAgentLifecycle(callId, () -> lifecycle.stop(appContext, Boolean.TRUE.equals(options.opt("temporary"))));
+            case "stop" -> runAgentLifecycle(callId, () -> lifecycle.stop(appContext, options));
+            // spec/app/account/index.md, "Story: Reopen Alpha"
+            case "checkStop" -> resolveCall(callId, jsonObject("purpose",
+                lifecycle.checkStop(appContext, options)));
             case "restart" -> runAgentLifecycle(callId, () -> lifecycle.start(appContext, ClassicLifecycle.Start.RESTART));
             case "request", "requestStream" -> submitAgentRequest(callId, method, options);
             case "abort", "unsubscribeEvents" -> {
@@ -1403,8 +1407,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             }
             case "getNativeScreen" -> {
                 ScreenAttachment attachment = screenAttachment;
+                AlphaCoreScreenTurn turn = coreScreenTurn;
                 if (!sameAssistant(attachment)) resolveCall(callId, new JSONObject());
-                else attachment.session().nativeScreen().read(data -> resolveCall(callId, data));
+                else attachment.session().nativeScreen().read(
+                    () -> turn == coreScreenTurn && sameAssistant(attachment), data -> resolveCall(callId, data));
             }
             case "performNativeScreenAction" -> {
                 ScreenAttachment attachment = screenAttachment;

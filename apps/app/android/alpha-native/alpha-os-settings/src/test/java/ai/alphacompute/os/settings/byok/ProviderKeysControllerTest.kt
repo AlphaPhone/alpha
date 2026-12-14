@@ -64,7 +64,7 @@ class ProviderKeysControllerTest {
             timeoutMs: Long,
         ): SettingsBrokerReply = SettingsBrokerReply(status = 200, body = "{}")
 
-        override suspend fun signInCall(method: String, argsJson: String): String = """{"signedIn":false}"""
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String = """{"signedIn":false}"""
 
         override suspend fun corePluginCall(
             pluginName: String,
@@ -85,7 +85,7 @@ class ProviderKeysControllerTest {
             val args = requireNotNull(SettingsJson.parseObject(argsJson))
             val body = when {
                 malformedMethod == method -> """{"ok":true,"mode":"local","config":{}}"""
-                method == "saveConfig" -> {
+                method == "saveConfig" || method == "saveVoiceConfig" -> {
                     val config = SettingsJson.obj(
                         "configured" to "true",
                         "hasApiKey" to "true",
@@ -94,12 +94,15 @@ class ProviderKeysControllerTest {
                         "updatedAtMs" to "1750000000123",
                         "maskedKey" to SettingsJson.quote(AlphaByokKeyStore.maskApiKey(requireNotNull(args.str("apiKey")))),
                         "provider" to SettingsJson.quote(requireNotNull(args.str("provider"))),
-                        "baseUrl" to SettingsJson.quote(requireNotNull(args.str("baseUrl"))),
-                        "model" to SettingsJson.quote(requireNotNull(args.str("model"))),
+                        "baseUrl" to args.str("baseUrl")?.let(SettingsJson::quote),
+                        "model" to args.str("model")?.let(SettingsJson::quote),
+                        "modelId" to args.str("modelId")?.let(SettingsJson::quote),
+                        "voiceId" to args.str("voiceId")?.let(SettingsJson::quote),
                     )
                     """{"ok":true,"config":$config}"""
                 }
-                method == "clearConfigIfCurrent" -> """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
+                method == "clearConfigIfCurrent" || method == "clearVoiceConfigIfCurrent" ->
+                    """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
                 method == "setMode" -> SettingsJson.obj(
                     "ok" to "true",
                     "mode" to SettingsJson.quote(requireNotNull(args.str("mode"))),
@@ -192,12 +195,6 @@ class ProviderKeysControllerTest {
         } catch (_: GeneralSecurityException) {
         }
 
-        assertTrue(runCatching { store.saveLlm(llmCreds) }.isFailure)
-        assertTrue(runCatching { store.clearVoice() }.isFailure)
-        assertTrue(tampered.contentEquals(file.readBytes()))
-        store.clearAll()
-        assertFalse(store.hasStoredFile())
-        store.saveLlm(llmCreds)
         val voiceCreds = ByokVoiceCredentials(
             providerId = "cartesia",
             modelId = "sonic-3.5",
@@ -206,16 +203,24 @@ class ProviderKeysControllerTest {
             verifiedAtMs = 1_700_000_000_500L,
             updatedAtMs = 1_700_000_000_500L,
         )
+        assertTrue(runCatching { store.saveLlm(llmCreds) }.isFailure)
+        assertTrue(runCatching { store.clearVoice(voiceCreds) }.isFailure)
+        assertTrue(tampered.contentEquals(file.readBytes()))
+        store.clearAll()
+        assertFalse(store.hasStoredFile())
+        store.saveLlm(llmCreds)
         assertFalse(voiceCreds.toString().contains("voice_123456"))
         store.saveVoice(voiceCreds)
         assertEquals(voiceCreds, store.load().voice)
 
+        assertTrue(runCatching { store.clearVoice(voiceCreds.copy(apiKey = "sk_car_private_123456")) }.isFailure)
+        assertEquals(voiceCreds, store.load().voice)
         assertTrue(runCatching { store.clearLlm(llmCreds.copy(apiKey = "csk-another-value-9876")) }.isFailure)
         assertEquals(llmCreds, store.load().llm)
         store.clearLlm(llmCreds)
         assertNull(store.load().llm)
         assertNotNull(store.load().voice)
-        store.clearVoice()
+        store.clearVoice(voiceCreds)
         assertFalse(store.hasStoredFile())
     }
 
@@ -310,6 +315,7 @@ class ProviderKeysControllerTest {
         advanceUntilIdle()
         assertEquals("sk-v...5566", controller.state.value.savedVoice?.maskedKey)
         assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectVoice" && it.second == "saveVoiceConfig" && it.third.contains("\"enabled\":true") })
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("synced with Alpha"))
 
         controller.updateLlmModel("claude-haiku-4-5")
         controller.testLlmConnection()
@@ -355,7 +361,10 @@ class ProviderKeysControllerTest {
         controller.removeVoiceKey()
         advanceUntilIdle()
         assertNull(controller.state.value.savedVoice)
-        assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectVoice" && it.second == "saveVoiceConfig" && it.third.contains("\"clearKey\":true") })
+        val voiceRemoval = bridge.coreCalls.single { it.first == "ElizaDirectVoice" && it.second == "clearVoiceConfigIfCurrent" }
+        assertTrue(voiceRemoval.third == bridge.coreCalls.single { it.second == "saveVoiceConfig" }.third)
+        assertNull(store.load().voice)
+        assertNotNull(store.load().llm)
 
         controller.removeLlmKey()
         advanceUntilIdle()
@@ -633,6 +642,68 @@ class ProviderKeysControllerTest {
             assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
             assertNotNull(controller.state.value.errorMessage)
         }
+        controller.close()
+    }
+
+    @Test
+    fun voiceRemovalWaitsForCoreAndRefusesReplacementsEvenWithTheSameMaskAndTimestamp() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "voice.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val verifier = FakeVerifier()
+        val controller = ProviderKeysController(store, bridge, verifier, dispatcher = StandardTestDispatcher(testScheduler))
+        controller.start(LocalAiMode.LOCAL)
+        bridge.malformedMethod = "saveVoiceConfig"
+        controller.updateVoiceApiKeyInput("sk-v-first-9876")
+        controller.saveVoiceKey()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.statusMessage.orEmpty().contains("synced with Alpha"))
+        val original = requireNotNull(store.load().voice)
+        val replacement = original.copy(apiKey = "sk-v-second-9876")
+        assertEquals(original.maskedKey, replacement.maskedKey)
+        val guarded = "clearVoiceConfigIfCurrent"
+        bridge.coreCalls.clear()
+        for (failed in listOf(true, false)) {
+            bridge.failedMethod = if (failed) guarded else null
+            bridge.malformedMethod = if (failed) null else guarded
+            controller.removeVoiceKey()
+            advanceUntilIdle()
+            assertEquals(original, store.load().voice)
+            val state = controller.state.value
+            assertNotNull(state.savedVoice)
+            assertNull(state.busyAction)
+            assertNull(state.statusMessage)
+            assertFalse(requireNotNull(state.errorMessage).contains(original.apiKey))
+        }
+        assertEquals(listOf(guarded, guarded), bridge.coreCalls.map { it.second })
+        bridge.malformedMethod = null
+        bridge.coreCalls.clear()
+        store.saveVoice(replacement)
+        controller.testVoiceConnection()
+        advanceUntilIdle()
+        assertEquals(1, verifier.voiceProbes.size)
+        controller.removeVoiceKey()
+        advanceUntilIdle()
+        assertTrue(bridge.coreCalls.isEmpty())
+        assertEquals(replacement, store.load().voice)
+        controller.start(LocalAiMode.LOCAL)
+        bridge.beforeReply = { store.saveVoice(original) }
+        controller.removeVoiceKey()
+        advanceUntilIdle()
+        assertEquals(listOf(guarded), bridge.coreCalls.map { it.second })
+        assertEquals(original, store.load().voice)
+        assertNotNull(controller.state.value.errorMessage)
+        assertNull(controller.state.value.statusMessage)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        controller.start(LocalAiMode.LOCAL)
+        bridge.beforeReply = {}
+        controller.removeVoiceKey()
+        advanceUntilIdle()
+        assertNull(store.load().voice)
+        assertNull(controller.state.value.savedVoice)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
         controller.close()
     }
 

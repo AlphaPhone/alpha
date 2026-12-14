@@ -65,6 +65,7 @@ public class MainActivity extends BridgeActivity {
  private boolean homeTask;
  private boolean handingOff;
  private boolean webViewEnded;
+ private NoWebViewScreen webViewFailure;
  private boolean telephonyAdmitted;
  private volatile boolean resumed;
  private volatile boolean windowFocused;
@@ -334,12 +335,11 @@ public class MainActivity extends BridgeActivity {
   config = AlphaDevBuild.config(this);
   bridgeBuilder.setServerPath(AlphaDevBuild.page(this));
   super.onCreate(state);
-  if (getBridge() == null) {
-   recoverStaleWebViewIfInstalled();
+  WebView page = getBridge() == null ? null : getBridge().getWebView();
+  if (page == null) {
+   missingWebView();
    return;
   }
-  WebView page = getBridge().getWebView();
-  if (page == null) return;
   livePage = new WeakReference<>(this);
   refreshImageAdmission(AlphaImageCapability.verified(this));
   WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
@@ -610,6 +610,7 @@ public class MainActivity extends BridgeActivity {
   quietly(super::onResume);
   resumed = true;
   windowFocused = hasWindowFocus();
+  if (webViewFailure != null) webViewFailure.refresh();
   HostedDigestDelivery.get().refreshNotices();
   InboxNoticeDelivery.get(this).changed();
   if (livePage.get() == this) unansweredFrontStarts = 0;
@@ -638,6 +639,7 @@ public class MainActivity extends BridgeActivity {
   windowFocused = focused;
   composerVisit.incrementAndGet();
   super.onWindowFocusChanged(focused);
+  if (webViewFailure != null) webViewFailure.refresh();
   var bridge = getBridge();
   WebView view = bridge == null ? null : bridge.getWebView();
   if (focused && bridge != null) {
@@ -695,7 +697,10 @@ public class MainActivity extends BridgeActivity {
    return;
   }
   AlphaAgentNoticesPlugin.opened(this, intent);
-  if (receiveTextAsk(intent) || receiveSmsDraft(intent) || receiveScreenshotIntake(intent)) return;
+  if (receiveTextAsk(intent) || receiveSmsDraft(intent) || receiveScreenshotIntake(intent)) {
+   if (webViewFailure != null) webViewFailure.refresh();
+   return;
+  }
   if (BillingReturn.capture(intent) && getBridge() != null) {
    WebView billingView = getBridge().getWebView();
    if (billingView != null) billingView.evaluateJavascript("window.dispatchEvent(new Event('alpha-billing-return'))", null);
@@ -710,6 +715,7 @@ public class MainActivity extends BridgeActivity {
   if (home) {
    composerVisit.incrementAndGet();
    textAsk = null;
+   if (webViewFailure != null) webViewFailure.refresh();
    SmsDraftOpenRequest.retire(this);
    SmsNoticeOpenRequest.clear();
   }
@@ -879,6 +885,27 @@ public class MainActivity extends BridgeActivity {
   return false;
  }
 
+ void missingWebView() {
+  if (isFinishing() || isDestroyed() || webViewFailure != null) return;
+  try {
+   if (recoverStaleWebViewIfInstalled()) return;
+  } catch (RuntimeException unavailable) {
+   Log.w(TAG, "WebView restart unavailable");
+  }
+  showWebViewFailure();
+ }
+
+ void showWebViewFailure() {
+  if (isFinishing() || isDestroyed() || webViewFailure != null) return;
+  webViewFailure = new NoWebViewScreen(this);
+  setContentView(webViewFailure);
+  try {
+   ai.eliza.plugins.system.crash.CrashLog.recordRenderer(this, "startup", "WebViewUnavailable");
+  } catch (Exception unavailable) {
+   Log.w(TAG, "WebView failure could not be recorded");
+  }
+ }
+
  /**
   * After a live PackageInstaller self-replace of the active HOME launcher, Android can relaunch
   * MainActivity before ResourcesManager refreshes shared-library asset paths for WebView, leaving
@@ -940,7 +967,8 @@ public class MainActivity extends BridgeActivity {
     startActivity(relaunch, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
    } catch (RuntimeException unavailable) {
     Log.w(TAG, "WebView recovery relaunch could not be started", unavailable);
-    if (!asHome) return;
+    showWebViewFailure();
+    return;
    }
    Process.killProcess(Process.myPid());
   }, WEBVIEW_RECOVERY_DELAY_MS);

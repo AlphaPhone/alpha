@@ -62,7 +62,8 @@ account screen shows from the phone and the shell.
 The connection numbers each start and each stop, knows whether the start
 launched the agent or joined one already running, why the agent last went
 down, how many retries it has made in this recovery attempt, who holds
-it stopped, and the last check that it is alive.
+it stopped, when it last checked that the agent is alive and whether
+another check is waiting.
 
 ```quint
 import read as R from "../../kit/read"
@@ -79,14 +80,14 @@ type Effect =
 type Resident = {
   phase: Phase, why: Why, launch: int, owned: bool, tries: int, downAt: int,
   halt: int, forSignIn: bool, forKey: bool, forUpdate: bool, erasing: bool,
-  liveness: R::Read, checkedAt: int,
+  liveness: R::Read, checkedAt: int, checkPending: bool,
 }
 type Moved = { state: Resident, out: List[Effect] }
 
 pure val initial: Resident = {
   phase: Down, why: NotYet, launch: 0, owned: false, tries: 0, downAt: 0,
   halt: 0, forSignIn: false, forKey: false, forUpdate: false, erasing: false,
-  liveness: R::unread, checkedAt: 0,
+  liveness: R::unread, checkedAt: 0, checkPending: false,
 }
 
 pure val ticketValues = Set(1, 2, 3, 4, 5)
@@ -130,11 +131,25 @@ pure def leadsToTheFirstStartIsMade(s: Resident, later: Resident): bool =
 pure val fair_boot = "weak"
 ```
 
-### After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself
+### Only the owner can start the agent from Account when a retry needs their decision
 
 The owner is asked after four automatic retries failed, after a start the
 phone refused for a reason another start cannot fix, and after cancelling
-a start.
+a start. An assistant card may open Account. Only pressing Start in
+Account requests an owner start. Showing or opening the card cannot
+restart the agent or clear a Stop. In Classic, the phone checks the
+reviewed sign-in or signed-out visit again. A replacement sign-in or
+another owner Stop requires a fresh decision.
+
+On a split install, Settings shows **Start agent** for the current
+account when Core reports an owner Stop or exhausted local retries.
+A signed-out owner can start the available local runtime on this device.
+The owner must still be looking at Account on an unlocked phone. Core
+checks the same sign-in or signed-out device visit and the current hold
+again before accepting the request once. Refreshing, reconnecting,
+returning from sign-in and opening the launcher cannot lift a Stop.
+If the local agent exhausts its retries before connecting, Account offers
+Start again. A running device agent is shown separately from cloud sign-in.
 
 ```quint
 pure val maxTries = 4
@@ -145,13 +160,15 @@ pure def gaveUp(s: Resident): bool =
 
 pure def ownerIsAsked(s: Resident): bool = s.phase == Down and not(held(s)) and gaveUp(s)
 
-pure def canStart(s: Resident, origin: O::Origin): bool = ownerIsAsked(s) and O::opens(origin)
+pure def canStart(s: Resident, origin: O::Origin): bool = ownerIsAsked(s) and O::acts(origin)
 
 pure def start(s: Resident, found: bool, origin: O::Origin): Moved =
   launched(found, canStart(s, origin), { ...s, tries: 0 })
 
 pure def lawTheAgentNeverStartsItself(origin: O::Origin): bool =
-  not(canStart({ ...initial, why: CannotStart }, O::ByAgent)) and (canStart({ ...initial, why: CannotStart }, origin) iff O::opens(origin))
+  not(canStart({ ...initial, why: CannotStart }, O::ByAgent)) and
+    not(canStart({ ...initial, why: CannotStart }, O::ByCard)) and
+    (canStart({ ...initial, why: CannotStart }, origin) iff O::acts(origin))
 ```
 
 ### Only the owner starts an agent that waits for them
@@ -208,7 +225,7 @@ a retry after erase overtakes a temporary stop.
 
 ```quint
 pure def stopping(why: Why, s: Resident): Moved =
-  { state: { ...s, why: why, phase: Stopping, owned: false, halt: s.halt + 1, liveness: O::retire(s.liveness) },
+  { state: { ...s, why: why, phase: Stopping, owned: false, halt: s.halt + 1, liveness: O::retire(s.liveness), checkPending: false },
     out: List(Halt({ start: s.launch, ticket: s.halt + 1, temporary: why == ForChange }), Unbind) }
 
 pure def canCancelStart(s: Resident, ticket: int): bool = s.phase == Starting and ticket == s.launch
@@ -390,19 +407,54 @@ pure val fair_retry = "weak"
 
 ### A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds
 
-A clock that went back waits until ten seconds after the last check.
+A report that the agent is no longer running also prompts a check. If a
+check is in flight or the last one began less than ten seconds ago, Alpha
+keeps one check waiting. Further reports do not put it off. If the agent
+is still up after the first check, Alpha reads the phone again as soon as
+both the first answer and the ten seconds have arrived. A clock that went
+back waits until ten seconds after the last check.
 
 ```quint
 pure val livenessGap = 10000
 
-pure def canDoubt(s: Resident, now: int): bool =
-  s.phase == Up and s.liveness.status != R::Loading and (s.liveness.ticket == 0 or now - s.checkedAt >= livenessGap)
+pure def canDoubt(s: Resident): bool = s.phase == Up
+
+pure def nextCheck(s: Resident): int = s.checkedAt + livenessGap
 
 pure def doubt(s: Resident, now: int): Moved =
-  { state: { ...s, liveness: R::ask(s.liveness), checkedAt: now }, out: List(Probe({ check: s.liveness.ticket + 1 })) }
+  if (s.liveness.status == R::Loading or (s.liveness.ticket != 0 and now < nextCheck(s)))
+    { state: { ...s, checkPending: true }, out: List() }
+  else { state: { ...s, liveness: R::ask(s.liveness), checkedAt: now, checkPending: false },
+    out: List(Probe({ check: s.liveness.ticket + 1 })) }
+
+pure def waitsForCheck(s: Resident): bool =
+  s.phase == Up and s.checkPending and s.liveness.status != R::Loading
+
+pure def canRecheck(s: Resident, ticket: int, now: int): bool =
+  waitsForCheck(s) and ticket == s.liveness.ticket and now >= nextCheck(s)
+
+pure def recheck(s: Resident, ticket: int, now: int): Moved = doubt(s, now)
 
 pure def stepLivenessChecksAreTenSecondsApart(before: Resident, via: str, after: Resident): bool =
-  via == "doubt" implies (before.liveness.ticket == 0 or after.checkedAt - before.checkedAt >= livenessGap)
+  (via == "doubt" or via == "recheck") implies
+    (if (after.checkPending) via == "doubt" and after.liveness == before.liveness and after.checkedAt == before.checkedAt
+     else before.liveness.status != R::Loading and after.liveness.ticket == before.liveness.ticket + 1
+       and (before.liveness.ticket == 0 or after.checkedAt - before.checkedAt >= livenessGap))
+
+pure def sometimesAnotherCheckWaits(s: Resident): bool = waitsForCheck(s)
+
+pure val eval_witness_sometimesAnotherCheckWaits = (
+  ("boot", false, SignInChange), ("started", 1, Came, 0, SignInChange),
+  ("doubt", 0, SignInChange), ("doubt", 5000, SignInChange),
+  ("probed", 1, true, false, 5000, SignInChange)
+)
+
+pure val eval_witness_canRecheck = (
+  ("boot", false, SignInChange), ("started", 1, Came, 0, SignInChange),
+  ("doubt", 0, SignInChange), ("probed", 1, false, false, 0, SignInChange),
+  ("retry", 3000, SignInChange), ("started", 2, Came, 3000, SignInChange),
+  ("doubt", 5000, SignInChange), ("recheck", 1, 10000, SignInChange)
+)
 ```
 
 ### An agent found dead is down, or waits for a review of what it kept
@@ -413,7 +465,7 @@ An agent that leaves up is unbound from Cloud ([Binding](./binding.md)).
 pure def canProbed(s: Resident, ticket: int): bool = R::canAnswer(s.liveness, ticket)
 
 pure def probed(s: Resident, ticket: int, alive: bool, kept: bool, now: int): Moved =
-  val answered = { ...s, liveness: R::answer(s.liveness, true) }
+  val answered = { ...s, liveness: R::answer(s.liveness, true), checkPending: alive and s.checkPending }
   if (alive) { state: answered, out: List() }
   else if (kept) { state: { ...answered, phase: Review }, out: List(Kept, Unbind) }
   else { state: { ...answered, phase: Down, downAt: now, why: FoundDead }, out: List(Unbind) }
@@ -430,10 +482,12 @@ pure def unbinds(out: List[Effect]): bool = out.some(e => match e { | Unbind => 
 
 ### The agent is checked only while it is up
 
-An agent that stops while a check is out takes no answer to it.
+An agent that stops while a check is out takes no answer to it. Leaving
+up also cancels any waiting check.
 
 ```quint
-pure def alwaysTheAgentIsCheckedOnlyWhileUp(s: Resident): bool = s.liveness.status == R::Loading implies s.phase == Up
+pure def alwaysTheAgentIsCheckedOnlyWhileUp(s: Resident): bool =
+  (s.liveness.status == R::Loading or s.checkPending) implies s.phase == Up
 ```
 
 ### The owner can be asked to start the agent after four automatic retries
@@ -450,13 +504,17 @@ pure def sometimesFoundDead(s: Resident): bool = s.phase == Down and s.why == Fo
 
 ### A down agent that failed or could not start joins immediately when the phone reports it running
 
-When the phone starts the agent itself (for example after a new sign-in arrives), Alpha takes it as up without waiting for a retry timer or asking the owner.
+When the phone starts the agent itself (for example after a new sign-in
+arrives), Alpha joins without waiting for a retry timer or asking the
+owner. A running report cannot override an unconfirmed stop. Alpha checks
+the phone for that stop before joining and ignores a late answer from
+an earlier launch.
 
 ```quint
-pure def canJoinRunning(s: Resident): bool =
-  s.phase == Down and not(held(s)) and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
+pure def canJoinRunning(s: Resident, ticket: int): bool =
+  ticket == s.launch and s.phase == Down and not(held(s)) and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
 
-pure def joinRunning(s: Resident): Resident =
+pure def joinRunning(s: Resident, ticket: int): Resident =
   { ...s, phase: Up, why: NotYet, tries: 0 }
 
 pure def stepJoiningARunningAgentStartsNothing(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
@@ -627,12 +685,16 @@ pure def sometimesErasedWhileRunning(s: Resident): bool = s.erasing and s.why ==
 A sign-in or key change in flight ends with Alpha: its holders are
 reopened too. The update area's pause is kept on the phone, so it holds
 the agent across the restart, and its holder is told again that the
-agent is down. After the phone itself restarted, no stop is left to
-confirm.
+agent is down. On Android the phone keeps the purpose of an unconfirmed
+stop for this sign-in or signed-out visit and this boot. Reopening
+offers Retry stop without replaying the old launch or sign-in. A retry
+must still belong to that same stop. A new sign-in or a phone restart
+ends the need to confirm it. Confirming a stop or retiring its retry
+never lifts an owner's separate Stop.
 
 ```quint
 pure def reopened(s: Resident, rebooted: bool): Moved =
-  val r = { ...s, owned: false, forSignIn: false, forKey: false, liveness: O::retire(s.liveness) }
+  val r = { ...s, owned: false, forSignIn: false, forKey: false, liveness: O::retire(s.liveness), checkPending: false }
   val d = { ...r, phase: Down, why: if (s.erasing) ForChange else NotYet, tries: 0 }
   if (s.phase == Review) { state: r, out: heldFor(r).concat(List(Unbind)) }
   else if ((s.phase == Stopping or s.phase == Unstopped) and not(rebooted)) { state: { ...r, phase: Unstopped }, out: List(Unbind) }
@@ -653,4 +715,35 @@ pure def sometimesHeldForAnUpdateAcrossARestart(s: Resident): bool =
 
 ```quint
 pure def sometimesARebootEndsAnUnconfirmedStop(s: Resident): bool = s.phase == Down and s.why == NotYet and s.halt > 0 and s.launch == 1
+```
+
+### Rechecking the phone keeps the current stop and retires a superseded retry
+
+If the phone did not answer on opening, Alpha checks again before
+starting or joining, including when a later report says the agent is
+running. An unreadable answer cannot establish that the agent is ready.
+A stop still waiting on this phone goes back to Retry stop.
+If another page confirmed it or the sign-in changed, Alpha
+takes up the phone's current state again. Losing a reply alone cannot
+confirm a stop. No pending change, update or erase is released this way.
+Android confirms a stop only after both the local and Cloud agents have
+stopped serving and the phone has finished shutting down the local
+process. A missing provider key can hide their state in Settings.
+
+```quint
+pure def canStopFound(s: Resident, ticket: int, why: Why): bool =
+  (canStarted(s, ticket) or canJoinRunning(s, ticket)) and (why == Cancelled or why == ForChange or why == Erased)
+
+pure def stopFound(s: Resident, ticket: int, why: Why): Moved =
+  { state: { ...s, phase: Unstopped, why: why, erasing: why == Erased, owned: false }, out: List(Unbind) }
+
+pure def canStopRetired(s: Resident, ticket: int): bool =
+  s.phase == Unstopped and s.halt == ticket and not(held(s))
+
+pure def stopRetired(s: Resident, ticket: int): Moved =
+  { state: { ...s, phase: Down, why: NotYet, tries: 0 }, out: List(Unbind) }
+
+pure def stepRecheckingNeverConfirmsAStopOrLaunches(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
+  (via == "stopFound" or via == "stopRetired") implies
+    (out == List(Unbind) and (if (via == "stopFound") after.phase == Unstopped else canBoot(after)))
 ```

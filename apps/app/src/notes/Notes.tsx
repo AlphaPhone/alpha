@@ -691,6 +691,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const formatChecklist = thinDraft && editable && heldDraft?.kind === "Text" ? reviewChecklistFormat(heldDraft.body) : undefined;
   const offerMore = heldDraft !== undefined && (thinDraft || canChecklist) && actions.can(sharing, "Owner");
   const describeActions = heldDraft !== undefined && (current.kind === "Text" || checklist) && menuBound && actionsState?.open === true && !reviewed;
+  const actionsLayer = describeActions || (menuOpen && current.link.tie === "NoLink" && !current.gone && !current.deleting
+    && current.draft.sync !== "Conflicted" && !reviewed) ? editorActionsLayer : undefined;
   const previewOffer = describeActions && actions.can(reviewShare, "Owner");
   const shareOpen = heldDraft !== undefined && (current.kind === "Text" || checklist) && reviewed && actionsState?.open === true && !actionsState.awaiting;
   const editorScreen = () => createEditorScreenBindings({
@@ -757,8 +759,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
           reportScreenPress(trigger, Promise.resolve(shown ? () => shown()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
         }}
         className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
-      <MenuContent ref={actionsRef} data-alpha-thin-layer={describeActions ? editorActionsLayer : undefined}
-        data-alpha-thin-describe={describeActions ? "" : undefined} aria-label={noteActionsTitle} aria-labelledby={undefined}
+      <MenuContent ref={actionsRef} data-alpha-thin-layer={actionsLayer}
+        data-alpha-thin-describe={actionsLayer ? "" : undefined} aria-label={noteActionsTitle} aria-labelledby={undefined}
         align="end" alignOffset={-61} sideOffset={4} className={noteMenuPanel}>
         {current.link.tie === "NoLink" && <MenuItem ref={(item) => editorScreen().bindOpenShare(item)} aria-label="Share note"
           data-alpha-thin-control={previewOffer ? shareLayer : undefined} data-screen-press-receipt={previewOffer ? "" : undefined}

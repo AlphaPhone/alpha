@@ -39,7 +39,7 @@ import { scene } from "./fakes/scene.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts } from "./review-support.tsx";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
 afterEach(closeAll);
@@ -521,7 +521,11 @@ describe("The Browser on a phone", () => {
     const world = { ...scene(), phone: true, image: true };
     world.browser.readingAvailable = false;
     const { alpha, runtime } = await onHydratedBrowser(world);
+    await goSecure(alpha, runtime, "https://example.test/article");
+    placeNative();
     await press("Menu");
+    await vi.waitFor(() => expect(document.querySelector('[role="note"][aria-label="Page reading unavailable"]')?.textContent).toContain("Android System WebView"));
+    expect(button("Read aloud")).toBeUndefined();
     await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Unavailable");
     expect(world.voice.spokenPages).toEqual([]);
@@ -543,7 +547,7 @@ describe("The Browser on a phone", () => {
     const readPage = async () => {
       await press("Menu");
       await until(alpha, runtime, Tabs, (state) => state.layer === "Menu" && state.selected === tab);
-      await runtime.runPromise(reviewPage(tab, "OnPhone"));
+      await pressOnTop("Read aloud");
     };
     const speaking = assistant.runtime(alpha);
     const cancellations = () => world.browser.calls.filter((call) => call === "cancelReading").length;
@@ -608,6 +612,7 @@ describe("The Browser on a phone", () => {
       "Find in page",
       "Share",
       "Password manager",
+      "Read aloud",
       "Ask about page",
     ]);
     await pressOnTop("Ask about page");
@@ -796,6 +801,21 @@ describe("The Browser on a phone", () => {
     await askResetBrowserData(alpha, runtime);
     await press("Clear data");
     await until(alpha, runtime, Tabs, (s) => s.erasing === "Kept" && s.privates.length === 1 && s.kept.length === 0);
+  });
+
+  it('Keeps WebView links out of device actions while allowing the owner to navigate (spec/app/browser/reading.md, "Story: Ask Alpha about the page")', async () => {
+    layOutNativePage(new DOMRect(0, 64, 412, 700));
+    const { alpha, runtime, world } = await onHydratedBrowser();
+    const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
+    await expect.poll(() => world.browser.shown?.id).toBe(`tab${tab}`);
+    const link = document.querySelector<HTMLAnchorElement>('[data-fake-browser-page] a[href="https://enclave.example/keys-in-hardware"]');
+    if (!link) throw new Error("Missing the article link");
+    expect(isScreenTargetProtected(link)).toBe(true);
+    const offer = screenShown("browser", 1, false, true, false, "Press Hardware-held keys");
+    expect(offer?.description.controls.some((one) => one.label === "Hardware-held keys")).toBe(false);
+    await drawn(() => link.click());
+    await until(alpha, page, Page, (p) => p.phase === "Shown" && p.behind === 1);
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://enclave.example/keys-in-hardware");
   });
 
   it('Hides the native page while Clear browsing data is open (spec/app/browser/index.md, "Story: Clear all browsing data")', async () => {

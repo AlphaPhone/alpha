@@ -33,6 +33,26 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
 
+function clockGuidance(action: AgentAction, role: "clock" | "timer", viewsAllowed: boolean) {
+  const agentId = stringToUuid(`${role}-agent`);
+  const owner = stringToUuid(`${role}-owner`);
+  const roomId = stringToUuid(`${role}-room`);
+  const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
+  const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed, completesReads: true });
+  const read = async (text: string, observation: { view: string; sensitive: boolean; revision: number; timeZone?: string }, entityId = owner) => {
+    const id = stringToUuid(text);
+    const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
+    const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+    if (!session) throw new Error("Expected a live Clock turn");
+    try {
+      return await session.run(() => Promise.resolve(turnNotes.get(action)?.(runtime, message)));
+    } finally {
+      await session.end();
+    }
+  };
+  return { read, owner, runtime };
+}
+
 function settingsFake() {
   const settings = new Map<string, string | boolean | null>();
   return {
@@ -234,23 +254,9 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
   it("guides a single owner alarm in phone time without acting on quotes, questions or ambiguous times", async () => {
     const store = new AlphaAppsStore();
     const alarm = actionOf(createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin, "CLOCK_ALARM");
-    const agentId = stringToUuid("clock-agent");
-    const owner = stringToUuid("clock-owner");
-    const roomId = stringToUuid("clock-room");
-    const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
-    const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed: false, completesReads: true });
+    const { read, owner } = clockGuidance(alarm, "clock", false);
     const observation = { view: "home", revision: 7, sensitive: false, timeZone: "America/Los_Angeles" };
-    const note = async (text: string, entityId = owner) => {
-      const id = stringToUuid(text);
-      const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
-      const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
-      if (!session) throw new Error("Expected a live Clock turn");
-      try {
-        return await session.run(() => Promise.resolve(turnNotes.get(alarm)?.(runtime, message)));
-      } finally {
-        await session.end();
-      }
-    };
+    const note = (text: string, entityId = owner) => read(text, observation, entityId);
     expect(await note("Create a new alarm for 3pm today")).toMatch(/CLOCK_ALARM.*hour=15, minute=0.*America\/Los_Angeles.*tomorrow/u);
     expect(await note("Wake me up at 12:05 AM")).toContain("hour=0, minute=5");
     expect(await note("Please set an alarm for 12 PM.")).toContain("hour=12, minute=0");
@@ -265,6 +271,30 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     expect(next).toContain("hour=7, minute=15");
     expect(next).toContain(id);
     expect(await note("Snooze it")).toContain(id);
+  });
+
+  it("offers a timer in place on Home and starts one countdown only through Clock", async () => {
+    let now = Date.UTC(2026, 11, 13, 16);
+    const store = new AlphaAppsStore({ now: () => now });
+    const timer = actionOf(createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin, "CLOCK_TIMER");
+    const { read, owner, runtime } = clockGuidance(timer, "timer", true);
+    const note = (text: string, view = "home", entityId = owner, sensitive = false) =>
+      read(text, { view, sensitive, revision: 3 }, entityId);
+    const request = "Start a tea timer for three minutes and return to Home";
+    expect(await note(request)).toMatch(/CLOCK_TIMER.*action=start.*durationSeconds.*label.*no navigation/u);
+    expect(await note("Give me a 45-second countdown")).toContain("CLOCK_TIMER");
+    expect(await note("Show my timers")).toBeUndefined();
+    expect(await note("Set a reminder in three minutes")).toBeUndefined();
+    expect(await note(request, "notes")).toBeUndefined();
+    expect(await note(request, "home", stringToUuid("someone-else"))).toBeUndefined();
+    expect(await note(request, "home", owner, true)).toBeUndefined();
+    expect(store.getClock().timers).toEqual([]);
+    const parameters = { action: "start", durationSeconds: 180, label: "tea" };
+    expect(validateToolArgs(timer, parameters).errors).toEqual([]);
+    expect(await timer.handler(runtime, emptyMessage(request), emptyState, { parameters })).toMatchObject({ success: true, turnComplete: true });
+    expect(store.getClock().timers).toMatchObject([{ label: "tea", durationMs: 180_000, status: "running", endAtMs: now + 180_000 }]);
+    now += 180_000;
+    expect(await note(request)).toContain("dismiss with its id");
   });
 
   it("keeps an explicit past PM time for the next ring in the phone’s zone", async () => {
@@ -2888,7 +2918,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly maxTokens?: number;
             readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive" | "calendar" | "browser";
+              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -3310,6 +3340,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         );
         for (const label of ["Permissions", "Back to Settings"]) {
           expect(await ask(`Press ${label}`, privacy)).toMatchObject(proposal({ type: "screen_press", label }));
+        }
+        const children = { ...privacy, displayed: [
+          ...privacy.displayed, { role: "button", label: "Inbox" }, { role: "button", label: "Calendar" },
+        ] } as const;
+        for (const label of ["Inbox", "Calendar"]) {
+          expect(await ask(`Press ${label}`, children)).toMatchObject(proposal({ type: "screen_press", label }));
+        }
+        const back = "Back to workflows";
+        expect(await ask(`Press ${back}`, {
+          view: "workflows", displayed: [{ role: "button", label: back }], reading: { layer: "workflows-detail", text: "Workflow details" },
+        })).toMatchObject(proposal({ type: "screen_press", label: back }));
+        for (const label of ["Raise the search", "Lower the search", "Show half the search"]) {
+          expect(await ask(`Press ${label}`, {
+            view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
+          })).toMatchObject(proposal({ type: "screen_press", label }));
         }
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
@@ -4044,9 +4089,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["messages", "messages-search", "Search conversations", "Clear search", "Search conversations is open in Messages."],
           ["files", "files-preview-audio", "Audio preview", "Pause audio", "Audio preview is open in Files."],
           ["photos", "photos-camera-video", "Camera video", "Play video", "Camera video is open in Photos."],
+          ["settings", "settings-phone", "Phone", "Back to General", "Phone is open in Settings."],
           ["notes", "notes-link-remove-review", "Remove web source?", "Cancel", "“Remove web source?” is open in Notes."],
           ["workflows", "workflows-add-more", "Add to Workflows", "Clock alarms", "Add to Workflows is open in Workflows."],
           ["workflows", "workflows-automation-draft", "New automation", "Cancel", "New automation is open in Workflows."],
+          ["workflows", "workflows-detail", "Workflow details", "Edit steps", "Workflow details is open in Workflows."],
+          ["workflows", "workflows-actions", "Workflow actions", "Change", "Workflow actions is open in Workflows."],
+          ["workflows", "workflows-rename-draft", "Rename workflow", "Cancel", "Rename workflow is open in Workflows."],
+          ["workflows", "workflows-rename-edited", "Rename workflow", "Cancel", "Rename workflow is open in Workflows."],
+          ["workflows", "workflows-step-draft", "Workflow steps", "Review workflow", "Workflow steps is open in Workflows."],
         ] as const) {
           const current = { view, displayed: [{ role: "button", label }] } as const;
           expect(await ask("Which panel is open?", { ...current, reading: { layer, text } }))
@@ -4055,6 +4106,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(extra).toHaveProperty("text", expect.stringContaining("The current view is "));
           expect(extra).toMatchObject({ toolCalls: [] });
           expect(JSON.stringify(selections.at(-1)?.messages)).not.toContain("Private detail");
+        }
+        for (const [view, layer, text, app] of [
+          ["browser", "browser-loading", "Loading page", "Browser"],
+          ["camera", "camera-recording", "Recording video", "Camera"],
+          ["photos", "photos-viewer-loading", "Loading preview", "Photos"],
+          ["photos", "photos-viewer-failed", "Preview unavailable", "Photos"],
+          ["photos", "photos-viewer-hidden", "Viewer controls hidden", "Photos"],
+        ] as const) {
+          expect(await ask("Which panel is open?", { view, displayed: [], reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open in ${app}.`, toolCalls: [] });
         }
         const settings = { view: "settings", displayed: [{ role: "button", label: "Back" }] } as const;
         for (const [layer, text] of [

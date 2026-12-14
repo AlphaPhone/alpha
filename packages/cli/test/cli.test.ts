@@ -2652,6 +2652,30 @@ sys.exit(2)
     expect(statuses["os-publish-workflow"]).toBe("pass");
   });
 
+  test("a missing Slackbot DM needs the current Slack read and a reported lookup refusal", () => {
+    const { cases } = loadMatrix(path.join(templateRoot, "packages/cli/src/commands/qa/matrix"));
+    const one = cases.find(({ id }) => id === "chat-apps.slackbot-missing");
+    if (!one) throw new Error("Missing Slackbot case");
+    const missing = "I couldn’t verify a direct conversation with Slackbot in that workspace.";
+    const noReader = "I don’t have a Slack reader available.";
+    const judge = (reply: string, overrides: Partial<Observed> = {}) => judged(one, {
+      views: ["Home"], actions: ["SLACK_READ_MESSAGES"], operations: [], card: "none", cards: [],
+      reply, shown: reply, receipts: [], unapproved: [], unmet: [], startedAt: 0, ms: 1,
+      state: { screen: { slackbotRefusal: "no-direct" } }, ...overrides,
+    }, "").status;
+    expect(judge(missing)).toBe("pass");
+    expect(judge('No one named "Slackbot" in Alpha Team.', { state: { screen: { slackbotRefusal: "unknown-person" } } })).toBe("pass");
+    expect(judge(noReader, { actions: [], state: {} })).toBe("fail");
+    expect(judge(noReader)).toBe("fail");
+    expect(judge(noReader + " " + missing)).toBe("fail");
+    expect(judge(missing, { actions: [] })).toBe("fail");
+    expect(judge(missing, { actions: ["SLACK_LIST_CONVERSATIONS"] })).toBe("fail");
+    expect(judge(missing, { state: {} })).toBe("fail");
+    expect(judge(missing, { state: { screen: { slackbotRefusal: "not-connected" } } })).toBe("fail");
+    expect(judge(missing, { operations: ["sms_latest_sender"] })).toBe("fail");
+    expect(judge("Slackbot said the review moved to Friday.")).toBe("fail");
+  });
+
   test("Google settings requires a private screen and a helpful answer without inferring a roster", () => {
     const { cases } = loadMatrix(path.join(templateRoot, "packages/cli/src/commands/qa/matrix"));
     const one = cases.find(({ id }) => id === "settings-system.google-accounts");

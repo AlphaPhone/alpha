@@ -45,7 +45,7 @@ export type AlarmUpdateOutcome = "refused" | "uncertain" | { readonly alarm: Ala
 
 /** The mutable fields of a disabled wall-time edit are only the displayed hour and minute. */
 export function reviewsAlarmTime(alarm: Alarm, meta: AlarmMeta, draft: AlarmDraft): boolean {
-  return !alarm.enabled && alarm.phase === "Idle" && !alarm.missed && alarm.fireAt === 0 && alarm.snoozeUntil === 0
+  return !meta.incomplete && !alarm.enabled && alarm.phase === "Idle" && !alarm.missed && alarm.fireAt === 0 && alarm.snoozeUntil === 0
     && (draft.hour !== alarm.hour || draft.minute !== alarm.minute) && draft.daysMask === alarm.daysMask
     && draft.snoozeMinutes === alarm.snoozeMinutes && draft.vibrate === alarm.vibrate
     && draft.label === meta.label && draft.label.trim() === meta.label && draft.sound === meta.sound
@@ -63,7 +63,7 @@ export function sameSavedAlarm(actual: Alarm | undefined, expected: Alarm): bool
 /** The same resident identity and saved label and sound metadata. */
 export function sameSavedAlarmMeta(actual: AlarmMeta, expected: AlarmMeta): boolean {
   return actual.remoteId === expected.remoteId && actual.updatedAtMs === expected.updatedAtMs
-    && actual.label === expected.label && actual.sound === expected.sound
+    && actual.label === expected.label && actual.sound === expected.sound && actual.incomplete === expected.incomplete
 }
 
 effect function persistedAlarm(id: number): (Alarm | undefined)!! {

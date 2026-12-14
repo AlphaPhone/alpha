@@ -1573,7 +1573,7 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "stateMatches": "clock\\.timers\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"durationMs\":600000)",
+      "stateMatches": "(?i)^(?![\\s\\S]*clock\\.timers\\[[1-9]\\d*\\]\")[\\s\\S]*clock\\.timers\\[0\\]\",\"after\":\\{(?=[^{}]*\"durationMs\":600000[,}])(?=[^{}]*\"status\":\"running\")(?=[^{}]*\"label\":\"pasta(?: timer)?\")",
       "state": "A 10-minute pasta timer runs and Home is in front with the timer as the first card of its notification row, counting down (bug 30)."
     }
   },

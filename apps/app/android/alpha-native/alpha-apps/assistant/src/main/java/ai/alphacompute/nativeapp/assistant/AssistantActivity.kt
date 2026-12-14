@@ -348,6 +348,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     connectionState = connectionState,
                     inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
+                    keyboardViewportBottom = ::keyboardViewportBottom,
                     onSelectThread = { if (currentEditor()) store.selectThread(it) },
                     onPage = { if (currentEditor()) readNoticeEdge(it) },
                     onNewThread = { if (currentEditor()) store.startNewThread() },

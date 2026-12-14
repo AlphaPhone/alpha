@@ -496,8 +496,7 @@ function autofillEntry(S, tab, page) {
 const HOME_SEARCH = "Search Google or type a URL";
 let nextBrowserVisit = 0;
 
-function resetNativeEditor(B) {
-  if (!P.nativeSuite) return;
+function resetBrowserEditor(B) {
   B.editorVisit = ++nextBrowserVisit;
   B.editorTab = B.activeTabId;
   B.addressOpen = B.findOpen = B.menuOpen = B.libraryOpen = false;
@@ -513,7 +512,7 @@ function sensitiveBrowserDraft(value) {
     /\p{Nd}{13,}/u.test(text.replace(/[\s\p{Pd}.]/gu, ""));
 }
 
-P.acceptBrowserFill = (label, value) => P.nativeSuite && [HOME_SEARCH, "Address", "Find in page"].includes(label) &&
+P.acceptBrowserFill = (label, value) => [HOME_SEARCH, "Address", "Find in page"].includes(label) &&
   typeof value === "string" && value.length <= 4000 && !!value.trim() && !/[\r\n]/.test(value) && !sensitiveBrowserDraft(value);
 
 function nativePageAllowed(tab, page) {
@@ -530,16 +529,41 @@ function nativePageAllowed(tab, page) {
   }
 }
 
-function nativeBrowserLayer(S, tab, page) {
+function retainedTab(tab, page) {
+  if (tab.private) return false;
+  return tab.status === "blank"
+    ? !tab.url && tab.historyIdx === -1 && !tab.history.length && !sensitiveBrowserDraft(tab.homeQuery || "")
+    : nativePageAllowed(tab, page);
+}
+
+function backInTab(B) {
+  const tab = B.tabs.find(t => t.id === B.activeTabId);
+  if (!tab || tab.historyIdx <= 0) return false;
+  resetBrowserEditor(B);
+  tab.filledId = null;
+  tab.url = tab.history[--tab.historyIdx];
+  tab.status = "shown";
+  return true;
+}
+
+function offerTabs(B) {
+  return !P.nativeSuite || !B.tabs.some(tab => tab.private);
+}
+
+function offerTabPick(current, target) {
+  return current !== target && (!P.nativeSuite || current.status === "shown" && target.status === "shown");
+}
+
+function browserLayer(S, tab, page) {
   const B = S.browser;
-  if (!P.nativeSuite || B.activeTabId !== tab.id || tab.private || B.agentTakeover || B.agentPageCard ||
+  if (B.activeTabId !== tab.id || B.agentTakeover || B.agentPageCard ||
       B.readingOverlay || B.privateExtConfirm || B.copilot.selectedPageId || S.passwords?.open) return "";
-  const home = tab.status === "blank" && !tab.url;
-  if (home ? sensitiveBrowserDraft(tab.homeQuery || "") : !nativePageAllowed(tab, page)) return "";
+  if (!retainedTab(tab, page) || (P.nativeSuite && tab.status === "shown" && !S.sys.privacy.browserForAlpha)) return "";
+  const home = tab.status === "blank";
   if ((B.addressOpen || B.findOpen) && (B.editorTab !== tab.id ||
       sensitiveBrowserDraft(B.addressOpen ? B.addressDraft : B.findQuery))) return "";
   if (B.menuOpen) return "Browser menu";
-  if (B.tabsOpen) return "Browser tabs";
+  if (B.tabsOpen) return !B.findOpen && offerTabs(B) ? "Browser tabs" : "";
   if (B.libraryOpen) return B.libraryState === "failed" ? "Browser library" :
     B.libraryTab === "history" ? "History" : "Bookmarks";
   if (B.addressOpen) return "Edit address";
@@ -547,9 +571,54 @@ function nativeBrowserLayer(S, tab, page) {
   return home ? "Browser home" : "Browser page";
 }
 
+const browserPicks = new WeakMap();
+P.captureBrowserTab = (S, el, visible) => {
+  const B = S.browser;
+  const origin = el.closest('[data-proto-id="browser-tabs-overlay"]');
+  const grid = el.closest('[data-proto-id="browser-tabs-grid"]');
+  if (!origin || !grid) return;
+  const order = B.tabs.slice();
+  const current = activeTabOf(B);
+  const index = order.findIndex(tab => tab.id === el.dataset.id);
+  const target = order[index];
+  if (!target || !offerTabPick(current, target) || el.dataset.nativeControl !== `Open tab in position ${index + 1}`) return;
+  const visit = tab => {
+    const { url, status, history, historyIdx, homeQuery } = tab;
+    return () => tab.url === url && tab.status === status && tab.history === history &&
+      tab.historyIdx === historyIdx && tab.homeQuery === homeQuery && retainedTab(tab, url && pageForUrl(url));
+  };
+  const from = visit(current);
+  const to = visit(target);
+  const sameTabs = () => S.view === "Browser" && S.browser === B && order.length === B.tabs.length &&
+    order.every((tab, at) => B.tabs[at] === tab) && from() && to();
+  const ready = () => {
+    const cards = grid.querySelectorAll('[data-act="br-switch-tab"]');
+    return sameTabs() && !S.confirmDialog && !S.sharePanel && !S.shadeOpen && !S.drawerOpen &&
+      origin.isConnected && origin.contains(grid) && origin.dataset.nativeVisit === String(B.switcherVisit) &&
+      browserLayer(S, current, current.url && pageForUrl(current.url)) === "Browser tabs" &&
+      cards.length === order.length && cards[index] === el && order.every((tab, at) => cards[at].dataset.id === tab.id) &&
+      visible();
+  };
+  if (!ready()) return;
+  return {
+    press() {
+      browserPicks.set(el, ready);
+      try { el.click(); } finally { browserPicks.delete(el); }
+    },
+    arrived(after) {
+      if (!sameTabs() || origin.isConnected || B.tabsOpen || B.activeTabId !== target.id ||
+          after?.page.dataset.browserTab !== target.id) return false;
+      if (target.status === "blank") return after.title === "Browser home" &&
+        after.controls.some(c => c.field && !c.disabled && c.label === HOME_SEARCH && c.el.value === (target.homeQuery || ""));
+      const bounds = after.page.querySelector('[data-proto-id="browser-page-content"]')?.getBoundingClientRect();
+      return after.title === "Browser page" && bounds?.width > 0 && bounds.height > 0;
+    },
+  };
+};
+
 function currentBrowserInput(B, el) {
   const visit = el.dataset?.nativeVisit;
-  return !P.nativeSuite || (!visit || visit === String(B.editorVisit || 0)) && B.activeTabId === activeTabOf(B).id;
+  return (!visit || visit === String(B.editorVisit || 0)) && B.activeTabId === activeTabOf(B).id;
 }
 
 function renderBrowser(S, ctx) {
@@ -560,11 +629,12 @@ function renderBrowser(S, ctx) {
   const isPrivate = tab.private;
   const isBookmarked = Boolean(tab.url && B.bookmarks.some((b) => b.url === tab.url));
   const matchCount = B.findOpen && page ? countFindMatches(page.paragraphs, B.findQuery) : 0;
-  const layer = nativeBrowserLayer(S, tab, page);
+  const layer = browserLayer(S, tab, page);
   const chrome = layer === "Browser home" || layer === "Browser page";
   const menu = layer === "Browser menu";
   const library = layer === "Bookmarks" || layer === "History" || layer === "Browser library";
   const find = layer === "Find in page";
+  const control = label => label ? { "data-native-control": label } : {};
   const mark = (visible, label) => visible ? ' data-native-control="' + label + '"' : "";
   const field = (visible, label) => visible ? mark(true, label) + ' data-native-visit="' + (B.editorVisit || 0) + '"' : "";
   const title = layer ? ' data-native-title="' + layer + '"' : "";
@@ -635,14 +705,12 @@ function renderBrowser(S, ctx) {
           <strong style="font-size:var(--text-lg)">${isPrivate ? "Private browsing" : "Start page"}</strong>
           <span class="mw-badge">${B.tabs.length}/8 tabs</span>
         </div>
-        ${P.nativeSuite ? `<div class="mw-inline-row">
+        <div class="mw-inline-row">
           <input type="search" class="field" style="flex:1;min-width:0" placeholder="${HOME_SEARCH}" aria-label="${HOME_SEARCH}" value="${esc(tab.homeQuery || "")}" data-input="br-home-query" data-enter="br-address-submit" data-proto-id="browser-newtab-search"${field(layer === "Browser home", HOME_SEARCH)} />
-          ${tab.homeQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "br-home-clear", attrs: ui.native(layer === "Browser home" && "Clear search"), id: "br-home-clear" }) : ""}
+          ${tab.homeQuery ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "br-home-clear", attrs: control(layer === "Browser home" && "Clear search"), id: "br-home-clear" }) : ""}
           ${ui.button({ label: "Go", size: "sm", act: "br-address-submit", disabled: !tab.homeQuery?.trim(), id: "br-home-go" })}
-        </div>` : `<button type="button" class="search-input" style="text-align:left;padding-left:1rem;color:var(--muted-foreground)" data-act="br-open-address" data-proto-id="browser-newtab-search">
-          Search or address
-        </button>`}
-        ${P.nativeSuite && B.addressError && !B.addressOpen ? ui.alert({ variant: "destructive", text: esc(B.addressError), id: "br-home-error" }) : ""}
+        </div>
+        ${B.addressError && !B.addressOpen ? ui.alert({ variant: "destructive", text: esc(B.addressError), id: "br-home-error" }) : ""}
         <div class="mw-inline-wrap" data-proto-id="browser-quick-links">
           ${Object.values(WEB_CATALOG).map((item, idx) => ui.chip({
             label: item.host,
@@ -769,9 +837,9 @@ function renderBrowser(S, ctx) {
   if (B.menuOpen) {
     subOverlay += `<div class="mw-popover-backdrop" data-act="br-close-menu" data-proto-id="browser-menu-backdrop">
       <div class="mw-menu-panel" role="menu" aria-label="Browser menu" data-stop="1" data-proto-id="browser-menu"${menu ? title : ""}>
-        ${P.nativeSuite ? `<button type="button" class="mw-menu-item" data-act="br-close-menu" data-proto-id="br-menu-close"${mark(menu, "Close menu")}>${icon("x", "ico-sm")} Close menu</button>` : ""}
+        <button type="button" class="mw-menu-item" data-act="br-close-menu" data-proto-id="br-menu-close"${mark(menu, "Close menu")}>${icon("x", "ico-sm")} Close menu</button>
         <button type="button" class="mw-menu-item" data-act="br-reload" data-proto-id="br-menu-reload">${icon("refresh", "ico-sm")} Reload</button>
-        <button type="button" class="mw-menu-item" data-act="br-new-tab"${P.nativeSuite && B.tabs.length >= 8 ? " disabled" : ""} data-proto-id="br-menu-new-tab"${mark(menu && B.tabs.length < 8, "New tab")}>${icon("plus", "ico-sm")} New tab</button>
+        <button type="button" class="mw-menu-item" data-act="br-new-tab"${B.tabs.length >= 8 ? " disabled" : ""} data-proto-id="br-menu-new-tab"${mark(menu && B.tabs.length < 8, "New tab")}>${icon("plus", "ico-sm")} New tab</button>
         <button type="button" class="mw-menu-item" data-act="br-new-private-tab" data-proto-id="br-menu-private-tab">${icon("eyeOff", "ico-sm")} Private tab</button>
         <div class="mw-menu-sep"></div>
         <button type="button" class="mw-menu-item" data-act="br-toggle-bookmark"${!tab.url ? " disabled" : ""} data-proto-id="br-menu-bookmark">${icon("bookmark", "ico-sm")} ${isBookmarked ? "Bookmarked" : "Bookmark"}</button>
@@ -797,12 +865,12 @@ function renderBrowser(S, ctx) {
       ? []
       : B.history.filter((h) => !q || h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q));
 
-    subOverlay += `<div class="mw-full-overlay" data-proto-id="browser-address-overlay">
+    subOverlay += `<div class="mw-full-overlay" role="dialog" aria-label="Edit address" data-proto-id="browser-address-overlay"${title}>
       <div class="mw-browser-top">
         <div class="mw-browser-bar">
-          ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Cancel address editing", act: "br-close-address", attrs: ui.native(layer === "Edit address" && "Cancel editing"), id: "br-addr-cancel" })}
+          ${ui.iconBtn({ icon: "chevronLeft", ariaLabel: "Cancel address editing", act: "br-close-address", attrs: control(layer === "Edit address" && "Cancel editing"), id: "br-addr-cancel" })}
           <input type="text" class="field" style="min-height:2.75rem" value="${esc(B.addressDraft)}" placeholder="Search or enter address" data-input="br-address-input" data-enter="br-address-submit" data-proto-id="browser-address-input" aria-label="Address bar"${field(layer === "Edit address", "Address")} />
-          ${P.nativeSuite && B.addressDraft ? ui.iconBtn({ icon: "x", ariaLabel: "Clear address", act: "br-clear-address", attrs: ui.native(layer === "Edit address" && "Clear address"), id: "br-addr-clear" }) : ""}
+          ${B.addressDraft ? ui.iconBtn({ icon: "x", ariaLabel: "Clear address", act: "br-clear-address", attrs: control(layer === "Edit address" && "Clear address"), id: "br-addr-clear" }) : ""}
           ${ui.button({ label: "Go", variant: "primary", size: "sm", act: "br-address-submit", id: "br-addr-go" })}
         </div>
         ${B.addressError ? ui.alert({ variant: "destructive", text: esc(B.addressError), id: "br-addr-error" }) : ""}
@@ -839,22 +907,22 @@ function renderBrowser(S, ctx) {
 
   // 3. BrowserTabs overlay
   if (B.tabsOpen) {
-    subOverlay += `<div class="mw-full-overlay" data-proto-id="browser-tabs-overlay">
+    subOverlay += `<div class="mw-full-overlay" role="dialog" aria-label="Browser tabs" data-proto-id="browser-tabs-overlay" data-native-visit="${B.switcherVisit}"${title}>
       ${ui.header({
         title: `Tabs (${B.tabs.length})`,
         detail: true,
         back: true,
         backAct: "br-close-tabs",
-        backAttrs: ui.native(layer === "Browser tabs" && "Back to page"),
+        backAttrs: control(layer === "Browser tabs" && "Back to page"),
         backLabel: "Close tabs",
         id: "browser-tabs-header",
-        actions: `${ui.button({ label: "New tab", variant: "primary", size: "sm", icon: "plus", act: "br-new-tab", attrs: ui.native(layer === "Browser tabs" && B.tabs.length < 8 && "New tab"), disabled: B.tabs.length >= 8, id: "br-tabs-new" })}
+        actions: `${ui.button({ label: "New tab", variant: "primary", size: "sm", icon: "plus", act: "br-new-tab", attrs: control(layer === "Browser tabs" && B.tabs.length < 8 && "New tab"), disabled: B.tabs.length >= 8, id: "br-tabs-new" })}
                   ${ui.button({ label: "Private", variant: "secondary", size: "sm", icon: "eyeOff", act: "br-new-private-tab", disabled: B.tabs.length >= 8, id: "br-tabs-new-private" })}`,
       })}
       <div class="screen-scroll" data-proto-id="browser-tabs-scroll">
         ${B.tabs.length >= 8 ? `<div class="screen-pad" style="margin-bottom:0.5rem">${ui.alert({ variant: "info", text: "Maximum 8 open tabs reached.", id: "br-tabs-limit" })}</div>` : ""}
         <div class="mw-tabs-grid" data-proto-id="browser-tabs-grid">
-          ${B.tabs.map((t) => {
+          ${B.tabs.map((t, index) => {
             const tp = t.url ? pageForUrl(t.url) : null;
             const active = t.id === B.activeTabId;
             return `<div class="mw-tab-card${active ? " active" : ""}${t.private ? " private" : ""}" data-proto-id="br-tab-card-${esc(t.id)}">
@@ -862,7 +930,7 @@ function renderBrowser(S, ctx) {
                 <span class="mw-badge">${t.private ? `${icon("eyeOff", "ico-xs")} Private` : "Tab"}</span>
                 <button type="button" class="icon-btn" style="width:2rem;height:2rem;min-width:2rem" data-act="br-close-tab" data-id="${esc(t.id)}" aria-label="Close tab" data-proto-id="br-tab-close-${esc(t.id)}">${icon("x", "ico-xs")}</button>
               </div>
-              <button type="button" style="text-align:left;display:flex;flex-direction:column;gap:0.25rem" data-act="br-switch-tab" data-id="${esc(t.id)}" data-proto-id="br-tab-select-${esc(t.id)}">
+              <button type="button" style="text-align:left;display:flex;flex-direction:column;gap:0.25rem" data-act="br-switch-tab" data-id="${esc(t.id)}" data-proto-id="br-tab-select-${esc(t.id)}"${mark(layer === "Browser tabs" && offerTabPick(tab, t) && retainedTab(t, tp), `Open tab in position ${index + 1}`)}>
                 <strong style="font-size:var(--text-sm);line-height:var(--leading-snug)">${esc(tp ? tp.title : (t.private ? "New private tab" : "New tab"))}</strong>
                 <span style="font-size:var(--text-xs);opacity:0.75" class="truncate">${esc(tp ? tp.host : "Blank tab")}</span>
               </button>
@@ -876,13 +944,13 @@ function renderBrowser(S, ctx) {
   // 4. BrowserLibrary overlay
   if (B.libraryOpen) {
     const ranges = ["Last 15 minutes", "Last hour", "Last day", "Last week", "Last year", "All time"];
-    subOverlay += `<div class="mw-full-overlay" data-proto-id="browser-library-overlay">
+    subOverlay += `<div class="mw-full-overlay" role="dialog" aria-label="Browser library" data-proto-id="browser-library-overlay"${title}>
       ${ui.header({
         title: "Library",
         detail: true,
         back: true,
         backAct: "br-close-library",
-        backAttrs: ui.native(library && "Back to page"),
+        backAttrs: control(library && "Back to page"),
         backLabel: "Close library",
         id: "browser-library-header",
         actions: ui.button({ label: "Downloads", variant: "secondary", size: "sm", icon: "download", act: "br-open-downloads", id: "br-lib-downloads" }),
@@ -890,8 +958,8 @@ function renderBrowser(S, ctx) {
       <div class="screen-pad" style="padding-bottom:0.5rem">
         ${ui.tabs({
           items: [
-            ["bookmarks", "Bookmarks", "bookmark", ui.native(library && "Bookmarks")],
-            ["history", "History", "history", ui.native(library && "History")],
+            ["bookmarks", "Bookmarks", "bookmark", control(library && "Bookmarks")],
+            ["history", "History", "history", control(library && "History")],
           ],
           active: B.libraryTab,
           act: "br-lib-tab",
@@ -909,7 +977,7 @@ function renderBrowser(S, ctx) {
                 title: "Couldn't load library",
                 detail: "Try again to read bookmarks and history.",
                 id: "br-lib-failed",
-                action: ui.button({ label: "Retry", variant: "primary", size: "sm", act: "br-lib-retry", attrs: ui.native(layer === "Browser library" && "Retry"), id: "br-lib-retry-btn" }),
+                action: ui.button({ label: "Retry", variant: "primary", size: "sm", act: "br-lib-retry", attrs: control(layer === "Browser library" && "Retry"), id: "br-lib-retry-btn" }),
               })
             : B.libraryTab === "bookmarks"
               ? (B.bookmarks.length === 0
@@ -1036,7 +1104,7 @@ function renderBrowser(S, ctx) {
     }
   }
 
-  return `<div class="view-layer" data-alpha-view="Browser" data-proto-id="view-browser"${menu ? "" : title}>
+  return `<div class="view-layer" data-alpha-view="Browser" data-proto-id="view-browser" data-browser-tab="${esc(tab.id)}"${menu ? "" : title}>
     <div class="mw-browser-shell${isPrivate ? " is-private" : ""}" data-proto-id="browser-shell">
       <div class="mw-browser-top" data-proto-id="browser-bar">
         <div class="mw-browser-bar">
@@ -1049,10 +1117,10 @@ function renderBrowser(S, ctx) {
           ${tab.status === "loading"
             ? ui.iconBtn({ icon: "x", ariaLabel: "Stop loading", act: "br-stop", id: "br-nav-stop" })
             : ""}
-          <button type="button" class="mw-browser-tab-btn" data-act="br-open-tabs" aria-label="Tabs (${B.tabs.length})" data-proto-id="br-tabs-btn"${mark(chrome, "Tabs")}>
+          <button type="button" class="mw-browser-tab-btn" data-act="br-open-tabs" aria-label="Tabs (${B.tabs.length})" data-proto-id="br-tabs-btn"${mark(chrome && offerTabs(B), "Tabs")}>
             <span class="mw-tab-count-box">${B.tabs.length}</span>
           </button>
-          ${ui.iconBtn({ icon: "ellipsis", ariaLabel: "Browser menu", act: "br-toggle-menu", attrs: ui.native(chrome && "Menu"), id: "br-menu-btn" })}
+          ${ui.iconBtn({ icon: "ellipsis", ariaLabel: "Browser menu", act: "br-toggle-menu", attrs: control(chrome && "Menu"), id: "br-menu-btn" })}
         </div>
       </div>
 
@@ -1066,9 +1134,9 @@ function renderBrowser(S, ctx) {
       ${B.findOpen ? `<div class="mw-browser-findbar" data-proto-id="browser-find-bar">
         <input type="search" value="${esc(B.findQuery)}" placeholder="Find in page" data-input="br-find-input" data-proto-id="br-find-input" aria-label="Find in page"${field(find, "Find in page")} />
         <span class="mw-browser-find-count" data-proto-id="br-find-count">${!B.findQuery.trim() ? "" : matchCount === 0 ? "No matches" : `${B.findMatchIdx + 1} of ${matchCount}`}</span>
-        ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Previous match", act: "br-find-prev", attrs: ui.native(find && matchCount > 0 && "Previous match"), disabled: matchCount === 0, id: "br-find-prev" })}
-        ${ui.iconBtn({ icon: "chevronDown", ariaLabel: "Next match", act: "br-find-next", attrs: ui.native(find && matchCount > 0 && "Next match"), disabled: matchCount === 0, id: "br-find-next" })}
-        ${ui.iconBtn({ icon: "x", ariaLabel: "Close find", act: "br-find-close", attrs: ui.native(find && "Close find in page"), id: "br-find-close" })}
+        ${ui.iconBtn({ icon: "chevronUp", ariaLabel: "Previous match", act: "br-find-prev", attrs: control(find && matchCount > 0 && "Previous match"), disabled: matchCount === 0, id: "br-find-prev" })}
+        ${ui.iconBtn({ icon: "chevronDown", ariaLabel: "Next match", act: "br-find-next", attrs: control(find && matchCount > 0 && "Next match"), disabled: matchCount === 0, id: "br-find-next" })}
+        ${ui.iconBtn({ icon: "x", ariaLabel: "Close find", act: "br-find-close", attrs: control(find && "Close find in page"), id: "br-find-close" })}
       </div>` : ""}
 
       <div class="screen-scroll" data-proto-id="browser-scroll">
@@ -1732,8 +1800,8 @@ P.registerDomain("browser-maps", {
   onNavigate: (S, nextView, opts) => {
     if (nextView === "Browser" && opts && opts.url) {
       const tab = activeTabOf(S.browser);
-      resetNativeEditor(S.browser);
-      if (P.nativeSuite) tab.homeQuery = "";
+      resetBrowserEditor(S.browser);
+      tab.homeQuery = "";
       tab.filledId = null;
       tab.url = opts.url;
       tab.status = "shown";
@@ -1752,7 +1820,7 @@ P.registerDomain("browser-maps", {
   },
 
   onBack: (S) => {
-    if (S.view === "Browser") {
+    if (S.view === "Browser" && S.assistantDetent === "Bar" && !S.drawerOpen) {
       const B = S.browser;
       if (B.privateExtConfirm) { B.privateExtConfirm = null; return true; }
       if (B.agentPageCard) { B.agentPageCard = null; return true; }
@@ -1760,9 +1828,10 @@ P.registerDomain("browser-maps", {
       if (B.copilot.selectedPageId) { B.copilot.selectedPageId = null; return true; }
       if (B.menuOpen) { B.menuOpen = false; return true; }
       if (B.addressOpen) { B.addressOpen = false; return true; }
-      if (B.findOpen) { B.findOpen = false; return true; }
       if (B.tabsOpen) { B.tabsOpen = false; return true; }
       if (B.libraryOpen) { B.libraryOpen = false; return true; }
+      if (B.findOpen) { B.findOpen = false; return true; }
+      return backInTab(B);
     }
     if (S.view === "Maps") {
       const M = S.maps;
@@ -1780,17 +1849,17 @@ P.registerDomain("browser-maps", {
   inputs: {
     "br-home-query": (S, el) => {
       const tab = activeTabOf(S.browser);
-      if (!P.nativeSuite || tab.status !== "blank" || !currentBrowserInput(S.browser, el)) return;
+      if (tab.status !== "blank" || !currentBrowserInput(S.browser, el)) return;
       tab.homeQuery = el.value;
       S.browser.addressError = "";
     },
     "br-address-input": (S, el) => {
-      if (P.nativeSuite && (!S.browser.addressOpen || !currentBrowserInput(S.browser, el))) return;
+      if (!S.browser.addressOpen || !currentBrowserInput(S.browser, el)) return;
       S.browser.addressDraft = el.value;
       S.browser.addressError = "";
     },
     "br-find-input": (S, el) => {
-      if (P.nativeSuite && (!S.browser.findOpen || !currentBrowserInput(S.browser, el))) return;
+      if (!S.browser.findOpen || !currentBrowserInput(S.browser, el)) return;
       S.browser.findQuery = el.value;
       S.browser.findMatchIdx = 0;
     },
@@ -1817,15 +1886,15 @@ P.registerDomain("browser-maps", {
     /* ---------- Browser actions ---------- */
     "br-home-clear": (S) => {
       const tab = activeTabOf(S.browser);
-      if (P.nativeSuite && tab.status === "blank") tab.homeQuery = "";
+      if (tab.status === "blank") tab.homeQuery = "";
     },
     "br-clear-address": (S) => {
-      if (!P.nativeSuite || !S.browser.addressOpen) return;
+      if (!S.browser.addressOpen) return;
       S.browser.addressDraft = S.browser.addressError = "";
     },
     "br-open-address": (S) => {
       const tab = activeTabOf(S.browser);
-      resetNativeEditor(S.browser);
+      resetBrowserEditor(S.browser);
       S.browser.addressDraft = tab.url || "";
       S.browser.addressError = "";
       S.browser.addressOpen = true;
@@ -1834,7 +1903,7 @@ P.registerDomain("browser-maps", {
     "br-close-address": (S) => { S.browser.addressOpen = false; S.browser.addressError = ""; },
     "br-address-submit": (S) => {
       const active = activeTabOf(S.browser);
-      const home = P.nativeSuite && !S.browser.addressOpen;
+      const home = !S.browser.addressOpen;
       if (home && active.status !== "blank") return;
       const v = urlVerdict(home ? active.homeQuery : S.browser.addressDraft);
       if (!v.ok) {
@@ -1842,8 +1911,8 @@ P.registerDomain("browser-maps", {
         return;
       }
       const tab = active;
-      resetNativeEditor(S.browser);
-      if (P.nativeSuite) tab.homeQuery = "";
+      resetBrowserEditor(S.browser);
+      tab.homeQuery = "";
       tab.filledId = null;
       tab.url = v.url;
       tab.status = "shown";
@@ -1860,8 +1929,8 @@ P.registerDomain("browser-maps", {
       const url = el.dataset.url;
       if (!url) return;
       const tab = activeTabOf(S.browser);
-      resetNativeEditor(S.browser);
-      if (P.nativeSuite) tab.homeQuery = "";
+      resetBrowserEditor(S.browser);
+      tab.homeQuery = "";
       tab.filledId = null;
       tab.url = url;
       tab.status = "shown";
@@ -1875,21 +1944,12 @@ P.registerDomain("browser-maps", {
       S.browser.libraryOpen = false;
       S.browser.copilot.selectedPageId = null;
     },
-    "br-hist-back": (S) => {
-      const tab = activeTabOf(S.browser);
-      if (tab.historyIdx > 0) {
-        tab.historyIdx -= 1;
-        resetNativeEditor(S.browser);
-        tab.filledId = null;
-        tab.url = tab.history[tab.historyIdx];
-        tab.status = "shown";
-      }
-    },
+    "br-hist-back": (S) => { backInTab(S.browser); },
     "br-hist-forward": (S) => {
       const tab = activeTabOf(S.browser);
       if (tab.historyIdx < tab.history.length - 1) {
         tab.historyIdx += 1;
-        resetNativeEditor(S.browser);
+        resetBrowserEditor(S.browser);
         tab.filledId = null;
         tab.url = tab.history[tab.historyIdx];
         tab.status = "shown";
@@ -1902,12 +1962,16 @@ P.registerDomain("browser-maps", {
     "br-reload": (S) => {
       const tab = activeTabOf(S.browser);
       S.browser.menuOpen = false;
-      resetNativeEditor(S.browser);
+      resetBrowserEditor(S.browser);
       if (tab.url) tab.status = "shown";
     },
     "br-toggle-menu": (S) => { S.browser.menuOpen = !S.browser.menuOpen; },
     "br-close-menu": (S) => { S.browser.menuOpen = false; },
-    "br-open-tabs": (S) => { S.browser.tabsOpen = true; S.browser.menuOpen = false; },
+    "br-open-tabs": (S) => {
+      S.browser.switcherVisit = ++nextBrowserVisit;
+      S.browser.tabsOpen = true;
+      S.browser.menuOpen = false;
+    },
     "br-close-tabs": (S) => { S.browser.tabsOpen = false; },
     "br-new-tab": (S, _el, ctx) => {
       S.browser.menuOpen = false;
@@ -1916,8 +1980,8 @@ P.registerDomain("browser-maps", {
       S.browser.tabs.push({ id, private: false, status: "blank", history: [], historyIdx: -1, url: "" });
       S.browser.activeTabId = id;
       S.browser.tabsOpen = false;
-      resetNativeEditor(S.browser);
-      if (P.nativeSuite) S.browser.addressOpen = true;
+      resetBrowserEditor(S.browser);
+      S.browser.addressOpen = true;
     },
     "br-new-private-tab": (S, _el, ctx) => {
       S.browser.menuOpen = false;
@@ -1926,12 +1990,14 @@ P.registerDomain("browser-maps", {
       S.browser.tabs.push({ id, private: true, status: "blank", history: [], historyIdx: -1, url: "" });
       S.browser.activeTabId = id;
       S.browser.tabsOpen = false;
-      resetNativeEditor(S.browser);
+      resetBrowserEditor(S.browser);
     },
     "br-switch-tab": (S, el) => {
-      if (P.nativeSuite && !S.browser.tabs.some(tab => tab.id === el.dataset.id)) return;
+      const ready = browserPicks.get(el);
+      if (S.view !== "Browser" || !S.browser.tabsOpen || !S.browser.tabs.some(tab => tab.id === el.dataset.id) ||
+          (ready && !ready())) return;
       S.browser.activeTabId = el.dataset.id;
-      resetNativeEditor(S.browser);
+      resetBrowserEditor(S.browser);
       S.browser.tabsOpen = false;
       S.browser.findOpen = false;
     },
@@ -1945,7 +2011,7 @@ P.registerDomain("browser-maps", {
       } else if (S.browser.activeTabId === id) {
         S.browser.activeTabId = S.browser.tabs[S.browser.tabs.length - 1].id;
       }
-      resetNativeEditor(S.browser);
+      resetBrowserEditor(S.browser);
     },
     "br-toggle-bookmark": (S, _el, ctx) => {
       S.browser.menuOpen = false;
@@ -2004,7 +2070,7 @@ P.registerDomain("browser-maps", {
           const fresh = `tab-${S.browser.nextTabSeq++}`;
           S.browser.tabs = [{ id: fresh, private: false, status: "blank", history: [], historyIdx: -1, url: "" }];
           S.browser.activeTabId = fresh;
-          resetNativeEditor(S.browser);
+          resetBrowserEditor(S.browser);
           S.browser.libraryOpen = false;
           ctx.showToast("Browsing data cleared");
         },
@@ -2015,7 +2081,7 @@ P.registerDomain("browser-maps", {
       ctx.navTo("Files", { openCategory: "Download" });
     },
     "br-open-find": (S) => {
-      if (!S.browser.findOpen) resetNativeEditor(S.browser);
+      if (!S.browser.findOpen) resetBrowserEditor(S.browser);
       S.browser.findOpen = true;
       S.browser.menuOpen = false;
       S.browser.findMatchIdx = 0;
@@ -2119,8 +2185,8 @@ P.registerDomain("browser-maps", {
       S.browser.agentPageCard = null;
       if (!url) return;
       const tab = activeTabOf(S.browser);
-      resetNativeEditor(S.browser);
-      if (P.nativeSuite) tab.homeQuery = "";
+      resetBrowserEditor(S.browser);
+      tab.homeQuery = "";
       tab.filledId = null;
       tab.url = url;
       tab.status = "shown";

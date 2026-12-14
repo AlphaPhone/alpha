@@ -90,17 +90,31 @@ final class AlphaAgentCredentials implements AgentCredentials {
    if (!AlphaApplication.credentialsReady(context)) return null;
    var reader = DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
    if (!(reader instanceof DeviceCredentialStore store)) return null;
-   var state = store.state();
-   if (state.custody() instanceof Custody.Active active) {
-    if (expectedCredentialId != null && !expectedCredentialId.equals(active.credentialId())) return null;
-    if (active.keyExpiresAt() <= state.now()) return expectedCredentialId == null ? deviceOwner(context, state.lastVersion()) : null;
-    if (!active.account().complete()) return null;
-    return signedIn(active.account().userId(), active.account().organizationId(), active.ownerGeneration());
-   }
-   return expectedCredentialId == null ? deviceOwner(context, state.lastVersion()) : null;
+   return owner(context, expectedCredentialId, store.state());
   } catch (RuntimeException unavailable) {
    return null;
   }
+ }
+
+ private static Owner owner(Context context, String expectedCredentialId, CredentialPolicy.State state) {
+  if (state.custody() instanceof Custody.Active active) {
+   if (expectedCredentialId != null && !expectedCredentialId.equals(active.credentialId())) return null;
+   if (active.keyExpiresAt() <= state.now()) return expectedCredentialId == null ? deviceOwner(context, state.lastVersion()) : null;
+   if (!active.account().complete()) return null;
+   return signedIn(active.account().userId(), active.account().organizationId(), active.ownerGeneration());
+  }
+  return expectedCredentialId == null ? deviceOwner(context, state.lastVersion()) : null;
+ }
+
+ // spec/app/account/index.md, "Story: Reopen Alpha"
+ static String stopScope(Context context) {
+  if (AlphaApplication.credentialsReady(context)
+      && DeviceCustody.reader(context.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN) instanceof DeviceCredentialStore store) {
+   var state = store.state();
+   var owner = owner(context, null, state);
+   if (owner != null) return owner.scope() + ":" + (owner.device() ? state.lastVersion() : owner.generation());
+  }
+  throw new IllegalStateException("Resident owner unavailable");
  }
 
  static Account localAccount(Context context, Owner owner) {

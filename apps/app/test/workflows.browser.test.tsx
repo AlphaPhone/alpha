@@ -10,8 +10,10 @@ import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
+import { readJsonBody } from "./fakes/routes.ts";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { editableStatement } from "./fakes/workflows.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
@@ -481,6 +483,22 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
   await expect.element(opener).toHaveFocus();
 });
 
+function workflowScreen() {
+  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const fields = () => bridge?.read()?.offer;
+  const handle = (name: string) => {
+    const id = fields()?.controls.find(({ label }) => label === name)?.id;
+    if (id === undefined) throw new Error(`No offered ${name} control`);
+    return id;
+  };
+  const perform = async (name: string, value?: string, reviewed?: true) => {
+    const id = handle(name);
+    const result = bridge?.perform(id, value, reviewed);
+    await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+  };
+  return { bridge, fields, handle, perform };
+}
+
 it.each([{ account: "signed in", signedIn: true }, { account: "signed out", signedIn: false }])(
   'Edit the current standalone Clock alarm draft while $account (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async ({ signedIn }) => {
   onTestFinished(closeAll);
@@ -488,23 +506,12 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   const world = { ...scene(), phone: true, signedIn, residentAvailable: signedIn };
   const { alpha } = await openOver(fakeWorld(world), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
   const workflow = workflows.runtime(alpha);
-  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const { bridge, fields, handle, perform } = workflowScreen();
   await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
   const openClock = page.getByRole("button", { name: "Clock alarms", exact: true });
   const clock = page.getByRole("dialog", { name: "Clock alarms", exact: true });
   const label = clock.getByRole("textbox", { name: "Alarm label", exact: true });
   const time = clock.getByLabelText("Alarm time", { exact: true });
-  const fields = () => bridge?.read()?.offer;
-  const handle = (name: string) => {
-    const id = fields()?.controls.find(({ label }) => label === name)?.id;
-    if (id === undefined) throw new Error(`No offered ${name} control`);
-    return id;
-  };
-  const perform = async (name: string, value?: string) => {
-    const id = handle(name);
-    const result = bridge?.perform(id, value);
-    await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
-  };
   await expect.element(openClock).toBeVisible();
   await expect.poll(() => fields()?.controls.some(({ label }) => label === "Clock alarms")).toBe(true);
   const retiredOpener = handle("Clock alarms");
@@ -628,3 +635,252 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect(world.settings.opened.filter((opened) => opened.startsWith("clock "))).toEqual([]);
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Open routine after cancelling and confirming a rename (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const original = world.workflows.statement;
+  const { agent } = services(world);
+  const names: string[] = [];
+  const proposal = "Household statement";
+  const surface = { mode: "app", view: "Workflows" } as const;
+  await openOver(fakeWorld(world, { agent: async (request) => {
+    if (request.method !== "POST" || new URL(request.url).pathname !== `/api/workflow/workflows/${original.id}/metadata`) return agent(request);
+    const { mutationId, expectedVersionId, name, description } = await readJsonBody(request);
+    if (typeof name !== "string" || expectedVersionId !== world.workflows.statement.versionId) return new Response(null, { status: 409 });
+    names.push(name);
+    const versionId = `${original.id}-v9`;
+    world.workflows.statement = { ...original, name, versionId };
+    return Response.json({ receipt: { mutationId, workflowId: original.id, previousVersionId: expectedVersionId, versionId,
+      name, description, active: original.active, appliedAt: "2026-11-24T08:00:00.000Z" } });
+  } }), only("notice", "view:Workflows"), { world, surface });
+  const { bridge, fields, handle, perform } = workflowScreen();
+  const workflowName = page.getByRole("textbox", { name: "Workflow name", exact: true });
+  const review = page.getByRole("group", { name: "Review workflow change", exact: true });
+  const openName = async (expected: string) => {
+    await expect.poll(() => fields()?.controls.find(({ label }) => label === "Workflow actions")?.id).toBeDefined();
+    await perform("Workflow actions");
+    await expect.poll(() => fields()?.controls.find(({ label }) => label === "Change")?.id).toBeDefined();
+    await perform("Change");
+    await expect.element(workflowName).toHaveValue(expected);
+  };
+  await page.getByRole("list", { name: "Workflows", exact: true }).getByText(original.name, { exact: true }).click();
+  for (const decision of ["Cancel", "Rename"]) {
+    await openName(original.name);
+    await perform("Workflow name", proposal);
+    const retired = handle("Workflow name");
+    await page.getByRole("button", { name: "Review", exact: true }).click();
+    await expect.element(review).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Workflow actions", exact: true })).not.toBeInTheDocument();
+    await expect.element(workflowName).not.toBeInTheDocument();
+    expect(bridge?.perform(retired, "Retired name")).toBe("refused");
+    expect(fields()).toBeUndefined();
+    expect(names).toEqual([]);
+    await review.getByRole("button", { name: decision, exact: true }).click();
+    await expect.element(review).not.toBeInTheDocument();
+  }
+  await expect.element(page.getByRole("heading", { name: proposal, exact: true }).first()).toBeVisible();
+  await openName(proposal);
+  await perform("Cancel");
+  expect(fields()?.layer).toBe("workflows-detail");
+  await perform("Back to workflows");
+  await expect.element(page.getByRole("list", { name: "Workflows", exact: true }).getByText(proposal, { exact: true })).toBeVisible();
+  expect(fields()?.layer).toBe("workflows-list");
+  expect(names).toEqual([proposal]);
+});
+
+it.each([
+  { olderExecutions: 0, layer: "workflows-detail", running: false },
+  { olderExecutions: 1, layer: "workflows-run-history", running: false },
+  { olderExecutions: 1, layer: "workflows-detail", running: true },
+])(
+  'Open routine $layer running=$running (spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ olderExecutions, layer, running }) => {
+  onTestFinished(closeAll);
+  const world = { ...scene(), phone: true };
+  world.workflows.statement.active = true;
+  world.workflows.olderExecutions = olderExecutions;
+  if (running) {
+    world.workflows.run = true;
+    world.workflows.stage = "Running";
+  }
+  const original = editableStatement(world.workflows);
+  const { id, versionId } = world.workflows.statement;
+  await page.viewport(390, 844);
+  const surface = { mode: "app", view: "Workflows" } as const;
+  const { alpha } = await openOver(fakeWorld(world), only("notice", "view:Workflows"), { world, surface });
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const list = page.getByRole("list", { name: "Workflows", exact: true });
+  const { bridge, fields, handle, perform } = workflowScreen();
+  const routine = list.getByText(original.name, { exact: true });
+  await expect.element(routine).toBeVisible();
+  routine.element().scrollIntoView({ block: "center" });
+  const position = list.getByRole("listitem").elements().findIndex((item) => item.contains(routine.element())) + 1;
+  const open = `Open routine in position ${position}`;
+  const previousRow = handle(open);
+  for (const secret of [original.name, id, versionId]) expect(JSON.stringify(fields())).not.toContain(secret);
+  const edit = action("Edit steps");
+  if (running) {
+    await perform(open);
+    const history = page.getByRole("region", { name: "Run history", exact: true });
+    await expect.element(history.getByText("Running", { exact: true })).toBeVisible();
+    await expect.element(edit).not.toBeInTheDocument();
+    const detail = fields();
+    expect(detail).toMatchObject({ layer, controls: [] });
+    for (const secret of [original.name, id, versionId, "monthly-statement-r1"]) expect(JSON.stringify(detail)).not.toContain(secret);
+    await alpha.back();
+    await expect.element(routine).toBeVisible();
+    expect(bridge?.perform(previousRow)).toBe("refused");
+    expect(world.workflows.phoneWrites).toHaveLength(0);
+    return;
+  }
+  await routine.click();
+  await expect.element(edit).toBeEnabled();
+  await alpha.back();
+  await expect.element(routine).toBeVisible();
+  routine.element().scrollIntoView({ block: "center" });
+  expect(bridge?.perform(previousRow)).toBe("refused");
+  await perform(open);
+  expect(fields()?.layer).toBe(layer);
+  // spec/app/workflows/index.md, "Story: Change a workflow"
+  if (olderExecutions === 0) {
+    const workflowName = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    const priorBack = handle("Back to workflows");
+    await action("Workflow actions").click();
+    await page.getByRole("menuitem", { name: "Change", exact: true }).click();
+    await workflowName.fill("A private rename");
+    expect(bridge?.perform(priorBack)).toBe("refused");
+    await expect.element(workflowName).toHaveValue("A private rename");
+    expect(fields()?.controls.some(({ label }) => label === "Back to workflows")).toBe(false);
+    await action("Cancel").click();
+    await perform("Back to workflows");
+    await expect.element(routine).toBeVisible();
+    routine.element().scrollIntoView({ block: "center" });
+    await perform(open);
+    const rename = async () => {
+      await perform("Workflow actions");
+      await expect.poll(() => fields()?.controls.find(({ label }) => label === "Change")?.id).toBeDefined();
+      const menu = fields();
+      expect(menu?.layer).toBe("workflows-actions");
+      const remove = menu?.controls.find(({ label }) => label === "Remove workflow");
+      expect(remove?.consequence).toBe("destructive");
+      expect(remove?.id).toBeUndefined();
+      await perform("Change");
+      await expect.element(workflowName).toHaveValue(original.name);
+      expect(fields()?.layer).toBe("workflows-rename-draft");
+    };
+    await rename();
+    const invalid = handle("Workflow name");
+    expect(bridge?.perform(invalid, "a".repeat(81))).toBe("refused");
+    await expect.element(workflowName).toHaveValue(original.name);
+    const proposal = "Household statement";
+    await perform("Workflow name", proposal);
+    await expect.element(workflowName).toHaveValue(proposal);
+    const offered = fields();
+    expect(offered?.controls.map(({ label }) => label)).toEqual(["Workflow name", "Cancel"]);
+    for (const secret of [proposal, original.name, id, versionId]) expect(JSON.stringify(offered)).not.toContain(secret);
+    await perform("Cancel");
+    await expect.element(workflowName).not.toBeInTheDocument();
+    await rename();
+    const stale = fields();
+    await workflowName.fill("Keep my edit");
+    for (const control of stale?.controls ?? []) {
+      expect(bridge?.perform(control.id ?? "", control.role === "field" ? proposal : undefined)).toBe("refused");
+    }
+    await expect.element(workflowName).toHaveValue("Keep my edit");
+    const edited = fields();
+    expect(edited?.layer).toBe("workflows-rename-edited");
+    expect(edited?.controls).toEqual([
+      { role: "field", label: "Workflow name", consequence: "destructive", id: expect.any(String) as unknown },
+      { role: "button", label: "Cancel", consequence: "destructive", id: expect.any(String) as unknown },
+    ]);
+    for (const secret of ["Keep my edit", original.name, id, versionId]) expect(JSON.stringify(edited)).not.toContain(secret);
+    for (const control of edited?.controls ?? []) {
+      expect(bridge?.perform(control.id ?? "", control.role === "field" ? proposal : undefined)).toBe("refused");
+    }
+    await expect.element(workflowName).toHaveValue("Keep my edit");
+    for (const name of ["Workflow name", "Cancel"]) {
+      const beforeOwnerEdit = handle(name);
+      await workflowName.fill("Different name");
+      await workflowName.fill("Keep my edit");
+      expect(bridge?.perform(beforeOwnerEdit, name === "Workflow name" ? proposal : undefined, true)).toBe("refused");
+      await expect.element(workflowName).toHaveValue("Keep my edit");
+    }
+    const retiredCancel = handle("Cancel");
+    await action("Cancel").click();
+    await rename();
+    await workflowName.fill("Keep my edit");
+    expect(bridge?.perform(retiredCancel, undefined, true)).toBe("refused");
+    await perform("Workflow name", proposal, true);
+    await expect.element(workflowName).toHaveValue(proposal);
+    expect(bridge?.perform(handle("Workflow name"), "Unreviewed edit")).toBe("refused");
+    expect(bridge?.perform(handle("Cancel"))).toBe("refused");
+    await expect.element(workflowName).toHaveValue(proposal);
+    await perform("Cancel", undefined, true);
+    await expect.element(workflowName).not.toBeInTheDocument();
+    expect(world.workflows.statement).toMatchObject({ id, versionId, name: original.name, active: true });
+    expect(world.workflows.changes).toHaveLength(0);
+    expect(world.workflows.phoneWrites).toHaveLength(0);
+    expect(world.workflows.run).toBe(false);
+  } else {
+    await expect.element(action("Workflow actions")).toBeEnabled();
+    expect(fields()?.controls.some(({ label }) => label === "Workflow actions")).toBe(false);
+  }
+  await edit.click();
+  const input = page.getByRole("textbox", { name: "Name", exact: true });
+  await expect.element(input).toHaveValue(original.name);
+  input.element().scrollIntoView({ block: "center" });
+  const retired = handle("Name");
+  await alpha.back();
+  await expect.element(edit).toBeEnabled();
+  edit.element().scrollIntoView({ block: "center" });
+  const detail = fields();
+  expect(detail?.layer).toBe(layer);
+  for (const secret of [original.name, id, versionId]) expect(JSON.stringify(detail)).not.toContain(secret);
+  await perform("Edit steps");
+  await expect.element(input).toHaveValue(original.name);
+  input.element().scrollIntoView({ block: "center" });
+  expect(bridge?.perform(retired, "Retired name")).toBe("refused");
+  const draftName = "Private draft";
+  await perform("Name", draftName);
+  await expect.element(input).toHaveValue(draftName);
+  const draft = fields();
+  expect(draft?.layer).toBe("workflows-step-draft");
+  for (const secret of [draftName, original.name, id, versionId, "Reviewed statement text"]) expect(JSON.stringify(draft)).not.toContain(secret);
+  const reviewWorkflow = action("Review workflow");
+  await expect.element(reviewWorkflow).toBeEnabled();
+  reviewWorkflow.element().scrollIntoView({ block: "center" });
+  await perform("Review workflow");
+  const review = page.getByRole("alertdialog");
+  await expect.element(review).toBeVisible();
+  expect(bridge?.read()?.reviewOffer).toBeUndefined();
+  await perform("Cancel");
+  await expect.element(review).not.toBeInTheDocument();
+  await expect.element(input).toHaveValue(draftName);
+  expect(world.workflows.statement).toMatchObject({ id, name: original.name, versionId, active: true });
+  expect(world.workflows.phoneWrites).toHaveLength(0);
+  input.element().scrollIntoView({ block: "center" });
+  const staleName = handle("Name");
+  const name = "Standalone statement";
+  await input.fill(name);
+  await expect.element(input).toHaveValue(name);
+  expect(bridge?.perform(staleName, "Overwrite owner edit")).toBe("refused");
+  await reviewWorkflow.click();
+  await expect.element(review).toBeVisible();
+  expect(review.element().textContent).toContain("This updates the existing workflow. It will be off after saving.");
+  expect(world.workflows.statement.active).toBe(true);
+  const observed = seeScreen(document);
+  expect(observed?.layer).toBe("Review workflow");
+  expect(observed?.text).not.toContain(name);
+  expect(observed?.text).not.toContain("Runs only");
+  expect(observed?.controls.map(({ control }) => control.label)).toEqual(["Cancel"]);
+  expect(world.workflows.phoneWrites).toHaveLength(0);
+  await review.getByRole("button", { name: "Save workflow", exact: true }).click();
+  await expect.element(edit).toBeEnabled();
+  expect(world.workflows.statement).toMatchObject({ id, name, active: false, removed: false });
+  expect(world.workflows.phoneWrites).toMatchObject([{ target: id, body: { expectedVersionId: versionId, spec: { name } } }]);
+  await alpha.back();
+  await expect.element(list.getByText(name, { exact: true })).toBeVisible();
+  await expect.element(list.getByText(original.name, { exact: true })).not.toBeInTheDocument();
+}, 30_000);

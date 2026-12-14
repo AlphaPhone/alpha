@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -28,6 +29,9 @@ class AccountBillingControllerTest {
             """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":$epoch}""",
         ))
         override val residentSession = MutableStateFlow<ResidentSession?>(session(1))
+        override val agentStartReview = MutableStateFlow<String?>(null)
+        var beforeLifecycle: () -> Unit = {}
+        var beforeSignIn: suspend () -> Unit = {}
 
         var signInHandler: suspend (String, String) -> String? = { _, _ -> null }
         var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
@@ -79,7 +83,9 @@ class AccountBillingControllerTest {
             return agentHandler(method, path, bodyJson)
         }
 
-        override suspend fun agentLifecycle(command: String): SettingsBrokerReply {
+        override suspend fun agentLifecycle(command: String, current: (() -> Boolean)?): SettingsBrokerReply {
+            beforeLifecycle()
+            if (current?.invoke() == false) return SettingsBrokerReply(errorCode = "stale")
             recordedLifecycleCalls.add(command)
             return lifecycleHandler(command)
         }
@@ -105,7 +111,9 @@ class AccountBillingControllerTest {
             return cloudHandler(method, path, queryJson, headersJson, bodyJson)
         }
 
-        override suspend fun signInCall(method: String, argsJson: String): String? {
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? {
+            beforeSignIn()
+            if (!isPlatformConnected || current?.invoke() == false) return null
             recordedSignInCalls.add(method to argsJson)
             return signInHandler(method, argsJson)
         }
@@ -158,10 +166,10 @@ class AccountBillingControllerTest {
         "subscription":null,"grant":null,"allowance":null,
         "funding":{"inference":"creditsOnly","speech":"creditsOnly","maps":"creditsOnly"}}}"""
 
-    private fun codeAccountBridge() = freeAccountBridge().apply {
+    private fun codeAccountBridge(observedAt: Long = System.currentTimeMillis()) = freeAccountBridge().apply {
         val base = cloudHandler
         cloudHandler = { method, path, query, headers, body ->
-            if (path == AccountBillingController.PATH_BILLING_LIMITS) SettingsBrokerReply(status = 200, body = checkedPlan)
+            if (path == AccountBillingController.PATH_BILLING_LIMITS) SettingsBrokerReply(status = 200, body = checkedPlan.replace("""observedAt":1000""", """observedAt":$observedAt"""))
             else base(method, path, query, headers, body)
         }
     }
@@ -217,6 +225,22 @@ class AccountBillingControllerTest {
         }
     }
 
+    // spec/app/account/session.md, "Story: Hold the account signed in"
+    @Test
+    fun accountLabelsWaitForContactDetailsInsteadOfUsingInternalIds() {
+        val profile = CloudUserProfile("user-id", "", "", "", "org-id", "")
+        assertNull(profile.primaryContact)
+        assertNull(profile.organizationLabel)
+        assertNull(profile.copy(name = profile.id, organizationName = profile.organizationId).displayName)
+        assertNull(profile.copy(organizationName = profile.organizationId).organizationLabel)
+        assertEquals("Test Owner", profile.copy(name = "Test Owner").primaryContact)
+        assertEquals("owner@alpha.test", profile.copy(email = "owner@alpha.test", name = "Test Owner").primaryContact)
+        assertEquals("Example", profile.copy(organizationName = "Example").organizationLabel)
+        val state = AccountBillingUiState(signIn = SignInAccountInfo(signedIn = true, userId = profile.id), profile = profile)
+        assertFalse(state.hubSummaryLine.contains(profile.id))
+        assertFalse(state.hubSummaryLine.contains("null"))
+    }
+
     @Test
     fun refreshLoadsProfileBillingPlansInvoicesReferralsGoogleAndResidentOwner() = runTest {
         val bridge = populatedAccountBridge()
@@ -238,6 +262,7 @@ class AccountBillingControllerTest {
         assertEquals("$12.50", state.plan?.formattedBalance)
         assertEquals(60, state.plan?.usagePercent)
         assertEquals("$12.50 balance", state.plan?.usageLabel)
+        assertEquals("$8.00 allowance left", state.plan?.allowanceLabel)
         assertEquals(listOf("plus_monthly", "pro_monthly"), state.offers.map { it.key })
         assertEquals("$20.00 / month - $20 monthly compute allowance", state.offers.first().priceAndUsage)
         assertEquals("$60.00 / month - Unlimited usage", state.offers.last().priceAndUsage)
@@ -562,8 +587,8 @@ class AccountBillingControllerTest {
     // spec/app/account/codes.md, "Story: Redeem a code"
     @Test
     fun anIncompleteOrContradictoryPlanCannotUnlockAnUnknownCode() = runTest {
-        val bridge = codeAccountBridge()
-        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val bridge = codeAccountBridge(1000L)
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { 1000L })
         controller.start()
         advanceUntilIdle()
         val cloud = bridge.cloudHandler
@@ -717,7 +742,7 @@ class AccountBillingControllerTest {
     @Test
     fun onlyAVerifiedLiveGrantOrTrueReferralReceiptReportsSuccess() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val bridge = codeAccountBridge()
+        val bridge = codeAccountBridge(1000L)
         val cloud = bridge.cloudHandler
         var answer = SettingsBrokerReply(status = 200, body = """{"success":false}""")
         bridge.cloudHandler = { method, path, query, headers, body ->
@@ -752,6 +777,110 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/plan.md, "Time only moves on, and a member's or funded answer, or a kept record, runs out when its time comes"
+    @Test
+    fun staleFundingIsRetiredAndResumeRechecksTheSameOwner() = runTest {
+        val bridge = codeAccountBridge(1000L)
+        val base = bridge.cloudHandler
+        var now = 1000L
+        var limits = checkedPlan.replace("""usdMicros":0""", """usdMicros":3000000""")
+        var requests = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_BILLING_LIMITS) {
+                requests++
+                SettingsBrokerReply(200, limits)
+            } else base(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { now })
+        controller.start()
+        runCurrent()
+        assertTrue(requireNotNull(controller.state.value.plan).canFundChat)
+        assertTrue(controller.state.value.cloudChatReady)
+        now = 301_000
+        advanceTimeBy(300_000)
+        runCurrent()
+        assertNotNull(controller.state.value.plan)
+        now++
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(controller.state.value.plan)
+        assertFalse(controller.state.value.cloudChatReady)
+        assertFalse(controller.state.value.hasPlanChoices)
+        now = 1000L
+        controller.onActivityResumed()
+        runCurrent()
+        assertNull(controller.state.value.plan)
+        now = 302_000L
+        limits = limits.replace("""observedAt":1000""", """observedAt":302000""")
+        controller.onActivityResumed()
+        runCurrent()
+        assertEquals(3, requests)
+        assertNotNull(controller.state.value.plan)
+        assertTrue(controller.state.value.cloudChatReady)
+        now = 603_000L
+        controller.onActivityResumed()
+        runCurrent()
+        assertNull(controller.state.value.plan)
+        assertFalse(controller.state.value.needsCloudPlan)
+        controller.close()
+    }
+
+    // spec/app/account/plan.md, "Cloud's verified answer makes the plan a member's, funded, unfunded or refused; an answer already out of date counts as none"
+    @Test
+    fun cloudRecommendationsRequireVerifiedBillingForTheCurrentAccount() = runTest {
+        val controller = AccountBillingController(codeAccountBridge(1000L), StandardTestDispatcher(testScheduler), clockMs = { 1000L })
+        controller.start()
+        runCurrent()
+        val free = controller.state.value
+        val profile = requireNotNull(free.profile)
+        val funded = free.copy(plan = requireNotNull(free.plan).copy(balanceUsdMicros = 1000L))
+        assertTrue(free.needsCloudPlan)
+        assertTrue(funded.cloudChatReady)
+        assertTrue(funded.copy(profile = null).cloudChatReady)
+        for (wrong in listOf(profile.copy(id = "other"), profile.copy(organizationId = "other"))) {
+            assertFalse(free.copy(profile = wrong).needsCloudPlan)
+            assertFalse(funded.copy(profile = wrong).cloudChatReady)
+        }
+        assertFalse(free.copy(signIn = free.signIn.copy(credentialId = null)).needsCloudPlan)
+        val legacy = requireNotNull(AccountBillingController.parseBillingSnapshot(freePlan))
+        val credits = legacy.copy(balanceUsdMicros = 1000L, fundingInference = "creditsOnly")
+        assertTrue(credits.canFundChat)
+        assertFalse(free.copy(plan = legacy).needsCloudPlan)
+        assertFalse(funded.copy(plan = credits).cloudChatReady)
+        controller.close()
+    }
+
+    // spec/app/account/plan.md, "A verified answer is shown as a member's or funded only while it is still valid, and a plan is kept only until its record runs out"
+    @Test
+    fun aGrantEndAndAnAllowanceResetExpireBeforeTheBalanceDeadline() = runTest {
+        val grant = checkedPlan.replaceFirst("free", "pro_monthly").replace("free", "grant")
+            .replace("""effectiveUntil":null""", """effectiveUntil":2000""")
+            .replace("""grant":null""", """includedPlanUsage":true,"grant":{"id":"g","family":"gift",
+                "planKey":"pro_monthly","effectiveFrom":100,"effectiveUntil":2000,"revoked":false}""")
+        val allowance = checkedPlan.replace("creditsOnly", "allowanceThenCredits").replace("""allowance":null""",
+            """allowance":{"state":"open","periodStart":1,"resetsAt":2000,"granted":5,"adjustment":0,"available":5,
+                "reserved":0,"settled":0,"expired":0,"clawedBack":0}""")
+        for (body in listOf(grant, allowance)) {
+            val bridge = codeAccountBridge(1000L)
+            val base = bridge.cloudHandler
+            bridge.cloudHandler = { method, path, query, headers, request ->
+                if (path == AccountBillingController.PATH_BILLING_LIMITS) SettingsBrokerReply(200, body)
+                else base(method, path, query, headers, request)
+            }
+            var now = 1000L
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { now })
+            controller.start()
+            runCurrent()
+            assertTrue(requireNotNull(controller.state.value.plan).canFundChat)
+            assertEquals(2000L, controller.state.value.planRefreshAtMs)
+            now = 2000L
+            advanceTimeBy(1000L)
+            runCurrent()
+            assertNull(controller.state.value.plan)
+            controller.close()
+        }
+    }
+
     // spec/app/account/plan.md, "Cloud AI runs only for a member, an account funded by credits or personal sponsorship, or a plan kept from its record"
     @Test
     fun creditsAndPersonalComputeKeepSeparateBalancesAndTheWinningGrantKeepsItsTerm() = runTest {
@@ -762,10 +891,27 @@ class AccountBillingControllerTest {
         val offer = state.offers.first()
         assertTrue(state.canChoosePlan(offer))
         fun verified(body: String) = requireNotNull(AccountBillingController.parseBillingSnapshot(body, checkingCode = true))
+        assertTrue(state.needsCloudPlan)
+        assertTrue(state.hasPlanChoices)
+        assertFalse(state.copy(offers = emptyList()).hasPlanChoices)
+        assertFalse(state.copy(codePending = true).needsCloudPlan)
+        assertFalse(state.copy(checkoutPendingUntil = Long.MAX_VALUE).needsCloudPlan)
+        assertFalse(state.copy(loading = true).needsCloudPlan)
+        val sponsoredChat = verified(checkedPlan.replace("""grant":null""", """grant":null,"sponsoredInference":true"""))
+        assertTrue(sponsoredChat.canFundChat)
+        assertNull(sponsoredChat.personalComputeLabel)
+        assertFalse(state.copy(plan = sponsoredChat).needsCloudPlan)
+        assertFalse(state.copy(plan = sponsoredChat).canChoosePlan(offer))
         val credits = verified(checkedPlan.replace("""usdMicros":0""", """usdMicros":3000000"""))
         assertEquals(3000000L, credits.balanceUsdMicros)
         assertNull(credits.personalComputeLabel)
         assertFalse(state.copy(plan = credits).canChoosePlan(offer))
+        assertFalse(state.copy(plan = credits).hasPlanChoices)
+        assertFalse(state.copy(plan = sponsoredChat).hasPlanChoices)
+        val allowance = credits.copy(balanceUsdMicros = 0, fundingInference = "allowanceThenCredits",
+            allowanceOpen = true, allowanceAvailableMicros = 20_000_000)
+        assertEquals("$20.00 allowance left", allowance.usageLabel)
+        assertEquals("$0.00 balance", allowance.copy(allowanceOpen = false).usageLabel)
 
         val sponsored = verified(checkedPlan.replace("""grant":null""",
             """grant":null,"sponsoredInference":true,"complimentaryCompute":{"priceMicros":0,"effectiveUntil":null}"""))
@@ -2124,6 +2270,96 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    fun ownerStartRequiresTheCurrentAccountScreenAndCredential() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        var credential = "first"
+        bridge.signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"$credential"}""" }
+        bridge.residentSession.value = null
+        bridge.agentStatusHandler = { """{"state":"stopped","agentStartReview":"ticket-$credential"}""" }
+        bridge.agentHandler = { _, _, _ ->
+            SettingsBrokerReply(status = 200, body = """{"identity":{"id":"owner"},"access":{"role":"OWNER","mode":"cloud"}}""")
+        }
+        bridge.lifecycleHandler = { command ->
+            if (command.startsWith("startAccount:")) {
+                bridge.residentSession.value = bridge.session(3)
+                SettingsBrokerReply(status = 200, body = """{"requested":true}""")
+            } else {
+                check(command.startsWith("ensureAccount:"))
+                SettingsBrokerReply(status = 200, body = "{}")
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        controller.refresh(force = true, triggerAgentRehandshake = true)
+        advanceUntilIdle()
+        controller.reconnectResidentAgent()
+        advanceUntilIdle()
+        val first = controller.state.value
+        assertEquals("ticket-first", first.agentStartReview?.ticket)
+        assertTrue(bridge.recordedLifecycleCalls.isNotEmpty())
+        assertTrue(bridge.recordedLifecycleCalls.all { it == "ensureAccount:first" })
+        var showing = true
+        controller.startResidentAgent(first) { showing }
+        showing = false
+        advanceUntilIdle()
+        credential = "next"
+        controller.startResidentAgent(first) { true }
+        advanceUntilIdle()
+        val next = controller.state.value
+        assertEquals("ticket-next", next.agentStartReview?.ticket)
+        controller.startResidentAgent(first) { true }
+        controller.startResidentAgent(next) { true }
+        advanceUntilIdle()
+        assertEquals(listOf("startAccount:ticket-next:next"), bridge.recordedLifecycleCalls.filter { it.startsWith("startAccount:") })
+        assertNull(controller.state.value.agentStartReview)
+        assertTrue(controller.state.value.agentConnected)
+        controller.close()
+    }
+
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    fun exhaustedSignedOutLaunchOffersStartEvenWithoutAnInterveningSession() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        bridge.signInHandler = { _, _ -> """{"signedIn":false}""" }
+        bridge.residentSession.value = null
+        bridge.agentStatusHandler = { null }
+        bridge.lifecycleHandler = {
+            bridge.agentStartReview.value = null
+            SettingsBrokerReply(status = 200, body = """{"requested":true}""")
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        assertNull(controller.state.value.agentStartReview)
+        bridge.agentStartReview.value = "exhausted"
+        advanceUntilIdle()
+        val first = controller.state.value
+        assertNotNull(first.agentStartReview)
+        assertFalse(first.toString().contains("exhausted"))
+        var showing = true
+        bridge.beforeLifecycle = { showing = false }
+        controller.startResidentAgent(first) { showing }
+        advanceUntilIdle()
+        assertTrue(bridge.recordedLifecycleCalls.isEmpty())
+        bridge.beforeLifecycle = {}
+        controller.startResidentAgent(controller.state.value) { true }
+        advanceUntilIdle()
+        assertNull(controller.state.value.agentStartReview)
+        bridge.agentStartReview.value = "again"
+        advanceUntilIdle()
+        assertEquals("again", controller.state.value.agentStartReview?.ticket)
+        controller.startResidentAgent(first) { true }
+        assertEquals(listOf("startAccount:exhausted:"), bridge.recordedLifecycleCalls)
+        bridge.residentSession.value = bridge.session(5)
+        advanceUntilIdle()
+        assertNull(controller.state.value.agentStartReview)
+        assertFalse(controller.state.value.isSignedIn)
+        controller.close()
+    }
+
     // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
     fun delayedAccountAndReconnectResponsesCannotRestoreAnOldOwner() = runTest {
@@ -2726,6 +2962,8 @@ class AccountBillingControllerTest {
         val restarted = screen(store())
         advanceUntilIdle()
         assertNotNull(restarted.state.value.checkoutNotice)
+        assertFalse(restarted.state.value.canCheckPayment)
+        restarted.checkPayment(restarted.state.value)
         bridge.emitPlatformEvent("billingReturned", """{"session":"cs_old"}""")
         restarted.chooseBillingPlan("plus_monthly", stale)
         advanceUntilIdle()
@@ -3048,6 +3286,653 @@ class AccountBillingControllerTest {
         controller.clearFeedback()
         assertNull(controller.state.value.billingManagementNotice)
         controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with a code"
+    @Test
+    fun closingWhileEmailIsSentCancelsOnlyTheReturnedAttemptInTheSameSession() = runTest {
+        for (scenario in listOf("closed", "replacement", "new session", "invalid receipt")) {
+            val delivery = CompletableDeferred<String>()
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, args ->
+                    when (method) {
+                        "startEmail" -> if (SettingsJson.parseObject(args)?.str("email") == "new@alpha.test") {
+                            """{"attempt":24,"verdict":"code-on-its-way"}"""
+                        } else delivery.await()
+                        "cancel" -> """{"cancelled":true}"""
+                        else -> null
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startEmailSignIn("first@alpha.test")
+            runCurrent()
+            assertTrue(controller.state.value.emailSignIn.busy)
+            controller.closeEmailSignInForm()
+            if (scenario == "replacement") controller.startEmailSignIn("new@alpha.test")
+            if (scenario == "new session") bridge.residentSession.value = bridge.session(2)
+            runCurrent()
+            delivery.complete(if (scenario == "invalid receipt") """{"attempt":23,"error":"unavailable"}"""
+                else """{"attempt":23,"verdict":"code-on-its-way"}""")
+            advanceUntilIdle()
+            val cancelled = bridge.recordedSignInCalls.filter { it.first == "cancel" }.map {
+                requireNotNull(SettingsJson.parseObject(it.second)?.int("attempt"))
+            }
+            assertEquals(if (scenario == "closed") listOf(23) else emptyList<Int>(), cancelled)
+            val flow = controller.state.value.emailSignIn
+            if (scenario == "replacement") {
+                assertEquals(24, flow.attemptId)
+                assertEquals("new@alpha.test", flow.email)
+                assertTrue(flow.awaitingCode)
+            } else assertEquals(EmailSignInFlowState(), flow)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun leavingDuringVerificationSuppressesLateSmsChallengesAndPluginRetries() = runTest {
+        for (scenario in listOf("close", "rejected after close", "new session")) {
+            val verification = CompletableDeferred<String>()
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "startEmail" -> """{"attempt":23,"verdict":"code-on-its-way"}"""
+                        "verify" -> verification.await()
+                        "cancel" -> """{"cancelled":true}"""
+                        else -> error("Unexpected sign-in call: $method")
+                    }
+                }
+                corePluginHandler = { _, method, _ -> error("Unexpected fallback: $method") }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startEmailSignIn("owner@alpha.test")
+            runCurrent()
+            controller.verifyEmailCode("123456")
+            runCurrent()
+            assertTrue(controller.state.value.emailSignIn.busy)
+            if (scenario == "new session") bridge.residentSession.value = bridge.session(2)
+            else controller.closeEmailSignInForm()
+            runCurrent()
+            verification.complete(if (scenario == "rejected after close") """{"error":"rejected"}"""
+                else """{"attempt":23,"verdict":"factor-asked","factors":["sms"]}""")
+            advanceUntilIdle()
+            assertEquals(EmailSignInFlowState(), controller.state.value.emailSignIn)
+            assertEquals(1, bridge.recordedSignInCalls.count { it.first == "verify" })
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+            assertEquals(if (scenario == "new session") 0 else 1, bridge.recordedSignInCalls.count { it.first == "cancel" })
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun sessionReplacementCannotInheritOrCancelAnEmailAttempt() = runTest {
+        for (stage in listOf("sending", "awaiting code", "closing")) {
+            val delivery = CompletableDeferred<String>()
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "status" -> """{"signedIn":false}"""
+                        "startEmail" -> delivery.await()
+                        else -> error("Unexpected sign-in call: $method")
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            runCurrent()
+            controller.startEmailSignIn("owner@alpha.test")
+            runCurrent()
+            if (stage == "sending") bridge.residentSession.value = bridge.session(2)
+            delivery.complete("""{"attempt":23,"verdict":"code-on-its-way"}""")
+            runCurrent()
+            if (stage != "sending") {
+                assertTrue(controller.state.value.emailSignIn.awaitingCode)
+                bridge.residentSession.value = bridge.session(2)
+                if (stage == "closing") controller.closeEmailSignInForm()
+            }
+            advanceUntilIdle()
+            assertEquals(EmailSignInFlowState(), controller.state.value.emailSignIn)
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "cancel" || it.first == "verify" })
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with a code"
+    @Test
+    fun onlySixAsciiDigitsReachVerificationAndTransientFailuresKeepTheAttempt() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                when (method) {
+                    "startEmail" -> """{"attempt":41,"verdict":"code-on-its-way"}"""
+                    "verify" -> """{"error":"unavailable"}"""
+                    else -> null
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+        for (bad in listOf("1234", "12345", "1234567", "ABC123", "１２３４５６", " 123456")) {
+            controller.verifyEmailCode(bad)
+            advanceUntilIdle()
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "verify" })
+        }
+        controller.verifyEmailCode("012345")
+        advanceUntilIdle()
+        val request = bridge.recordedSignInCalls.single { it.first == "verify" }
+        assertEquals("012345", SettingsJson.parseObject(request.second)?.str("code"))
+        val flow = controller.state.value.emailSignIn
+        assertTrue(flow.awaitingCode && !flow.busy)
+        assertEquals(41, flow.attemptId)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Pass a second check"
+    @Test
+    fun terminalRejectionsAndMissingFactorsReleaseTheEmailForAnotherAttempt() = runTest {
+        for ((verify, sms) in listOf(
+            """{"error":"expired"}""" to null,
+            """{"error":"cancelled"}""" to null,
+            """{"error":"too-many-attempts"}""" to null,
+            """{"error":"invalid-input"}""" to null,
+            """{"attempt":51,"verdict":"factor-asked","factors":[]}""" to null,
+            """{"attempt":51,"verdict":"factor-asked","factors":["other"]}""" to null,
+            """{"attempt":51,"verdict":"factor-asked","factors":["sms"]}""" to """{"error":"invalid-input"}""",
+            """{"attempt":51,"verdict":"factor-asked","factors":["sms"]}""" to """{"error":"expired"}""",
+        )) {
+            var attempt = 51
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "startEmail" -> """{"attempt":$attempt,"verdict":"code-on-its-way"}"""
+                        "verify" -> verify
+                        "sendFactorCode" -> sms
+                        else -> null
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startEmailSignIn("owner@alpha.test")
+            advanceUntilIdle()
+            controller.verifyEmailCode("123456")
+            advanceUntilIdle()
+            val flow = controller.state.value.emailSignIn
+            assertTrue(flow.active && !flow.busy && !flow.awaitingCode && !flow.awaitingSecondFactor)
+            assertNull(flow.attemptId)
+            assertNull(flow.secondFactorMethod)
+            assertFalse(flow.feedback.isNullOrBlank())
+            controller.retrySmsCode()
+            controller.verifyEmailCode("123456")
+            advanceUntilIdle()
+            assertEquals(1, bridge.recordedSignInCalls.count { it.first == "verify" })
+            assertEquals(if (sms == null) 0 else 1, bridge.recordedSignInCalls.count { it.first == "sendFactorCode" })
+            attempt++
+            controller.startEmailSignIn("new@alpha.test")
+            advanceUntilIdle()
+            assertEquals(attempt, controller.state.value.emailSignIn.attemptId)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Pass a second check"
+    @Test
+    fun failedOrStaleSmsDeliveryKeepsTheChallengeButDoesNotAskForAnUnsentCode() = runTest {
+        for (receipt in listOf("""{"error":"unavailable"}""", """{"attempt":81}""", """{"attempt":82.5}""", """{"ok":true}""")) {
+            var smsReceipt = receipt
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "startEmail" -> """{"attempt":82,"verdict":"code-on-its-way"}"""
+                        "verify" -> """{"attempt":82,"verdict":"factor-asked","factors":["sms"]}"""
+                        "sendFactorCode" -> smsReceipt
+                        else -> null
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startEmailSignIn("owner@alpha.test")
+            advanceUntilIdle()
+            controller.verifyEmailCode("123456")
+            advanceUntilIdle()
+            val flow = controller.state.value.emailSignIn
+            assertEquals(82, flow.attemptId)
+            assertTrue(flow.awaitingSecondFactor)
+            assertFalse(flow.awaitingCode)
+            assertFalse(flow.busy)
+            assertFalse(flow.feedback.isNullOrBlank())
+            assertFalse(controller.state.value.isSignedIn)
+            smsReceipt = """{"attempt":82}"""
+            controller.retrySmsCode()
+            controller.retrySmsCode()
+            advanceUntilIdle()
+            val retried = controller.state.value.emailSignIn
+            assertTrue(retried.awaitingCode)
+            assertTrue(retried.awaitingSecondFactor)
+            assertEquals(82, retried.attemptId)
+            assertEquals(2, bridge.recordedSignInCalls.count { it.first == "sendFactorCode" })
+            controller.closeEmailSignInForm()
+            advanceUntilIdle()
+            assertFalse(controller.state.value.emailSignIn.active)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Pass a second check"
+    @Test
+    fun googleBrowserReturnContinuesTheSameChallengeForAuthenticatorOrSms() = runTest {
+        for (method in listOf("totp", "sms")) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { operation, args ->
+                    when (operation) {
+                        "status" -> """{"environment":"production","account":{"signedIn":false},"email":false,"google":true}"""
+                        "startGoogle" -> {
+                            val factors = if (method == "totp") """["sms","totp"]""" else """["sms"]"""
+                            val receipt = """{"request":9,"attempt":73,"verdict":"factor-asked","factors":$factors}"""
+                            emitPlatformEvent("signInSettled", receipt)
+                            receipt
+                        }
+                        "sendFactorCode" -> """{"attempt":73}"""
+                        "verify" -> {
+                            val fields = requireNotNull(SettingsJson.parseObject(args))
+                            assertEquals(73, fields.int("attempt"))
+                            assertEquals(method, fields.str("method"))
+                            assertEquals("392581", fields.str("code"))
+                            """{"attempt":73,"verdict":"try-again","retry":"wrong-code"}"""
+                        }
+                        else -> null
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            advanceUntilIdle()
+            controller.openSignIn()
+            advanceUntilIdle()
+            val returned = controller.state.value
+            assertFalse(returned.awaitingSignInReturn)
+            assertTrue(returned.emailSignIn.active)
+            assertTrue(returned.emailSignIn.awaitingCode)
+            assertTrue(returned.emailSignIn.awaitingSecondFactor)
+            assertEquals(method, returned.emailSignIn.secondFactorMethod)
+            assertEquals(73, returned.emailSignIn.attemptId)
+            assertEquals(if (method == "sms") 1 else 0, bridge.recordedSignInCalls.count { it.first == "sendFactorCode" })
+            controller.verifyEmailCode("392581")
+            advanceUntilIdle()
+            assertEquals(1, bridge.recordedSignInCalls.count { it.first == "verify" })
+            assertEquals(73, controller.state.value.emailSignIn.attemptId)
+            controller.closeEmailSignInForm()
+            advanceUntilIdle()
+            assertEquals(73, SettingsJson.parseObject(bridge.recordedSignInCalls.single { it.first == "cancel" }.second)?.int("attempt"))
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "startEmail" })
+            assertFalse(controller.state.value.emailSignIn.active)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun theGoogleReturnNamesWelcomeOnlyWhenWelcomeStartedTheVisit() = runTest {
+        for (fromWelcome in listOf(false, true)) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    if (method == "startGoogle") """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" else null
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            var returns = 0
+            if (fromWelcome) controller.startGoogleSignIn { returns++ } else controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertEquals(if (fromWelcome) 1 else 0, returns)
+            val request = requireNotNull(SettingsJson.parseObject(bridge.recordedSignInCalls.single { it.first == "startGoogle" }.second))
+            assertEquals("production", request.str("environment"))
+            assertEquals(fromWelcome, request.bool("ai.alphacompute.os.settings.EXTRA_RESUME_RETURN") == true)
+            assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun missingOrRejectedGoogleRepliesWaitForTheOwnerToRetry() = runTest {
+        for (failure in listOf(null, """{"ok":false,"error":"rejected"}""")) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { _, _ -> failure }
+                corePluginHandler = { _, method, _ -> error("Unexpected fallback: $method") }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
+            assertFalse(controller.state.value.awaitingSignInReturn)
+            assertTrue(controller.state.value.canSkipSignIn)
+            assertNotNull(controller.state.value.errorMessage)
+            bridge.signInHandler = { _, _ -> """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" }
+            controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertEquals(listOf("startGoogle", "startGoogle"), bridge.recordedSignInCalls.map { it.first })
+            assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun backingOutWhileCoreConnectsDoesNotOpenGoogle() = runTest {
+        val connected = CompletableDeferred<Unit>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            beforeSignIn = { connected.await() }
+            signInHandler = { _, _ -> """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn { error("Welcome was closed") }
+        runCurrent()
+        assertTrue(controller.state.value.awaitingSignInReturn)
+        controller.closeEmailSignInForm()
+        connected.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), bridge.recordedSignInCalls.map { it.first })
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertNull(controller.state.value.errorMessage)
+
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
+        assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun googleCanStartWhenTheFirstSessionArrivesWhileCoreConnects() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            residentSession.value = null
+            beforeSignIn = { residentSession.value = session(1) }
+            signInHandler = { _, _ -> """{"attempt":4,"verdict":"factor-asked","factors":["totp"]}""" }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertEquals(listOf("startGoogle"), bridge.recordedSignInCalls.map { it.first })
+        assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun theFirstAgentSessionDoesNotHideAPlatformConnectionFailure() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            residentSession.value = null
+            isPlatformConnected = false
+            beforeSignIn = { residentSession.value = session(1) }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn()
+        advanceUntilIdle()
+        assertTrue(bridge.recordedSignInCalls.isEmpty())
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertTrue(controller.state.value.canSkipSignIn)
+        assertNotNull(controller.state.value.errorMessage)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun aNewSessionDoesNotInheritAPendingGoogleLaunch() = runTest {
+        val connected = CompletableDeferred<Unit>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            beforeSignIn = { connected.await() }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startGoogleSignIn()
+        runCurrent()
+        assertTrue(controller.state.value.awaitingSignInReturn)
+        bridge.residentSession.value = bridge.session(2)
+        connected.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(emptyList<String>(), bridge.recordedSignInCalls.map { it.first })
+        assertTrue(controller.state.value.canSkipSignIn)
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertNull(controller.state.value.errorMessage)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun leavingGoogleBeforeTheBrowserRepliesNeverRequestsAFactorCode() = runTest {
+        val result = CompletableDeferred<String>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { operation, _ -> if (operation == "startGoogle") result.await() else "{}" }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        var returned = false
+        controller.startGoogleSignIn { returned = true }
+        runCurrent()
+        assertTrue(controller.state.value.awaitingSignInReturn)
+        assertFalse(controller.state.value.canSkipSignIn)
+        controller.onActivityResumed()
+        runCurrent()
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertFalse(controller.state.value.canSkipSignIn)
+        controller.closeEmailSignInForm()
+        assertTrue(controller.state.value.canSkipSignIn)
+        assertEquals("google-sign-in", controller.state.value.busyAction)
+        controller.startGoogleSignIn()
+        controller.startEmailSignIn("owner@alpha.test")
+        runCurrent()
+        assertEquals(1, bridge.recordedSignInCalls.count { it.first.startsWith("start") })
+        result.complete("""{"attempt":73,"verdict":"factor-asked","factors":["sms"]}""")
+        advanceUntilIdle()
+        assertFalse(returned)
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+        assertEquals(73, SettingsJson.parseObject(bridge.recordedSignInCalls.single { it.first == "cancel" }.second)?.int("attempt"))
+        assertFalse(controller.state.value.emailSignIn.active)
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertNull(controller.state.value.busyAction)
+        assertTrue(controller.state.value.canSkipSignIn)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @Test
+    fun readinessChangesDoNotStrandAnAbandonedGoogleChallengeOrCancelAReplacement() = runTest {
+        for (scenario in listOf("closed", "new session", "new form", "different owner")) {
+            val result = CompletableDeferred<String>()
+            var owner = "original"
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { operation, _ ->
+                    when (operation) {
+                        "status" -> """{"account":{"signedIn":false,"userId":"$owner"},"methodsKnown":true,"google":true}"""
+                        "startGoogle" -> result.await()
+                        "cancel" -> """{"cancelled":true}"""
+                        else -> error("Unexpected sign-in call: $operation")
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.start()
+            runCurrent()
+            controller.startGoogleSignIn()
+            runCurrent()
+            assertTrue(controller.state.value.awaitingSignInReturn)
+            bridge.emitPlatformEvent("signInReadinessChanged",
+                """{"environment":"production","methodsKnown":true,"google":true,"email":true}""")
+            runCurrent()
+            assertTrue(controller.state.value.signIn.emailEnabled)
+            controller.closeEmailSignInForm()
+            when (scenario) {
+                "new session" -> bridge.residentSession.value = bridge.session(2)
+                "new form" -> controller.openEmailSignInForm()
+                "different owner" -> {
+                    owner = "replacement"
+                    controller.refresh(force = true)
+                    runCurrent()
+                    assertEquals(owner, controller.state.value.signIn.userId)
+                }
+            }
+            result.complete("""{"attempt":73,"verdict":"factor-asked","factors":["sms"]}""")
+            advanceUntilIdle()
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+            val cancelled = bridge.recordedSignInCalls.filter { it.first == "cancel" }
+            if (scenario == "closed") assertEquals(73, SettingsJson.parseObject(cancelled.single().second)?.int("attempt"))
+            else assertTrue(cancelled.isEmpty())
+            assertEquals(scenario == "new form", controller.state.value.emailSignIn.active)
+            assertNull(controller.state.value.emailSignIn.attemptId)
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Choose how to sign in"
+    @Test
+    fun readinessUpdatesOnlyAvailableMethodsAndDoesNotRestartAnAttempt() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { operation, _ ->
+                when (operation) {
+                    "status" -> """{"account":{"signedIn":false},"methodsKnown":true,"email":true,"sms":false,"google":false}"""
+                    "startEmail" -> """{"attempt":72,"verdict":"code-on-its-way"}"""
+                    else -> null
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        controller.startEmailSignIn("new@alpha.test")
+        advanceUntilIdle()
+        val receipt = controller.state.value.emailSignIn
+        val ready = """{"environment":"production","methodsKnown":true,"google":true,"email":true,"sms":false}"""
+        bridge.emitPlatformEvent("signInReadinessChanged", ready.replace("production", "staging"))
+        advanceUntilIdle()
+        assertFalse(controller.state.value.signIn.googleEnabled)
+        bridge.emitPlatformEvent("signInReadinessChanged", ready)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.signIn.googleEnabled)
+        assertEquals(receipt, controller.state.value.emailSignIn)
+        assertEquals(1, bridge.recordedSignInCalls.count { it.first.startsWith("start") })
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with Google"
+    @Test
+    fun malformedGoogleChallengesNeverDispatchSms() = runTest {
+        for (receipt in listOf(
+            """{"verdict":"factor-asked","factors":["sms"]}""",
+            """{"attempt":0,"verdict":"factor-asked","factors":["sms"]}""",
+            """{"attempt":4294967297,"verdict":"factor-asked","factors":["sms"]}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["other"]}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["sms"],"success":false}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["sms"],"error":{"code":"unavailable"}}""",
+            """{"attempt":73,"verdict":"factor-asked","factors":["sms"],"ok":"false"}""",
+        )) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { operation, _ -> if (operation == "startGoogle") receipt else null }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startGoogleSignIn()
+            advanceUntilIdle()
+            assertFalse(controller.state.value.awaitingSignInReturn)
+            assertFalse(controller.state.value.errorMessage.isNullOrBlank())
+            assertFalse(controller.state.value.emailSignIn.awaitingCode)
+            assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+            controller.close()
+        }
+    }
+
+    // spec/app/account/signIn.md, "Story: Choose how to sign in"
+    @Test
+    fun refreshAfterConnectingToWifiRechecksUnavailableMethodsWithoutStartingSignIn() = runTest {
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { operation, args ->
+                if (operation == "status") {
+                    val ready = SettingsJson.parseObject(args)?.bool("retry") == true
+                    """{"environment":"production","methodsKnown":$ready,"email":$ready,"sms":false,"google":$ready,"account":{"signedIn":false}}"""
+                } else null
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.signIn.googleEnabled)
+        controller.refresh(force = true)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.signIn.googleEnabled)
+        assertTrue(controller.state.value.signIn.emailEnabled)
+        assertTrue(bridge.recordedSignInCalls.none { it.first.startsWith("start") })
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Pass a second check"
+    @Test
+    fun authenticatorChallengeKeepsTheAttemptAndExpiresBackToEmail() = runTest {
+        var attempt = 31
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, args ->
+                when (method) {
+                    "startEmail" -> """{"attempt":$attempt,"verdict":"code-on-its-way"}"""
+                    "verify" -> {
+                        val request = SettingsJson.parseObject(args)
+                        assertEquals(attempt, request?.int("attempt"))
+                        if (request?.str("code") == "123456") {
+                            assertNull(request.str("method"))
+                            """{"attempt":$attempt,"verdict":"factor-asked","factors":["sms","totp"]}"""
+                        } else {
+                            assertEquals("totp", request?.str("method"))
+                            """{"attempt":$attempt,"verdict":"ended","problem":"expired"}"""
+                        }
+                    }
+                    else -> null
+                }
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+        controller.verifyEmailCode("123456")
+        advanceUntilIdle()
+        val second = controller.state.value.emailSignIn
+        assertTrue(second.awaitingSecondFactor && second.awaitingCode)
+        assertEquals("totp", second.secondFactorMethod)
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "sendFactorCode" })
+        controller.verifyEmailCode("999888")
+        advanceUntilIdle()
+        assertNull(controller.state.value.emailSignIn.attemptId)
+        attempt++
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+        val restarted = controller.state.value.emailSignIn
+        assertEquals(attempt, restarted.attemptId)
+        assertTrue(restarted.awaitingCode)
+        assertFalse(restarted.awaitingSecondFactor)
+        controller.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Sign in with a code"
+    @Test
+    fun anUnrecognizedVerificationReplyCannotCompleteSignIn() = runTest {
+        for (reply in listOf("""{"ok":true}""", """{"verdict":"pending"}""", """{"verdict":"signed-in-as","attempt":88}""")) {
+            val bridge = FakeSettingsPlatformBridge().apply {
+                signInHandler = { method, _ ->
+                    when (method) {
+                        "startEmail" -> """{"attempt":89,"verdict":"code-on-its-way"}"""
+                        "verify" -> reply
+                        else -> null
+                    }
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+            controller.startEmailSignIn("owner@alpha.test")
+            advanceUntilIdle()
+            controller.verifyEmailCode("123456")
+            advanceUntilIdle()
+            val state = controller.state.value
+            assertTrue(state.emailSignIn.active)
+            assertFalse(state.emailSignIn.busy)
+            assertFalse(state.emailSignIn.feedback.isNullOrBlank())
+            assertFalse(state.isSignedIn)
+            assertNull(state.statusMessage)
+            controller.close()
+        }
     }
 
     @Test
@@ -3489,6 +4374,7 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(1, confirmations)
         assertEquals("Could not open checkout link.", controller.state.value.statusMessage)
+        assertTrue(controller.state.value.canCheckPayment)
         bridge.emitPlatformEvent("billingReturned", """{"session":"cs_1"}""")
         controller.chooseBillingPlan("pro_monthly")
         advanceUntilIdle()
@@ -3503,6 +4389,73 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(3, confirmations)
         assertTrue(controller.state.value.statusMessage.orEmpty().contains("Subscription confirmed"))
+        assertFalse(controller.state.value.canCheckPayment)
+        assertEquals(1, bridge.openedUrls.size)
+        assertEquals(1, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
+        controller.close()
+    }
+
+    // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+    @Test
+    fun checkPaymentConfirmsOnlyTheDisplayedCheckoutAndNeverOpensAnotherPage() = runTest {
+        val bridge = freeAccountBridge()
+        val cloud = bridge.cloudHandler
+        val hosted = """{"status":"open","commandId":"cmd","sessionId":"cs_existing","checkoutUrl":"https://checkout.stripe.com/c/pay/cs_existing","expiresAt":2000}"""
+        val reply = CompletableDeferred<Unit>()
+        var confirmations = 0
+        var now = 1000L
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT -> SettingsBrokerReply(status = 200, body = hosted)
+                AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT_CONFIRM -> {
+                    assertEquals("POST", method)
+                    assertEquals("""{"sessionId":"cs_existing"}""", body)
+                    confirmations++
+                    reply.await()
+                    SettingsBrokerReply(status = 200, body = hosted)
+                }
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { now })
+        controller.start()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.canCheckPayment)
+        controller.chooseBillingPlan("plus_monthly")
+        advanceUntilIdle()
+        val previous = controller.state.value
+        val read = bridge.signInHandler
+        bridge.signInHandler = { method, args ->
+            read(method, args)?.replace("\"ok\":true", "\"ok\":true,\"google\":false")
+        }
+        controller.refresh(force = true)
+        advanceUntilIdle()
+        controller.checkPayment(previous)
+        advanceUntilIdle()
+        assertEquals(0, confirmations)
+        val shown = controller.state.value
+        assertFalse(shown.signIn.googleEnabled)
+        assertTrue(shown.canCheckPayment)
+        controller.checkPayment(shown)
+        controller.checkPayment(shown)
+        runCurrent()
+        assertFalse(controller.state.value.canCheckPayment)
+        controller.onActivityResumed()
+        runCurrent()
+        assertEquals(1, confirmations)
+        reply.complete(Unit)
+        advanceUntilIdle()
+        val checked = controller.state.value
+        assertTrue(checked.canCheckPayment)
+        assertFalse(checked.canChoosePlan(checked.offers.first()))
+        controller.checkPayment(shown)
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        now = 2000L
+        controller.checkPayment(checked)
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        assertFalse(controller.state.value.canCheckPayment)
         assertEquals(1, bridge.openedUrls.size)
         assertEquals(1, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })
         controller.close()
@@ -3554,6 +4507,10 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(1, confirmations)
         assertNull(controller.state.value.plan)
+        assertFalse(controller.state.value.canCheckPayment)
+        controller.checkPayment(controller.state.value)
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
         controller.onActivityResumed()
         advanceUntilIdle()
         assertEquals(1, confirmations)
@@ -3561,6 +4518,7 @@ class AccountBillingControllerTest {
         controller.onActivityResumed()
         advanceUntilIdle()
         assertNotNull(controller.state.value.plan)
+        assertTrue(controller.state.value.canCheckPayment)
         bridge.emitPlatformEvent("billingReturned", """{"session":"cs_1"}""")
         controller.chooseBillingPlan("pro_monthly")
         advanceUntilIdle()
@@ -3575,6 +4533,7 @@ class AccountBillingControllerTest {
         advanceUntilIdle()
         assertEquals(2, confirmations)
         assertEquals("replacement", controller.state.value.signIn.credentialId)
+        assertFalse(controller.state.value.canCheckPayment)
         assertNull(controller.state.value.statusMessage)
         assertEquals(1, bridge.openedUrls.size)
         assertEquals(1, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT })

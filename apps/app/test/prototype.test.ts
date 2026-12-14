@@ -295,7 +295,7 @@ it('Offers retry without claiming protection after a failed load (spec/app/setti
 });
 
 it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
-  const { ask, phone, page, scenario } = await preview("index");
+  const { ask, phone, page, scenario, submit } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="PhoneUse"]').click();
@@ -304,7 +304,12 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   expect(await sharing.getAttribute("aria-checked")).toBe("true");
   await sharing.click();
   expect(await ask("What controls are visible")).toContain("Turn on See screen");
+  expect(await ask("Which fields are visible?")).toContain("Turn on See screen");
   expect(await ask("Press Back")).toContain("Turn on See screen");
+  const local = "Fill Message Alpha with private text";
+  await submit(local);
+  expect(await phone.getByRole("textbox", { name: "Ask Alpha" }).inputValue()).toBe(local);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await sharing.getAttribute("aria-checked")).toBe("false");
   await scenario("control-lease");
   const stop = phone.locator('[data-proto-id="ctrl-stop-btn"]');
@@ -342,6 +347,202 @@ it('Reviews an ordinal on the native List page and changes the unsaved reminder 
   await phone.getByRole("button", { name: "Approve" }).click();
   await list.waitFor();
   expect(await list.innerText()).toContain("Work");
+});
+
+it('Picks a visible Browser tab by its original position in the launcher (spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { page, phone, ask, submit } = await preview("index");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Browser");
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const search = phone.getByRole("searchbox", { name: "Search Google or type a URL" });
+  const offer = () => ask("What controls are visible");
+  const tabs = control("browser-tabs-overlay");
+  await submit("Press Tabs");
+  await submit("Press New tab");
+  expect(await control("browser-address-input").inputValue()).toBe("");
+  await page.keyboard.press("Escape");
+  await search.fill("local unsent words");
+  await submit("Press Tabs");
+  const onBlank = await offer();
+  expect(onBlank).toContain("Open tab in position 1");
+  expect(onBlank).not.toMatch(/position [234]|Alpha Phone|Private|Sign In|local unsent|alpha\.local|bank\.example/);
+  await submit("Press Back to page");
+  expect(await search.inputValue()).toBe("local unsent words");
+  await submit("Press Tabs");
+  await submit("Press Open tab in position 1");
+  expect(await control("browser-article").innerText()).toContain("Alpha Phone");
+  await submit("Press Tabs");
+  const onPage = await offer();
+  expect(onPage).toContain("Open tab in position 4");
+  expect(onPage).not.toMatch(/position [123]|Alpha Phone|Private|Sign In|local unsent|alpha\.local|bank\.example/);
+  const clip = await page.addStyleTag({ content: '[data-proto-id="br-tab-card-tab-4"] { transform: translateX(calc(1rem + 6px)); }' });
+  expect(await offer()).not.toContain("Open tab in position 4");
+  expect(await ask("Press Open tab in position 4")).toContain("couldn’t find");
+  await clip.evaluate(style => { style.parentNode?.removeChild(style); });
+  await page.evaluate(() => {
+    document.addEventListener("click", function reorder(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "br-switch-tab") return;
+      document.removeEventListener("click", reorder, true);
+      const grid = event.target.closest(".mw-tabs-grid");
+      if (grid?.firstElementChild) grid.append(grid.firstElementChild);
+    }, true);
+  });
+  await submit("Press Open tab in position 4");
+  expect(await tabs.count()).toBe(1);
+  await submit("Press Open tab in position 4");
+  expect(await tabs.count()).toBe(0);
+  expect(await search.inputValue()).toBe("local unsent words");
+});
+
+it('Keeps a native Browser tab pick between two permitted pages and withholds a private switcher (spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const { page, phone, ask, submit } = await preview("index");
+  await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const offer = () => ask("What controls are visible");
+  await jump.selectOption("Browser");
+  expect(await ask("Press Tabs")).toContain("couldn’t find");
+  await control("br-tabs-btn").click();
+  expect(await offer()).toContain("can’t use this screen");
+  await control("br-tab-close-tab-3").click();
+  await submit("Press New tab");
+  await page.keyboard.press("Escape");
+  await submit("Press Tabs");
+  expect(await offer()).not.toContain("Open tab in position");
+  await control("br-tab-select-tab-1").click();
+  await submit("Press Tabs");
+  expect(await ask("Press Open tab in position 3")).toContain("couldn’t find");
+  await control("br-tab-select-tab-4").click();
+  const search = control("browser-newtab-search");
+  await search.fill("https://docs.elizaos.ai/vibestack");
+  await search.press("Enter");
+  await submit("Press Tabs");
+  const offered = await offer();
+  expect(offered).toContain("Open tab in position 1");
+  expect(offered).not.toMatch(/position [23]|Alpha Phone|Vibestack|Sign In|alpha\.local|bank\.example/);
+  await page.evaluate(() => {
+    document.addEventListener("click", function retarget(event) {
+      if (!(event.target instanceof HTMLElement) || event.target.dataset.act !== "br-switch-tab") return;
+      document.removeEventListener("click", retarget, true);
+      event.target.dataset.id = "tab-2";
+    }, true);
+  });
+  await submit("Press Open tab in position 1");
+  expect(await control("browser-tabs-overlay").count()).toBe(1);
+  await submit("Press Open tab in position 1");
+  expect(await control("browser-article").innerText()).toContain("Alpha Phone");
+  await submit("Press Tabs");
+  await submit("Press Open tab in position 3");
+  expect(await control("browser-article").innerText()).toContain("Vibestack Documentation");
+  await jump.selectOption("Settings");
+  await phone.locator('[data-page="DevicePrivacy"]').click();
+  await phone.getByRole("switch", { name: "Browser page for Alpha" }).click();
+  await jump.selectOption("Browser");
+  expect(await offer()).toContain("can’t use this screen");
+});
+
+it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab in %s (spec/app/browser/index.md, "One layer at a time covers the page, and Back uncovers it"; spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page")', async build => {
+  const { page, phone, ask, scenario } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const back = () => page.keyboard.press("Escape");
+  await jump.selectOption("Browser");
+  await control("br-url-pill").click();
+  const address = control("browser-address-input");
+  await address.fill("https://docs.elizaos.ai/vibestack");
+  await address.press("Enter");
+  const article = control("browser-article");
+  expect(await article.innerText()).toContain("Vibestack Documentation");
+  await control("br-menu-btn").click();
+  await back();
+  expect(await control("browser-menu").count()).toBe(0);
+  await control("br-tabs-btn").click();
+  await back();
+  expect(await control("browser-tabs-overlay").count()).toBe(0);
+  expect(await article.innerText()).toContain("Vibestack Documentation");
+  await control("br-tabs-btn").click();
+  await control("br-tabs-new").click();
+  await back();
+  await back();
+  expect(await control("view-browser").count()).toBe(0);
+  await jump.selectOption("Browser");
+  await control("br-tabs-btn").click();
+  await control("br-tab-select-tab-1").click();
+  await back();
+  expect(await article.innerText()).toContain("Alpha Phone");
+  await scenario("loading");
+  await jump.selectOption("Browser");
+  await control("br-tabs-btn").click();
+  if (build === "native") await control("br-tab-close-tab-3").click();
+  await control("br-tabs-new").click();
+  await address.fill("https://docs.elizaos.ai/vibestack");
+  await address.press("Enter");
+  await control("br-tabs-btn").click();
+  const offer = await ask("What controls are visible");
+  expect(offer).toContain("Back to page");
+  expect(offer).not.toContain("Open tab in position");
+});
+
+it.each(accountBuilds)('Reviews the exact unsaved Alarm label in %s (spec/app/clock/alarms.md, "Story: Manage my alarms")', async build => {
+  const { phone, page, submit, ask } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  await phone.getByRole("tab", { name: "Alarms" }).click();
+  const row = phone.locator('[data-proto-id="clk-alarm-open-al-2"]');
+  const cancel = phone.locator('[data-proto-id="clk-ed-cancel"]');
+  const label = phone.getByRole("textbox", { name: "Alarm label" });
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  const approve = async (receipt: string) => {
+    await review.getByRole("button", { name: "Approve" }).click();
+    expect(await phone.locator('[data-proto-id="toast-active"]').innerText()).toBe(receipt);
+  };
+  await row.click();
+  expect(await label.getAttribute("maxlength")).toBe("200");
+  await label.scrollIntoViewIfNeeded();
+  for (const changes of [["clk-ed-h-up", "clk-ed-h-dn"], ["clk-ed-cancel", "clk-alarm-open-al-2"]]) {
+    await submit("Fill Alarm label with Stale");
+    expect(await review.innerText()).not.toContain("Morning brief");
+    for (const id of changes) await phone.locator(`[data-proto-id="${id}"]`).dispatchEvent("click");
+    await approve("The screen changed. Ask again.");
+    expect(await label.inputValue()).toBe("Morning brief");
+  }
+  await label.scrollIntoViewIfNeeded();
+  const boundary = "🔔".repeat(100);
+  for (const invalid of [boundary + "x", "two\u2028lines", "a\tb"]) {
+    expect(await ask("Fill Alarm label with " + invalid)).toContain("doesn’t fit");
+    expect(await label.inputValue()).toBe("Morning brief");
+  }
+  await label.fill("");
+  await submit("Fill Alarm label with Declined");
+  expect(await review.innerText()).toContain("Declined");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  expect(await label.inputValue()).toBe("");
+  await submit("Fill Alarm label with " + boundary);
+  expect(await review.innerText()).toContain(boundary);
+  expect(await review.innerText()).toContain("The alarm won’t be saved.");
+  await approve("Filled “Alarm label”.");
+  expect(await label.inputValue()).toBe(boundary);
+  const controls = await ask("Describe the screen");
+  expect(controls).toContain("Alarm label (field)");
+  expect(controls).not.toMatch(/Morning brief|🔔/);
+  await submit("Clear Alarm label");
+  expect(await review.innerText()).toContain("Leave the label blank.");
+  expect(await review.innerText()).not.toMatch(/Morning brief|🔔/);
+  await approve("Cleared “Alarm label”.");
+  expect(await label.inputValue()).toBe("");
+  await phone.locator('[data-proto-id="clk-ed-save"]').scrollIntoViewIfNeeded();
+  expect(await ask("Press Save")).toContain("couldn’t find");
+  await cancel.click();
+  await row.click();
+  expect(await label.inputValue()).toBe("Morning brief");
+  await label.scrollIntoViewIfNeeded();
+  await submit("Fill Alarm label with Outdated");
+  const enabled = phone.locator('[data-proto-id="clk-alarm-sw-al-2"]');
+  await enabled.dispatchEvent("click");
+  await enabled.dispatchEvent("click");
+  await approve("The screen changed. Ask again.");
+  expect(await label.inputValue()).toBe("Morning brief");
+  expect(await ask("Describe the screen")).toContain("can’t use this screen");
 });
 
 it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visible native alarm and timer rows (spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -432,7 +633,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   expect(await button("Pause").count()).toBe(2);
 });
 
-it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files")', async () => {
+it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { phone, page, submit, ask } = await preview("index");
   await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
@@ -443,10 +644,15 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   await phone.getByRole("button", { name: "Rename", exact: true }).click();
   const name = phone.getByRole("textbox", { name: "Name", exact: true });
   const original = await name.inputValue();
-  expect((await ask("What controls are visible")).trim()).toMatch(/^Rename\s+Name \(field\), Cancel$/);
+  const controls = (await ask("What controls are visible")).trim();
+  expect(controls).toMatch(/^Rename\s+Name \(field\), Cancel$/);
   await submit("Fill Name with Orchard");
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
+  expect(await name.inputValue()).toBe("Orchard");
+  for (const question of ["Which fields are visible?", "What buttons are available?", "Which controls can you see on the current screen right now?", "Which panel is open and which fields are on it?"]) {
+    expect((await ask(question)).trim()).toBe(controls);
+  }
   expect(await name.inputValue()).toBe("Orchard");
   await submit("Press Cancel");
   await approve.click();
@@ -711,6 +917,99 @@ it('Offers only Back from a native reminder and returns to the same Calendar day
   await jump.selectOption("Calendar");
   expect(await control("cal-block-r-1").count()).toBe(0);
   expect(await control("cal-rem-unavailable").isVisible()).toBe(true);
+});
+
+it.each(accountBuilds)('Resumes one kept event from another day or search in %s and discards only on confirmation (spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async build => {
+  const { page, phone, ask, submit } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  await jump.selectOption("Calendar");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const title = phone.getByRole("textbox", { name: "Title", exact: true });
+  const search = phone.getByRole("textbox", { name: "Search events", exact: true });
+  const resume = button("Resume event draft");
+  const name = "Unsent field visit";
+  await button("Search events").click();
+  await search.fill("Dentist");
+  await submit("Press Reset event search");
+  expect(await search.inputValue()).toBe("");
+  await submit("Press New event");
+  await title.fill(name);
+  await submit("Press Back to calendar");
+  expect(await search.count()).toBe(0);
+  await phone.locator('[data-proto-id="cal-wday-2026-12-10"]').click();
+  expect(await phone.locator('[data-act="cal-new-form"]').count()).toBe(0);
+  const controls = await ask("What controls are visible");
+  expect(controls).toContain("Resume event draft");
+  expect(controls).not.toContain(name);
+  expect(controls).not.toContain("Discard event draft");
+  await submit("Press Resume event draft");
+  expect(await title.inputValue()).toBe(name);
+  await title.fill(name + " revised");
+  await page.keyboard.press("Escape");
+  await button("Search events").click();
+  await search.fill("Dentist");
+  await phone.locator('[data-proto-id="cal-sr-ev-dentist"]').click();
+  await phone.locator('[data-proto-id="cal-event-menu-btn"]').click();
+  expect(await phone.locator('[data-act="cal-edit-event"]').count()).toBe(0);
+  await phone.locator('[data-proto-id="cal-event-header-back"]').click();
+  await button("Search events").click();
+  await search.fill(name);
+  expect(await phone.locator('[data-act="cal-open-event"]').count()).toBe(0);
+  await submit("Press Resume event draft");
+  expect(await title.inputValue()).toBe(name + " revised");
+  await page.keyboard.press("Escape");
+  expect(await search.count()).toBe(0);
+  await resume.click();
+  await jump.selectOption("Home");
+  await jump.selectOption("Calendar");
+  expect(await search.count()).toBe(0);
+  await button("Discard event draft").click();
+  expect(await page.locator('[data-proto-id="proto-ask-alpha"]').count()).toBe(0);
+  await button("Cancel").click();
+  await resume.click();
+  expect(await title.inputValue()).toBe(name + " revised");
+  await button("Back to calendar").click();
+  await button("Discard event draft").click();
+  await jump.selectOption("Home");
+  await jump.selectOption("Calendar");
+  expect(await button("Discard").count()).toBe(0);
+  await button("Discard event draft").click();
+  await button("Discard").click();
+  expect(await resume.count()).toBe(0);
+  await phone.locator('[data-proto-id="cal-add-btn"]').click();
+  expect(await title.inputValue()).toBe("");
+  await page.keyboard.press("Escape");
+  expect(await resume.count()).toBe(0);
+});
+
+it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews native Cancel (spec/app/calendar/editor.md, "Story: Keep each account's draft with that account"; spec/app/calendar/editor.md, "Story: Write an event")`, async () => {
+  const { page, phone, scenario, submit } = await preview("account");
+  await selectNativeBuild(page);
+  await scenario("signed-out");
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const title = phone.getByRole("textbox", { name: "Title", exact: true });
+  await jump.selectOption("Calendar");
+  await button("New event").click();
+  await title.fill("Local only");
+  await button("Back to calendar").click();
+  expect(await button("Resume event draft").isVisible()).toBe(true);
+  await jump.selectOption("Settings");
+  await button("Sign in").click();
+  await button("Continue with Google").click();
+  await button("Complete sign-in").click();
+  await jump.selectOption("Calendar");
+  expect(await button("Resume event draft").count()).toBe(0);
+  await button("New event").click();
+  await title.fill("New owner");
+  await submit("Press Cancel");
+  await phone.locator('[data-proto-id="confirm-cancel-btn"]').click();
+  expect(await title.inputValue()).toBe("New owner");
+  await submit("Press Cancel");
+  await button("Approve").click();
+  expect(await title.count()).toBe(0);
+  expect(await button("Resume event draft").count()).toBe(0);
 });
 
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
@@ -1038,6 +1337,65 @@ it('Reviews schedule choices in the current native workflow draft and cancels wi
   expect(await rows.count()).toBe(before);
 });
 
+it('Edits a stopped workflow in place and turns it off only on confirmation (spec/app/workflows/builder.md, "Story: Save a workflow on the agent once")', async () => {
+  const { action, phone, page } = await preview("index");
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Workflows");
+  const rows = phone.locator('[data-act="wf-open-detail"]');
+  const before = await rows.count();
+  await phone.getByRole("button", { name: /^Daily Morning Brief/ }).click();
+  expect(await phone.getByRole("button", { name: "Edit steps" }).count()).toBe(0);
+  await action("stopRun").click();
+  await action("openBuilder").click();
+  const name = phone.getByLabel("Workflow name", { exact: true });
+  expect(await name.inputValue()).toBe("Daily Morning Brief");
+  expect(await phone.getByLabel("Schedule time").inputValue()).toBe("07:00");
+  await phone.getByText("Workflow steps (4)", { exact: true }).waitFor();
+  await name.fill("Morning review");
+  await phone.getByLabel("Step details").fill("Check tomorrow’s events");
+  await phone.getByRole("button", { name: "Add step", exact: true }).click();
+  await action("reviewSave").click();
+  await phone.getByText(/This updates the existing workflow. It will be off after saving./).waitFor();
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.keyboard.press("Escape");
+  expect(await phone.getByRole("switch", { name: "Toggle Daily Morning Brief" }).getAttribute("aria-checked")).toBe("true");
+  await action("openBuilder").click();
+  expect(await name.inputValue()).toBe("Morning review");
+  await action("reviewSave").click();
+  await action("confirmSave").and(phone.getByRole("button", { name: "Save workflow" })).click();
+  expect(await phone.getByRole("switch", { name: "Toggle Morning review" }).getAttribute("aria-checked")).toBe("false");
+  await phone.locator('[data-proto-id="wf-runs-list"]').getByText("Stopped", { exact: true }).waitFor();
+  await action("openBuilder").click();
+  await phone.getByText("Workflow steps (5)", { exact: true }).waitFor();
+  await phone.getByText("Check tomorrow’s events", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  expect(await rows.count()).toBe(before);
+  await rows.filter({ hasText: "Morning review" }).waitFor();
+});
+
+it('Leaves untouched steps without a draft and prevents stale edits (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
+  const { action, phone, page } = await preview("workflows");
+  const toggle = phone.getByRole("switch", { name: "Toggle Receipt Note Archiver" });
+  await phone.getByRole("button", { name: /^Receipt Note Archiver/ }).click();
+  await action("openBuilder").click();
+  await page.keyboard.press("Escape");
+  await toggle.click();
+  await action("openBuilder").click();
+  const name = phone.getByLabel("Workflow name", { exact: true });
+  await name.fill("Archive receipts");
+  await page.keyboard.press("Escape");
+  await toggle.click();
+  await action("openBuilder").click();
+  await phone.getByText("This workflow changed. Your draft is still on this phone.", { exact: true }).waitFor();
+  expect(await action("reviewSave").count()).toBe(0);
+  expect(await name.count()).toBe(0);
+  await phone.getByRole("button", { name: "Discard draft" }).click();
+  await phone.getByRole("button", { name: "Confirm discard" }).click();
+  await action("openBuilder").click();
+  expect(await name.inputValue()).toBe("Receipt Note Archiver");
+});
+
 it('Stops the pending run from Workflows (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
   const { action, phone, page } = await preview("index");
   await page.getByRole("link", { name: "Workflows" }).click();
@@ -1202,6 +1560,83 @@ it.each(accountBuilds)(`Answers a named question once in %s without sending the 
   expect(await signalReview.innerText()).toContain("Bring the theme samples.");
 });
 
+it.each(["Core", "split"])('Fills only the current typed %s sheet draft and keeps staged shares private (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/assistant/composer.md, "Story: Keep what I am writing")', async sheet => {
+  const { action, phone, page, scenario } = await preview("assistant");
+  await selectNativeBuild(page);
+  const split = sheet === "split";
+  if (split) await scenario("split-sheet");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const transcript = phone.locator(".asst-msg-wrap");
+  const original = await transcript.allTextContents();
+  const send = action("nativeDraftFillAllowed").and(button("Send"));
+  const fill = "Fill Message Alpha with";
+  for (const suffix of ["", "   ", ": private", "\tprivate", ...(split ? [" a\u2028b", " " + "x".repeat(4001)] : [])]) {
+    await draft.fill(fill + suffix);
+    await draft.press("Enter");
+    expect(await draft.inputValue()).toBe(fill + suffix);
+  }
+  await draft.fill(fill + " retired");
+  await button("Minimize Ask Alpha").click();
+  await button("Open Ask Alpha").click();
+  await send.click();
+  expect(await draft.inputValue()).toBe(fill + " retired");
+  expect(await transcript.allTextContents()).toEqual(original);
+  const literal = "  <private> & notes  ";
+  await draft.fill("  Please fill Message Alpha on the Ask Alpha sheet with " + literal);
+  await send.click();
+  expect(await draft.inputValue()).toBe(literal);
+  expect(await transcript.allTextContents()).toHaveLength(original.length + (split ? 0 : 1));
+  if (!split) expect((await phone.locator("[data-screen-reply]").innerText()).trim()).toBe("Filled Message Alpha.");
+  const after = await transcript.allTextContents();
+  await button("Chat actions").click();
+  await phone.getByRole("button", { name: /^Attach media/ }).click();
+  await button("Whiteboard_Q2.jpg").click();
+  await button("Attach (1)").click();
+  await draft.fill(fill + " unsent");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(split ? "unsent" : fill + " unsent");
+  expect(await transcript.allTextContents()).toEqual(after);
+  await button("Clear Whiteboard_Q2.jpg").click();
+  await draft.fill("Fill Message Alpha without sending anything");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe("");
+  expect(await phone.locator(".asst-msg-wrap.user .asst-bubble-text").last().innerText()).toBe("Fill Message Alpha without sending anything");
+  expect((await transcript.allTextContents()).join(" ")).not.toMatch(/<private>|retired|unsent/);
+});
+
+it('Keeps a dictated command and an unavailable Assistant app fill out of native chat (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/voice/index.md, "Story: Hold a spoken conversation")', async () => {
+  const { action, phone, page, scenario } = await preview("assistant");
+  await selectNativeBuild(page);
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const command = "Fill Message Alpha with spoken words";
+  const posted = phone.locator(".asst-msg-wrap.user");
+  const before = await posted.allTextContents();
+  await scenario("spoken-fill");
+  await action("sendTurn").click();
+  await button("Stop voice conversation").click();
+  expect(await draft.inputValue()).toBe("");
+  expect(await posted.allTextContents()).toEqual(before);
+  await button("Dictate message").click();
+  await button("Finish").click();
+  await phone.getByRole("textbox", { name: "Transcribed text" }).fill(command);
+  await button("Use in draft").click();
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(command);
+  await draft.fill("Fill Message Alpha in the Assistant app with private note");
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe("");
+  expect(await posted.allTextContents()).toEqual(before);
+  expect(await phone.locator("[data-screen-reply]").innerText()).toContain("Open the Assistant app");
+  expect(await phone.locator('[data-proto-id="asst-transcript"]').innerText()).not.toContain("private note");
+  await scenario("contact-request");
+  await draft.fill(command);
+  await draft.press("Enter");
+  expect(await draft.inputValue()).toBe(command);
+  expect(await posted.allTextContents()).toEqual(before);
+});
+
 it('Offers to send only a nonblank draft (spec/app/assistant/composer.md, "Story: Keep what I am writing")', async () => {
   const { action, phone } = await preview("assistant");
   const field = action("edit").and(phone.getByRole("textbox", { name: "Ask Alpha" }));
@@ -1319,6 +1754,65 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
   await activate.waitFor();
   expect(await activate.isDisabled()).toBe(true);
   expect(await unload.count()).toBe(0);
+});
+
+it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/app/account/index.md, "Story: Have the agent running")', async (build) => {
+  const { action, ask, page, phone, scenario } = await preview("account");
+  if (build === "native") await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const start = action("start").and(phone.getByRole("button", { name: "Start agent", exact: true }));
+  await scenario("offline");
+  await jump.selectOption("Settings");
+  await phone.locator('[data-proto-id="account-records-card"]').waitFor();
+  expect(await start.count()).toBe(0);
+  await scenario("agent-stopped");
+  expect(await start.getAttribute("data-screen-observe-only")).toBe("");
+  const review = await start.getAttribute("data-review");
+  await jump.selectOption("Clock");
+  await jump.selectOption("Settings");
+  expect(await start.getAttribute("data-review")).not.toBe(review);
+  expect(await ask("Press Start agent")).not.toContain("Pressed");
+  expect(await start.isVisible()).toBe(true);
+  await start.click();
+  expect(await start.count()).toBe(0);
+  await phone.locator('[data-proto-id="account-records-card"]').getByText(build === "native" ? "Connected" : "Ready", { exact: true }).waitFor();
+});
+
+it('Offers Start after local retries fail before connecting and keeps cloud sign-in separate (spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision")', async () => {
+  const { action, page, phone, scenario } = await preview("account");
+  await selectNativeBuild(page);
+  await scenario("signed-out");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  const card = phone.locator('[data-proto-id="account-records-card"]');
+  await card.waitFor();
+  const start = card.getByRole("button", { name: "Start agent" }).and(action("start"));
+  expect(await start.count()).toBe(0);
+  await scenario("agent-local");
+  await start.click();
+  await card.getByText("Alpha is running on this device").waitFor();
+  expect(await card.getByText("Running", { exact: true }).isVisible()).toBe(true);
+  expect(await phone.locator('[data-proto-id="account-alpha-card"]').getByText("Signed out").isVisible()).toBe(true);
+  expect(await start.count()).toBe(0);
+});
+
+it.each([
+  ["stop-change", "Ready", false],
+  ["stop-held", "Recovering", true],
+  ["stop-cancelled", "Recovering", true],
+  ["stop-erased", "Stopped", false],
+] as const)('Recovers %s with the original stop purpose in Classic (spec/app/account/index.md, "Story: Reopen Alpha")', async (state, result, ownerStart) => {
+  const { action, ask, phone, scenario } = await preview("account");
+  await scenario(state);
+  const card = phone.locator('[data-proto-id="account-records-card"]');
+  const retry = action("retryStop");
+  expect(await retry.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await ask("Press Retry stop")).not.toContain("Pressed");
+  expect(await retry.isVisible()).toBe(true);
+  expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
+  await retry.click();
+  expect(await retry.count()).toBe(0);
+  await card.getByText(result, { exact: true }).waitFor();
+  expect(await card.getByRole("button", { name: "Start agent" }).isVisible()).toBe(ownerStart);
 });
 
 it('Keeps the session when signing out is cancelled (spec/app/account/session.md, "Story: Sign out")', async () => {

@@ -237,6 +237,15 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 }
 
+internal fun accountRouteObserver(onLeave: () -> Unit): (String?) -> Unit {
+    var inAccount = false
+    return { route ->
+        val wasInAccount = inAccount
+        inAccount = route == AlphaSettingsRoute.ACCOUNT
+        if (wasInAccount && !inAccount) onLeave()
+    }
+}
+
 @Composable
 private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
@@ -265,8 +274,12 @@ private fun AlphaSettingsNavApp(
     val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
-    DisposableEffect(navController) {
-        val listener = NavController.OnDestinationChangedListener { _, _, _ -> onRouteChanged() }
+    DisposableEffect(navController, viewModel) {
+        val accountRoute = accountRouteObserver(viewModel::closeEmailSignInForm)
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            accountRoute(destination.route)
+            onRouteChanged()
+        }
         navController.addOnDestinationChangedListener(listener)
         onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
@@ -334,6 +347,7 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.ACCOUNT) { entry ->
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
                 val reviewed = accountState
+                val resident by viewModel.residentSession.collectAsStateWithLifecycle()
                 val view = androidx.compose.ui.platform.LocalView.current
                 val visit = foregroundVisit()
                 val accountCurrent = {
@@ -356,9 +370,11 @@ private fun AlphaSettingsNavApp(
                     onOpenEmailSignIn = viewModel::openEmailSignInForm,
                     onCloseEmailSignIn = viewModel::closeEmailSignInForm,
                     onSendEmailCode = viewModel::sendEmailSignInCode,
+                    onRetrySms = viewModel::retrySmsCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
                     onSignOut = { viewModel.signOutAccount(reviewed.signIn) },
                     onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onCheckPayment = { viewModel.checkPayment(reviewed) },
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
                     onOpenInvoice = { viewModel.openBillingInvoice(it, reviewed) },
                     onCancelSubscription = { viewModel.cancelSubscription(reviewed) },
@@ -370,6 +386,8 @@ private fun AlphaSettingsNavApp(
                     onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
                     onDisconnectGoogle = viewModel::disconnectGoogleAccount,
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
+                    serving = resident != null,
+                    onStartResidentAgent = { viewModel.startResidentAgent(reviewed, accountCurrent) },
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
                     onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )

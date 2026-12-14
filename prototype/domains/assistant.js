@@ -178,6 +178,7 @@ function defaultAssistantState() {
     quotedMessage: null,
     editingMessageId: null,
     draftText: "",
+    localEdit: null,
     attachments: [],
     attachedPhoto: null,
     invocation: null,
@@ -585,9 +586,61 @@ function renderVoiceWaveform(V) {
   </span>`;
 }
 
+function nativeFill(text) {
+  if (!P.nativeSuite) return;
+  const command = text.trimStart();
+  const prefix = /^(?:please )?fill (?:message alpha(?: on the ask alpha sheet)?|((?:message alpha|voice prompt|search messages) in the assistant app)) with(?!\p{L})/iu.exec(command);
+  if (!prefix) return;
+  const end = prefix[0].length;
+  return { app: Boolean(prefix[1]), literal: command[end] === " " ? command.slice(end + 1) : "" };
+}
+
+function composerEdit(S, text) {
+  const owner = P.reviewOwner(S);
+  const conversation = activeConv(S);
+  const view = S.view;
+  return () => owner?.() && S.view === view && conversation === activeConv(S) && conversation.id === S.assistant.conversationId &&
+    S.assistant.draftText === text && S.assistantDetent !== "Bar" && !S.voice.active && !S.dictation.active;
+}
+
+function fillComposer(S, el, { app, literal }) {
+  const A = S.assistant;
+  const split = S.scenario === "split-sheet";
+  const field = el.closest(".asst-composer-row")?.querySelector('[data-input="asst-draft"]');
+  const edited = A.localEdit?.();
+  if (split) A.localEdit = null;
+  if (!edited || document.hidden || !field?.isConnected || field.disabled || field.value !== A.draftText ||
+      !P.askAlphaDrawn(S) || S.shadeOpen || S.drawerOpen || S.sharePanel || S.confirmDialog ||
+      S.account.sheetOpen || S.approvals?.open || S.approvals?.emergencyOpen || S.passwords?.open ||
+      A.turnStatus !== "idle" || A.composerMode === "sensitive" ||
+      A.deviceReview?.status === "pending" || A.newContactReview?.status === "pending" ||
+      A.searchSheet.open || A.chatActionsOpen || A.attachmentSheet.open || A.attachedPhoto || A.mailShareDialog ||
+      A.recordingSummaryReview?.sheetOpen || (split ? app : A.attachments.length > 0)) return false;
+  const seeScreen = S.sys.privacy.seeScreen;
+  if (!app && (!seeScreen || !literal.trim() || (split && (literal.length > 4000 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(literal))))) return false;
+  const next = app ? "" : literal;
+  field.value = next;
+  if (field.value !== next) {
+    field.value = A.draftText;
+    return false;
+  }
+  A.localEdit = null;
+  A.draftText = next;
+  if (split) return;
+  if (S.assistantDetent === "Typing") S.assistantDetent = "Sheet";
+  const text = !app ? "Filled Message Alpha." : seeScreen
+    ? "Open the Assistant app and ask from there to fill its draft."
+    : "Turn on See screen to use the app’s controls.";
+  activeConv(S).messages.push({ id: `fill-${Date.now()}`, role: "assistant", text, screen: true, time: "Now" });
+}
+
 function sendVoiceTurn(S) {
   const V = S.voice;
   if (!V.active || V.phase !== "listening" || V.micMuted || !V.interimUser.trim()) return false;
+  if (S.scenario !== "split-sheet" && nativeFill(V.interimUser)) {
+    V.interimUser = "";
+    return;
+  }
   const conv = activeConv(S);
   conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: V.interimUser.trim(), time: "Now" });
   V.replyChat = conv.id;
@@ -745,8 +798,10 @@ function renderDictationControls(S) {
 function renderComposerAction(A) {
   const canSend = (A.draftText || "").trim().length > 0 || A.attachments.length > 0;
   const busy = A.turnStatus === "sending" || A.turnStatus === "thinking" || A.turnStatus === "working";
+  const local = !busy && nativeFill(A.draftText)
+    ? ` data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="nativeDraftFillAllowed"` : "";
   return canSend || busy ? `
-        <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn">
+        <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn"${local}>
           ${busy ? P.voiceStopIcon("ico-sm") : ui.icon("arrowUp")}
         </button>
       ` : `
@@ -1154,6 +1209,7 @@ function offeredQuestion(S, reviews) {
   const last = chat?.messages.at(-1);
   if (!last?.question?.name || last.role !== "assistant" || chat.id !== A.conversationId ||
       A.answered.has(last.question.name) || chat.messages.at(-2)?.edited ||
+      last.question.options.some(option => nativeFill(option.value ?? option.label)) ||
       !S.account.signedIn || S.account.profileStatus !== "ready" || S.account.records.agentState !== "Ready" ||
       S.account.signIn.step !== "Closed" || S.account.sheetOpen || S.shadeOpen || S.drawerOpen || S.sharePanel ||
       S.confirmDialog || S.approvals?.open || S.approvals?.emergencyOpen || S.passwords?.open ||
@@ -1184,6 +1240,7 @@ function renderAssistantSlot(S, ctx) {
   const A = S.assistant;
   const V = S.voice;
   const detent = S.assistantDetent || "Bar";
+  if (A.localEdit && !A.localEdit()) A.localEdit = null;
 
   // 1. Bar detent (collapsed): either Voice compact pill, Dock compact pill (in non-Home/Browser/Comms apps), or Full Ask Alpha dock bar
   if (detent === "Bar") {
@@ -1518,8 +1575,11 @@ P.registerDomain("assistant", {
       if (transcript) transcript.scrollTop = transcript.scrollHeight;
       return false;
     },
-    "asst-send": (S, _el, ctx) => {
+    "asst-send": (S, el, ctx, event) => {
+      if (!el.isConnected || event.repeat || event.isComposing) return false;
       const A = S.assistant;
+      const fill = nativeFill(A.draftText);
+      if (fill) return fillComposer(S, el, fill);
       const text = (A.draftText || "").trim();
       if (!text && A.attachments.length === 0) return false;
       const conv = activeConv(S);
@@ -2025,15 +2085,19 @@ P.registerDomain("assistant", {
 
   inputs: {
     "asst-draft": (S, el) => {
+      if (el.value === S.assistant.draftText) return false;
       if (Boolean(S.assistant.draftText) !== Boolean(el.value)) {
         el.closest(".asst-sheet")?.querySelectorAll('[data-act="asst-answer-question"]').forEach(button => {
           button.disabled = Boolean(el.value);
         });
       }
       const wasEmpty = !(S.assistant.draftText || "").trim();
+      const local = Boolean(nativeFill(S.assistant.draftText));
       S.assistant.draftText = el.value;
+      const nextLocal = Boolean(nativeFill(el.value));
+      S.assistant.localEdit = nextLocal ? composerEdit(S, el.value) : null;
       const isEmpty = !(S.assistant.draftText || "").trim();
-      if (wasEmpty !== isEmpty) {
+      if (wasEmpty !== isEmpty || local !== nextLocal) {
         const action = el.parentElement.querySelector('[data-act="asst-send"],[data-act="voice-start"]');
         if (action) action.outerHTML = renderComposerAction(S.assistant);
       }
@@ -2082,6 +2146,11 @@ P.registerDomain("assistant", {
   },
 
   scenarios: {
+    "split-sheet": (S) => { S.assistantDetent = "Sheet"; },
+    "spoken-fill": (S) => {
+      S.voice = { ...defaultVoiceState(), active: true, phase: "listening", interimUser: "Fill Message Alpha with my private note" };
+      S.assistantDetent = "Sheet";
+    },
     "assistant-only": (S) => { openInvocation(S, true); },
     "text-ask": (S) => { openInvocation(S, false); },
     voice: (S) => {

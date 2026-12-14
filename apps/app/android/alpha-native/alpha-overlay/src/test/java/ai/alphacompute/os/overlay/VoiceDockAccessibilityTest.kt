@@ -7,9 +7,15 @@ import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.assist.AttachMediaOverlaySheet
 import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
+import ai.alphacompute.os.overlay.voice.OverlayVoiceController
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
+import android.Manifest
+import android.content.Intent
+import android.content.pm.ResolveInfo
+import android.content.pm.ServiceInfo
 import android.os.Looper
+import android.speech.RecognitionService
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
@@ -18,6 +24,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -45,6 +52,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -54,6 +62,32 @@ import org.robolectric.annotation.GraphicsMode
 class VoiceDockAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+    @Test
+    fun aDeclinedHandoffStopsBlockingQuestionsWithoutAnotherMicPress() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        shadowOf(app.packageManager).addResolveInfoForIntent(
+            Intent(RecognitionService.SERVICE_INTERFACE),
+            ResolveInfo().apply {
+                serviceInfo = ServiceInfo().apply {
+                    applicationInfo = app.applicationInfo
+                    packageName = app.packageName
+                    name = "TestRecognitionService"
+                }
+            },
+        )
+        val voice = OverlayVoiceController(app, {}, {})
+        voice.startIfPermitted()
+        val handoff = requireNotNull(voice.finishForHandoff {})
+        val waiting = derivedStateOf { voice.hasHandoff }
+        assertTrue(waiting.value)
+        handoff.close()
+        assertFalse(waiting.value)
+        voice.release()
+    }
 
     // spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
     @Test

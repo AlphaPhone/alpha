@@ -11,6 +11,8 @@ export type SettingsShare = "agent-location" | "browser-page" | "gmail-changes" 
 
 const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "drive-changes", "telegram-context", "slack-context", "signal-context"];
 
+type PrivacyChild = "permissions" | "inbox" | "calendar";
+
 export type SettingsPrivacyPageProps = SettingsPlaceProps & Pick<SettingsPageProps, "backLayer" | "backRef"> & {
   /** The phone can share its Android location. */
   onPhone?: boolean;
@@ -36,8 +38,8 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & Pick<SettingsPagePro
   onBack?: () => void;
   /** Opens a page that hangs from this one. */
   onOpen?: (page: SettingsPageName) => void;
-  /** Binds the mounted Permissions row at its focused slot. */
-  permissionsRef?: (row: number) => SettingsPageProps["backRef"];
+  /** Binds a visible navigation row to its destination and focus position. */
+  privacyChild?: (name: PrivacyChild, row: number) => { layer: string; ref: NonNullable<SettingsPageProps["backRef"]> } | undefined;
   /** Opens the access walkthrough, to set up Alpha's access. */
   onSetUpAccess?: () => void;
   /** Hands over to the voice area, which owns the listener; the row is offered only on an Alpha image, which has one. */
@@ -52,25 +54,26 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & Pick<SettingsPagePro
  * Password manager, the apps with something of their own to set.
  * @model spec/app/settings/index.md
  */
-export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, backLayer, backRef, onOpen, permissionsRef, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
+export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, backLayer, backRef, onOpen, privacyChild, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
-  const permissionsRow = 0;
-  const permissionButton = permissionsRef?.(permissionsRow);
+  const child = (name: PrivacyChild, row: number) => {
+    const target = privacyChild?.(name, row);
+    return { ...at(row), onOpen: onOpen && (() => onOpen(name)), ref: target?.ref, "data-alpha-thin-control": target?.layer };
+  };
   const permissionSwitch = (share: SettingsShare) => (
     <SettingsDeviceSwitch key={share} setting={share} read={read} checked={read === "loaded" && shares[share] === true} saving={saving} onChange={onShareChange && ((on) => onShareChange(share, on))} />
   );
   return (
     <SettingsPage title="Privacy" onBack={onBack} backLabel="Back to Settings" backLayer={backLayer} backRef={backRef}>
       <ListGroup className="[&_label>span:first-child>span:first-child]:leading-plain">
-        <SettingsNavRow title="Permissions" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("permissions"))}
-          ref={permissionButton} data-alpha-thin-control={permissionButton ? "settings-app-permissions" : undefined} {...at(permissionsRow)} />
+        <SettingsNavRow title="Permissions" icon={<SlidersHorizontal />} {...child("permissions", 0)} />
         <SettingsDeviceSwitch setting="ask-first" read={read} checked={askFirst} saving={saving} recovering={recovering} onChange={onAskFirstChange} onRecover={onRecover} />
         {onPhone ? permissionSwitch("agent-location") : null}
         {permissionSwitch("browser-page")}
       </ListGroup>
       <ListGroup>
-        <SettingsNavRow title="Inbox" icon={<Mail />} onOpen={onOpen && (() => onOpen("inbox"))} {...at(3)} />
-        <SettingsNavRow title="Calendar" icon={<CalendarDays />} onOpen={onOpen && (() => onOpen("calendar"))} {...at(4)} />
+        <SettingsNavRow title="Inbox" icon={<Mail />} {...child("inbox", 3)} />
+        <SettingsNavRow title="Calendar" icon={<CalendarDays />} {...child("calendar", 4)} />
         <SettingsNavRow title="Password manager" icon={<LockKeyhole />} onOpen={onOpen && (() => onOpen("passwords"))} {...at(5)} />
       </ListGroup>
       {children}
@@ -81,7 +84,7 @@ export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, re
       ) : null}
       {showAccessSetup ? (
         <ListGroup>
-          <SettingsNavRow title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
+          <SettingsNavRow data-screen-observe-only="" title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
         </ListGroup>
       ) : null}
       <ListGroup>

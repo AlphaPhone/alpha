@@ -195,7 +195,7 @@ public final class AlphaBrokerTurnBridgeTest {
         Consumer<Boolean> choose
     ) {}
 
-    private static AgentChannel channelWithRoutes(
+    static AgentChannel channelWithRoutes(
         String rendererRoutesJson,
         String nativeRoutesJson,
         java.util.function.BiFunction<String, JSONObject, JSONObject> handler

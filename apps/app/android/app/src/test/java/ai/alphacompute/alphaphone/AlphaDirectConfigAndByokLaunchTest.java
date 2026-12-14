@@ -554,6 +554,51 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     }
 
     @Test
+    public void voiceRemovalMatchesTheReviewedKeyAndProviderBeforeClearingOnlyVoice() throws Exception {
+        var policy = AlphaSuitePolicy.defaults();
+        String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+        String method = "clearVoiceConfigIfCurrent";
+        var saved = new JSONObject()
+            .put("enabled", true)
+            .put("provider", "openai")
+            .put("modelId", "gpt-4o-mini-tts")
+            .put("voiceId", "coral")
+            .put("apiKey", "sk-v-second-9876");
+        AlphaDirectConfigStore.saveVoice(app, saved);
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject()
+            .put("provider", "cerebras").put("baseUrl", "https://api.cerebras.ai/v1")
+            .put("model", "qwen-3.8-27b").put("apiKey", "csk-text-fixture"));
+        var denied = AlphaCorePluginDispatch.invokeSyncJson(
+            app, policy, "ai.alphacompute.native.browser", "ElizaDirectVoice", method, saved.toString());
+        assertEquals("UNAUTHORIZED", new JSONObject(denied).getString("error"));
+        for (var invalid : new JSONObject[] {
+            new JSONObject(),
+            new JSONObject(saved.toString()).put("apiKey", "sk-v-first-9876"),
+            new JSONObject(saved.toString()).put("provider", "cartesia"),
+            new JSONObject(saved.toString()).put("modelId", "other"),
+            new JSONObject(saved.toString()).put("voiceId", "other"),
+            new JSONObject(saved.toString()).put("enabled", false)
+        }) {
+            var refused = AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, settings, "ElizaDirectVoice", method, invalid.toString());
+            assertFalse(new JSONObject(refused).getBoolean("ok"));
+            assertFalse(refused.contains("sk-v-first-9876") || refused.contains("sk-v-second-9876"));
+            assertEquals("sk-v-second-9876", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var cleared = AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, settings, "ElizaDirectVoice", method, saved.toString());
+            assertFalse(cleared.contains("sk-v-second-9876"));
+            var result = new JSONObject(cleared).getJSONObject("result");
+            assertTrue(result.getBoolean("ok"));
+            var config = result.getJSONObject("config");
+            assertFalse(config.getBoolean("configured") || config.getBoolean("hasApiKey") || config.getBoolean("enabled"));
+            assertNull(AlphaDirectConfigStore.loadActiveVoice(app));
+            assertEquals("csk-text-fixture", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        }
+    }
+
+    @Test
     public void corePluginDispatchWiresDirectLlmVoiceAndPreservesCheckoutCaller() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         String settingsPkg = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;

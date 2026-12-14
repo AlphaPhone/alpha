@@ -1157,6 +1157,34 @@ class FilesLogicTest {
         assertEquals(2, scanLaunchedCount)
     }
 
+    // spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
+    @Test
+    fun downloadsViewUsesThePrimaryFolderOrFallsBackWithoutChangingCategoryPresses() = runTest {
+        val root = "/storage/emulated/0"
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true, rootPath = root, currentDirectoryPath = root))
+        fun opens(uri: String, payload: String? = null) = FilesRequestedAction.isDownloadsView(AlphaAgentOpenRouter.parse(uri, payload))
+        assertTrue(opens("alpha://files/downloads"))
+        assertFalse(opens("alpha://browser/downloads"))
+        assertFalse(opens("alpha://files/downloads?q=invoice"))
+        assertFalse(opens("alpha://files/downloads", """{"filesAction":"filter"}"""))
+        assertFalse(opens("alpha://files/downloads/other"))
+        val directory = FilesRequestedAction.downloads(root) { candidate ->
+            assertEquals("$root/Download", candidate)
+            true
+        }
+        store.applyFilter(directory)
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertEquals("$root/Download", store.uiState.value.currentDirectoryPath)
+        store.selectSection(FilesSection.DOWNLOADS)
+        assertEquals(FilesSection.DOWNLOADS, store.uiState.value.section)
+        store.navigateToDirectory(root)
+        val category = FilesRequestedAction.downloads(root) { false }
+        store.applyFilter(category)
+        assertEquals(FilesSection.DOWNLOADS, store.uiState.value.section)
+        assertNull(category.directory)
+        assertEquals(root, store.uiState.value.currentDirectoryPath)
+    }
+
     @Test
     fun trashSectionWireAliasesAndAgentOpenRoutePublishTrashContext() {
         assertEquals(FilesSection.TRASH, FilesSection.fromWire("trash"))

@@ -105,6 +105,11 @@ class ReadConversationVisit internal constructor(
         thread == current || current.includesEarlierHistoryOf(thread)
 }
 
+// spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"
+data class MessageNoticeAnchor(val target: MessageNotice, val shown: Boolean = false) {
+    val pending get() = target.takeUnless { shown }
+}
+
 data class MessagesUiState(
     val threads: List<MessageThread> = emptyList(),
     val dataSource: MessagesDataSource = MessagesDataSource.PERMISSION_REQUIRED,
@@ -124,7 +129,7 @@ data class MessagesUiState(
     val moreThreads: Boolean = false,
     val earlierMessages: Boolean = false,
     val unreadTotal: Int? = null,
-    val noticeAnchor: MessageNotice? = null,
+    val noticeAnchor: MessageNoticeAnchor? = null,
     val noticeMissing: Boolean = false,
     internal val pageRevision: Long = 0L,
 ) {
@@ -402,7 +407,7 @@ class MessagesStore(
             pageLimit >= Int.MAX_VALUE - MESSAGE_PAGE_SIZE) return false
         return when (pane) {
             EarlierPage.CONVERSATIONS -> state.activeThreadId == null && state.moreThreads
-            EarlierPage.MESSAGES -> state.earlierMessages && state.noticeAnchor == null && state.activeThread?.let {
+            EarlierPage.MESSAGES -> state.earlierMessages && state.noticeAnchor?.pending == null && state.activeThread?.let {
                 it.canLoadHistory && state.readConversationVisit?.accepts(it) != false
             } == true
         }
@@ -452,7 +457,7 @@ class MessagesStore(
         val before = _uiState.value
         val perms = smsProvider.permissionsSnapshot()
         val page = if (perms.readSms) withContext(dispatcher) {
-            smsProvider.readPage(limit, before.activeThreadId, target ?: before.noticeAnchor)
+            smsProvider.readPage(limit, before.activeThreadId, target ?: before.noticeAnchor?.target)
         } else null
         if (perms != smsProvider.permissionsSnapshot() || revision != providerRevision ||
             before.conversationVisit != _uiState.value.conversationVisit || !accepts(page)
@@ -550,7 +555,7 @@ class MessagesStore(
         }
         val next = if (before.activeThreadId == thread.id) before else before.enterThread(thread.id)
         return _uiState.compareAndSet(before, next.copy(
-            noticeAnchor = target, newChatDraft = null, attachmentVisit = null, readConversationVisit = null,
+            noticeAnchor = MessageNoticeAnchor(target), newChatDraft = null, attachmentVisit = null, readConversationVisit = null,
             noticeMissing = false, earlierMessages = before.earlierMessages,
         ))
     }
@@ -566,31 +571,35 @@ class MessagesStore(
         fun stillHere(): Boolean {
             val live = _uiState.value
             return current() && live.conversationVisit == before.conversationVisit &&
-                live.draftOwner == before.draftOwner && live.activeThread == thread &&
+                live.noticeAnchor == before.noticeAnchor && live.draftOwner == before.draftOwner && live.activeThread == thread &&
                 live.readConversationVisit == null && live.attachmentVisit == null && live.newChatDraft == null &&
                 canReadConversationRows(live)
         }
         val rows = thread.messages.filter {
-            it.id in visible && !it.fromMe && it.notice != null && (it.unread || it.notice == before.noticeAnchor)
+            it.id in visible && !it.fromMe && it.notice != null && (it.unread || it.notice == before.noticeAnchor?.pending)
         }
         if (rows.isEmpty() || !stillHere()) return
-        val acknowledged = withContext(dispatcher) {
+        val cancelled = withContext(dispatcher) {
             rows.mapNotNull { message ->
                 currentCoroutineContext().ensureActive()
                 val notice = requireNotNull(message.notice)
                 if (!stillHere() || message.unread && !smsProvider.markShownRead(thread.id, notice)) return@mapNotNull null
                 notificationController.cancelShown(notice)
-                message.id.takeIf { message.unread }
-            }.toSet()
+                message
+            }
         }
-        if (acknowledged.isEmpty() || !stillHere()) return
-        providerRevision++
+        if (cancelled.isEmpty() || !stillHere()) return
+        val acknowledged = cancelled.filter { it.unread }.mapTo(mutableSetOf()) { it.id }
+        if (acknowledged.isNotEmpty()) providerRevision++
         val updated = thread.copy(
             unreadCount = (thread.unreadCount - acknowledged.size).coerceAtLeast(0),
             messages = thread.messages.map { if (it.id in acknowledged) it.copy(unread = false) else it },
         )
         _uiState.update { state ->
             state.copy(
+                noticeAnchor = state.noticeAnchor?.let { anchor ->
+                    if (cancelled.any { it.notice == anchor.pending }) anchor.copy(shown = true) else anchor
+                },
                 threads = state.threads.map { if (it == thread) updated else it },
                 unreadTotal = state.unreadTotal?.let { (it - acknowledged.size).coerceAtLeast(0) },
             )
@@ -1047,45 +1056,70 @@ object MessagesContextBuilder {
 }
 
 object MessagesAgentOpenHandler {
-    fun apply(store: MessagesStore, verified: VerifiedAgentOpen): Boolean {
-        val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "messages")) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+    internal suspend fun apply(
+        store: MessagesStore,
+        verified: VerifiedAgentOpen,
+        current: () -> Boolean,
+        vacant: suspend (DraftIdentity) -> Boolean,
+    ): Boolean {
+        fun refuse(reason: String = AlphaAgentOpenContract.FAIL_ROUTE_REFUSED): Boolean {
+            verified.reply(false, null, reason)
             return false
         }
+        val before = store.uiState.value
+        if (!current()) return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+        val target = verified.parseTarget() ?: return refuse()
+        if (!AlphaAgentOpenRouter.hostMatchesView(target.host, "messages")) return refuse()
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
-        val explicitThreadId = when {
-            firstLower == "thread" -> target.secondSegment()
-            else -> target.queryOrPayload("threadId", "id")
+        val query = verified.uri.substringAfter('?', "").substringBefore('#')
+        val pathLimit = if (firstLower == "thread") 2 else 1
+        if ('#' in verified.uri || target.pathSegments.size > pathLimit ||
+            query.split('&').count { it.isNotEmpty() } != target.queryParams.size
+        ) return refuse()
+        fun fields(vararg keys: String) = keys.flatMap { key ->
+            listOfNotNull(target.queryParams[key], target.payloadString(key))
         }
-        if (!explicitThreadId.isNullOrBlank()) {
-            val exists = store.uiState.value.threads.any { it.id == explicitThreadId }
-            if (!exists) {
-                verified.reply(false, null, "NotFound")
-                return false
+        val ids = fields("threadId", "id") + listOfNotNull(target.secondSegment().takeIf { firstLower == "thread" })
+        val threadId = ids.distinct().singleOrNull()
+        if ((firstLower == "thread" || ids.isNotEmpty()) && threadId.isNullOrBlank()) return refuse()
+        val thread = threadId?.let { id -> before.threads.singleOrNull { it.id == id } ?: return refuse("NotFound") }
+        val numbers = fields("to", "phone", "phoneNumber")
+        val phone = numbers.firstOrNull()
+        if (phone != null && (SmsSendGate.destination(phone) == null ||
+                numbers.any { !SmsSendGate.sameRecipient(phone, it) } ||
+                thread != null && !SmsSendGate.sameRecipient(phone, thread.phoneNumber))
+        ) return refuse()
+        val bodies = fields("body", "draft", "text").distinct()
+        if (bodies.size > 1) return refuse()
+        val body = bodies.singleOrNull().orEmpty()
+        if (before.newChatDraft != null || before.attachmentVisit != null) return refuse("DraftOccupied")
+        if (body.isNotBlank()) {
+            if (phone == null) return refuse()
+            if (before.composerText.isNotEmpty() || before.isDraftingReply) return refuse("DraftOccupied")
+            val owner = before.draftOwner ?: return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            val available = try {
+                vacant(DraftIdentity(owner, phone))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
             }
-            store.openThread(explicitThreadId)
-            val draftBody = target.queryOrPayload("body", "draft", "text")
-            if (!draftBody.isNullOrBlank()) {
-                store.updateComposer(draftBody)
-            }
-            verified.reply(true, """{"view":"messages","threadId":"${BinderJsonCodec.escape(explicitThreadId)}"}""", null)
+            if (!current() || store.uiState.value !== before) return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+            if (!available) return refuse("DraftOccupied")
+        }
+        val existing = thread ?: phone?.let { before.threads.forAddress(it, navigationOnly = body.isBlank()) }
+        if (existing?.id?.startsWith("sys-thread-") == true && !store.canReadPage(before)) {
+            return refuse(AlphaAgentOpenContract.FAIL_NOT_READY)
+        }
+        if (thread != null) {
+            store.openThread(thread.id)
+            if (body.isNotBlank()) store.updateComposer(body)
+            verified.reply(true, """{"view":"messages","threadId":"${BinderJsonCodec.escape(thread.id)}"}""", null)
             return true
         }
-        val recipientPhone = target.queryOrPayload("to", "phone", "phoneNumber")
-        if (!recipientPhone.isNullOrBlank()) {
-            if (SmsSendGate.destination(recipientPhone) == null) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
-                return false
-            }
-            val recipientName = target.queryOrPayload("name", "recipient") ?: recipientPhone
-            val draftBody = target.queryOrPayload("body", "draft", "text").orEmpty()
-            store.startOrOpenChat(
-                recipientName = recipientName,
-                phoneNumber = recipientPhone,
-                initialMessage = draftBody,
-                userInitiatedSend = false,
-            )
+        if (phone != null) {
+            val name = target.queryOrPayload("name", "recipient") ?: phone
+            store.startOrOpenChat(name, phone, body, userInitiatedSend = false)
             verified.reply(true, """{"view":"messages","action":"compose"}""", null)
             return true
         }

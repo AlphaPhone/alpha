@@ -13,6 +13,7 @@ import { type DeviceCaseResult, shotsOf } from "../src/commands/qa/device-run.ts
 import type { StoreTurn } from "../src/commands/qa/device-store.ts";
 import { deviceRunEvidence, dropScreenshots, earlierResults } from "../src/commands/qa/device.ts";
 import type { QaCase } from "../src/commands/qa/matrix.ts";
+import { agentPack } from "../src/commands/qa/rebuild.ts";
 import {
   computeCaseJsonHash,
   computeHarnessHash,
@@ -21,6 +22,7 @@ import {
   mapChangedFilesToAreas,
   readScriptedCache,
   recordScriptedPasses,
+  run as runMatrix,
   scriptedCacheKey,
 } from "../src/commands/qa/run.ts";
 import { locked, locks, LockBusy } from "../src/commands/qa/shell.ts";
@@ -293,6 +295,36 @@ describe("pnpm cli emulate", () => {
         ).toBe(0);
       },
     );
+  });
+
+  test("emulate twins rejects a relative emulator checkout before starting a browser", async () => {
+    const root = makeTempDir("alpha-cli-twins-");
+    const result = createRecorder();
+    vi.stubEnv("VIBESTACK_EMULATORS_DIR", "../untrusted");
+    try {
+      const argv = ["emulate", "twins", "gmail", "--run", "qa", "--browse", "--json"];
+      expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: result.io })).toBe(2);
+      expect(parseJson(result.out())).toMatchObject({ ok: false });
+      expect(result.out()).toContain("VIBESTACK_EMULATORS_DIR");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test.runIf(process.env.VIBESTACK_EMULATORS_DIR)("emulate twins drives two local sites and returns the named browser links", { timeout: 120_000 }, async () => {
+    const root = path.resolve(import.meta.dirname, "../../..");
+    const result = createRecorder();
+    const argv = ["emulate", "twins", "gmail", "gcal", "--run", "qa", "--browse", "--json"];
+    expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: result.io })).toBe(0);
+    const { origin } = new URL(process.env.VIBESTACK_TWINS_URL ?? "http://127.0.0.1:4319");
+    expect(parseJson(result.out())).toMatchObject({
+      ok: true,
+      data: {
+        run: "qa",
+        sites: [{ id: "gmail", url: origin + "/sites/gmail/?run=qa" }, { id: "gcal", url: origin + "/sites/gcal/?run=qa" }],
+        verified: ["gmail", "gcal"],
+      },
+    });
   });
 
   test("returns exit code 2 for unknown emulate subcommands and unknown flags", async () => {
@@ -850,6 +882,37 @@ describe("pnpm cli qa story-driven commands", () => {
     const found = deviceReports([os.tmpdir()]);
     expect(found).toContain(path.join(matchingDir, "report.json"));
     expect(found).not.toContain(path.join(unrelatedDir, "report.json"));
+  });
+
+  test("matrix QA rejects stale and incomplete agent packs before starting services", async () => {
+    const source = "apps/agent/src/plugins/inbox.vibe";
+    const manifest = "apps/agent/dist/bundle/manifest.json";
+    const bundle = "apps/agent/dist/bundle/agent.mjs";
+    const root = makeTempDir("alpha-cli-qa-pack-", {
+      "matrix/mail.json": JSON.stringify([{ id: "mail.read", prompt: "Read my mail" }]),
+      [source]: "export const version = 2;",
+      [manifest]: "{}",
+      [bundle]: "export const version = 1;",
+    });
+    const date = (file: string, seconds: number) => fs.utimesSync(path.join(root, file), seconds, seconds);
+    const check = () => runMatrix({ root, matrix: path.join(root, "matrix"), jobs: 1, timeoutSeconds: 10 }, () => {
+      throw new Error("Matrix QA reached service startup with an invalid pack");
+    });
+    date(bundle, 100);
+    date(source, 200);
+    date(manifest, 100);
+    expect(await check()).toHaveProperty("refused", expect.stringContaining(source + " is newer than the agent pack. Run `pnpm cli qa rebuild`"));
+    date(manifest, 300);
+    writeFiles(root, { "apps/agent/dist/qa-packed-from": "/home/qa/.cache/alpha/eliza-pack/fixture" });
+    expect(await check()).toHaveProperty("refused", expect.stringContaining("`pnpm cli qa rebuild --pin-pack`"));
+    writeFiles(root, { [bundle]: "export const version = 2;", "apps/agent/test/example.test.ts": "" });
+    date(bundle, 300);
+    expect(agentPack(root)).toEqual({ built: 300_000, newer: undefined });
+    date(manifest, 100);
+    expect(agentPack(root)?.newer).toBe(source);
+    date(manifest, 300);
+    fs.unlinkSync(path.join(root, bundle));
+    expect(await check()).toHaveProperty("refused", expect.stringContaining("missing or incomplete"));
   });
 
   test("caches scripted-model passes by pack/harness/case hashes and maps changed files to matrix areas", () => {

@@ -12,6 +12,7 @@ import ai.alphacompute.ipc.IAlphaFilesActionSource;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteCallbackList;
@@ -117,6 +118,7 @@ public final class AlphaContextRegistryService extends Service {
     private ClientRegistration contextVisit;
     private long newestVisitNanos;
     private final Object appBarLock = new Object();
+    private final Handler appBarEvents = new Handler(Looper.getMainLooper());
     private ForegroundAppBarOwner foregroundAppBarOwner;
     private long newestAppBarTopSinceNanos;
 
@@ -587,11 +589,17 @@ public final class AlphaContextRegistryService extends Service {
     /** These signed visits affect the resting dock only. They grant no foreground observation. */
     private static boolean dockOnlyPackage(String owner) {
         return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner)
+            || AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(owner)
             || AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(owner);
     }
 
     public static boolean assistantOwnsRestingDock() {
         return AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(currentDockOwnerPackage());
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    public static boolean splitSheetOwnsRestingDock() {
+        return AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(currentDockOwnerPackage());
     }
 
     public static boolean cameraOwnsRestingDock() {
@@ -648,7 +656,8 @@ public final class AlphaContextRegistryService extends Service {
 
     private void notifyForegroundAppBarChanged() {
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            getMainExecutor().execute(() -> AlphaFloatingOverlayController.shared(this).onForegroundAppBarChanged());
+            var app = getApplicationContext();
+            appBarEvents.post(() -> AlphaFloatingOverlayController.shared(app).onForegroundAppBarChanged());
         }
     }
 

@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeipc.LocalAiJsonParser
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
@@ -98,6 +99,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -156,8 +158,17 @@ class AlphaWelcomeActivity : ComponentActivity() {
         setContent {
             val osState by viewModel.uiState.collectAsStateWithLifecycle()
             val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+            val session by viewModel.residentSession.collectAsStateWithLifecycle()
+            val provider = key(session) { session?.inferenceProvider?.collectAsStateWithLifecycle()?.value }
             val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
             val oobeState by viewModel.oobeState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(oobeState.step, oobeState.deviceBasics.networkConnected) {
+                if (oobeState.step == OobeStep.SIGN_IN && oobeState.deviceBasics.networkConnected &&
+                    !accountState.isSignedIn && accountState.emailSignIn.attemptId == null && !accountState.emailSignIn.busy) {
+                    viewModel.refreshAccountBilling()
+                }
+            }
 
             LaunchedEffect(
                 autoLaunched,
@@ -209,6 +220,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 }
                 AlphaWelcomeWizardScreen(
                     oobeState = oobeState,
+                    provider = provider,
                     accountState = accountState,
                     providerKeysState = providerKeysState,
                     localAiState = osState.localAi,
@@ -225,8 +237,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onPreviousStep = viewModel::previousOobeStep,
                     onGoToStep = viewModel::goToOobeStep,
                     onSkipSignIn = viewModel::skipOobeSignIn,
-                    onStartGoogleSignIn = viewModel::startGoogleSignIn,
+                    onStartGoogleSignIn = viewModel::startWelcomeGoogleSignIn,
                     onSendEmailCode = viewModel::sendEmailSignInCode,
+                    onRetrySms = viewModel::retrySmsCode,
                     onVerifyEmailCode = viewModel::verifyEmailSignInCode,
                     onCloseEmailForm = viewModel::closeEmailSignInForm,
                     onSelectAiOption = { option ->
@@ -238,8 +251,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                         }
                     },
                     onChoosePlan = { viewModel.chooseBillingPlan(it, reviewed) },
+                    onCheckPayment = { viewModel.checkPayment(reviewed) },
                     onOpenBillingPortal = { viewModel.openBillingPortal(reviewed) },
-                    onCheckPlan = viewModel::refreshAccountBilling,
+                    onRefreshAccount = viewModel::refreshAccountBilling,
                     onRedeemCode = { viewModel.redeemSubscriptionCode(it, reviewed, codeCurrent) },
                     onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, codeCurrent) },
                     onSelectLlmProvider = viewModel::selectByokLlmProvider,
@@ -290,8 +304,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                                 .putExtra(AlphaOobeContract.EXTRA_RESULT_NAV_MODE, navWireId)
                             setResult(Activity.RESULT_OK, resultIntent)
                             finish()
-                        } else {
-                            viewModel.completeOobeAndGoHome()
+                        } else if (viewModel.completeOobeAndGoHome()) {
                             finish()
                         }
                     },
@@ -337,6 +350,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
 @Composable
 private fun AlphaWelcomeWizardScreen(
     oobeState: OobeUiState,
+    provider: HostedInference?,
     accountState: AccountBillingUiState,
     providerKeysState: ProviderKeysUiState,
     localAiState: LocalAiState,
@@ -355,12 +369,14 @@ private fun AlphaWelcomeWizardScreen(
     onSkipSignIn: () -> Unit,
     onStartGoogleSignIn: () -> Unit,
     onSendEmailCode: (String) -> Unit,
+    onRetrySms: () -> Unit,
     onVerifyEmailCode: (String) -> Unit,
     onCloseEmailForm: () -> Unit,
     onSelectAiOption: (OobeAiOption) -> Unit,
     onChoosePlan: (String) -> Unit,
+    onCheckPayment: () -> Unit,
     onOpenBillingPortal: () -> Unit,
-    onCheckPlan: () -> Unit,
+    onRefreshAccount: () -> Unit,
     onRedeemCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -432,7 +448,9 @@ private fun AlphaWelcomeWizardScreen(
                         accountState = accountState,
                         onOpenWifiSettings = onOpenWifiSettings,
                         onStartGoogleSignIn = onStartGoogleSignIn,
+                        onRetrySignIn = onRefreshAccount,
                         onSendEmailCode = onSendEmailCode,
+                        onRetrySms = onRetrySms,
                         onVerifyEmailCode = onVerifyEmailCode,
                         onCloseEmailForm = onCloseEmailForm,
                         onContinueSignedIn = onNextStep,
@@ -447,8 +465,9 @@ private fun AlphaWelcomeWizardScreen(
                         onSelectAiOption = onSelectAiOption,
                         onGoToSignIn = { onGoToStep(OobeStep.SIGN_IN) },
                         onChoosePlan = onChoosePlan,
+                        onCheckPayment = onCheckPayment,
                         onOpenBillingPortal = onOpenBillingPortal,
-                        onCheckPlan = onCheckPlan,
+                        onCheckPlan = onRefreshAccount,
                         onRedeemCode = onRedeemCode,
                         onApplyReferralCode = onApplyReferralCode,
                         onSelectLlmProvider = onSelectLlmProvider,
@@ -486,6 +505,7 @@ private fun AlphaWelcomeWizardScreen(
                     )
                     OobeStep.ALL_SET -> AllSetStepContent(
                         oobeState = oobeState,
+                        provider = provider,
                         accountState = accountState,
                         providerKeysState = providerKeysState,
                         localAiState = localAiState,
@@ -593,12 +613,14 @@ private fun WelcomeStepContent(
                         textAlign = TextAlign.Center,
                     )
 
-                    Text(
-                        text = "Your private, agentic phone. Power Alpha with Alpha Cloud or your own API keys.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MutedText,
-                        textAlign = TextAlign.Center,
-                    )
+                    if (!oobeState.deviceBasics.networkConnected) {
+                        Text(
+                            text = "Connect to Wi-Fi to sign in, or finish setup offline.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MutedText,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
 
@@ -988,7 +1010,9 @@ private fun SignInStepContent(
     accountState: AccountBillingUiState,
     onOpenWifiSettings: () -> Unit,
     onStartGoogleSignIn: () -> Unit,
+    onRetrySignIn: () -> Unit,
     onSendEmailCode: (String) -> Unit,
+    onRetrySms: () -> Unit,
     onVerifyEmailCode: (String) -> Unit,
     onCloseEmailForm: () -> Unit,
     onContinueSignedIn: () -> Unit,
@@ -996,7 +1020,8 @@ private fun SignInStepContent(
     onBack: () -> Unit,
 ) {
     var emailInput by remember { mutableStateOf(accountState.emailSignIn.email) }
-    var otpCodeInput by remember { mutableStateOf("") }
+    val flow = accountState.emailSignIn
+    var otpCodeInput by remember(flow.attemptId, flow.secondFactorMethod, flow.awaitingCode) { mutableStateOf("") }
     val busy = accountState.busyAction != null || accountState.emailSignIn.busy
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1014,7 +1039,7 @@ private fun SignInStepContent(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Sign in to sync your Alpha Cloud plan, Gmail, and Calendar, or skip to use your own API keys.",
+                        text = "Sign in or create an Alpha account. You can also do this later.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedText,
                     )
@@ -1104,63 +1129,70 @@ private fun SignInStepContent(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = ComposeColor.White,
                                 )
-                                Text(
-                                    text = accountState.profile?.primaryContact
-                                        ?: accountState.signIn.userId
-                                        ?: "Active Alpha account",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MutedText,
-                                )
+                                accountState.profile?.primaryContact?.let { contact ->
+                                    Text(
+                                        text = contact,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MutedText,
+                                    )
+                                }
                             }
-                            StatusPill(label = "Active", tone = StatusTone.Ok)
                         }
                     }
                 }
             } else {
                 item {
                     ObsidianCardContainer {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Button(
-                                onClick = onStartGoogleSignIn,
-                                enabled = !busy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ComposeColor.White,
-                                    contentColor = OledBlack,
-                                ),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VerifiedUser,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sign in with Google", fontWeight = FontWeight.SemiBold)
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) signInOptions@ {
+                            if (flow.attemptId == null && !accountState.signIn.emailEnabled && !accountState.signIn.googleEnabled) {
+                                OutlinedButton(onClick = onRetrySignIn, enabled = !busy && !accountState.loading) {
+                                    Text("Retry sign-in")
+                                }
+                                return@signInOptions
                             }
+                            if (flow.attemptId == null) {
+                                Button(
+                                    onClick = onStartGoogleSignIn,
+                                    enabled = !busy && !accountState.loading && accountState.signIn.googleEnabled,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ComposeColor.White,
+                                        contentColor = OledBlack,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerifiedUser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Sign in with Google", fontWeight = FontWeight.SemiBold)
+                                }
 
-                            HorizontalDivider(color = HairlineBorder)
+                                HorizontalDivider(color = HairlineBorder)
+                            }
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Mail,
+                                    imageVector = if (flow.awaitingSecondFactor) Icons.Rounded.VerifiedUser else Icons.Rounded.Mail,
                                     contentDescription = null,
                                     tint = AlphaAccent,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = "Email verification code (OTP)",
+                                    text = if (flow.awaitingSecondFactor) "Verify your account" else "Continue with email",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = ComposeColor.White,
                                 )
                             }
 
-                            if (!accountState.emailSignIn.awaitingCode) {
+                            if (!flow.awaitingCode && !flow.needsSmsDelivery) {
                                 OutlinedTextField(
                                     value = emailInput,
                                     onValueChange = { emailInput = it },
@@ -1172,7 +1204,7 @@ private fun SignInStepContent(
                                 )
                                 OutlinedButton(
                                     onClick = { onSendEmailCode(emailInput) },
-                                    enabled = !busy && emailInput.isNotBlank(),
+                                    enabled = !busy && !accountState.loading && accountState.signIn.emailEnabled && emailInput.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     if (accountState.emailSignIn.busy) {
@@ -1184,37 +1216,16 @@ private fun SignInStepContent(
                                     }
                                 }
                             } else {
-                                val awaitingSecondFactor = accountState.emailSignIn.awaitingSecondFactor
-                                val promptText = if (awaitingSecondFactor) {
-                                    if (accountState.emailSignIn.secondFactorMethod == "sms") {
-                                        "Enter the SMS second-factor code sent to your phone."
-                                    } else {
-                                        "Enter your authenticator second-factor code."
-                                    }
-                                } else {
-                                    "Enter the verification code sent to ${accountState.emailSignIn.email}."
+                                if (flow.awaitingCode) {
+                                    OutlinedTextField(
+                                        value = otpCodeInput,
+                                        onValueChange = { otpCodeInput = it },
+                                        label = { Text(if (flow.awaitingSecondFactor) "Second-factor code" else "6-digit verification code") },
+                                        singleLine = true,
+                                        enabled = !busy,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
-                                Text(
-                                    text = promptText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MutedText,
-                                )
-                                OutlinedTextField(
-                                    value = otpCodeInput,
-                                    onValueChange = { otpCodeInput = it },
-                                    label = {
-                                        Text(
-                                            if (awaitingSecondFactor) {
-                                                "Second-factor code"
-                                            } else {
-                                                "6-digit verification code"
-                                            },
-                                        )
-                                    },
-                                    singleLine = true,
-                                    enabled = !busy,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1227,14 +1238,14 @@ private fun SignInStepContent(
                                         enabled = !busy,
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("Change email")
+                                        Text(if (flow.fromGoogle) "Cancel" else "Change email")
                                     }
                                     Button(
-                                        onClick = { onVerifyEmailCode(otpCodeInput) },
-                                        enabled = !busy && otpCodeInput.isNotBlank(),
+                                        onClick = { if (flow.needsSmsDelivery) onRetrySms() else onVerifyEmailCode(otpCodeInput) },
+                                        enabled = !busy && (flow.needsSmsDelivery || otpCodeInput.isNotBlank()),
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text(if (awaitingSecondFactor) "Confirm second factor" else "Verify code")
+                                        Text(if (flow.needsSmsDelivery) "Retry SMS" else "Verify code")
                                     }
                                 }
                             }
@@ -1253,11 +1264,12 @@ private fun SignInStepContent(
         }
 
         WizardBottomBar(
-            primaryLabel = if (accountState.isSignedIn) "Continue" else "Skip for now (use own API keys)",
+            primaryLabel = if (accountState.isSignedIn) "Continue" else "Skip for now",
             onPrimary = if (accountState.isSignedIn) onContinueSignedIn else onSkipForNow,
             secondaryLabel = "Back",
             onSecondary = onBack,
             primaryIsQuiet = !accountState.isSignedIn,
+            primaryEnabled = if (accountState.isSignedIn) !busy else accountState.canSkipSignIn,
         )
     }
 }
@@ -1271,6 +1283,7 @@ private fun PowerYourAiStepContent(
     onSelectAiOption: (OobeAiOption) -> Unit,
     onGoToSignIn: () -> Unit,
     onChoosePlan: (String) -> Unit,
+    onCheckPayment: () -> Unit,
     onOpenBillingPortal: () -> Unit,
     onCheckPlan: () -> Unit,
     onRedeemCode: (String) -> Unit,
@@ -1348,12 +1361,13 @@ private fun PowerYourAiStepContent(
                     icon = Icons.Rounded.Cloud,
                     title = "Alpha Cloud",
                     subtitle = when {
-                        accountState.plan != null ->
-                            "${accountState.plan.planDisplayName} - ${accountState.plan.usageLabel}"
-                        accountState.isSignedIn ->
-                            "Signed in to Alpha Cloud"
-                        else ->
-                            "Fastest frontier models & voice with zero API key setup"
+                        !accountState.isSignedIn -> "Chat and voice with your Alpha account"
+                        accountState.loading -> "Checking your plan…"
+                        accountState.needsCloudPlan && accountState.hasPlanChoices -> "Choose a plan or redeem a code to start chatting."
+                        accountState.needsCloudPlan -> "Redeem a code or refresh to check available plans."
+                        accountState.plan == null -> "Plan unavailable"
+                        accountState.plan.sponsoredInference && !accountState.plan.includedPlanUsage -> "Chat included"
+                        else -> "${accountState.plan.planDisplayName} · ${accountState.plan.usageLabel}"
                     },
                     badge = if (accountState.isSignedIn) "Signed in" else "Cloud",
                     badgeTone = if (accountState.isSignedIn) StatusTone.Ok else StatusTone.Active,
@@ -1369,28 +1383,19 @@ private fun PowerYourAiStepContent(
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            accountState.plan?.let { plan ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("Plan: ${plan.planDisplayName}", color = ComposeColor.White)
-                                    Text(
-                                        plan.usageLabel,
-                                        color = AlphaAccent,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-
                             accountState.plan?.personalComputeLabel?.let { Text(it, color = ComposeColor.White) }
                             accountState.checkoutNotice?.let { WizardNoticeCard(text = it, isError = false) }
-                            accountState.codeNotice?.let {
-                                WizardNoticeCard(text = it, isError = true)
-                                OutlinedButton(onClick = onCheckPlan) { Text("Refresh plan") }
+                            accountState.codeNotice?.let { WizardNoticeCard(text = it, isError = true) }
+                            if (accountState.canCheckPayment) {
+                                OutlinedButton(onClick = onCheckPayment) { Text("Check payment status") }
+                            } else if (accountState.codeNotice != null || (accountState.plan == null && !accountState.loading) ||
+                                (accountState.needsCloudPlan && !accountState.hasPlanChoices)) {
+                                OutlinedButton(onClick = onCheckPlan, enabled = !accountState.loading && accountState.busyAction == null) {
+                                    Text("Refresh plan")
+                                }
                             }
                             val plan = accountState.plan
-                            if (plan != null && !plan.lifetimePro && accountState.offers.isNotEmpty()) {
+                            if (plan != null && accountState.hasPlanChoices) {
                                 accountState.offers.take(3).forEach { offer ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1414,7 +1419,7 @@ private fun PowerYourAiStepContent(
                                             enabled = accountState.canChoosePlan(offer),
                                         ) {
                                             Text(when {
-                                                plan.planSource == "free" -> "Buy plan"
+                                                plan.planSource == "free" -> "Choose"
                                                 plan.subscriptionPlanKey == offer.key -> "Current plan"
                                                 else -> "Review change"
                                             })
@@ -1841,7 +1846,7 @@ private fun ConnectEssentialsStepContent(
                 }
             }
 
-            item {
+            if (oobeState.provisionMode) item {
                 ObsidianCardContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
@@ -1925,13 +1930,14 @@ private fun ConnectEssentialsStepContent(
 @Composable
 private fun AllSetStepContent(
     oobeState: OobeUiState,
+    provider: HostedInference?,
     accountState: AccountBillingUiState,
     providerKeysState: ProviderKeysUiState,
     localAiState: LocalAiState,
     onBack: () -> Unit,
     onFinishAndGoHome: () -> Unit,
 ) {
-    val engineSummary = configuredEngine(oobeState.selectedAiOption, accountState, providerKeysState, localAiState)
+    val engineSummary = configuredEngine(oobeState.selectedAiOption, accountState, providerKeysState, localAiState, provider)
 
     Column(
         modifier = Modifier
@@ -1972,10 +1978,11 @@ private fun AllSetStepContent(
             )
 
             Text(
-                text = if (engineSummary == null) {
-                    "You can use your phone now. Finish AI setup in Alpha OS Settings before asking Alpha for a reply."
-                } else {
-                    "Hold power or tap Ask Alpha on your home screen."
+                text = when {
+                    engineSummary != null -> "Hold power or tap Ask Alpha on your home screen."
+                    oobeState.selectedAiOption == OobeAiOption.ALPHA_CLOUD && accountState.needsCloudPlan ->
+                        "To use Alpha Cloud, choose a plan or redeem a code in Account & billing."
+                    else -> "You can finish AI setup later in Alpha OS Settings."
                 },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MutedText,
@@ -2001,8 +2008,10 @@ private fun AllSetStepContent(
                     )
                     HorizontalDivider(color = HairlineBorder)
                     SummaryKeyValueRow("Theme", oobeState.selectedTheme.displayName)
-                    HorizontalDivider(color = HairlineBorder)
-                    SummaryKeyValueRow("Navigation", oobeState.selectedNavMode.displayName)
+                    if (oobeState.provisionMode) {
+                        HorizontalDivider(color = HairlineBorder)
+                        SummaryKeyValueRow("Navigation", oobeState.selectedNavMode.displayName)
+                    }
                 }
             }
         }
@@ -2011,6 +2020,7 @@ private fun AllSetStepContent(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            oobeState.errorMessage?.let { WizardNoticeCard(text = it, isError = true) }
             Button(
                 onClick = onFinishAndGoHome,
                 modifier = Modifier
@@ -2167,6 +2177,7 @@ private fun WizardBottomBar(
     secondaryLabel: String,
     onSecondary: () -> Unit,
     primaryIsQuiet: Boolean = false,
+    primaryEnabled: Boolean = true,
 ) {
     Column(
         modifier = Modifier
@@ -2178,6 +2189,7 @@ private fun WizardBottomBar(
         if (primaryIsQuiet) {
             OutlinedButton(
                 onClick = onPrimary,
+                enabled = primaryEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),
@@ -2188,6 +2200,7 @@ private fun WizardBottomBar(
         } else {
             Button(
                 onClick = onPrimary,
+                enabled = primaryEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
@@ -2224,14 +2237,15 @@ internal fun configuredEngine(
     account: AccountBillingUiState,
     keys: ProviderKeysUiState,
     local: LocalAiState,
+    provider: HostedInference?,
 ): String? = when (option) {
     OobeAiOption.LOCAL_AI -> readyChatModel(local)?.displayName
     OobeAiOption.BYOK -> keys.savedLlm?.takeIf {
         keys.activeMode == LocalAiMode.OWN_KEY && keys.coreBridgeSynced && local.mode == LocalAiMode.OWN_KEY
     }?.let { "${it.providerLabel} (${it.model})" }
-    OobeAiOption.ALPHA_CLOUD -> if (account.isSignedIn && account.agentConnected && local.mode == LocalAiMode.CLOUD) {
-        account.plan?.planDisplayName ?: "Alpha Cloud"
-    } else null
+    OobeAiOption.ALPHA_CLOUD -> account.plan?.planDisplayName?.takeIf {
+        account.cloudChatReady && provider == HostedInference.CLOUD && local.mode == LocalAiMode.CLOUD
+    }
 }
 
 internal fun selectRecommendedLocalModel(models: List<LocalAiModelItem>): LocalAiModelItem? {

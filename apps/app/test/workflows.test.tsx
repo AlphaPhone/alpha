@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { workflowSha } from "@elizaos/plugin-workflow-client";
+import { validatePhoneWorkflowSpec, workflowSha } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -22,9 +22,10 @@ import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { ownerAt } from "../src/platform/owner.vibe";
 import { Time } from "../src/runtime/index.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
-import { DraftWords } from "../src/workflows/authoring.vibe";
+import { DraftWords, resolveDraft } from "../src/workflows/authoring.vibe";
 import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -35,7 +36,7 @@ import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, o
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { morningLoop, phoneSource } from "./fakes/digests.ts";
-import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
+import { editableStatement, nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
 
 underAct();
 afterEach(closeAll);
@@ -617,17 +618,502 @@ describe("Workflows", () => {
     }
   });
 
-const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"], area: ReturnType<typeof workflows.runtime>) => {
+const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.runtime>) => {
   await press("Add to Workflows");
   await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
   await press("More options");
   await press(/^Steps/);
 };
 
-  it('Writes a workflow, reviews it and saves it on the agent once (spec/app/workflows/builder.md, "Story: Write a workflow step by step"; "Story: Save a workflow on the agent once")', async () => {
+  it('Keeps a restored schedule until the owner chooses Manual when scheduling is no longer offered (spec/app/workflows/builder.md, "A timed draft needs a current offer or an explicit switch to Manual before a new save")', async () => {
+    const { world, alpha, area } = await launchWorkflows((scene) => { scene.workflows.catalogManualOnly = true; });
+    const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    const store = await area.runPromise(KeyValueStore.KeyValueStore);
+    const timed = {
+      version: 1, held: 4, name: "Morning plan", description: "",
+      trigger: { kind: "time", localTime: "07:15", timeZone: "America/New_York", days: [3] },
+      steps: [{ id: "step-2", kind: "Read", operation: "supplied_text", text: "Weekly plan" }],
+    };
+    await area.runPromise(store.set(key, JSON.stringify(timed)));
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.offer.status === "Loaded" && !state.schedules
+      && state.when.preset === "Custom" && state.when.hour === 7 && state.when.minute === 15);
+    expect(await area.runPromise(store.get(key))).toBe(JSON.stringify(timed));
+    expect(button("Review workflow")).toBeUndefined();
+    expect(button("Every day")).toBeUndefined();
+    expect(document.body.textContent).toContain("Scheduling is unavailable");
+    await press("Manual");
+    await until(alpha, area, Builder, (state) => state.when.preset === "Manual" && state.draft.sync === "Kept");
+    expect((await area.runPromise(DraftWords)).snapshot()).toMatchObject({ name: timed.name, steps: timed.steps });
+    await press("Review workflow");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Runs only when you start it.");
+    expect(world.workflows.saves.size).toBe(0);
+
+    // spec/app/workflows/builder.md, "A step is removed from the end, so no step loses what it reads"
+    await pressOnTop("Cancel");
+    await until(alpha, area, Builder, (state) => !state.review.showing);
+    await write("Text", "New input after reopening");
+    await press("Add step");
+    await until(alpha, area, Builder, (state) => state.steps.length === 2 && state.draft.sync === "Kept");
+    await press("Review workflow");
+    await pressOnTop("Save workflow");
+    await until(alpha, area, Builder, (state) => state.save.attempt.id > 0 && !state.save.live);
+    expect(world.workflows.created.map((flow) => flow.name)).toEqual([timed.name]);
+  });
+
+  // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+  function statementWorld() {
+    const world = scene();
+    const original = editableStatement(world.workflows);
+    return { world, original };
+  }
+
+  async function selectRoutine(alpha: Alpha, area: ReturnType<typeof workflows.runtime>, name: string) {
+    await choose(name);
+    await until(alpha, area, Sheet, (state) => state.history.status === "Loaded");
+    await until(alpha, area, Runs, (state) => state.reading.status === "Loaded");
+    await until(alpha, area, Definition, (state) => state.detail.status === "Loaded");
+  }
+
+  async function statementPage(world: Scene, restart = false) {
+    const mounted = restart ? await open(world, only("home", "notice", "view:Workflows")) : await openWorkflowsMount(world);
+    const { alpha } = mounted;
+    const area = workflows.runtime(alpha);
+    await until(alpha, area, Listing, (state) => state.list.status === "Loaded" && state.complete);
+    if (world.workflows.statement.removed) {
+      await press("Filter workflows");
+      await pressOnTop("Removed");
+      await pressOnTop("Done");
+    }
+    await selectRoutine(alpha, area, world.workflows.statement.name);
+    const key = "alpha/workflows/draft/" + encodeURIComponent(await area.runPromise(ownerAt()));
+    return { ...mounted, world, area, key, store: area.runSync(KeyValueStore.KeyValueStore) };
+  }
+
+  type StatementPage = Awaited<ReturnType<typeof statementPage>>;
+  const revised = "Revised monthly statement";
+  const readSlot = ({ area, key, store }: StatementPage, suffix = "") => area.runPromise(store.get(key + suffix));
+
+  async function openStatementEditor({ alpha, area }: StatementPage, status: "Loaded" | "Failed" = "Loaded") {
+    await press("Edit steps");
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === status);
+  }
+
+  async function changedStatement() {
+    const { world, original } = statementWorld();
+    const page = await statementPage(world);
+    await openStatementEditor(page);
+    expect(page.area.runSync(DraftWords).snapshot()).toMatchObject({ name: original.name, steps: original.steps });
+    await write("Name", revised);
+    await until(page.alpha, page.area, Builder, (state) => state.name === revised.length && state.draft.sync === "Kept");
+    return page;
+  }
+
+  async function sendEdit({ alpha, area }: StatementPage) {
+    await press("Review workflow");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain(revised);
+    await pressOnTop("Save workflow");
+    await until(alpha, area, Builder, (state) => state.save.attempt.id > 0 && !state.save.live);
+  }
+
+  it("updates only the reviewed routine and opens the edited version from the refreshed detail", async () => {
+    // spec/app/workflows/builder.md, "Confirming records the save of what was shown, on the version read, and sends it once"
+    const page = await changedStatement();
+    const host = page.world.workflows;
+    const neighbor = { ...host.statement, id: "neighbor", name: "Neighbor" };
+    host.created.push({ ...neighbor });
+    const { id, versionId } = host.statement;
+    await write("Text", "Second instruction");
+    await press("Add step");
+    await until(page.alpha, page.area, Builder, (state) => state.steps.length === 2 && state.draft.sync === "Kept");
+    await sendEdit(page);
+    expect(host.phoneWrites).toMatchObject([{ target: id, body: {
+      expectedVersionId: versionId, spec: { name: revised, steps: [{ id: "source", text: "Reviewed statement text" }, { text: "Second instruction" }] },
+    } }]);
+    expect(host.created).toEqual([neighbor]);
+    expect(host.statement).toMatchObject({ id, name: revised });
+    expect(host.statement.versionId).not.toBe(versionId);
+    expect([await readSlot(page), await readSlot(page, "/submit")]).toEqual([undefined, undefined]);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(button("Edit steps")).toBeDefined();
+      expect(document.body.textContent).toContain(revised);
+    });
+    await openStatementEditor(page);
+    expect(page.area.runSync(DraftWords).snapshot().steps).toHaveLength(2);
+  });
+
+  it("backing out of untouched remote steps leaves Add to Workflows empty", async () => {
+    // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+    const page = await statementPage(statementWorld().world);
+    const { alpha, area } = page;
+    await openStatementEditor(page);
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    expect(button("Edit steps")).toBeDefined();
+    expect(await readSlot(page)).toBeUndefined();
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ name: "", steps: [] });
+  });
+
+  it("reserves an emptied edit for its original version until the owner discards it", async () => {
+    // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+    const { world, original } = statementWorld();
+    const { statement, created } = world.workflows;
+    const target = { workflowId: statement.id, versionId: statement.versionId };
+    const neighbor = { ...original, name: "Another statement" };
+    created.push({ ...statement, id: "another", versionId: "another-v1", name: neighbor.name,
+      metadata: { elizaPhoneWorkflowSpec: JSON.stringify(neighbor) } });
+    const page = await statementPage(world);
+    const { alpha, area } = page;
+    const leave = async () => {
+      await drawn(() => alpha.back());
+      await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    };
+    const addOptions = async () => {
+      await leave();
+      await press("Add to Workflows");
+      await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+      if (button("More options")) await press("More options");
+    };
+
+    await openStatementEditor(page);
+    await press("Remove last step");
+    await until(alpha, area, Builder, (state) => state.steps.length === 0 && state.draft.sync === "Kept");
+    await write("Name", "");
+    await until(alpha, area, Builder, (state) => state.name === 0 && state.when.preset === "Manual" && state.draft.sync === "Kept");
+    const blank = { target, name: "", steps: [] };
+    const saved = await readSlot(page);
+    if (saved === undefined) throw new Error("Empty edit lost its target");
+    expect(JSON.parse(saved)).toMatchObject({ ...blank, trigger: { kind: "manual" } });
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject(blank);
+    await addOptions();
+    const blocked = "Save or discard your other draft first.";
+    expect(document.body.textContent).toContain(blocked);
+    expect(button(/^Steps/)).toBeUndefined();
+    await leave();
+    await selectRoutine(alpha, area, neighbor.name);
+    expect(document.body.textContent).toContain(blocked);
+    expect(button("Edit steps")).toBeUndefined();
+    expect(await readSlot(page)).toBe(saved);
+
+    await leave();
+    delete statement.metadata;
+    await selectRoutine(alpha, area, statement.name);
+    await press("Review saved draft");
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Failed");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ ...blank, target });
+    expect(button("Review workflow")).toBeUndefined();
+    expect(button("Discard draft")).toBeDefined();
+    expect(await readSlot(page)).toBe(saved);
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    editableStatement(world.workflows);
+    await leave();
+    await area.runPromise(page.store.remove(page.key));
+    statement.versionId = "monthly-statement-v4";
+    await selectRoutine(alpha, area, statement.name);
+    await openStatementEditor(page, "Failed");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ ...blank, editProblem: "changed" });
+    expect(document.body.textContent).toContain("This workflow changed. Your draft is still on this phone.");
+    expect(button("Review workflow")).toBeUndefined();
+    expect(await readSlot(page)).toBeUndefined();
+
+    // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
+    await press("Discard draft");
+    await until(alpha, area, Builder, (state) => state.discarding);
+    expect(area.runSync(DraftWords).snapshot().target).toEqual(target);
+    await press("Confirm discard");
+    await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Kept");
+    await addOptions();
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.workflow === 0 && state.offer.status === "Loaded");
+    expect(area.runSync(DraftWords).snapshot().target).toBeUndefined();
+    expect(world.workflows.phoneWrites).toEqual([]);
+  });
+
+  it("takes a newer edit after a discard conflict only on the original workflow", async () => {
+    // spec/app/workflows/builder.md, "When another window saved the draft meanwhile, the owner keeps theirs or takes the saved one"
+    const page = await changedStatement();
+    const { alpha, area, world, key, store } = page;
+    const { statement, created, phoneWrites } = world.workflows;
+    const target = { workflowId: statement.id, versionId: statement.versionId };
+    const toList = async () => {
+      await drawn(() => alpha.back());
+      await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    };
+    await press("Discard draft");
+    await until(alpha, area, Builder, (state) => state.discarding);
+    // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
+    const request = "Press Confirm discard";
+    const editor = screenShown("workflows", 1, false, true, false, request);
+    const visit = screenVisit(editor, request);
+    const confirm = { type: "screen_press", label: "Confirm discard" } as const;
+    expect(screenRunNow(confirm, false, visit)).toBe("ControlNotRun");
+    expect(screenRunNow(confirm, true, visit)).toBe("ControlNotRun");
+    expect(editor?.description.controls.find(({ label }) => label === confirm.label)).toMatchObject({ role: "button", disabled: true });
+    const prior = await readSlot(page);
+    if (prior === undefined) throw new Error("First discard tap lost the edited draft");
+    const original = JSON.parse(prior) as { held: number };
+    expect(original).toMatchObject({ name: revised, target });
+    const newer = { name: "Other window statement", held: original.held + 1, target,
+      steps: [{ id: "second", kind: "Read", operation: "supplied_text", text: "Other window instruction" }] };
+    const bytes = JSON.stringify({ ...original, ...newer });
+    await area.runPromise(store.set(key, bytes));
+    await press("Confirm discard");
+    await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Conflicted");
+    expect(await readSlot(page)).toBe(bytes);
+
+    await toList();
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded" && state.draft.sync === "Conflicted");
+    expect(button("Review workflow")).toBeUndefined();
+    await press("Take saved");
+    await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Kept");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ name: "", steps: [] });
+    expect(await readSlot(page)).toBe(bytes);
+    expect(await readSlot(page, "/submit")).toBeUndefined();
+
+    await toList();
+    await selectRoutine(alpha, area, statement.name);
+    await openStatementEditor(page);
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject(newer);
+    expect(button("Review workflow")).toBeDefined();
+    expect(await readSlot(page)).toBe(bytes);
+    expect(phoneWrites).toEqual([]);
+    expect(created).toEqual([]);
+  });
+
+  it.each(["entry", "review", "confirmation", "handoff"])("does not replace steps during a run discovered at %s", async (gate) => {
+    // spec/app/workflows/builder.md, "Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished"
+    const page = gate === "entry" ? await statementPage(statementWorld().world) : await changedStatement();
+    const { alpha, area, world } = page;
+    if (gate === "confirmation") await press("Review workflow");
+    world.workflows.run = true;
+    world.workflows.stage = "Running";
+    if (gate === "handoff") {
+      await sendEdit(page);
+      expect(await readSlot(page)).toContain(revised);
+    } else {
+      await drawn(() => area.runPromise(Runs.use((machine) => machine.send({ type: "readLatest" }))));
+      await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+      expect(button(gate === "entry" ? "Edit steps" : gate === "review" ? "Review workflow" : "Save workflow")).toBeUndefined();
+      if (gate === "confirmation") expect(button("Cancel")).toBeDefined();
+    }
+    expect(world.workflows.phoneWrites).toEqual([]);
+  });
+
+  it("preserves a rejected edit and offers discard instead of rebasing across a version change", async () => {
+    // spec/app/workflows/builder.md, "The agent's answer settles the save: saved clears the draft, refused (a newer version, or an operation no longer offered) unlocks it"
+    const page = await changedStatement();
+    const { world } = page;
+    const host = world.workflows;
+    const original = await readSlot(page);
+    const before = host.statement.versionId;
+    host.beforePhoneWrite = () => {
+      host.statement.versionId = "newer-version";
+      return undefined;
+    };
+    await sendEdit(page);
+    expect(host.phoneWrites).toMatchObject([{ target: host.statement.id, body: { expectedVersionId: before } }]);
+    expect(host.saves.size).toBe(0);
+    expect(await readSlot(page)).toBe(original);
+    await page.close();
+    const reopened = await statementPage(world, true);
+    await openStatementEditor(reopened, "Failed");
+    expect(button("Review workflow")).toBeUndefined();
+    expect(await readSlot(reopened)).toBe(original);
+    await press("Discard draft");
+    await press("Confirm discard");
+    await vi.waitFor(async () => expect(await readSlot(reopened)).not.toBe(original));
+    expect(host.phoneWrites).toHaveLength(1);
+  });
+
+  it.each(["applied", "missing", "removed", "unsupported"])("checks a pending step edit through restart and reuses only its reviewed mutation (%s)", async (answer) => {
+    // spec/app/workflows/builder.md, "A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked"
+    const page = await changedStatement();
+    const host = page.world.workflows;
+    const unavailable = () => Response.json({}, { status: 503 });
+    if (answer === "applied") host.beforeSaveReply = (stage, reply) => Promise.resolve(stage === "save" ? unavailable() : reply);
+    else host.beforePhoneWrite = () => host.phoneWrites.length === 1 ? unavailable() : undefined;
+    await sendEdit(page);
+    const sent = host.phoneWrites[0];
+    expect(sent).toMatchObject({ target: host.statement.id, body: { expectedVersionId: "monthly-statement-v3" } });
+    const pending = await readSlot(page, "/submit");
+    if (!pending) throw new Error("Lost the submitted edit");
+    expect(JSON.parse(pending)).toMatchObject({ expected: { workflowId: host.statement.id, versionId: "monthly-statement-v3", mutationId: sent?.body.mutationId } });
+    await page.close();
+    if (answer === "removed") {
+      host.statement.removed = true;
+      host.statement.triggerCleanup = "complete";
+    }
+    if (answer === "unsupported") delete host.statement.metadata;
+    const reopened = await statementPage(page.world, true);
+    const { alpha, area } = reopened;
+    const recovering = answer === "removed" || answer === "unsupported";
+    await press(recovering ? "Review saved draft" : "Edit steps");
+    await until(alpha, area, Builder, (state) => state.open && state.save.attempt.outcome === "Sent" && !state.save.live);
+    expect(host.phoneWrites).toHaveLength(1);
+    expect(button("Review workflow")).toBeUndefined();
+    expect(button("Discard draft")).toBeUndefined();
+    expect(await readSlot(reopened, "/submit")).toBe(pending);
+    await press("Check save");
+    if (recovering) {
+      await until(alpha, area, Builder, (state) => state.save.record.status === "Loaded");
+      expect(button("Review the same save")).toBeUndefined();
+      if (answer === "unsupported") await press("Allow a different save");
+      await until(alpha, area, Builder, (state) => !state.save.offered && state.offer.status === "Failed");
+      expect(button("Remove last step")).toBeUndefined();
+      expect(await readSlot(reopened)).toContain(revised);
+      await press("Discard draft");
+      await press("Confirm discard");
+      await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Kept");
+      expect(button("Review saved draft")).toBeUndefined();
+      expect(await readSlot(reopened, "/submit")).toBeUndefined();
+      expect(host.phoneWrites).toEqual([sent]);
+      return;
+    }
+    if (answer === "missing") {
+      await until(alpha, area, Builder, (state) => state.save.offered);
+      await press("Review the same save");
+      expect(host.phoneWrites).toHaveLength(1);
+      await pressOnTop("Send again");
+    }
+    await until(alpha, area, Builder, (state) => state.saved === 1 && !state.open);
+    expect(host.phoneWrites).toEqual(answer === "missing" ? [sent, sent] : [sent]);
+    expect(host.created).toEqual([]);
+    expect(host.saves.size).toBe(1);
+    expect(await readSlot(reopened, "/submit")).toBeUndefined();
+  });
+
+  it("keeps a draft bound to another saved routine instead of redirecting it", async () => {
+    // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+    const page = await statementPage(statementWorld().world);
+    const raw = JSON.stringify({ ...editableStatement(page.world.workflows), held: 3, target: { workflowId: "other", versionId: "other-v1" } });
+    await page.area.runPromise(page.store.set(page.key, raw));
+    await openStatementEditor(page, "Failed");
+    expect(await readSlot(page)).toBe(raw);
+    expect(button("Review workflow")).toBeUndefined();
+    expect(page.world.workflows.phoneWrites).toHaveLength(0);
+  });
+
+  it("drops an in-flight saved routine read after the paired account changes", async () => {
+    // spec/app/workflows/builder.md, "When another owner signs in, the builder shows that owner's own slot, and a save of the previous owner is let go"
+    const page = await statementPage(statementWorld().world);
+    page.world.workflows.beforeStatementRead = () => {
+      page.world.notes.ownerIdentity = "editor-other-account";
+      return Promise.resolve();
+    };
+    await openStatementEditor(page, "Failed");
+    expect(page.area.runSync(DraftWords).snapshot().steps).toHaveLength(0);
+    expect(await readSlot(page)).toBeUndefined();
+  });
+
+  async function launchSteps() {
     const { world, alpha, area } = await launchWorkflows();
     await openStepsBuilder(alpha, area);
     await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
+    return { world, alpha, area };
+  }
+
+  async function keptStep(name: string, text: string) {
+    const { world, alpha, area } = await launchSteps();
+    await write("Name", name);
+    await write("Text", text);
+    await press("Add step");
+    await until(alpha, area, Builder, (state) => state.steps.length === 1 && state.draft.sync === "Kept");
+    const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    return { world, alpha, area, key, store: area.runSync(KeyValueStore.KeyValueStore) };
+  }
+
+  // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
+  it("keeps the slot for a schedule alone until the owner confirms discard", async () => {
+    // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
+    const { alpha, area } = await launchSteps();
+    await press("Custom");
+    await until(alpha, area, Builder, (state) => state.when.preset === "Custom" && state.draft.sync === "Kept");
+    await press("Discard draft");
+    await until(alpha, area, Builder, (state) => state.discarding && state.when.preset === "Custom");
+    await press("Confirm discard");
+    await until(alpha, area, Builder, (state) => !state.discarding && state.when.preset === "Manual" && state.draft.sync === "Kept");
+    expect(button("Discard draft")).toBeUndefined();
+  });
+
+  it.each(["account", "agent", "replaced", "missing", "edit account", "edit replaced"])("withholds a workflow save when the submission changes before dispatch (%s)", async (change) => {
+    // spec/app/workflows/builder.md, "Confirming records the save of what was shown, on the version read, and sends it once"
+    const { world, alpha, area, key, store } = change.startsWith("edit ") ? await changedStatement() : await keptStep("Reviewed draft", "Private input");
+    const submit = key + "/submit";
+    const draft = await area.runPromise(store.get(key));
+    let foreign = JSON.stringify({ id: 1, expected: { mutationId: "other", specDigest: "another", compilerRevision: "new" } });
+    const set = store.set;
+    const writeReceipt = vi.spyOn(store, "set").mockImplementation((slot, value) => {
+      if (slot !== submit) return set(slot, value);
+      if (change === "missing") return Effect.void;
+      if (change === "edit replaced") {
+        if (typeof value !== "string") throw new Error("Expected a saved workflow submission");
+        const saved = JSON.parse(value) as { expected: Record<string, unknown> };
+        foreign = JSON.stringify({ ...saved, expected: { ...saved.expected, workflowId: "foreign-row" } });
+      }
+      if (change.endsWith("replaced")) return set(slot, foreign);
+      return Effect.andThen(set(slot, value), Effect.sync(() => {
+        if (change === "agent") world.notes.owner = "second-agent";
+        else world.notes.ownerIdentity = "second-owner";
+      }));
+    });
+    try {
+      await press("Review workflow");
+      await pressOnTop("Save workflow");
+      await until(alpha, area, Builder, (state) => state.save.attempt.id === 1 && !state.save.live);
+      expect(writeReceipt).toHaveBeenCalledWith(submit, expect.any(String));
+    } finally {
+      writeReceipt.mockRestore();
+    }
+    expect(world.workflows.saves.size).toBe(0);
+    expect(world.workflows.created).toEqual([]);
+    expect(await area.runPromise(store.get(key))).toBe(draft);
+    const receipt = await area.runPromise(store.get(submit));
+    expect(world.workflows.phoneWrites).toEqual([]);
+    if (change.endsWith("replaced")) expect(receipt).toBe(foreign);
+    else if (change === "missing") expect(receipt).toBeUndefined();
+    else expect(receipt).toContain("mutationId");
+    expect(button("Check save")).toBeDefined();
+  });
+
+  // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
+  it.each(["revision", "content after check", "same-number receipt"])("keeps another window's copy when a save answer arrives (%s)", async (changed) => {
+    const { world, alpha, area, key, store } = await keptStep("First draft", "First input");
+    const original = await area.runPromise(store.get(key));
+    if (original === undefined) throw new Error("Draft missing");
+    const prior = JSON.parse(original) as { held: number };
+    const replacement = changed === "revision" ? JSON.stringify({ ...prior, held: prior.held + 1 })
+      : changed === "content after check" ? JSON.stringify({ ...prior, name: "Other window" }) : original;
+    const other = JSON.stringify({ id: 1, expected: { mutationId: "f764ce5a-bf6c-425d-a2d2-c1dcc2f7886c", specDigest: "c".repeat(64), compilerRevision: "fake-compiler-1" } });
+    world.workflows.beforeSaveReply = async (stage, reply) => {
+      if (stage === "save" && changed === "content after check") return Response.json({}, { status: 503 });
+      if (changed === "same-number receipt") await area.runPromise(store.set(key + "/submit", other));
+      else await area.runPromise(store.set(key, replacement));
+      return reply;
+    };
+    await press("Review workflow");
+    await pressOnTop("Save workflow");
+    if (changed === "content after check") {
+      await until(alpha, area, Builder, (state) => state.save.attempt.outcome === "Sent" && !state.save.live);
+      await press("Check save");
+    }
+    await until(alpha, area, Builder, (state) => state.saved === 1);
+    expect((await area.runPromise(Builder.use((machine) => machine.get()))).draft.sync).toBe("Kept");
+    expect(await area.runPromise(store.get(key))).toBe(replacement);
+    expect(await area.runPromise(store.get(key + "/submit"))).toBe(changed === "same-number receipt" ? other : undefined);
+    expect(world.workflows.saves.size).toBe(1);
+  });
+
+  it('Writes a workflow, reviews it and saves it on the agent once (spec/app/workflows/builder.md, "Story: Write a workflow step by step"; "Story: Save a workflow on the agent once")', async () => {
+    const { world, alpha, area } = await launchSteps();
 
     await write("Name", "Water the plants");
     // spec/app/workflows/steps.md, "Story: Describe a step"
@@ -647,11 +1133,21 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Builder, (state) => !state.review.showing);
     expect(world.workflows.created).toEqual([]);
 
+    const key = "alpha/workflows/draft/" + encodeURIComponent(await area.runPromise(ownerAt()));
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    let submitted: string | undefined;
+    world.workflows.beforeSaveReply = async (stage, reply) => {
+      if (stage === "save") submitted = await area.runPromise(store.get(key + "/submit"));
+      return reply;
+    };
     await press("Review workflow");
     await pressOnTop("Save workflow");
     await until(alpha, area, Builder, (state) => state.saved === 1);
+    expect((await area.runPromise(Builder.use((machine) => machine.get()))).draft.sync).toBe("Kept");
     expect(world.workflows.created.map((one) => ({ name: one.name, active: one.active }))).toEqual([{ name: "Water the plants", active: false }]);
     expect(world.workflows.saves.size).toBe(1);
+    expect(await area.runPromise(store.get(key))).toBeUndefined();
+    expect(await area.runPromise(store.get(key + "/submit"))).toBeUndefined();
 
     await drawn(() => alpha.back());
     await until(alpha, area, Listing, (state) => state.list.status === "Loaded" && state.place.tag === "ListingRows");
@@ -659,6 +1155,31 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
       await drawn(() => undefined);
       expect(visible("Monthly statement", "Water the plants")).toEqual(["Monthly statement", "Water the plants"]);
     }, { timeout: 15_000 });
+
+    // spec/app/workflows/builder.md, "Each save is applied at most once: a draft is cleared once per save the agent applied"
+    if (submitted === undefined) throw new Error("Missing save submission");
+    await area.runPromise(store.set(key + "/submit", submitted));
+    let available = false;
+    world.workflows.beforeSaveReply = (stage, reply) =>
+      Promise.resolve(stage === "check" && !available ? Response.json({}, { status: 503 }) : reply);
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    if (button("More options")) await press("More options");
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status !== "Loading");
+    expect(await area.runPromise(store.get(key + "/submit"))).toBe(submitted);
+    expect(document.body.textContent).toContain("Options unavailable");
+    available = true;
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status !== "Loading");
+    expect(await area.runPromise(store.get(key + "/submit"))).toBeUndefined();
+    expect(await area.runPromise(store.get(key))).toBeUndefined();
+    expect(world.workflows.saves.size).toBe(1);
+    await write("Name", "Next draft");
+    await until(alpha, area, Builder, (state) => state.name > 0 && state.draft.sync === "Kept");
+    expect(await area.runPromise(store.get(key))).toContain("Next draft");
   });
 
   it('Removes a workflow only after its review, keeps its history, and restores it (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
@@ -809,13 +1330,53 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
   });
 
   it('Computes unfinished draft state and exposes Conflicted recovery controls in Authoring (spec/app/workflows/builder.md, "Story: Keep the draft on the phone")', async () => {
-    const { alpha, area } = await launchWorkflows();
-    await openStepsBuilder(alpha, area);
-    await until(alpha, area, Builder, (state) => state.open);
+    const { alpha, area } = await launchSteps();
     expect(button("Review workflow")).toBeUndefined();
 
-    const draft = await area.runPromise(Effect.flatMap(DraftWords, (words) => words.view()));
-    expect(draft.owner).toBeGreaterThanOrEqual(0);
+    // spec/app/workflows/builder.md, "When another window saved the draft meanwhile, the owner keeps theirs or takes the saved one"
+    const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    const store = await area.runPromise(KeyValueStore.KeyValueStore);
+    const remote = {
+      version: 1, held: 17, name: "Saved elsewhere", description: "",
+      trigger: { kind: "time", localTime: "07:15", timeZone: "America/New_York", days: [3] },
+      steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Morning" }],
+    };
+    await area.runPromise(store.set(key, JSON.stringify(remote)));
+    await write("Name", "Local");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Conflicted");
+    expect(button("Keep mine")).toBeDefined();
+    expect(button("Take saved")).toBeDefined();
+    const words = await area.runPromise(DraftWords);
+    for (const invalid of ["{", JSON.stringify({ ...remote, held: 16 })]) {
+      await area.runPromise(store.set(key, invalid));
+      await area.runPromise(resolveDraft("takeSaved"));
+      expect(words.snapshot().name).toBe("Local");
+      expect((await area.runPromise(Effect.flatMap(Builder, (machine) => machine.get()))).draft.sync).toBe("Conflicted");
+    }
+
+    await area.runPromise(store.set(key, JSON.stringify(remote)));
+    await press("Take saved");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Kept" && state.name === remote.name.length
+      && state.steps.length === 1 && state.when.preset === "Custom" && state.when.hour === 7 && state.when.minute === 15);
+    expect(words.snapshot()).toMatchObject({ name: remote.name, steps: remote.steps, zone: remote.trigger.timeZone, held: remote.held });
+    expect(button("Take saved")).toBeUndefined();
+
+    // spec/app/workflows/builder.md, "The draft is kept on the phone after each change, one write at a time, and only the newest write's answer counts"
+    const { held, ...spec } = remote;
+    const pending = JSON.stringify({ id: 1, held, expected: {
+      mutationId: "696fe827-5223-4752-8e84-b3d9939e6249", specDigest: await Effect.runPromise(workflowSha(spec)), compilerRevision: "fake-compiler-1",
+    } });
+    await area.runPromise(store.set(key + "/submit", pending));
+    const before = await area.runPromise(Builder.use((machine) => machine.get()));
+    await write("Name", "Later local edit");
+    await until(alpha, area, Builder, (state) => state.write > before.write && state.draft.sync !== "Saving");
+    expect(await area.runPromise(store.get(key))).toBe(JSON.stringify(remote));
+    expect(await area.runPromise(store.get(key + "/submit"))).toBe(pending);
+    expect(words.snapshot().name).toBe("Later local edit");
+    await area.runPromise(store.remove(key + "/submit"));
+    await press("Retry keeping draft");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Kept");
+    expect(await area.runPromise(store.get(key))).toContain("Later local edit");
   });
 
   // spec/app/workflows/request.md, "The owner can let go of a request only once its record was checked, and it is then never sent again"; spec/app/workflows/runs.md, "Story: Run a workflow now"; spec/app/workflows/index.md, "A change offered again is reviewed again before the same request is sent, or let go once its record was read"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
@@ -885,7 +1446,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
         if (next.offer.status === "Loading") {
           yield* m.send({
             type: "offerRead", ticket: next.offer.ticket, ok: true, speaks: false, reminders: false, runDay: false, schedules: false, generates: false,
-            steps: [], name: 0, when: next.when,
+            submitted: false, stale: false, fromRemote: false, steps: [], name: 0, when: next.when,
           });
         }
       })));
@@ -898,7 +1459,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await area.runPromise(Effect.flatMap(Builder, (m) => Effect.all([
       m.send({ type: "reviewSave", unfinished: false }),
       m.send({ type: "confirmSave", unfinished: false }),
-      m.send({ type: "saveUnanswered" }),
+      m.send({ type: "saveUnanswered", id: 1 }),
     ])));
     await until(alpha, area, Builder, (state) => state.save.attempt.outcome === "Sent" && !state.save.live);
     await press("Check save");
@@ -1017,42 +1578,198 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(after.steps.includes("view:Workflows")).toBe(false);
   });
 
-  // spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"
-  it('Adopts an earlier Alpha workflow draft once, clears its slot after readback, and never overwrites a kept draft (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+  async function reopenSteps(alpha: Alpha, area: ReturnType<typeof workflows.runtime>) {
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    await press(/^Steps/);
+  }
+
+  async function expectUnavailableSteps(alpha: Alpha, area: ReturnType<typeof workflows.runtime>, ...mocks: { mockRestore(): void }[]) {
+    try {
+      await openStepsBuilder(alpha, area);
+      await until(alpha, area, Builder, (state) => state.open && state.offer.status !== "Loading");
+      expect(document.body.textContent).toContain("Options unavailable");
+    } finally {
+      for (const mock of mocks) mock.mockRestore();
+    }
+  }
+
+  async function earlierDraftSlot() {
     const world = scene();
     world.phone = true;
     const identity = await Effect.runPromise(workflowSha(["https://device.alpha.invalid", world.notes.ownerIdentity, world.notes.owner]));
     const slot = `workflow-draft:v1:${identity}`;
-    const earlierSpec = {
+    const earlierSpec = await Effect.runPromise(validatePhoneWorkflowSpec({
       version: 1,
       name: "Morning note",
       description: "",
       trigger: { kind: "manual" },
       steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }],
+    }));
+    return { world, identity, slot, earlierSpec };
+  }
+
+  async function openEarlierDraft(world: Scene, name: string) {
+    const first = await onList(world);
+    await openStepsBuilder(first.alpha, first.area);
+    await until(first.alpha, first.area, Builder, (state) => state.offer.status === "Loaded" && state.name === name.length && state.steps.length === 1);
+    return first;
+  }
+
+  // spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"
+  // spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
+  it("keeps an imported draft retired after saving it when cleanup of its old slot failed", async () => {
+    // spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
+    const { world, identity, slot } = await earlierDraftSlot();
+    const spec = {
+      version: 1, name: "Early plan", description: "",
+      trigger: { kind: "time", localTime: "07:15", timeZone: "America/New_York", days: [1, 5] },
+      steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Check the plants" }],
     };
+    const prior = JSON.stringify({ format: 1, identity, spec });
+    world.platform.earlier.set(slot, prior);
+    const { alpha, area } = await onList(world);
+    const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const cleanup = vi.spyOn(world.platform.earlier, "delete").mockReturnValueOnce(false);
+    try {
+      await openStepsBuilder(alpha, area);
+      await until(alpha, area, Builder, (state) => state.offer.status === "Loaded" && state.steps.length === 1);
+      expect(cleanup).toHaveBeenCalledWith(slot);
+    } finally {
+      cleanup.mockRestore();
+    }
+    expect(world.platform.earlier.get(slot)).toBe(prior);
+    await press("Review workflow");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Monday, Friday at 07:15 in America/New_York");
+    await pressOnTop("Save workflow");
+    await until(alpha, area, Builder, (state) => state.saved === 1 && !state.open);
+    expect(await area.runPromise(store.get(key))).toBeUndefined();
+    expect(await area.runPromise(store.get(key + "/adopted"))).toBe(await Effect.runPromise(workflowSha(prior)));
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded");
+    expect((await area.runPromise(DraftWords)).snapshot()).toMatchObject({ name: "", steps: [] });
+    expect(await area.runPromise(store.get(key))).toBeUndefined();
+    expect(world.platform.earlier.has(slot)).toBe(false);
+    expect(world.workflows.saves.size).toBe(1);
+  });
+
+  // spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"
+  it.each(["read", "receipt", "draft", "older draft only", "adoption receipt"])("resumes a submitted workflow after an interrupted migration (%s)", async (interrupted) => {
+    const { world, identity, slot } = await earlierDraftSlot();
+    const spec = await Effect.runPromise(validatePhoneWorkflowSpec({
+      version: 1, name: "Earlier submission", description: "", trigger: { kind: "manual" },
+      steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }],
+    }));
+    const pending = { mutationId: "696fe827-5223-4752-8e84-b3d9939e6249", specDigest: await Effect.runPromise(workflowSha(spec)), compilerRevision: "fake-compiler-1" };
+    const earlier = JSON.stringify({ format: 1, identity, spec, pending });
+    world.platform.earlier.set(slot, earlier);
+    const { alpha, area } = await onList(world);
+    const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    const submit = key + "/submit";
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const prior = interrupted === "older draft only" ? JSON.stringify(spec) : undefined;
+    if (prior !== undefined) await area.runPromise(store.set(key, prior));
+    const { get, set } = store;
+    const fail = (method: string, slotKey: string) => Effect.fail(new KeyValueStore.KeyValueStoreError({ method, key: slotKey, message: "Interrupted" }));
+    const read = vi.spyOn(store, "get").mockImplementation((slotKey) => interrupted === "read" && slotKey === key ? fail("get", key) : get(slotKey));
+    const write = vi.spyOn(store, "set").mockImplementation((slotKey, value) =>
+      slotKey === (interrupted === "adoption receipt" ? key + "/adopted" : interrupted === "draft" ? key : submit)
+        ? fail("set", slotKey) : set(slotKey, value));
+    await expectUnavailableSteps(alpha, area, read, write);
+    expect(await area.runPromise(store.get(key))).toBe(interrupted === "adoption receipt" ? JSON.stringify(spec) : prior);
+    expect(world.platform.earlier.get(slot)).toBe(earlier);
+    if (interrupted === "draft" || interrupted === "adoption receipt") expect(await area.runPromise(store.get(submit))).toContain(pending.mutationId);
+    else expect(await area.runPromise(store.get(submit))).toBeUndefined();
+
+    await reopenSteps(alpha, area);
+    await until(alpha, area, Builder, (state) => state.offer.status === "Loaded" && state.steps.length === 1);
+    expect(await area.runPromise(store.get(key))).toBe(JSON.stringify(spec));
+    expect(await area.runPromise(store.get(submit))).toContain(pending.mutationId);
+    expect(world.platform.earlier.has(slot)).toBe(false);
+    expect(world.workflows.saves.size).toBe(0);
+  });
+
+  it('Leaves an earlier workflow outside the builder name limit in its own slot (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+    const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
+
+    const original = JSON.stringify({ format: 1, identity, spec: { ...earlierSpec, name: "x".repeat(81) } });
+    world.platform.earlier.set(slot, original);
+    const { alpha, area } = await onList(world);
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
+    expect(world.platform.earlier.get(slot)).toBe(original);
+    const state = await area.runPromise(Effect.flatMap(Builder, (machine) => machine.get()));
+    expect(state.name).toBe(0);
+    expect(state.steps).toHaveLength(0);
+  });
+
+  it('Checks a previously submitted draft before allowing another save (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+    const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
+
+    const pending = { mutationId: "c1b49bcd-260f-4220-b516-38dbead28199", specDigest: await Effect.runPromise(workflowSha(earlierSpec)), compilerRevision: "fake-compiler-1" };
+    world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: earlierSpec, pending }));
+    const { alpha, area } = await openEarlierDraft(world, earlierSpec.name);
+    expect(world.platform.earlier.has(slot)).toBe(false);
+    const state = await area.runPromise(Builder.use((machine) => machine.get()));
+    expect(state.save.attempt.outcome).toBe("Sent");
+    expect(state.save.live).toBe(false);
+    expect(document.body.textContent).toContain("Check save");
+    await press("Check save");
+    await until(alpha, area, Builder, (next) => next.save.offered);
+    expect(world.workflows.saves.size).toBe(0);
+    await press("Allow a different save");
+    await until(alpha, area, Builder, (next) => !next.save.offered);
+    expect(world.workflows.saves.size).toBe(0);
+  });
+
+  // spec/app/workflows/builder.md, "Each save is applied at most once: a draft is cleared once per save the agent applied"; spec/app/workflows/builder.md, "A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked"
+  it.each(["confirmed", "resend", "different content"])("keeps a later draft when the original submission lacked a revision (%s)", async (answer) => {
+    const { world, earlierSpec: spec } = await earlierDraftSlot();
+    const expected = { mutationId: "696fe827-5223-4752-8e84-b3d9939e6249", specDigest: await Effect.runPromise(workflowSha(spec)), compilerRevision: "fake-compiler-1" };
+    if (answer === "confirmed") world.workflows.saves.set(expected.mutationId, {
+      ...expected, workflowId: "saved-1", operation: "create", previousVersionId: null, versionId: "saved-1-v1", appliedAt: "2026-11-24T09:00:00.000Z",
+    });
+    const { alpha, area } = await onList(world);
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const key = "alpha/workflows/draft/" + encodeURIComponent(await area.runPromise(ownerAt()));
+    const replacement = JSON.stringify({ ...spec, name: answer === "different content" ? "New draft" : spec.name, held: 9 });
+    await area.runPromise(store.set(key, replacement));
+    await area.runPromise(store.set(key + "/submit", JSON.stringify({ id: 7, expected })));
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.save.attempt.outcome === "Sent" && !state.save.live);
+    await press("Check save");
+    if (answer === "different content") {
+      await until(alpha, area, Builder, (state) => state.save.record.status === "Failed");
+      expect(button("Review the same save")).toBeUndefined();
+      await press("Allow a different save");
+      expect(world.workflows.saves.size).toBe(0);
+    } else {
+      if (answer === "resend") {
+        await until(alpha, area, Builder, (state) => state.save.offered);
+        await press("Review the same save");
+        await pressOnTop("Send again");
+      }
+      await until(alpha, area, Builder, (state) => state.saved === 1);
+      expect([...world.workflows.saves.keys()]).toEqual([expected.mutationId]);
+    }
+    await vi.waitFor(async () => expect(await area.runPromise(store.get(key + "/submit"))).toBeUndefined());
+    expect(await area.runPromise(store.get(key))).toBe(replacement);
+  });
+
+  it('Adopts an earlier Alpha workflow draft once, clears its slot after readback, and never overwrites a kept draft (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+    const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
     world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: earlierSpec }));
 
-    const first = await open(world, only("home", "view:Workflows", "notice"));
-    await until(first.alpha, home.runtime(first.alpha), Home, (state) => state.tiles.load.status === "Loaded");
-    await press("Workflows");
-    const area = workflows.runtime(first.alpha);
-    await until(first.alpha, area, Listing, (state) => state.list.status === "Loaded");
-    await press("Add to Workflows");
-    await until(first.alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
-    await press("More options");
-    await press(/^Steps/);
-    await until(first.alpha, area, Builder, (state) => state.offer.status === "Loaded" && state.name === earlierSpec.name.length && state.steps.length === 1);
+    const { close } = await openEarlierDraft(world, earlierSpec.name);
     expect(world.platform.earlier.has(slot)).toBe(false);
     world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: { ...earlierSpec, name: "Another draft" } }));
-    await first.close();
+    await close();
 
     const { alpha: second } = await open(world, only("home", "view:Workflows", "notice"));
     const secondArea = workflows.runtime(second);
     await until(second, secondArea, Listing, (state) => state.list.status === "Loaded");
-    await press("Add to Workflows");
-    await until(second, secondArea, Listing, (state) => state.place.tag === "ListingAdd");
-    await press("More options");
-    await press(/^Steps/);
+    await openStepsBuilder(second, secondArea);
     await until(second, secondArea, Builder, (state) => state.offer.status === "Loaded" && state.name === earlierSpec.name.length && state.steps.length === 1);
     expect(world.platform.earlier.has(slot)).toBe(true);
   });
@@ -1333,6 +2050,140 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Listing, (state) => state.owner > before.owner && state.list.status === "Loaded");
   }
 
+  async function editUnreadableDraft(damaged: string, name: string) {
+    const { alpha, area } = await launchWorkflows();
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const owner = encodeURIComponent(await area.runPromise(ownerAt()));
+    const key = "alpha/workflows/draft/" + owner;
+    await area.runPromise(store.set(key, damaged));
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
+    await write("Name", name);
+    await until(alpha, area, Builder, (state) => state.unwritable);
+    return { alpha, area, owner, key, store };
+  }
+
+  // spec/app/workflows/builder.md, "The draft is kept on the phone after each change, one write at a time, and only the newest write's answer counts"
+  it("waits for an explicit retry, a free receipt and verified owner backup before replacing an unreadable draft", async () => {
+    const damaged = '{"name":"Private previous draft"';
+    const { alpha, area, owner, key, store } = await editUnreadableDraft(damaged, "New draft");
+    const backup = "alpha/workflows/recovery/" + owner + "/" + await Effect.runPromise(workflowSha(damaged));
+    expect(document.body.textContent).not.toContain("Private previous draft");
+    expect(await area.runPromise(store.get(backup))).toBeUndefined();
+    expect(await area.runPromise(store.get(key))).toBe(damaged);
+    const retry = async () => {
+      const previous = (await area.runPromise(Effect.flatMap(Builder, (builder) => builder.get()))).write;
+      await press("Back up and keep draft");
+      await until(alpha, area, Builder, (state) => state.write > previous && state.draft.sync !== "Saving");
+    };
+    await area.runPromise(store.set(key + "/submit", "unsettled"));
+    await retry();
+    expect(await area.runPromise(store.get(key))).toBe(damaged);
+    expect(await area.runPromise(store.get(backup))).toBeUndefined();
+    await area.runPromise(store.remove(key + "/submit"));
+    const get = store.get;
+    let reads = 0;
+    const mismatch = vi.spyOn(store, "get").mockImplementation((slot) => slot === backup && ++reads === 2 ? Effect.succeed("changed") : get(slot));
+    try {
+      await retry();
+    } finally {
+      mismatch.mockRestore();
+    }
+    expect(await area.runPromise(store.get(key))).toBe(damaged);
+    await retry();
+    expect(await area.runPromise(store.get(backup))).toBe(damaged);
+    expect(await area.runPromise(store.get(key))).toContain('"name":"New draft"');
+    expect(button("Back up and keep draft")).toBeUndefined();
+  });
+
+  // spec/app/workflows/builder.md, "When another window saved the draft meanwhile, the owner keeps theirs or takes the saved one"
+  it("preserves a readable replacement that arrives while backing up an unreadable draft", async () => {
+    const { alpha, area, owner, key, store } = await editUnreadableDraft("{", "Current edits");
+    const before = (await area.runPromise(Effect.flatMap(Builder, (builder) => builder.get()))).write;
+    const other = JSON.stringify({ version: 1, name: "Other window", description: "", trigger: { kind: "manual" }, steps: [] });
+    const set = store.set;
+    const changed = vi.spyOn(store, "set").mockImplementation((slot, value) => slot.startsWith("alpha/workflows/recovery/" + owner + "/")
+      ? Effect.andThen(set(slot, value), set(key, other)) : set(slot, value));
+    try {
+      await press("Back up and keep draft");
+      await until(alpha, area, Builder, (state) => state.write > before && state.unwritable);
+    } finally {
+      changed.mockRestore();
+    }
+    expect(await area.runPromise(store.get(key))).toBe(other);
+    await press("Back up and keep draft");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Conflicted");
+    await press("Take saved");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Kept");
+    expect(area.runSync(DraftWords).snapshot().name).toBe("Other window");
+  });
+
+  it('Retries a failed draft read without overwriting a newer copy (spec/app/workflows/builder.md, "The draft is kept on the phone after each change, one write at a time, and only the newest write\'s answer counts")', async () => {
+    const { alpha, area } = await launchWorkflows();
+    const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const initial = { version: 1, name: "Migrated copy", description: "", trigger: { kind: "manual" }, steps: [] };
+    await area.runPromise(store.set(key, JSON.stringify(initial)));
+    const get = store.get;
+    const failure = new KeyValueStore.KeyValueStoreError({ method: "get", key, message: "Temporarily unavailable" });
+    const interrupt = () => vi.spyOn(store, "get").mockImplementation((slot) => slot === key ? Effect.fail(failure) : get(slot));
+    const opening = interrupt();
+    await expectUnavailableSteps(alpha, area, opening);
+    expect(await area.runPromise(store.get(key))).toBe(JSON.stringify(initial));
+    await reopenSteps(alpha, area);
+    await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
+    expect(area.runSync(DraftWords).snapshot().name).toBe(initial.name);
+    const saved = JSON.stringify({ ...initial, name: "Other window", held: 9 });
+    await area.runPromise(store.set(key, saved));
+    const unavailable = interrupt();
+    try {
+      await write("Name", "Local edit");
+      await until(alpha, area, Builder, (state) => state.write > 0 && state.draft.sync !== "Saving");
+    } finally {
+      unavailable.mockRestore();
+    }
+    expect(await area.runPromise(store.get(key))).toBe(saved);
+    expect(area.runSync(DraftWords).snapshot().name).toBe("Local edit");
+    await press("Retry keeping draft");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Conflicted");
+    expect(button("Take saved")).toBeDefined();
+    expect(await area.runPromise(store.get(key))).toBe(saved);
+  });
+
+  it('Keeps a delayed write with the previous owner without carrying its revision into the next slot (spec/app/workflows/builder.md, "When another owner signs in, the builder shows that owner\'s own slot, and a save of the previous owner is let go")', async () => {
+    const { world, alpha, area } = await launchSteps();
+    const store = area.runSync(KeyValueStore.KeyValueStore);
+    const firstKey = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    const firstOwner = area.runSync(DraftWords).snapshot().owner;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const set = store.set;
+    const delayed = vi.spyOn(store, "set").mockImplementation((slot, value) => slot !== firstKey ? set(slot, value)
+      : Effect.andThen(Effect.promise(() => { started.resolve(); return release.promise; }), set(slot, value)));
+    try {
+      await write("Name", "Previous owner");
+      await started.promise;
+      await switchWorkflowsOwner(world, alpha, area, "other-workflow-writer");
+      await until(alpha, area, Builder, (state) => state.owner > firstOwner);
+    } finally {
+      delayed.mockRestore();
+      release.resolve();
+    }
+    await vi.waitFor(async () => expect(await area.runPromise(store.get(firstKey))).toContain('"name":"Previous owner"'));
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ name: "", held: 0 });
+    const nextKey = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
+    expect(nextKey).not.toBe(firstKey);
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
+    const saved = JSON.stringify({ version: 1, held: 1, name: "New owner's other window", description: "", trigger: { kind: "manual" }, steps: [] });
+    await area.runPromise(store.set(nextKey, saved));
+    await write("Name", "New owner's edit");
+    await until(alpha, area, Builder, (state) => state.draft.sync === "Conflicted");
+    expect(await area.runPromise(store.get(nextKey))).toBe(saved);
+  });
+
   it('Configures a custom schedule, keeps builder drafts across restart, and closes generation prompts on Back or owner change (spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/builder.md, "Story: Keep the builder to its owner and through a restart"; spec/app/workflows/generate.md, "Story: Close the prompt")', async () => {
     const world = scene();
     const first = await onList(world);
@@ -1353,7 +2204,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await press("Add step");
     await until(first.alpha, first.area, Builder, (state) => state.steps.length === 1 && state.draft.sync === "Kept");
     await press("Review workflow");
-    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("09:30");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Monday, Wednesday at 09:30 in ");
     await pressOnTop("Cancel");
     await until(first.alpha, first.area, Builder, (state) => !state.review.showing);
 

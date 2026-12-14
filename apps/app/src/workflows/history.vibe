@@ -351,13 +351,21 @@ const followVersion = applying(
     if (target <= 0 || version <= 0) return
     const sheet = try Sheet.Machine
     const live = try sheet.get()
-    if (live.runId <= 0 || live.owner !== owner) return
+    if (live.owner !== owner) return
     const listing = try (try Listing.Machine).get()
     if (listing.owner !== owner || selectedRow(listing.place) !== target) return
     const history = try (try HistoryWordsPort).view(owner, target)
     const opened = history.opened
     const latest = try (try DefinitionWords).read(target)
-    if (opened?.number !== live.runId || latest === undefined) return
+    if (latest === undefined || latest.version !== version) return
+    if (live.runId === 0) {
+      if (live.history.status === "Loaded" && history.workflow?.id === latest.workflow.id && history.workflow.versionId !== latest.workflow.versionId) {
+        try ignore(sheet.send({ type: "readHistory", removed: latest.workflow.removed },
+          (current) => current.owner === owner && current.runId === 0 && current.history.ticket === live.history.ticket))
+      }
+      return
+    }
+    if (opened?.number !== live.runId) return
     if (latest.workflow.versionId !== opened.raw.versionId && live.newest <= live.version) {
       const next = live.newest + 1
       if (Sheet.canWorkflowChanged(live, next)) try ignore(sheet.send({ type: "workflowChanged", newest: next }))

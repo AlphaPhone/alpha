@@ -157,9 +157,31 @@ internal object LegacyBrowserIcons {
     }.getOrDefault(false)
 }
 
+// spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
+internal inline fun <T : Any> BrowserTab.createNativePage(
+    onError: (String, String, BrowserLoad?) -> Unit,
+    create: () -> T?,
+): T? {
+    if (!isLoading || stopped || errorMessage != null) return null
+    val page = try {
+        create()
+    } catch (_: RuntimeException) {
+        null
+    } catch (_: LinkageError) {
+        null
+    }
+    if (page == null) {
+        val reason = if (isPrivate) "Private browsing unavailable." else "Browser unavailable."
+        onError(id, "$reason Update Android System WebView and try again.", BrowserLoad(id, navigationGeneration, url))
+    }
+    return page
+}
+
 class BrowserWebViewPool(
     private val context: Context,
+    private val isCurrentTab: (BrowserTab) -> Boolean,
     private val releaseBackgroundPage: (String) -> BrowserTab?,
+    private val onAddressChanged: (String) -> Unit,
     private val onPageStarted: (tabId: String, url: String, commandSeq: Long?) -> BrowserLoad?,
     private val onProgressChanged: (tabId: String, progress: Int, load: BrowserLoad?) -> Unit,
     private val onTitleChanged: (tabId: String, title: String, load: BrowserLoad?) -> Unit,
@@ -180,6 +202,7 @@ class BrowserWebViewPool(
         var pendingSearch: Boolean = false,
         var findSeq: Long? = null,
         var navigationGen: Long = 0L,
+        var committedAddress: String? = null,
         var load: BrowserLoad? = null,
     )
 
@@ -212,12 +235,12 @@ class BrowserWebViewPool(
     }
 
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
+        if (!isCurrentTab(tab)) return
         entries.forEach { (id, previous) -> if (id != tab.id) previous.pendingSearch = false }
         val existing = entries.remove(tab.id)
-        if (existing == null) trimBackgroundPages(tab.id, LIVE_PAGES - 1)
-        val managed = existing ?: createManagedWebView(tab) ?: run {
+        if (existing == null && tab.isLoading) trimBackgroundPages(tab.id, LIVE_PAGES - 1)
+        val managed = existing ?: tab.createNativePage(onNavigationError) { createManagedWebView(tab) } ?: run {
             container.removeAllViews()
-            onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.", null)
             return
         }
         entries[tab.id] = managed
@@ -357,11 +380,25 @@ class BrowserWebViewPool(
         releasePrivateProfile()
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     private fun createManagedWebView(tab: BrowserTab): ManagedWebView? {
-        val webView = WebView(context).apply {
+        val view = WebView(context)
+        val firstPrivate = tab.isPrivate && privateProfile == null
+        var managed: ManagedWebView? = null
+        try {
+            managed = configureWebView(tab, view)
+            return managed
+        } finally {
+            if (managed == null) {
+                runCatching { view.destroy() }
+                if (firstPrivate) releasePrivateProfile()
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView(tab: BrowserTab, pageView: WebView): ManagedWebView? {
+        val webView = pageView.apply {
             if (tab.isPrivate) {
-                val first = privateProfile == null
                 val name = privateProfile ?: (PRIVATE_PREFIX + UUID.randomUUID()).also {
                     privateProfile = it
                     activeProfiles.add(it)
@@ -371,11 +408,7 @@ class BrowserWebViewPool(
                     WebViewCompat.setProfile(this, name)
                     true
                 }.getOrDefault(false)
-                if (!attached) {
-                    destroy()
-                    if (first) releasePrivateProfile()
-                    return null
-                }
+                if (!attached) return null
             }
             setBackgroundColor(Color.BLACK)
             importantForAutofill = BrowserAutofillPolicy.importantForAutofill(tab.isPrivate)
@@ -448,8 +481,17 @@ class BrowserWebViewPool(
                     }
                 }
 
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    if (current.committedAddress != null && current.committedAddress != url) {
+                        current.navigationGen += 1L
+                        onAddressChanged(tab.id)
+                    }
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
+                    current.committedAddress = null
                     current.navigationGen += 1L
                     clearFind(current)
                     current.load = url?.takeIf { it.isNotBlank() }?.let {
@@ -465,6 +507,7 @@ class BrowserWebViewPool(
                     val secure = BrowserUrlEngine.isSecureUrl(finishedUrl) && runCatching { page.certificate != null }.getOrDefault(false)
                     val accepted = onPageFinished(load, finishedUrl, page.title, page.canGoBack(), page.canGoForward(), secure)
                     if (!accepted) return
+                    managed.committedAddress = finishedUrl
                     val expectedGen = ++managed.navigationGen
                     if (managed.pendingSearch && !managed.isPrivate && secure && page.isShown &&
                         isCurrentSearch(tab.id, managed.lastExecutedCommandSeq) &&
@@ -559,6 +602,7 @@ class BrowserWebViewPool(
             BrowserNavAction.FindInPage, is BrowserNavAction.FindNext, BrowserNavAction.ClearFind -> Unit
             else -> {
                 managed.load = null
+                managed.committedAddress = null
                 managed.navigationGen += 1L
             }
         }

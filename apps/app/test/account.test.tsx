@@ -41,6 +41,7 @@ import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } f
 import { engagements } from "../src/update/activity.vibe";
 import { button, closeAll, drawn, fill, press, pressOnTop, seen, typeInto, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
+import { rejection } from "./fakes/phone.ts";
 
 const typedCode = Schema.decodeUnknownSync(SignIn.Schemas.SecretCode);
 
@@ -1522,7 +1523,7 @@ describe("Account", () => {
   });
 
   it("reviews and archives kept records after an agent storage failure and renders Account sheet UI (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {
-    const { alpha, scene, runtime, advance } = await bootAccount({
+    const { alpha, scene, runtime, advance, container } = await bootAccount({
       signedIn: true,
       agentState: "failed",
       agentFailure: "storage",
@@ -1544,7 +1545,7 @@ describe("Account", () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha account");
 
-    // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself"
+    // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
     scene.agentStartFailuresLeft = Resident.maxTries;
     scene.agentState = "failed";
     scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
@@ -1554,7 +1555,17 @@ describe("Account", () => {
       await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "StartFailed" && r.tries === tries + 1);
     }
     expect(scene.agentStartFailuresLeft).toBe(0);
-    await vi.waitFor(() => expect(button("Start agent")).toBeTruthy());
+    await vi.waitFor(() => expect(button("Start agent")?.disabled).toBe(false));
+
+    // spec/app/account/outside.md, "The agent starts nothing in the account, and a card only opens the owner's own screen"
+    container.setAttribute("data-alpha-shell-page", "");
+    const account = screenShown("settings", 1, false, true, false, "Press Start agent");
+    expect(account?.description.controls.find(({ label }) => label === "Start agent")).toMatchObject({ role: "button", disabled: true });
+    const visit = screenVisit(account, "Press Start agent");
+    expect(screenRunNow({ type: "screen_press", label: "Close Account" }, false, visit)).toBe("ControlRunsNow");
+    const start = { type: "screen_press", label: "Start agent" } as const;
+    expect(screenRunNow(start, false, visit)).toBe("ControlNotRun");
+    expect(screenRunNow(start, true, visit)).toBe("ControlNotRun");
     await press("Start agent");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
     expect(scene.agentState).toBe("running");
@@ -3265,6 +3276,100 @@ describe("Account", () => {
     expect(scene.agentState).toBe("running");
   });
 
+  it.each(["Stopping", "Unstopped"] as const)('reopens an interrupted change from %s without starting until Retry stop (spec/app/account/index.md, "Story: Reopen Alpha")', async (phase) => {
+    const prior = await bootAccount({ signedIn: true, agentStopRefused: true });
+    await waitFor(prior.runtime, Resident.Machine, (r) => r.phase === "Up");
+    await drawn(() => prior.runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await vi.waitFor(() => expect(prior.scene.pendingAgentStop).toBe("ForChange"));
+    if (phase === "Unstopped") await prior.advance(30_000);
+    await waitFor(prior.runtime, Resident.Machine, (r) => r.phase === phase);
+    for (const dispose of disposers.splice(0)) await dispose();
+
+    const { alpha, runtime, scene } = await bootAccount({
+      signedIn: true, agentState: "running", pendingAgentStop: prior.scene.pendingAgentStop!,
+    });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" && !r.forSignIn && r.why === "ForChange");
+    expect(scene.agentStartCalls).toBe(0);
+    expect(scene.agentStopCalls).toBe(0);
+    await openAccountSheet(alpha);
+    await press("Retry stop");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.pendingAgentStop).toBeUndefined();
+    expect(scene.agentOwnerStopped).toBe(false);
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it.each([
+    ["running", 1], ["stopped", 1], ["running", 2],
+  ] as const)("rechecks a %s agent after losing %i stop replies at boot", async (agentState, lostStopReads) => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, agentState, pendingAgentStop: "ForChange", lostStopReads });
+    if (lostStopReads === 2) {
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "CannotStart");
+      scene.emitAgentStatus?.({ state: "running", available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    }
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" || r.phase === "Up");
+    expect(scene.lostStopReads).toBeUndefined();
+    expect(scene.agentStartCalls).toBe(0);
+    expect(scene.agentStopCalls).toBe(0);
+    const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(state).toMatchObject({ phase: "Unstopped", why: "ForChange" });
+    expect(Resident.canStopRetired(state, state.halt + 1)).toBe(false);
+    expect(Resident.canStopFound(state, state.launch, "Cancelled")).toBe(false);
+
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    delete scene.pendingAgentStop;
+    scene.emitAgentStatus?.({ state: agentState, available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    const held = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(held.phase).toBe("Unstopped");
+    expect(Resident.canStopRetired(held, held.halt)).toBe(false);
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentStopCalls).toBe(0);
+    expect(scene.agentResidentStarts).toEqual(agentState === "running" ? [] : [false]);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it("retires another page's confirmed retry without clearing the owner's Stop", async () => {
+    const { scene, runtime } = await bootAccount({
+      signedIn: true, agentState: "stopped", agentOwnerStopped: true, pendingAgentStop: "Cancelled",
+    });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped");
+    delete scene.pendingAgentStop;
+    scene.emitAgentStatus?.({ state: "stopped", available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    await waitFor(runtime, Resident.Machine, (r) => Resident.ownerIsAsked(r));
+    expect(scene.agentStopCalls).toBe(0);
+    expect(scene.agentResidentStarts).toEqual([false]);
+    expect(scene.agentOwnerStopped).toBe(true);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it("waits for both supervisors to settle when a missing key hides the stop", async () => {
+    const { scene, runtime, advance } = await bootAccount({ signedIn: true, maskStoppedAgent: true, settlingStop: true });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await vi.waitFor(() => expect(scene.settlingStop).toBeUndefined());
+    expect(scene.pendingAgentStop).toBe("ForChange");
+    expect((await runtime.runPromise(Resident.Machine.use((m) => m.get()))).phase).toBe("Stopping");
+    await advance(100);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.forSignIn);
+    expect(scene.pendingAgentStop).toBeUndefined();
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.agentStartCalls).toBe(0);
+  });
+
+  it.each(["Cancelled", "Erased"] as const)('retains a pending permanent %s stop and never turns it into a temporary one (spec/app/account/index.md, "Story: Reopen Alpha")', async (purpose) => {
+    const { alpha, runtime, scene } = await bootAccount({ agentState: "running", pendingAgentStop: purpose });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" && r.why === purpose);
+    await openAccountSheet(alpha);
+    await press("Retry stop");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.erasing === (purpose === "Erased"));
+    expect(scene.agentStartCalls).toBe(0);
+    expect(scene.agentOwnerStopped).toBe(true);
+    expect(scene.pendingAgentStop).toBeUndefined();
+  });
+
   it.each([false, true])('resumes after a temporary sign-in hold only if allowed by the native owner Stop (%s) (spec/app/account/index.md, "Story: Change what the agent runs on")', async (ownerStopped) => {
     const { runtime, scene, advance } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0 && s.work === "Resting");
@@ -3308,8 +3413,167 @@ describe("Account", () => {
     expect(scene.agentStartCalls).toBe(1);
   });
 
-  it('retries a newer failed launch reported directly and waits through its stale answer on the next start (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
-    const { runtime, scene, advance } = await bootAccount({
+  // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+  it.each(["request", "stream"])('checks an unanswered agent %s without waiting for a status report (spec/app/account/index.md, "Story: Come back after a failure")', async (kind) => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound");
+    const agent = await alpha.runtime.runPromise(Agent);
+    scene.agentRequest = () => {
+      scene.agentState = "failed";
+      return Promise.reject(rejection("Broken"));
+    };
+    scene.agentStreamEnd = () => {
+      scene.agentState = "failed";
+      return "error";
+    };
+    const pending = kind === "stream" ? agent.runtime.stream("/api/chat", {}) : agent.runtime.request("/api/agents");
+    await expect(pending).rejects.toThrow("TransportFailed");
+    await vi.waitFor(async () => expect(await runtime.runPromise(Resident.Machine.use((m) => m.get()))).toMatchObject({
+      phase: "Down", why: "FoundDead", liveness: { ticket: 1 }, checkPending: false,
+    }));
+    await advance(3_000);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  it('ignores agent refusals, aborted streams and unanswered requests from a previous launch (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound");
+    const agent = await alpha.runtime.runPromise(Agent);
+    const read = () => agent.runtime.request("/api/agents");
+    const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    scene.agentRequest = () => Promise.resolve({ status: 503, data: { error: "TransportFailed" } });
+    await expect(read()).rejects.toMatchObject({ status: 503 });
+    for (const code of ["Busy", "Restarted"]) {
+      scene.agentRequest = () => Promise.reject(rejection(code));
+      await expect(read()).rejects.toThrow("TransportFailed");
+    }
+    scene.agentStreamEnd = () => "aborted";
+    await expect(agent.runtime.stream("/api/chat", {})).rejects.toThrow("TransportFailed");
+    await advance(10_000);
+    expect((await resident()).liveness.ticket).toBe(0);
+
+    const sent = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<never>();
+    scene.agentRequest = () => { sent.resolve(); return delayed.promise; };
+    const previous = expect(read()).rejects.toThrow("TransportFailed");
+    await sent.promise;
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.forSignIn);
+    await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.launch === 2);
+    delayed.reject(rejection("Broken"));
+    await previous;
+    await advance(10_000);
+    expect(await resident()).toMatchObject({ phase: "Up", liveness: { ticket: 0 }, checkPending: false });
+
+    // spec/app/account/index.md, "An agent found dead is down, or waits for a review of what it kept"
+    for (const [index, response] of ["rejected", "silent"].entries()) {
+      const ticket = index + 1;
+      const status = Promise.withResolvers<void>();
+      scene.agentRequest = () => {
+        scene.holdAgentStatus = status.promise;
+        return Promise.reject(rejection("Broken"));
+      };
+      await expect(read()).rejects.toThrow("TransportFailed");
+      await vi.waitFor(async () => expect((await resident()).liveness).toMatchObject({ ticket, status: "Loading" }));
+      if (response === "rejected") status.reject(rejection("Broken"));
+      else await advance(Resident.livenessGap);
+      await vi.waitFor(async () => expect(await resident()).toMatchObject({
+        phase: "Up", liveness: { ticket, status: "Loaded" }, checkPending: false,
+      }));
+      status.resolve();
+      if (response === "rejected") await advance(Resident.livenessGap);
+    }
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+  it('checks a second death after a quick recovery once the original gap expires (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
+    const { runtime, scene, advance } = await bootAccount({ signedIn: true });
+    const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    const failed = (epoch: number) => {
+      scene.agentState = "failed";
+      scene.emitAgentStatus?.({ available: true, epoch, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
+    };
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    failed(1);
+    await waitFor(runtime, Resident.Machine, (r) => r.why === "FoundDead");
+    await advance(3_000);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([false]);
+
+    failed(2);
+    await vi.waitFor(async () => expect(await resident()).toMatchObject({ phase: "Up", checkPending: true, liveness: { ticket: 1 } }));
+    await advance(6_000);
+    failed(2);
+    await advance(999);
+    expect(await resident()).toMatchObject({ phase: "Up", checkPending: true, liveness: { ticket: 1 } });
+    await advance(1);
+    await vi.waitFor(async () => expect(await resident()).toMatchObject({
+      phase: "Down", why: "FoundDead", checkPending: false, liveness: { ticket: 2 },
+    }));
+    await advance(3_000);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([false, false]);
+  });
+
+  async function holdProbeThroughFailure() {
+    const { runtime, scene, advance } = await bootAccount({ signedIn: true });
+    const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound");
+    const gate = Promise.withResolvers<void>();
+    scene.holdAgentStatus = gate.promise;
+    try {
+      scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "starting" });
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      scene.agentState = "failed";
+      scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
+      await vi.waitFor(async () => expect(await resident()).toMatchObject({ checkPending: true, liveness: { status: "Loading", ticket: 1 } }));
+      return { runtime, scene, advance, resident, gate };
+    } catch (error) {
+      gate.resolve();
+      throw error;
+    }
+  }
+
+  // spec/app/account/index.md, "The agent is checked only while it is up"
+  it('recovers when a check never answers and ignores the old running snapshot (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
+    const { runtime, scene, advance, resident, gate } = await holdProbeThroughFailure();
+    try {
+      await advance(9_999);
+      expect(await resident()).toMatchObject({ phase: "Up", checkPending: true });
+      await advance(1);
+      expect(await resident()).toMatchObject({ phase: "Down", why: "FoundDead", checkPending: false });
+    } finally {
+      gate.resolve();
+    }
+    await advance(2_999);
+    expect(await resident()).toMatchObject({ phase: "Down", why: "FoundDead" });
+    await advance(1);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  // spec/app/account/index.md, "The agent is checked only while it is up"
+  it.each([false, true])('retains a failure during a status read and cancels its recheck on hold (%s) (spec/app/account/index.md, "Story: Come back after a failure")', async (hold) => {
+    const { runtime, scene, advance, resident, gate } = await holdProbeThroughFailure();
+    gate.resolve();
+    await vi.waitFor(async () => expect(await resident()).toMatchObject({ phase: "Up", checkPending: true, liveness: { status: "Loaded" } }));
+    if (hold) {
+      await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.forSignIn);
+    }
+    await advance(10_000);
+    await vi.waitFor(async () => expect(await resident()).toMatchObject({
+      phase: "Down", why: hold ? "ForChange" : "FoundDead", checkPending: false, liveness: { ticket: hold ? 1 : 2 },
+    }));
+    expect(scene.agentResidentStarts).toEqual([]);
+  });
+
+  // spec/app/account/index.md, "The agent is down once the phone confirms that it stopped, and a stop it did not confirm is shown and can be tried again"
+  it.each([false, true])('retries a newer failed launch and waits for a confirmed stop if a sign-in hold interrupts the retry (%s) (spec/app/account/index.md, "Story: Come back after a failure")', async (hold) => {
+    const { alpha, runtime, scene, advance } = await bootAccount({
       signedIn: true, agentState: "stopped", immediateAgentFailure: "payload",
     });
     await vi.waitFor(async () => {
@@ -3317,7 +3581,23 @@ describe("Account", () => {
       expect(state).toMatchObject({ phase: "Down", why: "StartFailed", tries: 0 });
     });
     expect(scene.agentStartCalls).toBe(1);
+    const status = Promise.withResolvers<void>();
+    if (hold) scene.holdAgentStatus = status.promise;
     await advance(Resident.wait(0));
+    if (hold) {
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      scene.agentStopRefused = true;
+      await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Stopping");
+      status.resolve();
+      await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
+      await advance(30_000);
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped");
+      expect(scene.agentState).toBe("failed");
+      scene.agentStopRefused = false;
+      await openAccountSheet(alpha);
+      await press("Retry stop");
+    }
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
     expect(scene.agentStartCalls).toBe(2);
   });

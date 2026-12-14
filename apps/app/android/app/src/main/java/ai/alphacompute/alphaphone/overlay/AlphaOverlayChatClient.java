@@ -24,6 +24,7 @@ import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
+import ai.eliza.plugins.passwords.PasswordSurfaces;
 import ai.eliza.voice.SpeechAudioFocusPolicy;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -144,6 +145,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     @FunctionalInterface
     interface NotesReader {
         void read(BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply);
+    }
+
+    private static final class LeaseTurn {
+        volatile CompletableFuture<AlphaNativeScreen.Description> pending;
     }
 
     record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
@@ -450,7 +455,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<CompletableFuture<AgentChannel.Call>> activeCall = new AtomicReference<>();
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<CountDownLatch> activeReadyLatch = new AtomicReference<>();
-    private final AtomicReference<Object> activeLeaseTurn = new AtomicReference<>();
+    private final AtomicReference<LeaseTurn> activeLeaseTurn = new AtomicReference<>();
     private final AtomicReference<FutureTask<Void>> warming = new AtomicReference<>();
     private final AtomicReference<Object> controlStopping = new AtomicReference<>();
     private final AtomicReference<Object> controlStateRead = new AtomicReference<>();
@@ -1417,7 +1422,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         long turnGen = activeTurnGeneration.incrementAndGet();
         var voice = speakReply ? new SpokenTurn() : null;
         if (voice != null) spokenTurn.set(voice);
-        Object leaseTurn = new Object();
+        var leaseTurn = new LeaseTurn();
         activeLeaseTurn.set(leaseTurn);
         BooleanSupplier safeLeaseSource = leaseSourceCurrent != null ? leaseSourceCurrent : () -> false;
         BooleanSupplier current = () -> isTurnCurrent(turnGen) && activeLeaseTurn.get() == leaseTurn;
@@ -1544,7 +1549,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    // Only explicit screen descriptions have this guard. Ordinary Talk and manual readings can follow the owner.
     void retireScreenSpeech() {
         var order = speechOrder.get();
         if (order.screenCurrent != null) onVoiceThread(() -> retireScreenSpeech(order));
@@ -1568,12 +1572,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return false;
     }
 
+    private void retireLeaseTurn() {
+        var retired = activeLeaseTurn.getAndSet(null);
+        var pending = retired == null ? null : retired.pending;
+        if (pending != null) pending.cancel(false);
+    }
+
     /** Cancels any in-flight assistant stream. */
     public void cancelActiveTurn() {
         activeTurnGeneration.incrementAndGet();
         spokenTurn.set(null);
         wakePendingReadinessWait();
-        activeLeaseTurn.set(null);
+        retireLeaseTurn();
         stopSpeakingOnly();
         AlphaCoreScreenTurn coreTurn = activeCoreTurn.getAndSet(null);
         if (coreTurn != null) coreTurn.end(AlphaCoreScreenTurn.End.FAILED, "");
@@ -1972,7 +1982,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         stopSpeakingOnly();
         cancelWarmUp();
         activeTurnGeneration.incrementAndGet();
-        activeLeaseTurn.set(null);
+        retireLeaseTurn();
         controlStateRead.set(null);
         controlStopping.set(null);
     }
@@ -1986,7 +1996,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     void cancelControl(AgentChannel channel) {
         Object request = new Object();
         if (closed.get() || !controlStopping.compareAndSet(null, request)) return;
-        activeLeaseTurn.set(null);
+        retireLeaseTurn();
         controlStateRead.set(null);
         long epoch = channel.policy().servingEpoch();
         byte[] body = "{\"reason\":\"kill_switch\"}".getBytes(StandardCharsets.UTF_8);
@@ -2399,7 +2409,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (!closed.get() && turnCurrent.getAsBoolean()) {
                     boolean visible = shown != null && current.getAsBoolean()
                         && shown.current().getAsBoolean() && !shown.summary().isBlank();
-                    finishLocal(screenRead.reply(visible ? shown.summary() : unavailableAppScreen(coreScreen)),
+                    finishLocal(screenRead.reply(visible ? shown.summary() : unavailableAppScreen(coreScreen, ScreenIssue.UNSEEN)),
                         speakReply, turnCurrent, visible ? () -> current.getAsBoolean() && shown.current().getAsBoolean() : null);
                 }
                 return;
@@ -2430,6 +2440,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AlphaNativeScreen.Description description = acceptsContext && readScreen ? readNativeOffer(notes, turnCurrent) : null;
             if (!continueScreenTurn(turnCurrent, origin)) return;
             JSONObject shown = description == null ? null : description.metadata().optJSONObject("screen");
+            JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
             boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             boolean pageQuestion = browser && seeScreen && !readingScreen && !hasUserAttachments
                 && screen.browserPage != null && shouldAttachScreenVisual(prompt, screen) && namedPhoneUse(prompt) == null
@@ -2442,7 +2453,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String forkContext = null;
             Map<String, Object> preparedHeaders = null;
             if (!browser && !readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
                     String convId = ensureConversationId(turnGen, channel, epoch, readyDeadlineNanos);
                     if (!continueScreenTurn(turnCurrent, origin)) return;
@@ -2473,8 +2483,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
                 if (!turnCurrent.getAsBoolean()) return;
-                finishLocal(screenRead.reply(seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen) : unavailable),
-                    speakReply, turnCurrent);
+                BooleanSupplier heading = !browser && coreScreen != null && controls != null && controls.length() == 0
+                    && !description.summary().isBlank() ? () -> origin.current() && coreScreen.current().getAsBoolean()
+                        && coreScreen.admittedOwnedApp().getAsBoolean() && description.current().getAsBoolean() : null;
+                var issue = readScreen && !acceptsContext ? ScreenIssue.AGENT_UNCONFIRMED
+                    : heading != null && heading.getAsBoolean() ? ScreenIssue.NO_CONTROLS : ScreenIssue.UNSEEN;
+                String reply = seeScreen && !hasUserAttachments ? unavailableAppScreen(coreScreen, issue) : unavailable;
+                BooleanSupplier source = NAMED_TARGET_UNAVAILABLE.equals(reply) ? heading : null;
+                if (source != null && !source.getAsBoolean()) throw new ScreenChanged();
+                finishLocal(screenRead.reply(reply), speakReply, turnCurrent, source);
                 return;
             }
             if (nativePage && shouldAttachScreenVisual(prompt, screen) && !hasUserAttachments && !pageQuestion) {
@@ -2744,19 +2761,30 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    private String unavailableAppScreen(CoreScreenAccess screen) {
+    private String unavailableAppScreen(CoreScreenAccess screen, ScreenIssue issue) {
         if (screen == null || !screen.current().getAsBoolean() || !listener.isSeeScreenEnabled()
-            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || isActiveContextSensitive()) return SCREEN_UNAVAILABLE;
+            || !AlphaIpcContract.isInteractiveAndUnlocked(appContext) || PasswordSurfaces.visible()
+            || isActiveContextSensitive()) return SCREEN_UNAVAILABLE;
         var access = screen.access().get();
-        return screen.current().getAsBoolean() ? screenAccessReply(access) : SCREEN_UNAVAILABLE;
+        return screen.current().getAsBoolean() ? issue.reply(access) : SCREEN_UNAVAILABLE;
     }
 
-    static String screenAccessReply(AlphaScreenContextActivity.Access access) {
-        return switch (access) {
-            case REQUESTABLE -> "Tap +, hold Screen, then choose “Let Alpha read the screen”.";
-            case BLOCKED -> "Screen access is off. Check Android’s digital assistant settings.";
-            case HIDDEN, GRANTED -> SCREEN_UNAVAILABLE;
-        };
+    enum ScreenIssue {
+        UNSEEN(SCREEN_UNAVAILABLE),
+        NO_CONTROLS(NAMED_TARGET_UNAVAILABLE),
+        AGENT_UNCONFIRMED("Alpha couldn’t confirm that the agent supports screen context.");
+
+        private final String message;
+
+        ScreenIssue(String message) { this.message = message; }
+
+        String reply(AlphaScreenContextActivity.Access access) {
+            return switch (access) {
+                case REQUESTABLE -> "Tap +, hold Screen, then choose “Let Alpha read the screen”.";
+                case BLOCKED -> "Screen access is off. Check Android’s digital assistant settings.";
+                case HIDDEN, GRANTED -> message;
+            };
+        }
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
@@ -3178,15 +3206,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private AlphaNativeScreen.Description readNativeOffer(NotesReader notes, BooleanSupplier current) throws InterruptedException {
-        if (!current.getAsBoolean()) return null;
+        var turn = activeLeaseTurn.get();
+        if (turn == null || !current.getAsBoolean()) return null;
+        var offered = new CompletableFuture<AlphaNativeScreen.Description>();
+        turn.pending = offered;
         try {
-            CompletableFuture<AlphaNativeScreen.Description> offered = new CompletableFuture<>();
-            notes.read(current, offered::complete);
+            if (!current.getAsBoolean()) return null;
+            notes.read(() -> !offered.isCancelled() && current.getAsBoolean(), offered::complete);
             return offered.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unavailable) {
             return null;
+        } finally {
+            turn.pending = null;
+            offered.cancel(false);
         }
     }
 
@@ -4804,7 +4838,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static TurnError coreScreenFailure(AlphaCoreScreenTurn.Result answer, BooleanSupplier local) throws JSONException {
         String kind = answer.failureKind();
         return switch (kind) {
-            case "peer_unavailable" -> classifyErrorMessage("Alpha couldn’t confirm that the agent supports screen context.");
+            case "peer_unavailable" -> classifyErrorMessage(ScreenIssue.AGENT_UNCONFIRMED.message);
             case "not_accepted" -> classifyErrorMessage("Alpha couldn’t accept that message. Try again in a moment.");
             case "out_of_funds" -> new TurnError("Alpha Cloud couldn’t authorize this reply.", true, ErrorAction.OPEN_SETTINGS_ACCOUNT);
             case "applied" -> APPLIED_BEFORE_CUT_OFF;

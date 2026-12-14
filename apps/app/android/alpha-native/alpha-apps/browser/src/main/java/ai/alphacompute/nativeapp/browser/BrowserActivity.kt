@@ -125,7 +125,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         )
         webViewPool = BrowserWebViewPool(
             context = this,
+            isCurrentTab = { store.uiState.value.activeTab === it },
             releaseBackgroundPage = store::releaseBackgroundPage,
+            onAddressChanged = { pageSource?.addressChanged(it) },
             onPageStarted = store::onWebPageStarted,
             onProgressChanged = store::onWebProgressChanged,
             onTitleChanged = store::onWebTitleChanged,
@@ -198,6 +200,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onBack = store::goBack,
                     onForward = store::goForward,
                     onReloadOrStop = store::reloadOrStop,
+                    onRetryPage = { if (topVisit.active) store.retryFailedPage(it) },
                     onToggleBookmark = { store.toggleBookmarkForActiveTab() },
                     onAskAlphaPage = { if (!triggerAskAlphaAboutPage(it, ownerMenu = true)) pageChanged() },
                     onSharePage = ::sharePage,
@@ -256,6 +259,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         private val browser = WeakReference(activity)
 
         private var tabs: BrowserTabVisit? = null
+
+        fun addressChanged(tabId: String) {
+            tabs?.addressChanged(tabId)
+        }
 
         private fun trustedHost(): BrowserActivity? = browser.get()?.takeIf {
             AlphaCrossAppIntents.hasTrustedCore(it) &&
@@ -321,8 +328,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 host.store, host.currentScreen(), host.transport.ownerSession.value,
                 id, operation, target, privateTab, commit,
             ) { tab ->
-                host.pageSharing.permitsSelection(tab) &&
-                    (operation != "browser_tab_switch" || host.webViewPool.retainedPage(tab) != null)
+                host.pageSharing.permitsSelection(tab) && host.webViewPool.retainedPage(tab) != null
             } == true
         }
 
@@ -448,7 +454,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         }
         val state = displayedState.value?.takeIf {
             topVisit.active && reviewDialog == null && it.activeTab?.let { tab ->
-                tab.isBlank || pageSharing.permits(tab)
+                tab.isBlank || pageSharing.permitsScreen(tab)
             } == true
         }
         return screenFrames.capture(state).also(::screenRendered)

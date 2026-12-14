@@ -86,6 +86,27 @@ export async function talking({ page }: Capture, settle = 1500) {
   await page.waitForTimeout(settle);
 }
 
+/** Each on-device turn renews the capture once. Navigation keeps both the new capture and the engine hold. */
+async function sameTalk(capture: Capture, step: "start" | "turn" | "move") {
+  await control(capture.page, "Stop voice conversation").waitFor();
+  await capture.onPhone(({ voice }, checkpoint) => {
+    const { activeMicSession: mic, startLiveCaptureCalls: starts, stopLiveCaptureCalls: stops, holdEngineCalls: holds, releaseEngineHoldCalls: releases } = voice;
+    if (!mic || !voice.engineHeld) throw new Error("Talk lost its microphone or speech engine");
+    const now = { mic, starts, stops, holds, releases };
+    const kept = globalThis as { lastTalkStep?: typeof now };
+    const before = kept.lastTalkStep;
+    if (checkpoint !== "start") {
+      if (!before || holds !== before.holds || releases !== before.releases) throw new Error("Talk lost its engine hold");
+      const sent = checkpoint === "turn";
+      const renewals = sent ? 1 : 0;
+      if (starts - before.starts !== renewals || stops - before.stops !== renewals || (mic !== before.mic) !== sent) {
+        throw new Error(sent ? "On-device speech did not renew capture exactly once" : "Navigation restarted the microphone");
+      }
+    }
+    kept.lastTalkStep = now;
+  }, step);
+}
+
 async function talkFromChat(capture: Capture, settle = 1500) {
   await openChat(capture.page);
   await talking(capture, settle);
@@ -944,24 +965,33 @@ export const voice: AreaFlows = {
     },
     {
       id: "go-elsewhere",
-      title: "Going somewhere else myself ends Talk; a request that cannot move keeps it",
+      title: "The same Talk continues when I go Home and open another app",
       stories: ['spec/app/voice/index.md, "Story: Go where the conversation takes me"'],
       async run(capture) {
         const { page, world } = capture;
         await onThePhone(capture);
         await talking(capture);
+        await sameTalk(capture, "start");
         world.ask.nextActions = shown("calendar");
         world.ask.nextReplyChunks = ["Opening Calendar."];
         await said(capture, "Open my calendar");
         await page.waitForTimeout(3500);
+        await sameTalk(capture, "turn");
         await capture.shot("Alpha opened Calendar, Talk still on");
         await capture.press("home");
         await page.waitForTimeout(2000);
-        await capture.shot("Home by my own button: Talk ended");
-        await talking(capture);
+        await sameTalk(capture, "move");
+        await capture.shot("Home by my own button, Talk still on");
         await tile(page, "Notes");
-        await page.waitForTimeout(2000);
-        await capture.shot("Notes opened by me while talking: Talk ended");
+        await control(page, "Notes options").waitFor();
+        await sameTalk(capture, "move");
+        await capture.shot("I opened Notes, Talk still on");
+        await control(page, "Stop voice conversation").click();
+        await control(page, "Talk").waitFor();
+        await capture.onPhone(({ voice }) => {
+          if (voice.activeMicSession !== undefined) throw new Error("Stop left the microphone open");
+        });
+        await capture.shot("I stopped Talk from Notes");
       },
     },
     {
@@ -1250,18 +1280,21 @@ export const voice: AreaFlows = {
     },
     {
       id: "go-where",
-      title: "Alpha opens a screen and keeps talking; going elsewhere ends Talk",
+      title: "Talk stays on when Alpha opens a screen and I go Home",
       stories: ['spec/app/voice/index.md, "Story: Go where the conversation takes me"'],
       async run(capture) {
         const { page, world } = capture;
         await talkOnPhone(capture);
+        await sameTalk(capture, "start");
         world.ask.nextActions = shown("calendar");
         await turn(capture, "Open my calendar", "Opening Calendar.");
         await page.waitForTimeout(2500);
+        await sameTalk(capture, "turn");
         await capture.shot("Calendar opened by the conversation, Talk still on");
         await capture.press("home");
         await page.waitForTimeout(2000);
-        await capture.shot("Home by my own button: Talk ended");
+        await sameTalk(capture, "move");
+        await capture.shot("Home by my own button, Talk still on");
       },
     },
     {
@@ -1378,7 +1411,9 @@ export const voice: AreaFlows = {
         await control(page, "Pause listening").click();
         await page.waitForTimeout(2500);
         await capture.shot("Pause unanswered: Listening shown saving, the earlier warning still up");
-        await shows(page, "Stop could not be confirmed");
+        await shows(page, "Stop unconfirmed");
+        await control(page, /Microphone may be on/).waitFor();
+        await control(page, "Turn off listening").waitFor();
         await capture.shot("the pause was never confirmed: the microphone may be on, Turn off listening offered");
         await capture.press("back");
         await page.waitForTimeout(1500);
@@ -1389,7 +1424,8 @@ export const voice: AreaFlows = {
         await control(page, "Privacy").click();
         await page.waitForTimeout(1500);
         await control(page, "Turn off listening").click();
-        await page.waitForTimeout(2500);
+        await control(page, /Microphone may be on/).waitFor({ state: "hidden" });
+        await control(page, /^Listening/, "switch").waitFor();
         await capture.shot("a later turn-off was confirmed: Off, the warning gone");
       },
     },
@@ -1545,7 +1581,7 @@ export const voice: AreaFlows = {
     {
       id: "read-page",
       title: "Listen to a web page read aloud",
-      stories: ['spec/app/voice/output.md, "Story: Listen to a message, a note or a page"'],
+      stories: ['spec/app/voice/output.md, "Story: Listen to a message, a note or a page"', 'spec/app/browser/reading.md, "Story: Hear the page read aloud"'],
       phone: (world) => {
         world.browser.reviewReading = () => Promise.resolve({ readingToken: "on-device-review" });
         world.voice.holdPagePlayback = true;
@@ -1559,15 +1595,18 @@ export const voice: AreaFlows = {
         await pageLoaded(page);
         const readsAloud = async () => {
           await page.getByRole("button", { name: "Menu", exact: true }).first().click();
-          await page.getByRole("button", { name: "Read aloud", exact: true }).first().click();
+          await page.getByRole("dialog", { name: "Browser menu" }).getByRole("button", { name: "Read aloud", exact: true }).click();
           await page.waitForTimeout(1500);
+          await capture.onPhone(({ voice }) => {
+            if (!voice.spokenPages.length || !voice.sounding.size) throw new Error("The reviewed page is not playing");
+          });
         };
         await readsAloud();
         await capture.shot("Read aloud chosen on a page: no player shown, Talk withheld while it reads");
         await page.waitForTimeout(3000);
         await capture.shot("still reading: Talk still withheld");
         await capture.press("home");
-        await page.waitForTimeout(1500);
+        await control(page, "Talk").waitFor();
         await capture.shot("leaving the page stopped it: Talk offered on Home");
         await capture.open("Browser");
         await pageLoaded(page);
@@ -1575,7 +1614,10 @@ export const voice: AreaFlows = {
         await capture.shot("back on the page: it is not read, Talk offered");
         await readsAloud();
         await page.getByRole("button", { name: "Menu", exact: true }).first().click();
-        await page.waitForTimeout(800);
+        await capture.onPhone(({ voice }) => {
+          if (voice.spokenPages.length !== 2) throw new Error("Reopening the page did not require another reading");
+        });
+        await control(page, "Talk").waitFor();
         await capture.shot("the menu opened over the reading ended it: Talk is back");
       },
     },
@@ -1596,10 +1638,18 @@ export const voice: AreaFlows = {
         await holdSpeech(capture, true);
         await reads();
         await capture.shot("being prepared: the message marked as read aloud");
-        await control(page, "Minimize chat").click().catch(() => capture.press("back"));
-        await page.waitForTimeout(1500);
+        await capture.press("back");
+        await page.getByRole("menu", { name: "Message actions" }).waitFor({ state: "hidden" });
+        const minimize = control(page, "Minimize chat");
+        if (await minimize.isVisible()) await minimize.click();
+        await control(page, "Open conversation").waitFor();
+        await holdSpeech(capture, false);
         await openChat(page);
-        await page.waitForTimeout(800);
+        await actionsOf(page, "You said: Read me something short");
+        await control(page, "Read aloud", "menuitem").waitFor();
+        await capture.onPhone(({ voice }) => {
+          if (voice.played.length) throw new Error("A late reading played after chat closed");
+        });
         await capture.shot("the chat closed and opened again: nothing is read");
       },
     },

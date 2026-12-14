@@ -1,9 +1,13 @@
 package ai.alphacompute.os.settings.oobe
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
+import ai.alphacompute.os.settings.account.AccountBillingController
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.AgentRecoveryStatus
+import ai.alphacompute.os.settings.account.SignInAccountInfo
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.configuredEngine
 import ai.alphacompute.nativeipc.LocalAiModelFit
@@ -17,7 +21,10 @@ import ai.alphacompute.os.settings.screens.deviceFitLabel
 import ai.alphacompute.os.settings.screens.recommendedForDevice
 import ai.alphacompute.os.settings.selectRecommendedLocalModel
 import android.content.Intent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +34,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OobeControllerTest {
+    // spec/app/account/plan.md, "Cloud AI runs only for a member, an account funded by credits or personal sponsorship, or a plan kept from its record"
+    @Test
+    fun setupOnlyRecommendsCloudChatAfterSignInFundingAndConnection() {
+        val free = """{"schemaVersion":3,"observedAt":1000,"account":{"status":"active"},
+            "balance":{"usdMicros":0,"revision":1},"plan":{"key":"free","source":"free","effectiveUntil":null},
+            "subscription":null,"grant":null,"allowance":null,
+            "funding":{"inference":"creditsOnly","speech":"creditsOnly","maps":"creditsOnly"}}"""
+        val connection = AccountBillingUiState(
+            loaded = true, agentConnected = true, agentRecoveryStatus = AgentRecoveryStatus.VERIFIED,
+            signIn = SignInAccountInfo(signedIn = true, credentialId = "test"),
+        )
+        val local = LocalAiState(loaded = true, brokerConnected = true, mode = LocalAiMode.CLOUD)
+        fun summary(state: AccountBillingUiState, provider: HostedInference? = HostedInference.CLOUD) =
+            configuredEngine(OobeAiOption.ALPHA_CLOUD, state, ProviderKeysUiState(), local, provider)
+        fun account(json: String) = connection.copy(plan = requireNotNull(AccountBillingController.parseBillingSnapshot(json)))
+        assertNull(summary(connection))
+        assertNull(summary(account(free)))
+        val credited = account(free.replace("""usdMicros":0""", """usdMicros":5000000"""))
+        assertEquals("Credits", summary(credited))
+        assertNull(summary(credited, null))
+        assertNull(summary(credited, HostedInference.CEREBRAS))
+        assertNull(summary(credited.copy(loading = true)))
+        assertNull(summary(credited.copy(signIn = SignInAccountInfo())))
+        assertNull(summary(credited.copy(agentConnected = false)))
+        assertNull(summary(credited.copy(agentRecoveryStatus = AgentRecoveryStatus.CONNECTED_UNVERIFIED)))
+        assertNull(summary(credited.copy(plan = credited.plan!!.copy(accountStatus = "deleting"))))
+        assertNull(summary(credited.copy(plan = credited.plan!!.copy(fundingInference = "refused"))))
+        assertNotNull(summary(account(free.replace("""grant":null""", """grant":null,"sponsoredInference":true"""))))
+        assertNotNull(summary(account(free.replace("""grant":null""",
+            """grant":null,"complimentaryCompute":{"priceMicros":0,"effectiveUntil":null}"""))))
+        val included = free.replaceFirst("free", "pro_monthly").replace("free", "grant")
+            .replace("""grant":null""", """includedPlanUsage":true,"grant":{"id":"plan","family":"test",
+                "planKey":"pro_monthly","effectiveFrom":100,"effectiveUntil":null,"revoked":false}""")
+        assertEquals("Alpha Pro", summary(account(included)))
+        val allowance = free.replace("""allowance":null""", """allowance":{"state":"open","periodStart":500,"resetsAt":5000,
+            "granted":5,"adjustment":0,"available":5,"reserved":0,"settled":0,"expired":0,"clawedBack":0}""")
+        assertNull(summary(account(allowance)))
+        val available = allowance.replace("creditsOnly", "allowanceThenCredits")
+        assertNotNull(summary(account(available)))
+        assertNull(summary(account(available.replace("open", "expired"))))
+        assertNull(summary(account(available.replace("""available":5""", """available":0"""))))
+    }
+
+
     private class FakeOobePreferences : OobePreferences {
         var completed = false
         var completedAtMs = 0L
@@ -115,6 +166,7 @@ class OobeControllerTest {
         var screenLockOpenedCount = 0
         var biometricEnrollOpenedCount = 0
         var homeLaunchedCount = 0
+        var homeAvailable = true
 
         override fun isUserUnlocked(): Boolean = userUnlocked
         override fun isDeviceProvisioned(): Boolean = deviceProvisioned
@@ -137,7 +189,7 @@ class OobeControllerTest {
 
         override fun launchHome(): Boolean {
             homeLaunchedCount += 1
-            return true
+            return homeAvailable
         }
 
         override fun readDeviceBasics(): OobeDeviceBasics = deviceBasics
@@ -201,7 +253,7 @@ class OobeControllerTest {
             timeoutMs: Long,
         ) = SettingsBrokerReply(status = 200, body = "{}")
 
-        override suspend fun signInCall(method: String, argsJson: String): String? = signInJson
+        override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? = signInJson
 
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply {
             coreCalls += Triple(pluginName, method, argsJson)
@@ -307,6 +359,112 @@ class OobeControllerTest {
         assertTrue(shouldLaunchFresh)
         assertFalse(freshPrefs.completed)
         assertEquals(0, freshSystem.receiverDisabledCount)
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun backAndSkipCloseTheEmailChallengeBeforeReturningToSignIn() = runTest {
+        val bridge = FakeCoreBridge("""{"attempt":23,"verdict":"code-on-its-way"}""", null)
+        val account = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val wizard = OobeController(
+            preferences = FakeOobePreferences(),
+            systemAdapter = FakeOobeSystemAdapter(),
+            onAbandonSignIn = account::closeEmailSignInForm,
+        )
+        wizard.start()
+        wizard.beginSetup()
+        wizard.skipScreenLock()
+        for (exit in listOf(OobeStep.SCREEN_LOCK, OobeStep.POWER_AI)) {
+            account.startEmailSignIn("owner@alpha.test")
+            testScheduler.runCurrent()
+            wizard.refreshDeviceBasics()
+            assertTrue(account.state.value.emailSignIn.awaitingCode)
+            if (exit == OobeStep.SCREEN_LOCK) wizard.previousStep() else wizard.skipSignIn()
+            assertEquals(exit, wizard.state.value.step)
+            assertFalse(account.state.value.emailSignIn.active)
+            testScheduler.runCurrent()
+            if (exit == OobeStep.SCREEN_LOCK) wizard.nextStep() else wizard.previousStep()
+            assertEquals(OobeStep.SIGN_IN, wizard.state.value.step)
+            assertNull(account.state.value.emailSignIn.attemptId)
+        }
+        account.close()
+    }
+
+    // spec/app/account/signIn.md, "Story: Change my mind"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun returningAfterBackAllowsOfflineSetupWhileTheOldGoogleVisitSettles() = runTest {
+        var browser = CompletableDeferred<String>()
+        val calls = mutableListOf<String>()
+        val bridge = object : SettingsPlatformBridge by FakeCoreBridge(null, null) {
+            override suspend fun signInCall(method: String, argsJson: String, current: (() -> Boolean)?): String? {
+                calls += method
+                return if (method == "startGoogle") browser.await() else "{}"
+            }
+        }
+        val account = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val wizard = OobeController(
+            preferences = FakeOobePreferences(),
+            systemAdapter = FakeOobeSystemAdapter(),
+            onAbandonSignIn = account::closeEmailSignInForm,
+        )
+        wizard.start()
+        wizard.beginSetup()
+        wizard.skipScreenLock()
+        account.startGoogleSignIn()
+        testScheduler.runCurrent()
+        assertFalse(account.state.value.canSkipSignIn)
+        wizard.previousStep()
+        wizard.nextStep()
+        assertEquals(OobeStep.SIGN_IN, wizard.state.value.step)
+        assertTrue(account.state.value.canSkipSignIn)
+        account.startGoogleSignIn()
+        account.startEmailSignIn("owner@alpha.test")
+        testScheduler.runCurrent()
+        assertEquals(listOf("startGoogle"), calls)
+        wizard.skipSignIn()
+        assertEquals(OobeStep.POWER_AI, wizard.state.value.step)
+        browser.complete("""{"attempt":73,"verdict":"factor-asked","factors":["sms"]}""")
+        testScheduler.runCurrent()
+        assertEquals(listOf("startGoogle", "cancel"), calls)
+        assertFalse(account.state.value.emailSignIn.active)
+        assertTrue(wizard.state.value.skippedSignIn)
+
+        wizard.previousStep()
+        browser = CompletableDeferred()
+        calls.clear()
+        var resumed = false
+        account.startGoogleSignIn { resumed = true }
+        testScheduler.runCurrent()
+        assertEquals(listOf("startGoogle"), calls)
+        wizard.resetToWelcomePreview()
+        wizard.beginSetup()
+        wizard.skipScreenLock()
+        assertTrue(account.state.value.canSkipSignIn)
+        browser.complete("""{"attempt":74,"verdict":"factor-asked","factors":["sms"]}""")
+        testScheduler.runCurrent()
+        assertFalse(resumed)
+        assertEquals(listOf("startGoogle", "cancel"), calls)
+        assertFalse(account.state.value.emailSignIn.active)
+        account.close()
+    }
+
+    @Test
+    fun manualSetupCanRetryHomeAfterSavingTheCompletedSteps() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter().apply { homeAvailable = false }
+        val controller = OobeController(preferences = prefs, systemAdapter = system)
+        controller.start(AlphaThemeMode.InkDark)
+        controller.goToStep(OobeStep.ALL_SET)
+        assertFalse(controller.completeOnboarding())
+        assertTrue(prefs.isOobeCompleted())
+        assertEquals(OobeStep.ALL_SET, controller.state.value.step)
+        assertFalse(controller.state.value.errorMessage.isNullOrBlank())
+        system.homeAvailable = true
+        assertTrue(controller.completeOnboarding())
+        assertTrue(controller.state.value.errorMessage == null)
+        assertEquals(2, system.homeLaunchedCount)
     }
 
     @Test
@@ -422,7 +580,7 @@ class OobeControllerTest {
             activeStatus = "ready", engineAvailable = true, models = listOf(installed),
         )
         fun summary(option: OobeAiOption, state: LocalAiState) =
-            configuredEngine(option, AccountBillingUiState(), ProviderKeysUiState(), state)
+            configuredEngine(option, AccountBillingUiState(), ProviderKeysUiState(), state, null)
         assertNull(summary(OobeAiOption.BYOK, local.copy(mode = LocalAiMode.OWN_KEY)))
         assertNull(summary(OobeAiOption.ALPHA_CLOUD, local.copy(mode = LocalAiMode.CLOUD)))
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(brokerConnected = false)))

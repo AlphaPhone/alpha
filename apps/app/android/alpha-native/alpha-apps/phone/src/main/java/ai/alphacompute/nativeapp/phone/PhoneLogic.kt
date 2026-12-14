@@ -222,7 +222,12 @@ data class PhoneUiState(
     val contactDetail: PhoneContactDetail? = null,
     val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
+    val callHandoff: Long? = null,
+    val callNotice: String? = null,
 )
+
+internal val PhoneUiState.canRequestCall: Boolean
+    get() = callHandoff == null && !checkingDialTarget && activeCall == null
 
 internal val PhoneUiState.voicemailReady: Boolean
     get() = voicemailSource != PhoneDataSource.PERMISSION_REQUIRED
@@ -432,6 +437,7 @@ class PhoneStore(
 
     private var nextContactVisit = 0L
     private val nextRead = AtomicLong()
+    private val nextCall = AtomicLong()
 
     private fun PhoneUiState.clearRecents() = copy(
         recents = emptyList(),
@@ -449,6 +455,8 @@ class PhoneStore(
         _uiState.update { state ->
             state.clearRecents().copy(
                 providerRead = null,
+                callHandoff = null,
+                callNotice = null,
                 voicemailPlayback = VoicemailPlaybackState(),
                 searchQuery = if (state.selectedTab == PhoneTab.RECENTS) "" else state.searchQuery,
             )
@@ -608,6 +616,7 @@ class PhoneStore(
         dialInput = number,
         dialRevision = dialRevision + 1,
         phoneStatusMessage = phoneStatusMessage.takeUnless { it == INVALID_DIAL_NUMBER },
+        callNotice = callNotice.takeIf { callHandoff != null },
     )
 
     fun appendDialChar(ch: String) {
@@ -660,7 +669,7 @@ class PhoneStore(
     }
 
     internal fun canCallFromScreen(shown: PhoneUiState, target: String, name: String?): Boolean =
-        uiState.value === shown && !shown.checkingDialTarget && target.isNotBlank() &&
+        uiState.value === shown && shown.canRequestCall && target.isNotBlank() &&
             (shown.selectedTab != PhoneTab.KEYPAD || name != null || target == shown.dialInput)
 
     fun toggleExpandedRecent(entryId: String) {
@@ -867,32 +876,45 @@ class PhoneStore(
     }
 
     fun startCall(phoneNumber: String, displayName: String? = null) {
+        val shown = _uiState.value
         val trimmed = phoneNumber.trim()
-        if (trimmed.isEmpty() || TelecomCallBridge.liveCall.value != null) return
+        if (!shown.canRequestCall || trimmed.isEmpty() || TelecomCallBridge.liveCall.value != null) return
         val destination = AlphaDialHandoff.dialText(trimmed)
         if (destination.isEmpty()) {
             _uiState.update { it.copy(phoneStatusMessage = INVALID_DIAL_NUMBER) }
             return
         }
-        val accepted = systemProvider.placeSystemCall(destination) == CallPlaceOutcome.TELECOM_PLACED
+        val ticket = nextCall.incrementAndGet()
+        if (!_uiState.compareAndSet(shown, shown.copy(callHandoff = ticket, callNotice = null))) return
+        val outcome = try {
+            systemProvider.placeSystemCall(destination)
+        } catch (_: RuntimeException) {
+            CallPlaceOutcome.UNKNOWN
+        }
         _uiState.update { state ->
-            state.copy(
-                phoneStatusMessage = when {
-                    accepted -> null
-                    !systemProvider.permissionsSnapshot().callPhone -> "Allow Phone permission to place calls."
-                    !displayName.isNullOrBlank() -> "Could not start the call to $displayName."
-                    else -> "Could not start the call."
+            if (state.callHandoff != ticket) return@update state
+            val placed = outcome == CallPlaceOutcome.TELECOM_PLACED
+            val clear = placed && state.selectedTab == PhoneTab.KEYPAD && shown.selectedTab == PhoneTab.KEYPAD &&
+                state.dialRevision == shown.dialRevision && state.dialInput == trimmed
+            val result = if (clear) state.editDial("") else state
+            result.copy(
+                callHandoff = ticket.takeUnless { outcome == CallPlaceOutcome.FAILED },
+                callNotice = when (outcome) {
+                    CallPlaceOutcome.UNKNOWN -> "Alpha can’t tell whether the call started. Check Phone before trying again."
+                    CallPlaceOutcome.FAILED -> if (displayName.isNullOrBlank()) "Could not start the call."
+                        else "Could not start the call to $displayName."
+                    else -> null
                 },
-                contactDetail = if (accepted) null else state.contactDetail,
-                dialInput = if (accepted && state.selectedTab == PhoneTab.KEYPAD && state.dialInput == trimmed) {
-                    ""
-                } else state.dialInput,
+                contactDetail = if (placed && state.contactDetail === shown.contactDetail) null else state.contactDetail,
             )
         }
     }
 
     internal fun onTelecomChanged(call: ActiveCallState?) {
-        _uiState.update { it.copy(activeCall = call) }
+        _uiState.update { state ->
+            if (call != null) state.copy(activeCall = call, callHandoff = null, callNotice = null)
+            else state.copy(activeCall = null)
+        }
     }
 
     fun toggleMute() {
@@ -1137,7 +1159,7 @@ class PhoneStore(
     }
 
     fun clearStatusMessage() {
-        _uiState.update { it.copy(phoneStatusMessage = null) }
+        _uiState.update { it.copy(phoneStatusMessage = null, callNotice = null) }
     }
 }
 

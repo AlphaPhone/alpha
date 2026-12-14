@@ -487,10 +487,9 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
             return;
         }
         activity.runOnUiThread(() -> {
-            if (!activity.isFinishing() && !activity.isDestroyed()) {
-                activity.finishAndRemoveTask();
-            }
-            call.resolve(new JSObject().put("finished", true));
+            boolean left = activity == getActivity() && activity instanceof AlphaBaseActivity app
+                && isForegroundUnlocked(activity) && app.leaveAppTask();
+            call.resolve(new JSObject().put("finished", left));
         });
     }
 

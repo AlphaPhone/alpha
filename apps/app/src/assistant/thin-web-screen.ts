@@ -49,6 +49,7 @@ type Readback = {
 };
 
 export const automationDraftLayer = "workflows-automation-draft";
+export const workflowRenameEditedLayer = "workflows-rename-edited";
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const rowSelector = "[data-alpha-thin-row]";
@@ -222,6 +223,9 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "clock" && layer === "clock-alarm-edit" && role === "field" && label === "Alarm label") return "destructive";
+  if (view === "workflows" && layer === workflowRenameEditedLayer
+    && ((role === "field" && label === "Workflow name") || (role === "button" && label === "Cancel"))) return "destructive";
   if (view === "workflows" && layer === automationDraftLayer
     && ((role === "field" && (label === "Name" || label === "Instructions" || label === "Time"))
       || (role === "button" && label === "Cancel"))) return "destructive";

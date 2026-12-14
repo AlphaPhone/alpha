@@ -32,6 +32,7 @@ import * as Timers from "../gen/app__clock__timers.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import { dictate } from "../src/assistant/dictation.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import assistant from "../src/assistant/index.tsx";
 import files from "../src/files/index.tsx";
 import maps from "../src/maps/index.tsx";
@@ -149,6 +150,28 @@ afterEach(async () => {
 });
 
 describe("Voice Bug 1 & Bug 3 journeys", () => {
+  it('Keeps both speech choices with the owner (spec/app/voice/route.md, "Story: Choose where speech is processed")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    localStorage.setItem("alpha/app/voice/index@2", JSON.stringify({
+      ...Voice.initial,
+      permission: { grant: "Granted", asked: true },
+      route: { ...Voice.initial.route, account: "OwnKey", key: 7 },
+    }));
+    const { alpha, area } = await talkingOnComposer(world, (state) => state.disclosing);
+    for (const label of ["Use on-device speech", "Use cloud speech"]) {
+      const words = `Press ${label}`;
+      const offer = screenShown("home", 1, false, true, false, words);
+      expect(offer?.description.controls.find((one) => one.label === label)).toMatchObject({ disabled: true });
+      const visit = screenVisit(offer, words);
+      for (const reviewed of [false, true]) {
+        expect(screenRunNow({ type: "screen_press", label }, reviewed, visit)).toBe("ControlNotRun");
+      }
+    }
+    expect(world.voice.startLiveCaptureCalls).toBe(0);
+    await press("Use on-device speech");
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.route.declined && !state.disclosing);
+  });
+
   // spec/app/voice/index.md, "After a restart only the account and the owner's answer to the disclosure remain"
   it("retains Voice settings from before the recorder kept its preparation state", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -2549,11 +2572,17 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, listening);
-    speakUtterance(world, "What controls are visible right now?");
-    await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(2)));
-    await drawnUntil(alpha, area, Voice.Machine, listening);
+    for (const question of ["What controls are visible right now?", "Which fields are visible?", "Which panel is open and which fields are on it?"]) {
+      const before = answers().length;
+      const from = world.voice.spoken.length;
+      speakUtterance(world, question);
+      await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(before + 1)));
+      await drawnUntil(alpha, area, Voice.Machine, listening);
+      const reply = world.voice.spoken.slice(from).map(({ text }) => text).join(" ");
+      expect(reply).toContain("Calendar");
+      expect(reply).toContain("Title (field)");
+    }
     const spoken = world.voice.spoken.map(({ text }) => text).join(" ");
-    expect(spoken).toContain("Title (field)");
     expect([...answers(), spoken].join(" ")).not.toMatch(/Unsent private Calendar title|Sort by Title/u);
     expect(world.ask.said).toEqual([earlier]);
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);

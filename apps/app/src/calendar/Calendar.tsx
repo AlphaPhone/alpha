@@ -39,7 +39,7 @@ import {
 } from "../../gen/app__calendar__writing.ts";
 import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/app__calendar__deletions.ts";
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
-import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
@@ -178,10 +178,15 @@ const coveringOn = (day: number) => (e: Editor.Editor | undefined) => (e === und
 /** Resetting a slot the phone cannot read, as this build may: only a development build resets it. */
 const slotReset = (): Editor.Event => ({ type: "resetSlot", development: testMocks() });
 
+function resumableEvent(e: Editor.Editor) {
+  return e.form === "NewEvent" && e.kept && !e.unreadable && e.confirming === "NoConfirm" && !e.unknownCreate
+    && !Editor.inFlight(e) && Editor.canRestore(e, e.revision) && Editor.typable(Editor.restore(e, e.revision)) ? editorReady(e) : undefined;
+}
+
 /** What the draft banner draws, and each of its actions the editor allows now: none of what the owner types into the form. */
 const draftsShown = (e: Editor.Editor | undefined) => (e === undefined ? undefined : {
   owner: e.owner, draftId: e.draftId, unreadable: e.unreadable, banner: e.banner, form: e.form, day: e.day, revision: e.revision,
-  reset: Editor.enabled(e, slotReset()), restore: Editor.enabled(e, { type: "restore", revision: e.revision }),
+  reset: Editor.enabled(e, slotReset()), restore: Editor.canRestore(e, e.revision), ready: resumableEvent(e),
   askDiscard: Editor.enabled(e, { type: "askDiscard" }), discard: Editor.enabled(e, { type: "discard" }), callOff: Editor.enabled(e, { type: "callOff" }),
 });
 
@@ -690,7 +695,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
             <CalendarHeaderAction key={calendarsKey} aria-label="Calendars" {...calendarsControl}><Layers aria-hidden /></CalendarHeaderAction>
           ) : null}
-          {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" data-alpha-thin-control={!searching ? "calendar-new-event" : undefined} onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
+          {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" data-alpha-thin-control={newEventLayer} onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
         </CalendarHeader>
       </div>
       <div data-alpha-subview="calendar-list" inert={month || pageCovered} className="relative flex min-h-0 flex-1 flex-col">
@@ -714,7 +719,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
         ) : null}
         {editor?.filed ? <CalendarNotice>Awaiting approval</CalendarNotice> : null}
         <PausedDeletion runtime={runtime} />
-        {editor ? <Drafts runtime={runtime} day={s.anchor} /> : null}
+        {editor ? <Drafts runtime={runtime} view={s} /> : null}
         <Proposal runtime={runtime} />
         <ShownDays runtime={runtime} schedule={schedule} invites={invites} count={count} largeAgenda={largeAgenda} disconnected={disconnected} free={free}
           dayReminders={dayReminders} month={month} thinDays={thinDays} />
@@ -1348,8 +1353,84 @@ function Searching({ runtime, rows, from, until, disconnected }: CalendarProps &
   );
 }
 
+// spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+function resumeOrigin(view: View.Calendar) {
+  return view.front && !view.covered && View.uncovered(view) && view.open === 0 && view.reminder === 0
+    && (view.overlay === "NoOverlay" || view.overlay === "Search") ? JSON.stringify([drawnCalendar(view), view.overlay]) : undefined;
+}
+
+function ResumeEvent({ runtime, view, draft }: CalendarProps & { view: View.Calendar; draft: NonNullable<ReturnType<typeof draftsShown>> }) {
+  const standalone = useStandaloneAppSurface();
+  const { owner, draftId, revision, ready } = draft;
+  const origin = resumeOrigin(view);
+  const visit = useMemo(() => {
+    if (ready === undefined || origin === undefined) return undefined;
+    const fields = Option.getOrUndefined(runtime.runSync(readKept(owner)));
+    return fields !== undefined && (fields.draftId ?? 0) === draftId && fields.calendar !== "Reminders" ? { fields, ready, origin } : undefined;
+  }, [runtime, owner, draftId, ready, origin]);
+  const capture = (button: HTMLButtonElement) => {
+    const root = button.closest(calendarRoot);
+    if (!root || !visit) return undefined;
+    const readView = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
+    const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+    const retained = () => JSON.stringify(Option.getOrUndefined(runtime.runSync(readKept(owner)))) === JSON.stringify(visit.fields);
+    const day = drawnCalendar(view);
+    const current = (e: Editor.Editor) => resumableEvent(e) === visit.ready && resumeOrigin(readView()) === visit.origin
+      && root.getAttribute("data-alpha-thin-ready") === day && root.contains(button)
+      && screenControlVisit(button) === visit && !isScreenTargetProtected(button) && screenFullyVisible(button) && retained();
+    const before = readEditor();
+    if (!current(before)) return undefined;
+    const expected = editorReady(Editor.restore(before, revision));
+    let accepted = false;
+    return {
+      async press() {
+        accepted = await runtime.runPromise(resumeDraft(owner, draftId, revision, current));
+        return accepted;
+      },
+      arrived: (form: Element) => {
+        const calendar = readView();
+        const after = readEditor();
+        const title = form.querySelector<HTMLInputElement>("input[aria-label='Title']");
+        return accepted && root.contains(form) && !button.isConnected && calendar.front && !calendar.covered && !calendar.review
+          && drawnCalendar(calendar) === day && root.getAttribute("data-alpha-thin-ready") === day
+          && calendar.form === "NewFormShown" && calendar.overlay === "NoOverlay"
+          && runtime.runSync(OwnerReady).confirmed.get() === owner && after.shown && after.banner === "NoBanner" && after.kept
+          && editorReady(after) === expected && form.getAttribute("data-alpha-thin-ready") === expected
+          && title !== null && screenFullyVisible(title) && title.value === visit.fields.title && retained();
+      },
+    };
+  };
+  const pendingRef = useRef<ReturnType<typeof capture>>(undefined);
+  const bind = (button: HTMLButtonElement | null) => {
+    if (!button || draft.form !== "NewEvent") return;
+    const release = bindScreenControlVisit(button, visit ?? false);
+    if (!standalone || !visit) return release;
+    const unbind = thinScreenDestination(button, () => {
+      pendingRef.current = capture(button);
+      return pendingRef.current?.arrived;
+    }, visit, "read");
+    return () => { unbind(); release(); };
+  };
+  const press = ({ currentTarget: button }: ReactMouseEvent<HTMLButtonElement>) => {
+    const requested = pendingRef.current;
+    pendingRef.current = undefined;
+    if (requested) { void requested.press(); return; }
+    if (claimScreenPress(button, async () => {
+      const active = capture(button);
+      if (!active || !await active.press()) return false;
+      return { destination: "same-view", confirmed: () => {
+        const form = seeScreen(button.ownerDocument)?.root?.querySelector(`[data-alpha-thin-layer="${newEventLayer}"]`);
+        return !!form && active.arrived(form);
+      } };
+    })) return;
+    void runtime.runPromise(resumeDraft(owner, draftId, revision));
+  };
+  return <CalendarNoticeAction aria-label="Resume event draft" ref={bind} data-alpha-thin-control={standalone && visit ? newEventLayer : undefined}
+    data-screen-press-receipt={!standalone && visit ? "" : undefined} onClick={press}>Resume</CalendarNoticeAction>;
+}
+
 // spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
-function Drafts({ runtime, day }: CalendarProps & { day: number }) {
+function Drafts({ runtime, view }: CalendarProps & { view: View.Calendar }) {
   const { state: d, send } = useEditor(runtime, draftsShown, shallow);
   if (d?.unreadable) {
     return (
@@ -1361,12 +1442,12 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
   if (!d || d.banner !== "Available") return null;
   return (
     <CalendarNotice actions={<>
-      {d.restore ? <CalendarNoticeAction aria-label="Resume event draft" onClick={() => void runtime.runPromise(resumeDraft(d.owner, d.draftId, d.revision))}>Resume</CalendarNoticeAction> : null}
+      {d.restore ? <ResumeEvent runtime={runtime} view={view} draft={d} /> : null}
       {d.askDiscard ? <CalendarNoticeAction aria-label="Discard event draft" onClick={() => void send({ type: "askDiscard" })}><X aria-hidden /></CalendarNoticeAction> : null}
       {d.discard ? <CalendarNoticeAction onClick={() => void send({ type: "discard" })}>Discard it</CalendarNoticeAction> : null}
       {d.callOff ? <CalendarNoticeAction onClick={() => void send({ type: "callOff" })}>Keep it</CalendarNoticeAction> : null}
     </>}>
-      {`Unsaved ${d.form === "EditReminder" ? "reminder change" : d.form === "EditEvent" ? "event change" : "event"} from ${shortDate.format(dateOf(d.day || day))}`}
+      {`Unsaved ${d.form === "EditReminder" ? "reminder change" : d.form === "EditEvent" ? "event change" : "event"} from ${shortDate.format(dateOf(d.day || view.anchor))}`}
     </CalendarNotice>
   );
 }
@@ -1866,8 +1947,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const currentRow = editingEvent ? shown.find(e.target) : undefined;
   const editingRow = currentRow ?? (editingEvent ? shown.lastSeen(e.target) : undefined);
   const returnsToEvent = currentRow !== undefined && view.state?.open === currentRow.id;
-  const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0
-    && (view.state.overlay === "NoOverlay" || view.state.overlay === "Search");
+  const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0 && view.state.overlay === "NoOverlay";
   const thinEdit = (returnsToEvent || returnsToCalendar) && e.owner === viewOwner && currentRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
   const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? newEventLayer : undefined;
@@ -2014,7 +2094,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
       data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : reminderDraft ? reminderDraftLayer : undefined}
       data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={reminderDraft ? "" : undefined}
-      backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
+      backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
       {noAccess ? <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>No access</CalendarNotice> : null}

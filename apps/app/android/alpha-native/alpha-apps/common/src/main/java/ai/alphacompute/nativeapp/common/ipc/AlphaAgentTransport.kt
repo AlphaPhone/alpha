@@ -718,6 +718,7 @@ interface AlphaAgentTransport : ResidentConnection {
  * Low-level Binder probe abstraction so Binder request/response framing & fallback are 100% JVM unit-testable.
  */
 interface BinderBrokerProbe {
+    val agentStartReview: StateFlow<String?>? get() = null
     val signInRequired: StateFlow<Boolean> get() = noSignInHint
     fun retireChatTurn(callId: String, leavePage: Boolean) = Unit
 
@@ -1116,6 +1117,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
     }
 
     override val signInRequired get() = watch().signInRequired
+    override val agentStartReview get() = watch().agentStartReview
     override val ownerSession: StateFlow<ResidentSession?>
         get() = watch().session
     val alertSession: StateFlow<AlertSession?>

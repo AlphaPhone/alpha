@@ -144,19 +144,40 @@ public final class ThinScreenResultTest {
         assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, cancel, false, false));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void backFromMailResultsWaitsForTheMailboxWithoutRepeatingThePress() {
+        var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var offer = ThinNotesObservation.offer(inbox, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":1,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Back to inbox"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"field","label":"Search mail"}]}
+            """);
+        var pending = new WebViewBoundary();
+        pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, offer.controls().getFirst(), false, false));
+        pending.respond(0, "\"pending\"");
+        while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+        pending.respond(pending.calls.size() - 1, "\"applied\"");
+        assertEquals(List.of("applied"), pending.replies);
+        assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+    }
+
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     @Test public void onlyTheMapsResizeButtonsWaitForTheSameSheetWithoutRepeatingThePress() {
         var maps = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
         var other = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
-        for (String sheet : List.of("place", "directions")) {
-            String layer = "maps-" + sheet;
-            String resize = "Resize " + sheet + " sheet";
-            String ordinary = sheet.equals("place") ? "Close place" : "Steps";
+        record Sheet(String layer, String resize, String ordinary) {}
+        for (var sheet : List.of(
+            new Sheet("maps-place", "Resize place sheet", "Close place"),
+            new Sheet("maps-directions", "Resize directions sheet", "Steps"),
+            new Sheet("maps-search", "Raise the search", "Clear search")
+        )) {
+            String layer = sheet.layer();
+            String resize = sheet.resize();
             var offer = ThinNotesObservation.offer(maps, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"%s","revision":1,
                  "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"%s"},
                              {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"%s"}]}
-                """.formatted(layer, resize, ordinary));
+                """.formatted(layer, resize, sheet.ordinary()));
             long expiry = AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getFirst(), false, false);
             assertEquals(ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
             assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(maps, offer, offer.controls().getLast(), false, false));

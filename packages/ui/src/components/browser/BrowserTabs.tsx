@@ -18,6 +18,7 @@ export type BrowserTabCard = {
   /** An eligible retained tab's own screen action. */
   screen?: {
     readonly label: string;
+    readonly destination: "browser-page" | "browser-blank";
     readonly bind: RefCallback<HTMLButtonElement>;
     readonly press: MouseEventHandler<HTMLButtonElement>;
   };
@@ -57,7 +58,7 @@ export function BrowserTabs({ leading, tabs, onPick, onClose, onNew, onNewPrivat
             <div key={tab.id} data-screen-withheld={tab.private ? "" : undefined} className={cn("relative overflow-hidden rounded-tile bg-secondary p-1.5", tab.current && "ring-2 ring-primary ring-inset")}>
               <button type="button" aria-current={tab.current || undefined} ref={tab.screen?.bind}
                 onClick={tab.screen?.press ?? (() => onPick?.(tab.id))} disabled={onPick === undefined}
-                data-alpha-thin-row="" data-alpha-thin-control={tab.screen ? "browser-page" : undefined}
+                data-alpha-thin-row="" data-alpha-thin-control={tab.screen?.destination}
                 data-screen-label={tab.screen?.label} data-screen-fully-visible={tab.screen ? "" : undefined}
                 data-screen-press-receipt={tab.screen ? "" : undefined} data-screen-withheld={tab.screen ? undefined : ""}
                 className={cn(focusRing, "block w-full rounded-lg text-left focus-visible:-outline-offset-focus")}>

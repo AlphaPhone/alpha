@@ -673,13 +673,14 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void missingClockControlsExplainOnlyConfirmedAndroidConsentStates() {
         String unavailable = AlphaOverlayChatClient.missingOwnedScreenReply("Press New timer", true, true);
         assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.", unavailable);
-        assertEquals(unavailable, AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.HIDDEN));
-        assertEquals(unavailable, AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.GRANTED));
-        var request = AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.REQUESTABLE);
+        var unseen = AlphaOverlayChatClient.ScreenIssue.UNSEEN;
+        assertEquals(unavailable, unseen.reply(AlphaScreenContextActivity.Access.HIDDEN));
+        assertEquals(unavailable, unseen.reply(AlphaScreenContextActivity.Access.GRANTED));
+        var request = unseen.reply(AlphaScreenContextActivity.Access.REQUESTABLE);
         assertTrue(request.contains("hold Screen"));
         assertTrue(request.contains("Let Alpha read the screen"));
         assertFalse(request.contains("Take screenshot"));
-        var blocked = AlphaOverlayChatClient.screenAccessReply(AlphaScreenContextActivity.Access.BLOCKED);
+        var blocked = unseen.reply(AlphaScreenContextActivity.Access.BLOCKED);
         assertTrue(blocked.contains("digital assistant settings"));
         assertFalse(blocked.contains("Let Alpha read the screen"));
         assertEquals("Turn on See screen to use the app’s controls.",
@@ -728,6 +729,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+        assertScreenReadReply("Which fields are visible?", visible, false,
+            "Turn on See screen to describe the active app screen.");
         String followUp = "Scroll down — what else is on this screen?";
         assertScreenReadReply(followUp, visible, false, "I haven’t scrolled. Turn on See screen to describe the active app screen.");
         assertScreenReadReply(followUp, hidden, true, "I haven’t scrolled. I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
@@ -736,7 +739,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
 
         var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
-        for (String question : List.of("Describe the screen", "What else is on this screen?", followUp)) {
+        for (String question : List.of("Describe the screen", "What else is on this screen?", followUp,
+            "Which fields are visible?", "What buttons are available?", "Which panel is open and which fields are on it?")) {
             for (boolean currentOffer : new boolean[]{true, false}) {
                 RecordingListener listener = new RecordingListener();
                 try (var client = new AlphaOverlayChatClient(app, listener)) {
@@ -1421,6 +1425,31 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertFalse(client.toggleSpeakerMuted());
             }
         }
+    }
+
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test
+    public void onlyTheSignedAssistantAndSheetGetOwnerBoundPartialRecognition() {
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var signer = new Signature("01");
+        useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+        Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        int uid = 22_041;
+        for (var caller : List.of(AlphaIpcContract.OS_OVERLAY_PACKAGE, "ai.alphacompute.native.assistant")) {
+            installOverlayFixtureCaller(caller, signer, uid);
+            var owner = AlphaRecognitionService.assistantOwner(app, uid);
+            assertNotNull(caller, owner);
+            assertFalse(new AlphaRecognitionService.CaptureSession(null, owner).canRead());
+            packages.setPackagesForUid(uid, caller, "other.test");
+            assertNull(AlphaRecognitionService.assistantOwner(app, uid));
+            packages.setPackagesForUid(uid, caller);
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(caller), new Signature("02"));
+            assertNull(AlphaRecognitionService.assistantOwner(app, uid));
+            uid++;
+        }
+        installOverlayFixtureCaller("ai.alphacompute.native.notes", signer, uid);
+        assertNull(AlphaRecognitionService.assistantOwner(app, uid));
     }
 
     @Test
@@ -3052,6 +3081,84 @@ public final class AlphaOverlayChatClientVoiceTest {
             controller.detachFallbackService(app);
             drainOverlayFrame();
             ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void signedSplitComposerHidesOnlyTheRestingAccessibilityPill() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var users = Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        var accessibility = Robolectric.buildService(AlphaAccessibilityService.class).create();
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        var controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            String pkg = AlphaIpcContract.OS_OVERLAY_PACKAGE;
+            installOverlayFixtureCaller(pkg, signer, 22_025);
+            AlphaAccessibilityService.setOverlayLifecycleListener(controller);
+            ReflectionHelpers.callInstanceMethod(accessibility.get(), "onServiceConnected");
+            drainOverlayFrame();
+            assertEquals(accessibility.get(), ReflectionHelpers.getField(controller, "accessibilityHost"));
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            int type = ReflectionHelpers.getField(controller, "activeWindowType");
+            assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, type);
+            assertTrue(controller.isRootVisible());
+
+            assertTrue(AlphaControlPolicy.isBlockedTarget(pkg, pkg + ".AlphaAssistSheetActivity"));
+            packages.setPackagesForUid(22_025, pkg, "other.test");
+            new OverlayFixtureBar(22_025).report(registry, true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            packages.setPackagesForUid(22_025, pkg);
+            var visit = new OverlayFixtureBar(22_025);
+            visit.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertFalse(AlphaContextRegistryService.hasForegroundAppBarOwner());
+            assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
+            assertFalse(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+            controller.expandFromAssist("gesture", "", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded() && controller.isRootVisible());
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            controller.onVoicePlaybackState(true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            controller.onVoicePlaybackState(false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            var newer = new OverlayFixtureBar(22_025);
+            newer.report(registry, true);
+            visit.report(registry, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            newer.report(registry, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+            accessibility.destroy();
+            drainOverlayFrame();
             ShadowChoreographer.reset();
         }
     }

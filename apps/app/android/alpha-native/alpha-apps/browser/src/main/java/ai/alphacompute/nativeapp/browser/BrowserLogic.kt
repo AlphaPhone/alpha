@@ -67,6 +67,8 @@ data class BrowserTab(
     val committed: Boolean = false,
     val navigationGeneration: Long = 0L,
     internal val pendingSearch: BrowserNavAction.AgentSearch? = null,
+    internal val failedLoadGeneration: Long? = null,
+    internal val requestGeneration: Long = navigationGeneration,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -82,17 +84,26 @@ data class BrowserTab(
         else -> copy(
             lastCommand = command,
             navigationGeneration = navigationGeneration + 1L,
+            requestGeneration = navigationGeneration + 1L,
             committed = false,
             isSecure = false,
             isLoading = command.action != BrowserNavAction.Stop,
             progress = if (command.action == BrowserNavAction.Stop) 0 else 10,
             errorMessage = null,
+            failedLoadGeneration = null,
             pageText = "",
             pageTextTruncated = false,
             pageTextCapturedAtMs = 0L,
             pageTextSensitive = false,
         )
     }
+
+    // spec/app/browser/address.md, "Story: Go where I typed"
+    internal val canEditFailedAddress: Boolean
+        get() = failedLoadGeneration != null && failedLoadGeneration + 1L == navigationGeneration &&
+            !isPrivate && !isLoading && !committed && !stopped && !errorMessage.isNullOrBlank() &&
+            !pageTextSensitive && !hasUnfinishedSearch && BrowserUrlEngine.isEligibleForPageTextExtraction(url) &&
+            !BrowserPageTextSanitizer.sensitiveDraft(url)
 
     val shareable: Boolean
         get() = committed && !isLoading && !isBlank && errorMessage == null
@@ -267,7 +278,19 @@ class BrowserStore(
         }
     }
 
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
     internal fun ownerChanged() {
+        val before = draftOwner
+        val next = ownerSession.value
+        if (before != null && next != null && before.ownerScope != next.ownerScope) {
+            _uiState.update { state ->
+                state.copy(
+                    tabs = state.tabs.map { if (it.homeQuery.isEmpty()) it else it.copy(homeQuery = "") },
+                    isEditingOmnibox = false,
+                    omniboxText = state.activeTab?.url.orEmpty(),
+                )
+            }
+        }
         rememberDraftOwner()
         revokeStaleSearches()
     }
@@ -276,6 +299,7 @@ class BrowserStore(
         val state = _uiState.value
         val tab = state.activeTab ?: return null
         val saved = savedTabs ?: return null
+        if (saved.isEmpty() && !state.isEditingOmnibox && tab.homeQuery.isEmpty()) return null
         val owner = ownerSession.value
         if ((draftOwner != null && draftOwner !== owner) || state.clearing || tab.isPrivate ||
             tab.pageTextSensitive || tab.hasUnfinishedSearch ||
@@ -577,6 +601,7 @@ class BrowserStore(
                     canGoBack = false,
                     canGoForward = false,
                     errorMessage = tab.errorMessage,
+                    requestGeneration = tab.requestGeneration,
                 )
             }
         }
@@ -663,6 +688,14 @@ class BrowserStore(
         return true
     }
 
+    // spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
+    internal fun retryFailedPage(expected: BrowserUiState) {
+        if (_uiState.value !== expected || expected.activeTab?.errorMessage == null ||
+            expected.isEditingOmnibox || expected.activeSheet != BrowserSheet.NONE || expected.clearing
+        ) return
+        reloadOrStop()
+    }
+
     fun reloadOrStop() {
         if (revokeStaleSearches()) return
         val active = _uiState.value.activeTab ?: return
@@ -717,10 +750,12 @@ class BrowserStore(
                         isLoading = true,
                         committed = false,
                         navigationGeneration = tab.navigationGeneration + 1L,
+                        requestGeneration = if (tab.isLoading) tab.requestGeneration else tab.navigationGeneration + 1L,
                         progress = 15,
                         isSecure = false,
                         title = BrowserUrlEngine.displayHost(safeUrl),
                         errorMessage = null,
+                        failedLoadGeneration = null,
                         updatedEpochMs = nowMs(),
                         pageText = "",
                         pageTextTruncated = false,
@@ -873,6 +908,10 @@ class BrowserStore(
                             isLoading = false,
                             progress = 0,
                             errorMessage = message,
+                            failedLoadGeneration = load?.takeIf {
+                                it.matches(tab) && it.requestedUrl == tab.url && tab.isLoading && !tab.committed &&
+                                    !tab.hasUnfinishedSearch && (state.activeTabId != tabId || !state.isEditingOmnibox)
+                            }?.generation,
                             committed = false,
                             isSecure = false,
                             navigationGeneration = tab.navigationGeneration + 1L,

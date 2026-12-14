@@ -249,7 +249,6 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
     private static final String WORKFLOWS_LIST = "workflows-list";
     private static final String WORKFLOWS_FILTERS = "workflows-filters";
-    private static final Pattern WORKFLOW_ROUTINE_POSITION = Pattern.compile("Open routine in position " + ROW_ORDINAL);
     private static final Set<String> WORKFLOW_TYPES = Set.of("All workflows", "Workflows", "Automations", "Schedules");
     private static final Set<String> WORKFLOW_TABS = Set.of("Approvals", "Run history");
     private static final Set<String> WORKFLOW_STATUS = Set.of("All", "Active", "Paused");
@@ -276,8 +275,6 @@ final class AlphaNativeScreen {
     private static final String ASSISTANT_RUNTIME = "assistant-runtime";
     private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
     static final String ASSISTANT_UNSEEN = "I couldn’t see the Assistant app’s current controls.";
-    private static final Pattern ASSISTANT_PANEL_QUERY = Pattern.compile(
-        "(?i)(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?");
 
     private enum AssistantDraftField {
         COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
@@ -296,12 +293,12 @@ final class AlphaNativeScreen {
     }
 
     sealed interface AssistantCommand {
-        String layer();
+        Set<String> layers();
         Control control();
 
         default boolean appOnly() {
             return this instanceof AssistantFill || this == AssistantNavigation.ATTACH ||
-                this == AssistantNavigation.SEARCH || ASSISTANT_SEARCH.equals(layer());
+                this == AssistantNavigation.SEARCH || layers().contains(ASSISTANT_SEARCH);
         }
 
         static AssistantCommand parse(String request) {
@@ -311,7 +308,6 @@ final class AlphaNativeScreen {
             }
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
-                || ASSISTANT_PANEL_QUERY.matcher(command).matches()
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
                 if (navigation.control == null) continue;
@@ -323,35 +319,35 @@ final class AlphaNativeScreen {
     }
 
     record AssistantFill(AssistantDraftField field, String value) implements AssistantCommand {
-        @Override public String layer() { return field.layer; }
+        @Override public Set<String> layers() { return Set.of(field.layer); }
         @Override public Control control() { return field.control; }
 
         boolean valid() { return !value.isBlank() && value.length() <= MAX_FIELD_LENGTH; }
     }
 
     private enum AssistantNavigation implements AssistantCommand {
-        READ("", null),
-        ATTACH(ASSISTANT_CHAT, "Attach"),
-        SEARCH(ASSISTANT_ATTACH, "Search chat"),
-        PREVIOUS_MATCH(ASSISTANT_SEARCH, "Previous match"),
-        NEXT_MATCH(ASSISTANT_SEARCH, "Next match"),
-        CLOSE_SEARCH(ASSISTANT_SEARCH, "Close search"),
-        THREADS(ASSISTANT_CHAT, "Threads"),
-        CLOSE_THREADS(ASSISTANT_THREADS, "Close threads"),
-        NEW_THREAD(ASSISTANT_THREADS, "New"),
-        RUNTIME(ASSISTANT_CHAT, "Runtime status"),
-        CLOSE_RUNTIME(ASSISTANT_RUNTIME, "Close runtime status"),
-        CLOSE_VOICE_INPUT(ASSISTANT_VOICE_FALLBACK, "Close voice input");
+        READ(null),
+        ATTACH("Attach", ASSISTANT_CHAT),
+        SEARCH("Search chat", ASSISTANT_ATTACH),
+        PREVIOUS_MATCH("Previous match", ASSISTANT_SEARCH),
+        NEXT_MATCH("Next match", ASSISTANT_SEARCH),
+        CLOSE_SEARCH("Close search", ASSISTANT_SEARCH),
+        THREADS("Threads", ASSISTANT_CHAT),
+        CLOSE_THREADS("Close threads", ASSISTANT_THREADS),
+        NEW_THREAD("New", ASSISTANT_THREADS),
+        RUNTIME("Runtime status", ASSISTANT_CHAT, ASSISTANT_THREADS),
+        CLOSE_RUNTIME("Close runtime status", ASSISTANT_RUNTIME),
+        CLOSE_VOICE_INPUT("Close voice input", ASSISTANT_VOICE_FALLBACK);
 
-        private final String layer;
+        private final Set<String> layers;
         private final Control control;
 
-        AssistantNavigation(String layer, String label) {
-            this.layer = layer;
+        AssistantNavigation(String label, String... layers) {
+            this.layers = Set.of(layers);
             this.control = label == null ? null : new Control("button", label);
         }
 
-        @Override public String layer() { return layer; }
+        @Override public Set<String> layers() { return layers; }
         @Override public Control control() { return control; }
     }
 
@@ -368,6 +364,7 @@ final class AlphaNativeScreen {
     private static final App BROWSER = new App(BROWSER_ACTIVITY, "Browser", Map.of(
         "browser-home", withButtons(withField(BROWSER_CHROME, "Search Google or type a URL"), "Clear search"),
         "browser-page", BROWSER_CHROME,
+        "browser-failed", Set.of(new Control("button", "Edit address")),
         "browser-address", Set.of(new Control("field", "Address"), new Control("button", "Clear address"),
             new Control("button", "Cancel editing")),
         "browser-menu", Set.of(new Control("button", "Close menu"), new Control("button", "Library"),
@@ -394,8 +391,7 @@ final class AlphaNativeScreen {
         }
 
         static boolean readsControls(String request, boolean sharedPage) {
-            return AlphaIpcContract.isExplicitScreenRead(request)
-                && (!sharedPage || request.trim().toLowerCase(Locale.ROOT).startsWith("what controls "));
+            return sharedPage ? AlphaIpcContract.asksForScreenControls(request) : AlphaIpcContract.isExplicitScreenRead(request);
         }
 
         boolean availableOn(String layer) {
@@ -434,15 +430,7 @@ final class AlphaNativeScreen {
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
             "launcher-apps", Set.of(new Control("field", "Search apps")))),
-        new App(NATIVE_ASSISTANT, "Assistant", Map.of(
-            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(),
-                AssistantNavigation.ATTACH.control(), AssistantDraftField.COMPOSER.control),
-            ASSISTANT_ATTACH, Set.of(AssistantNavigation.SEARCH.control()),
-            ASSISTANT_SEARCH, Set.of(AssistantDraftField.SEARCH.control, AssistantNavigation.CLOSE_SEARCH.control(),
-                AssistantNavigation.PREVIOUS_MATCH.control(), AssistantNavigation.NEXT_MATCH.control()),
-            AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
-            AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
-            ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
+        new App(NATIVE_ASSISTANT, "Assistant", assistantLayers()),
         new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
             HUD_COLLAPSED, Set.of(new Control("button", "Expand HUD sheet")),
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
@@ -610,6 +598,20 @@ final class AlphaNativeScreen {
                 WORKFLOW_DATE, new Control("field", "Time (e.g. 09:00 or 8:30 AM)")), "Close editor", "Cancel", "Review workflow"))),
         new App(SETTINGS_HUB, "Settings", settingsLayers()));
 
+    private static Map<String, Set<Control>> assistantLayers() {
+        var layers = new LinkedHashMap<String, Set<Control>>();
+        for (var field : AssistantDraftField.values()) {
+            layers.computeIfAbsent(field.layer, ignored -> new HashSet<>()).add(field.control);
+        }
+        for (var command : AssistantNavigation.values()) {
+            for (String layer : command.layers()) {
+                layers.computeIfAbsent(layer, ignored -> new HashSet<>()).add(command.control());
+            }
+        }
+        layers.replaceAll((layer, controls) -> Set.copyOf(controls));
+        return Map.copyOf(layers);
+    }
+
     private static Map<String, Set<Control>> settingsLayers() {
         Set<Control> back = Set.of(new Control("button", "Back"));
         var layers = new LinkedHashMap<String, Set<Control>>();
@@ -710,7 +712,7 @@ final class AlphaNativeScreen {
                 && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
         }
         if (NATIVE_WORKFLOWS.equals(app.activity())) {
-            return WORKFLOWS_LIST.equals(layer) && WORKFLOW_ROUTINE_POSITION.matcher(control.label()).matches();
+            return ThinNotesObservation.isWorkflowRoutinePosition(layer, control.role(), control.label());
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
             return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
@@ -1120,6 +1122,7 @@ final class AlphaNativeScreen {
                 case "calendar-event-detail" -> "Event details";
                 case "browser-home" -> "Browser home";
                 case "browser-page" -> "Browser page";
+                case "browser-failed" -> "Page unavailable";
                 case "browser-address" -> "Edit address";
                 case "browser-menu" -> "Browser menu";
                 case "browser-tabs" -> "Browser tabs";
@@ -1307,10 +1310,14 @@ final class AlphaNativeScreen {
         }
     }
 
+    private record Prefetched(Lease lease, BooleanSupplier current) {}
+    private record PendingRead(BooleanSupplier current, Runnable timeout) {}
     private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
     record Description(JSONObject metadata, String summary, BooleanSupplier current) {}
+
+    record DescriptionRequest(BooleanSupplier current, Consumer<Description> reply) {}
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
@@ -1412,6 +1419,12 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
+            if ("workflows".equals(app) && ThinNotesObservation.WORKFLOWS_RENAME_EDITED.equals(layer)) {
+                if (value == null) return "Cancel".equals(control.label())
+                    ? "Workflows\n\nCancel discards the name you typed." : null;
+                return "Workflow name".equals(control.label())
+                    ? "Replace the name you typed with “" + value + "”.\n\nWorkflows\n\nOnly you can save the rename." : null;
+            }
             if ("files".equals(app) && FILES_RENAME_DRAFT.equals(layer)) {
                 if (value == null) return "Files\n\nCancel closes Rename and discards the unsaved name.";
                 String change = value.isEmpty() ? "Clear the name." : "Set the name to “" + value + "”.";
@@ -1559,9 +1572,9 @@ final class AlphaNativeScreen {
     private volatile boolean unsupportedAospHomeVisible;
     private volatile long foregroundGeneration;
     private Lease lease;
-    private Lease prefetched;
+    private Prefetched prefetched;
     private Prepared prepared;
-    private Runnable cancelRead;
+    private PendingRead pendingRead;
     private Runnable cancelAction;
     private CameraTransition cameraTransition;
 
@@ -1718,20 +1731,31 @@ final class AlphaNativeScreen {
             && current(offered.target());
     }
 
-    void read(Consumer<JSONObject> reply) {
+    private boolean readBusy() {
+        PendingRead previous = pendingRead;
+        if (previous != null && !previous.current().getAsBoolean()) runNow(previous.timeout());
+        return pendingRead != null || cancelAction != null;
+    }
+
+    void read(BooleanSupplier live, Consumer<JSONObject> reply) {
         Target target = foreground;
-        if (!current(target) || target.app().localControlsOnly() || cancelRead != null || cancelAction != null) {
+        if (!live.getAsBoolean() || !current(target) || target.app().localControlsOnly() || readBusy()) {
             reply.accept(new JSONObject());
             return;
         }
-        Lease captured = prefetched;
+        Prefetched captured = prefetched;
         prefetched = null;
-        if (captured != null && lease == captured && hasLease(captured.id())) {
-            reply.accept(captured.reply());
+        if (captured != null && lease == captured.lease() && hasLease(lease.id())) {
+            if (!captured.current().getAsBoolean()) {
+                clearLease();
+                reply.accept(new JSONObject());
+                return;
+            }
+            reply.accept(captured.lease().reply());
             return;
         }
         clearLease();
-        requestOffer(target, offer -> {
+        requestOffer(target, live, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
                 lease = newLease(target, offer, SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS);
             }
@@ -1740,15 +1764,20 @@ final class AlphaNativeScreen {
     }
 
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
-    void describe(Consumer<Description> reply) {
+    void describe(DescriptionRequest request) {
+        var reply = request.reply();
+        if (!request.current().getAsBoolean()) {
+            reply.accept(null);
+            return;
+        }
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localAssistant() || readBusy()) {
             reply.accept(null);
             return;
         }
         invalidateOffer();
         long generation = foregroundGeneration;
-        requestOffer(target, offer -> {
+        requestOffer(target, request.current(), offer -> {
             if (offer == null || generation != foregroundGeneration) {
                 reply.accept(null);
                 return;
@@ -1757,7 +1786,7 @@ final class AlphaNativeScreen {
                 long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
                 if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
-                    prefetched = lease;
+                    prefetched = new Prefetched(lease, request.current());
                 }
                 boolean shareContext = unlockedOwner() && !PasswordSurfaces.visible()
                     && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
@@ -1765,7 +1794,7 @@ final class AlphaNativeScreen {
                 reply.accept(new Description(
                     metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis()),
                     offer.summary(),
-                    () -> generation == foregroundGeneration
+                    () -> request.current().getAsBoolean() && generation == foregroundGeneration
                         && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
                         && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
@@ -1777,13 +1806,12 @@ final class AlphaNativeScreen {
     void browserControl(BrowserCommand command, BooleanSupplier live, Consumer<String> reply) {
         Target target = foreground;
         String unavailable = "That control isn’t available on the current Browser screen.";
-        if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER
-            || cancelRead != null || cancelAction != null) {
+        if (!live.getAsBoolean() || !current(target) || target.app() != BROWSER || readBusy()) {
             reply.accept(unavailable);
             return;
         }
         invalidateOffer();
-        requestOffer(target, offer -> {
+        requestOffer(target, live, offer -> {
             if (!live.getAsBoolean()) return;
             var offered = offer != null && command.availableOn(offer.layer()) ? offer.actions().get(command.control()) : null;
             if (offered == null || offered.action() == null || !current(target)) {
@@ -1803,13 +1831,12 @@ final class AlphaNativeScreen {
 
     void localAssistantControl(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
         Target target = foreground;
-        if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant()
-            || cancelRead != null || cancelAction != null) {
+        if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant() || readBusy()) {
             reply.accept(ASSISTANT_UNSEEN);
             return;
         }
         invalidateOffer();
-        requestOffer(target, offer -> {
+        requestOffer(target, live, offer -> {
             if (!live.getAsBoolean()) return;
             if (offer == null || !current(target)) {
                 reply.accept(ASSISTANT_UNSEEN);
@@ -1819,7 +1846,7 @@ final class AlphaNativeScreen {
                 reply.accept(offer.localAssistantSummary());
                 return;
             }
-            OfferedAction action = command.layer().equals(offer.layer()) ? offer.actions().get(command.control()) : null;
+            OfferedAction action = command.layers().contains(offer.layer()) ? offer.actions().get(command.control()) : null;
             if (action == null || action.action() == null) {
                 reply.accept("That control isn’t available on the Assistant app’s current screen.");
                 return;
@@ -1847,22 +1874,23 @@ final class AlphaNativeScreen {
         return new Lease(target, UUID.randomUUID().toString(), expires, offer);
     }
 
-    private void requestOffer(Target target, Consumer<Offer> reply) {
+    private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
-            cancelRead = null;
+            pendingRead = null;
             signal.cancel();
             reply.accept(null);
         };
-        cancelRead = timeout;
+        PendingRead reading = new PendingRead(live, timeout);
+        pendingRead = reading;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
         try {
             session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
-                if (cancelRead != timeout) return;
+                if (pendingRead != reading) return;
                 handler.removeCallbacks(timeout);
-                cancelRead = null;
+                pendingRead = null;
                 Offer offer = null;
-                if (current(target)) {
+                if (live.getAsBoolean() && current(target)) {
                     try {
                         offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
                     } catch (RuntimeException malformed) {
@@ -1873,7 +1901,7 @@ final class AlphaNativeScreen {
                 reply.accept(offer);
             });
         } catch (RuntimeException unavailable) {
-            if (cancelRead == timeout) runNow(timeout);
+            if (pendingRead == reading) runNow(timeout);
         }
     }
 
@@ -2267,7 +2295,7 @@ final class AlphaNativeScreen {
     private void invalidateOffer() {
         foregroundGeneration += 1;
         clearLease();
-        if (cancelRead != null) runNow(cancelRead);
+        if (pendingRead != null) runNow(pendingRead.timeout());
     }
 
     private void clearLease() {

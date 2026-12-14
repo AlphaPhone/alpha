@@ -388,12 +388,19 @@ KNOWN_PRIVILEGED_PERMISSIONS = {
 KNOWN_NON_PRIVILEGED_PERMISSIONS = {
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_MEDIA_LOCATION",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.ACCESS_NOTIFICATION_POLICY",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.ANSWER_PHONE_CALLS",
     "android.permission.CALL_PHONE",
     "android.permission.CAMERA",
     "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+    "android.permission.HIDE_OVERLAY_WINDOWS",
     "android.permission.INTERNET",
+    "android.permission.LAUNCH_CAPTURE_CONTENT_ACTIVITY_FOR_NOTE",
     "android.permission.MANAGE_EXTERNAL_STORAGE",
     "android.permission.MANAGE_OWN_CALLS",
     "android.permission.POST_NOTIFICATIONS",
@@ -413,6 +420,7 @@ KNOWN_NON_PRIVILEGED_PERMISSIONS = {
     "android.permission.RECEIVE_SMS",
     "android.permission.RECEIVE_WAP_PUSH",
     "android.permission.RECORD_AUDIO",
+    "android.permission.REQUEST_DELETE_PACKAGES",
     "android.permission.SCHEDULE_EXACT_ALARM",
     "android.permission.SEND_SMS",
     "android.permission.SYSTEM_ALERT_WINDOW",
@@ -423,6 +431,7 @@ KNOWN_NON_PRIVILEGED_PERMISSIONS = {
     "android.permission.VIBRATE",
     "android.permission.WAKE_LOCK",
     "android.permission.WRITE_CALENDAR",
+    "android.permission.WRITE_CALL_LOG",
     "android.permission.WRITE_CONTACTS",
     "android.permission.WRITE_EXTERNAL_STORAGE",
     "android.permission.WRITE_SETTINGS",
@@ -810,19 +819,20 @@ class NativeSuitePlanTest(unittest.TestCase):
             for perm in requested_perms:
                 if not perm.startswith("android.permission."):
                     continue
+                privileged = perm in KNOWN_PRIVILEGED_PERMISSIONS
+                self.assertNotEqual(
+                    privileged, perm in KNOWN_NON_PRIVILEGED_PERMISSIONS,
+                    f"{name} must classify {perm} exactly once for hosts without the SDK",
+                )
                 if framework_levels is not None and perm in framework_levels:
                     level = framework_levels[perm]
-                    if (level & PROTECTION_FLAG_PRIVILEGED) and not (level & PROTECTION_FLAG_APPOP):
-                        privileged_requested.add(perm)
-                elif perm in KNOWN_PRIVILEGED_PERMISSIONS:
-                    privileged_requested.add(perm)
-                elif perm in KNOWN_NON_PRIVILEGED_PERMISSIONS:
-                    continue
-                else:
-                    self.fail(
-                        f"unclassified android permission {perm} in {name}; "
-                        f"verify protectionLevel and classify explicitly"
+                    self.assertEqual(
+                        privileged,
+                        bool(level & PROTECTION_FLAG_PRIVILEGED and not level & PROTECTION_FLAG_APPOP),
+                        f"{name} fallback classification for {perm} disagrees with API {TARGET_API_LEVEL}",
                     )
+                if privileged:
+                    privileged_requested.add(perm)
 
             if spec["privileged"]:
                 self.assertEqual(

@@ -141,11 +141,16 @@ public final class AlphaIpcContract {
         return id != null && CONVERSATION_ID.matcher(id).matches();
     }
 
+    public static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
+    private static final String SCREEN = " (?:(?:the current|the|this|my) )?screen";
     private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
-        "(?i)(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen"
-            + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
-            + " (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see"
-            + "|What controls are (?:visible|available))(?: right now)?[?.!]?"
+        "(?i)(?:(?:(?:Please |Can you )?Describe|What (?:is|(?:do|can) you see) on|What['’]s on)" + SCREEN
+            + "|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?"
+    );
+    private static final Pattern CONTROL_QUESTION = Pattern.compile(
+        "(?i)(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available)|"
+            + "(?:are (?:(?:visible|available) )?on|can you see on)" + SCREEN + ")(?: right now)?"
+            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?)[?.!]?"
     );
 
     private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(
@@ -176,6 +181,12 @@ public final class AlphaIpcContract {
         }
     }
 
+    /** Both forms of Message Alpha address the local sheet, including when the literal is invalid. */
+    public static String localComposerDraft(String request) {
+        String literal = localDraft(request, "Message Alpha");
+        return literal == null ? localDraft(request, "Message Alpha" + SHEET_SUFFIX) : literal;
+    }
+
     /** A local fill's exact literal, empty for a missing or invalid separator, null for a different request. */
     public static String localDraft(String request, String field) {
         String command = request.stripLeading();
@@ -198,10 +209,14 @@ public final class AlphaIpcContract {
         }
     }
 
+    public static boolean asksForScreenControls(String request) {
+        return request != null && CONTROL_QUESTION.matcher(request.trim()).matches();
+    }
+
     public static ScreenRead screenRead(String request) {
         if (request == null) return ScreenRead.NONE;
         String command = request.trim();
-        if (EXPLICIT_SCREEN_READ.matcher(command).matches()) return ScreenRead.CURRENT;
+        if (EXPLICIT_SCREEN_READ.matcher(command).matches() || asksForScreenControls(command)) return ScreenRead.CURRENT;
         if (command.length() > 160) return ScreenRead.NONE;
         var followUp = SCREEN_FOLLOW_UP.matcher(command);
         if (!followUp.matches()) return ScreenRead.NONE;
@@ -220,7 +235,8 @@ public final class AlphaIpcContract {
 
     // spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
     public static boolean isScreenCommandChoice(String value) {
-        return isExplicitScreenRead(value) || namedScreenRequest(value) != null;
+        return value != null && (isExplicitScreenRead(value) || namedScreenRequest(value) != null
+            || localComposerDraft(value) != null);
     }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */

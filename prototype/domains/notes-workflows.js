@@ -135,13 +135,16 @@ function initialWorkflowsState() {
     describeOpen: false,
     describeInput: "",
     describeDraftSteps: null,
-    builder: null, // { name, steps[], newOp, newText, schedule, time }
+    builder: null,
+    keptDraft: null,
     clockDialog: { action: "Set alarm", time: "07:00", label: "Morning run", snoozeMin: "10", reviewing: false, receipt: "" },
     loadError: false,
     freshness: "UpToDate", // "UpToDate" | "NotCurrent" | "Stale" | "SomeUnavailable"
     items: [
       {
         id: "wf-1",
+        version: 4,
+        timing: { schedule: "Every day", time: "07:00" },
         kind: "Workflow", // "Workflow" | "Prompt" | "Reminder" | "Schedule"
         name: "Daily Morning Brief",
         description: "Collects calendar events, overdue reminders, and priority inbox threads at 7:00 AM.",
@@ -211,6 +214,7 @@ function initialWorkflowsState() {
       },
       {
         id: "wf-3",
+        version: 1,
         kind: "Workflow",
         name: "Receipt Note Archiver",
         description: "Extracts receipt totals from recent notes into a weekly expense log.",
@@ -1018,22 +1022,91 @@ function renderDigestsScreen(S) {
   </div>`;
 }
 
-function renderWorkflowBuilder(wf) {
+const builderPresets = ["Manual", "Every day", "Weekdays", "Weekends", "Custom"];
+const builderDays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function builderProblem(S, target) {
+  const wf = S.wf;
+  if (["signed-out", "offline", "loading"].includes(S.scenario) || wf.freshness !== "UpToDate" || wf.loadError) return "Options unavailable";
+  if (!target) return "";
+  const item = wf.items.find((row) => row.id === target.id);
+  if (!item?.steps?.length || item.kind !== "Workflow" || item.status === "Removed" || wf.selectedId !== item.id) return "Options unavailable";
+  if (item.version !== target.version) return "This workflow changed. Your draft is still on this phone.";
+  return activeWorkflowRun(item) ? "Finish or stop the current run first." : "";
+}
+
+function canEditSteps(S, item) {
+  const wf = S.wf;
+  return item && wf.screen === "Detail" && !wf.renaming && !wf.actionMenuOpen && !wf.confirmRunId &&
+    !wf.editingAutomation && !builderProblem(S, item);
+}
+
+function openBuilder(wf, item) {
+  const kept = wf.keptDraft;
+  if (kept && kept.target?.id !== item?.id) {
+    wf.builder = { blocked: true, target: item && { id: item.id } };
+  } else {
+    wf.builder = kept || {
+      target: item && { id: item.id, version: item.version },
+      name: item?.name || "", steps: item?.steps.slice() || [], newOp: "Calendar", newText: "",
+      schedule: "Manual", time: "08:00", days: [], ...item?.timing,
+    };
+  }
+  wf.screen = "Builder";
+}
+
+function leaveBuilder(wf) {
+  wf.screen = wf.builder?.target ? "Detail" : "Add";
+  wf.builder = null;
+  wf.describeOpen = false;
+  wf.describeDraftSteps = null;
+}
+
+function updateBuilder(S, changes) {
+  const wf = S.wf;
   const b = wf.builder;
+  if (wf.screen !== "Builder" || !b || b.blocked || builderProblem(S, b.target)) return;
+  wf.builder = { ...b, ...changes, discarding: false };
+  wf.keptDraft = wf.builder;
+}
+
+function builderInput(S, el) {
+  const field = el.dataset.field;
+  if (["name", "newText", "newOp", "time"].includes(field) && S.wf.builder?.[field] !== el.value) {
+    updateBuilder(S, { [field]: el.value });
+  }
+}
+
+function canReviewBuilder(S, b) {
+  return S.view === "Workflows" && S.wf.screen === "Builder" && b && b === S.wf.builder &&
+    !b.blocked && !builderProblem(S, b.target) && b.name.trim() && b.name.length <= 80 && b.steps.length > 0 &&
+    builderPresets.includes(b.schedule) && (b.schedule === "Manual" || workflowTime(b.time) !== null) &&
+    (b.schedule !== "Custom" || b.days.length > 0);
+}
+
+function renderWorkflowBuilder(S) {
+  const wf = S.wf;
+  const b = wf.builder;
+  const problem = b.blocked ? "Save or discard your other draft first." : builderProblem(S, b.target);
+  const discard = b.blocked ? "" : ui.button({
+    label: b.discarding ? "Confirm discard" : "Discard draft", variant: "secondary",
+    act: "wf-bld-discard", id: "wf-bld-discard", full: true,
+  });
   return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-builder">
     ${ui.header({
-      title: "New workflow",
+      title: b.target ? "Edit steps" : "New workflow",
       detail: true,
       back: true,
       backAct: "wf-builder-cancel",
       id: "wf-bld-header",
-      actions: ui.button({ label: "Describe to Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "wf-desc-open", id: "wf-bld-desc-btn" }),
+      actions: problem ? "" : ui.button({ label: "Describe to Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "wf-desc-open", id: "wf-bld-desc-btn" }),
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
+        ${problem ? `${ui.alert({ variant: "warn", text: problem, id: "wf-bld-problem" })}${discard}` : `
         <div class="prod-field-group">
           <label class="prod-field-label" for="wf-bld-name">Workflow name</label>
-          <input id="wf-bld-name" class="field" placeholder="e.g. Morning Standup Prep" value="${esc(b.name)}" data-input="wf-bld" data-field="name" data-proto-id="wf-bld-name">
+          <input id="wf-bld-name" maxlength="80" class="field" placeholder="e.g. Morning Standup Prep" value="${esc(b.name)}" data-input="wf-bld" data-field="name" data-proto-id="wf-bld-name">
         </div>
 
         <section class="list-section" data-proto-id="wf-bld-steps">
@@ -1060,13 +1133,13 @@ function renderWorkflowBuilder(wf) {
             </select>
           </div>
           <input class="field" placeholder="Step details or prompt" value="${esc(b.newText)}" data-input="wf-bld" data-field="newText" data-enter="wf-bld-add-step" data-proto-id="wf-bld-step-text" aria-label="Step details">
-          ${ui.button({ label: "Add step", size: "sm", variant: "secondary", icon: "plus", act: "wf-bld-add-step", id: "wf-bld-add-step-btn" })}
+          ${ui.button({ label: "Add step", size: "sm", variant: "secondary", icon: "plus", act: "wf-bld-add-step", disabled: b.steps.length >= 32, id: "wf-bld-add-step-btn" })}
         </div>
 
         <div class="prod-field-group">
           <span class="prod-field-label">Schedule</span>
           <div class="prod-wrap" data-proto-id="wf-bld-sched">
-            ${["Manual", "Every day", "Weekdays", "Weekends", "Custom"].map((sc) => ui.chip({
+            ${builderPresets.map((sc) => ui.chip({
               label: sc,
               active: b.schedule === sc,
               act: "wf-bld-sched",
@@ -1074,13 +1147,16 @@ function renderWorkflowBuilder(wf) {
               id: `wf-bld-sc-${sc.toLowerCase().replace(/\s+/g, "-")}`,
             })).join("")}
           </div>
+          ${b.schedule === "Custom" ? `<div class="prod-wrap">${builderDays.map((day) => ui.chip({
+            label: day, active: b.days.includes(day), act: "wf-bld-day", attrs: { "data-day": day }, id: `wf-bld-day-${day}`,
+          })).join("")}</div>` : ""}
           ${b.schedule !== "Manual" ? `<input type="time" class="field" value="${esc(b.time)}" data-change="wf-bld" data-field="time" data-proto-id="wf-bld-time" aria-label="Schedule time">` : ""}
         </div>
 
         <div class="prod-row">
-          ${ui.button({ label: "Discard draft", variant: "secondary", act: "wf-builder-cancel", id: "wf-bld-discard", full: true })}
-          ${ui.button({ label: "Review workflow", act: "wf-bld-review", disabled: !b.name.trim() || b.steps.length === 0, id: "wf-bld-review", full: true })}
-        </div>
+          ${discard}
+          ${ui.button({ label: "Review workflow", act: "wf-bld-review", disabled: !canReviewBuilder(S, b), id: "wf-bld-review", full: true })}
+        </div>`}
       </div>
     </div>
 
@@ -1174,7 +1250,8 @@ function activeWorkflowRun(item) {
   return item?.runs?.find((run) => run.status === "Running" || run.status === "Waiting for approval");
 }
 
-function renderWorkflowDetail(wf, item) {
+function renderWorkflowDetail(S, item) {
+  const wf = S.wf;
   const running = activeWorkflowRun(item);
   const isRoutine = item.kind === "Workflow";
   const detail = P.nativeSuite && !wf.renaming && !wf.actionMenuOpen && !wf.confirmRunId && !wf.editingAutomation;
@@ -1227,6 +1304,10 @@ function renderWorkflowDetail(wf, item) {
             : ui.button({ label: "Run now", size: "sm", icon: "play", act: "wf-run-ask-confirm", attrs: { "data-id": item.id }, id: "wf-run-now-btn", full: true })}
         </div>` : ""}
 
+        ${canEditSteps(S, item) ? ui.button({
+          label: "Edit steps", variant: "secondary", act: "wf-edit-steps", id: "wf-edit-steps",
+          attrs: { "data-id": item.id, "data-version": item.version }, full: true,
+        }) : ""}
         ${item.lastDispatch ? ui.alert({ variant: "ok", text: esc(item.lastDispatch), id: "wf-dispatch-receipt" }) : ""}
 
         ${item.kind === "Prompt" ? `<div class="prod-inline-panel" data-proto-id="wf-recap-card">
@@ -1448,7 +1529,7 @@ function renderWorkflowsView(S) {
   if (P.nativeSuite && wf.screen === "NativeEditor" && wf.nativeEditor) return renderNativeWorkflowEditor(S);
 
   if (wf.screen === "Digests" || wf.screen === "DigestResult") return renderDigestsScreen(S);
-  if (wf.screen === "Builder" && wf.builder) return renderWorkflowBuilder(wf);
+  if (wf.screen === "Builder" && wf.builder) return renderWorkflowBuilder(S);
 
   if (wf.screen === "Add") {
     return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-add"${P.nativeSuite ? ' data-native-title="Add to Workflows"' : ""}>
@@ -1517,7 +1598,7 @@ function renderWorkflowsView(S) {
 
   if (wf.screen === "Detail" && wf.selectedId) {
     const item = wf.items.find((i) => i.id === wf.selectedId);
-    if (item) return renderWorkflowDetail(wf, item);
+    if (item) return renderWorkflowDetail(S, item);
   }
 
   // Main Workflows List
@@ -2029,10 +2110,11 @@ P.registerDomain("notes-workflows", {
           title: `Turn on "${item.name}"?`,
           description: "Runs on schedule while device is on.",
           confirmLabel: "Turn on",
-          onConfirm: () => { item.enabled = true; item.status = "Active"; ctx.showToast(`Turned on ${item.name}`); },
+          onConfirm: () => { item.enabled = true; item.status = "Active"; if (item.kind === "Workflow") item.version++; ctx.showToast(`Turned on ${item.name}`); },
         });
         return false;
       }
+      if (item.kind === "Workflow") item.version++;
       item.enabled = !item.enabled;
       item.status = item.enabled ? "Active" : "Paused";
       ctx.showToast(item.enabled ? `Turned on ${item.name}` : `Paused ${item.name}`);
@@ -2052,9 +2134,9 @@ P.registerDomain("notes-workflows", {
       ctx.openConfirm({
         id: "wf-rename-confirm",
         title: `Rename to "${next}"?`,
-        description: "The workflow's version and history will be preserved.",
+        description: "The workflow's history will be preserved.",
         confirmLabel: "Rename",
-        onConfirm: () => { item.name = next; S.wf.renaming = false; ctx.showToast("Workflow renamed"); },
+        onConfirm: () => { if (item.kind === "Workflow" && item.name !== next) item.version++; item.name = next; S.wf.renaming = false; ctx.showToast("Workflow renamed"); },
       });
       return false;
     },
@@ -2068,14 +2150,14 @@ P.registerDomain("notes-workflows", {
         description: "It will stop running and move to Removed workflows.",
         confirmLabel: "Remove",
         danger: true,
-        onConfirm: () => { item.status = "Removed"; item.enabled = false; ctx.showToast("Workflow removed"); },
+        onConfirm: () => { if (item.kind === "Workflow") item.version++; item.status = "Removed"; item.enabled = false; ctx.showToast("Workflow removed"); },
       });
       return false;
     },
     "wf-det-restore": (S, el, ctx) => {
       const item = S.wf.items.find((i) => i.id === el.dataset.id);
       S.wf.actionMenuOpen = false;
-      if (item) { item.status = "Paused"; item.enabled = false; ctx.showToast("Workflow restored (turned off)"); }
+      if (item) { if (item.kind === "Workflow") item.version++; item.status = "Paused"; item.enabled = false; ctx.showToast("Workflow restored (turned off)"); }
     },
     "wf-stop-run": (S, el, ctx) => {
       const item = S.wf.items.find((row) => row.id === S.wf.selectedId);
@@ -2101,7 +2183,7 @@ P.registerDomain("notes-workflows", {
       S.wf.confirmRunId = null;
       const runId = `run-${Date.now()}`;
       item.runs = [{
-        id: runId, title: item.name, status: "Finished", at: "Just now", version: "v5",
+        id: runId, title: item.name, status: "Finished", at: "Just now", version: `v${item.version ?? 5}`,
         output: `Completed ${item.name} cleanly with zero errors.`,
         logs: [{ at: "09:48:12", text: "Run started" }, { at: "09:48:14", text: "Run finished" }],
         approval: null, deviceApproval: null,
@@ -2140,35 +2222,73 @@ P.registerDomain("notes-workflows", {
 
     /* Workflow Builder */
     "wf-start-builder": (S) => {
-      S.wf.screen = "Builder";
-      S.wf.builder = { name: "", steps: [], newOp: "Calendar", newText: "", schedule: "Manual", time: "08:00" };
+      if (S.wf.screen === "Add" && !builderProblem(S)) openBuilder(S.wf);
     },
-    "wf-builder-cancel": (S) => { S.wf.builder = null; S.wf.screen = "List"; S.wf.describeOpen = false; },
+    "wf-edit-steps": (S, el) => {
+      const item = S.wf.items.find((row) => row.id === el.dataset.id);
+      if (canEditSteps(S, item) && String(item.version) === el.dataset.version) openBuilder(S.wf, item);
+    },
+    "wf-builder-cancel": (S) => leaveBuilder(S.wf),
+    "wf-bld-discard": (S) => {
+      const wf = S.wf;
+      if (!wf.builder || wf.builder.blocked) return;
+      if (!wf.builder.discarding) {
+        wf.builder = { ...wf.builder, discarding: true };
+        return;
+      }
+      wf.keptDraft = null;
+      leaveBuilder(wf);
+    },
     "wf-bld-add-step": (S) => {
       const b = S.wf.builder;
-      if (!b) return;
-      b.steps = [...b.steps, { op: b.newOp, detail: b.newText.trim() || `Run ${b.newOp}` }];
-      b.newText = "";
+      if (!b?.steps || b.steps.length >= 32 || !STEP_OPS.includes(b.newOp)) return;
+      updateBuilder(S, { steps: [...b.steps, { op: b.newOp, detail: b.newText.trim() || `Run ${b.newOp}` }], newText: "" });
     },
-    "wf-bld-rm-step": (S) => { if (S.wf.builder) S.wf.builder.steps = S.wf.builder.steps.slice(0, -1); },
-    "wf-bld-sched": (S, el) => { if (S.wf.builder) S.wf.builder.schedule = el.dataset.val; },
-    "wf-bld-review": (S, _el, ctx) => {
+    "wf-bld-rm-step": (S) => {
+      if (S.wf.builder?.steps?.length) updateBuilder(S, { steps: S.wf.builder.steps.slice(0, -1) });
+    },
+    "wf-bld-sched": (S, el) => {
+      if (builderPresets.includes(el.dataset.val)) updateBuilder(S, { schedule: el.dataset.val });
+    },
+    "wf-bld-day": (S, el) => {
       const b = S.wf.builder;
-      if (!b || !b.name.trim()) return;
+      const day = el.dataset.day;
+      if (b?.schedule === "Custom" && builderDays.includes(day)) {
+        updateBuilder(S, { days: builderDays.filter((d) => b.days.includes(d) !== (d === day)) });
+      }
+    },
+    "wf-bld-review": (S, _el, ctx) => {
+      const wf = S.wf;
+      const b = wf.builder;
+      if (!canReviewBuilder(S, b)) return;
+      const name = b.name.trim();
+      const preset = b.schedule === "Custom" ? b.days.join(", ") : b.schedule;
+      const schedule = preset === "Manual" ? "Manual" : `${preset} · ${b.time}`;
+      const notice = b.target ? "This updates the existing workflow. It will be off after saving." : "It starts turned off.";
       ctx.openConfirm({
         id: "wf-bld-save-confirm",
-        title: `Save "${b.name.trim()}"?`,
-        description: "It starts turned off.",
-        confirmLabel: "Save",
+        title: `Save "${name}"?`,
+        description: `${schedule === "Manual" ? "Runs only when you start it" : schedule}. ${notice}`,
+        confirmLabel: b.target ? "Save workflow" : "Save",
+        confirmId: "wf-bld-submit",
         onConfirm: () => {
-          S.wf.items = [{
-            id: `wf-${Date.now()}`, kind: "Workflow", name: b.name.trim(),
-            description: `${b.steps.length}-step workflow created on device.`,
-            schedule: b.schedule === "Manual" ? "Manual" : `${b.schedule} · ${b.time}`,
-            status: "Paused", enabled: false, steps: [...b.steps], runs: [],
-          }, ...S.wf.items];
-          S.wf.builder = null;
-          S.wf.screen = "List";
+          if (S.wf !== wf || !canReviewBuilder(S, b)) return;
+          const fields = {
+            name, schedule, timing: { schedule: b.schedule, time: b.time, days: b.days },
+            status: "Paused", enabled: false, steps: b.steps,
+          };
+          if (b.target) {
+            const item = wf.items.find((row) => row.id === b.target.id);
+            Object.assign(item, fields, { version: item.version + 1 });
+          } else {
+            wf.items = [{
+              id: `wf-${Date.now()}`, version: 1, kind: "Workflow", ...fields,
+              description: `${b.steps.length}-step workflow created on device.`, runs: [],
+            }, ...wf.items];
+          }
+          wf.keptDraft = null;
+          leaveBuilder(wf);
+          if (!b.target) wf.screen = "List";
           ctx.showToast("Saved workflow (turned off)");
         },
       });
@@ -2186,8 +2306,8 @@ P.registerDomain("notes-workflows", {
     "wf-desc-discard": (S) => { S.wf.describeDraftSteps = null; },
     "wf-desc-use": (S, _el, ctx) => {
       if (S.wf.builder && S.wf.describeDraftSteps) {
-        S.wf.builder.steps = [...S.wf.describeDraftSteps];
-        if (!S.wf.builder.name.trim()) S.wf.builder.name = "Alpha Drafted Workflow";
+        const name = S.wf.builder.name.trim() ? S.wf.builder.name : "Alpha Drafted Workflow";
+        updateBuilder(S, { steps: [...S.wf.describeDraftSteps], name });
       }
       S.wf.describeOpen = false;
       S.wf.describeDraftSteps = null;
@@ -2302,7 +2422,7 @@ P.registerDomain("notes-workflows", {
       if (item && P.nativeSuite) { item.text = el.value; n.updated = "Just now"; }
     },
     "note-new-item": (S, el) => { S.nt.newItemText = el.value; },
-    "wf-bld": (S, el) => { if (S.wf.builder) S.wf.builder[el.dataset.field] = el.value; },
+    "wf-bld": builderInput,
     "wf-search": (S, el) => { if (S.wf.filterSheetOpen) S.wf.searchQuery = el.value; },
     "wf-editor": (S, el) => {
       const draft = workflowDraftAt(S, el);
@@ -2316,7 +2436,7 @@ P.registerDomain("notes-workflows", {
   },
 
   changes: {
-    "wf-bld": (S, el) => { if (S.wf.builder) S.wf.builder[el.dataset.field] = el.value; },
+    "wf-bld": builderInput,
     "wf-dig-ed": (S, el) => { if (S.wf.digests.editor) S.wf.digests.editor[el.dataset.field] = el.value; },
     "wf-clk": (S, el) => { S.wf.clockDialog[el.dataset.field] = el.value; },
   },
@@ -2389,6 +2509,7 @@ P.registerDomain("notes-workflows", {
       if (S.wf.filterSheetOpen) { S.wf.filterSheetOpen = false; S.wf.filterDraft = null; return true; }
       if (S.wf.screen === "NativeEditor") { S.wf.nativeEditor = null; S.wf.screen = "List"; return true; }
       if (S.wf.describeOpen) { S.wf.describeOpen = false; return true; }
+      if (S.wf.screen === "Builder") { leaveBuilder(S.wf); return true; }
       if (S.wf.screen === "DigestResult") { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; return true; }
       if (S.wf.screen === "RunDetail") { S.wf.screen = "Detail"; S.wf.selectedRunId = null; return true; }
       if (S.wf.screen !== "List") { S.wf.screen = "List"; S.wf.selectedId = null; return true; }

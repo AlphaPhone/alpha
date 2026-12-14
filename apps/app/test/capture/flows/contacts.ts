@@ -3,7 +3,7 @@ import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 import { onCall, report, respond } from "./phone.ts";
-import { awayAndBack, button, launch } from "../steps.ts";
+import { awayAndBack, button, launch, standalone } from "../steps.ts";
 
 const browse = 'spec/app/contacts/index.md, "Story: Browse my contacts"' as const;
 const access = 'spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"' as const;
@@ -17,7 +17,7 @@ const ended = 'spec/app/contacts/agent.md, "Story: Learn how the request ended"'
 const reads = 'spec/app/contacts/agent.md, "Story: Let the agent read what I have open"' as const;
 const suggest = 'spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"' as const;
 
-/** Contacts opened from Home, its list read. */
+/** Contacts opened directly or through the Contacts tab in Phone. */
 async function contactsList({ page }: Capture) {
   await launch(page, "Contacts");
   await button(page, "Ana Torres").waitFor();
@@ -192,6 +192,12 @@ export const contacts: AreaFlows = {
         await button(page, "Back to contacts").click();
         await contact(capture, "Dad");
         await shot("a card with one number and nothing else");
+        if (standalone(page, "Contacts")) {
+          await press("back");
+          await button(page, "Ana Torres").waitFor();
+          await shot("Back from the card to the contacts list");
+          return;
+        }
         await button(page, "Call +15035550110").click();
         await page.locator("[data-alpha-phone-number]").waitFor();
         await shot("Call opened Phone with Dad's number, not dialled");

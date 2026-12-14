@@ -218,11 +218,14 @@ public final class NotificationPrivacyFilterTest {
                 "owner-excluded package must be skipped");
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
     @Test
     public void testUnicodeObfuscationRealWorldOtpAndFailClosedVisibility() {
         String[] otpSamples = new String[] {
             "Verification code is 4 8 2 9 1 0",
             "Your verification code is A1B2C3",
+            "Your Apple ID code is A1B2C3",
+            "48 29 10 is your WhatsApp code",
             "Verification code\nEnter A1B2C3 to continue.",
             "Security code: Please use the code A1B2C3.",
             "Security code: ４xｙ-６ｇＴ",
@@ -235,6 +238,10 @@ public final class NotificationPrivacyFilterTest {
             "G-482910 is your Google code",
             "Your Apple ID code is: 482910",
             "482910 is your WhatsApp code",
+            "A1B2C3 is your Signal code",
+            "Your Google code:\nEnter 48-29-10 to continue.",
+            "Your PIN is 4 8 2 9",
+            "Use 48-29-10 to sign in",
             "<#> Your Signal code: 482-910",
             "Use 482910 to sign in to GitHub",
             "Use 482 910 to verify your phone number",
@@ -268,6 +275,8 @@ public final class NotificationPrivacyFilterTest {
             "Verification code required at pickup. Order A1B2C3 has shipped.",
             "Your tracking code is A1B2C3",
             "Your tracking code is 482910",
+            "A1B2C3 is your tracking code",
+            "Your store discount code: A1B2C3",
             "One-time discount code: A1B2C3",
             "Your verification code is ready",
             "Your US zip code is 94107",

@@ -1,5 +1,9 @@
 import "./page-first.ts";
+import { closedChoice } from "@repo/ui";
+import { currentSurface, parseView } from "../../src/surface.ts";
+import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
+import type { ControlAudit } from "../capture/flow.ts";
 import { developedRecording } from "./notes.ts";
 import { plugIn, pressButton } from "./phone.ts";
 import type { EditPicture, PhotoEdit } from "./photos.ts";
@@ -8,6 +12,120 @@ import { servedUnder } from "./routes.ts";
 import { scene } from "./scene.ts";
 import { alphaChannels } from "./settings.ts";
 import { developTelephony } from "./telephony.ts";
+
+const targets = "button,input:not([type=hidden]),textarea,select,summary,a[href],[contenteditable]:not([contenteditable=false]),"
+  + "[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=switch],[role=checkbox],[role=radio],"
+  + "[role=option],[role=tab],[role=slider],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton],[aria-pressed]";
+const fields = "textarea,select,[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton],[role=slider],"
+  + "input:not([type=button],[type=submit],[type=reset],[type=image],[type=checkbox],[type=radio])";
+
+function touchTarget(element: HTMLElement): DOMRect | undefined {
+  if (element.closest("[hidden],[inert],[aria-hidden=true],[data-alpha-assistant-host],[data-alpha-top-alerts]")
+    || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return undefined;
+  const box = element.getBoundingClientRect();
+  const left = Math.max(0, box.left);
+  const top = Math.max(0, box.top);
+  const width = Math.min(innerWidth, box.right) - left;
+  const height = Math.min(innerHeight, box.bottom) - top;
+  if (width <= 0 || height <= 0) return undefined;
+  const hit = (x: number, y: number) => document.elementFromPoint(left + x * width, top + y * height)?.closest(targets) === element;
+  return hit(0.5, 0.5) || hit(0.1, 0.5) || hit(0.9, 0.5) || hit(0.5, 0.1) || hit(0.5, 0.9) ? box : undefined;
+}
+
+/** Named requests on the front page, or one standalone read. No proposed action is dispatched. */
+async function auditControls(): Promise<ControlAudit> {
+  const surface = currentSurface().mode;
+  const standalone = surface === "app";
+  const page = document.querySelector("[data-alpha-shell-page]");
+  const app = standalone ? page?.closest("[data-alpha-surface=app]") : page?.querySelector("[data-alpha-view]");
+  const view: ControlAudit["view"] = parseView(app?.getAttribute("data-alpha-view")) ?? (page?.querySelector("[data-alpha-home-layer]:not([inert])") ? "Home" : null);
+  const counts = { direct: 0, answer: 0, review: 0, absent: 0, ambiguous: 0, ownerOnly: 0, protected: 0, selected: 0, partial: 0, disabled: 0 };
+  const gaps: ControlAudit["gaps"][number][] = [];
+  const takesBack = document.documentElement.dataset.alphaCanGoBack === "true" || !!document.querySelector("[data-alpha-app-back]");
+  const result = { surface, view, counts, gaps, takesBack, namedOnly: 0 };
+  const launcher = surface === "monolith" || surface === "launcher";
+  const visible = (selector: string) => document.querySelector(selector)?.checkVisibility({ checkVisibilityCSS: true }) === true;
+  const waiting = launcher && !view && visible('[role=status][aria-label="Loading Alpha"]');
+  const firstRun = launcher && !view && page?.querySelector("[data-alpha-first-run][data-screen-withheld-view]");
+  const assistantOnly = launcher && view === "Home" && visible("[data-alpha-assistant-surface]");
+  const withheld = (): ControlAudit => {
+    for (const item of document.querySelectorAll<HTMLElement>(targets)) {
+      if (touchTarget(item)) counts[item.closest("[data-screen-observe-only]") ? "ownerOnly" : "protected"]++;
+    }
+    return { ...result, status: "protected" };
+  };
+  if (launcher && !page && (waiting || visible("[data-alpha-other-instance]") || visible("[data-alpha-recovery] [role=alertdialog][data-screen-observe-only]"))) {
+    return withheld();
+  }
+  if ((!view && !waiting && !firstRun) || !page || (standalone && world.launcher.finishedTasks > 0)) return { ...result, status: "unavailable" };
+  const [dom, { screenReadCommand, screenSensitive, screenShown, screenVisit, screenRunNow }] = await Promise.all([
+    import("../../src/assistant/screen-dom.ts"), import("../../src/assistant/screen-control.vibe"),
+  ]);
+  if (firstRun || waiting || assistantOnly) {
+    const offer = screenShown("home", 1, false, true, false);
+    if (firstRun ? offer !== undefined : screenReadCommand("What am I looking at?", offer)?.kind !== "unavailable") {
+      throw new Error("A private startup screen exposed a screen offer");
+    }
+    return withheld();
+  }
+  if (!view) return { ...result, status: "unavailable" };
+  const name = view.toLowerCase();
+  if (screenSensitive(name, !!page.querySelector("[data-screen-withheld-view],[data-alpha-sensitive=true]"))) return { ...result, status: "protected" };
+  const seen = dom.seeScreen(document);
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const thin = standalone ? host.alphaThinScreen?.read() : undefined;
+  const reviewWaits = !!document.querySelector("[data-alpha-review]");
+  const initial = standalone ? undefined : screenShown(name, 1, false, true, reviewWaits);
+  const available = standalone ? thin?.offer?.view === name && thin.offer.layer !== `${name}-image-unavailable`
+    : screenReadCommand("What am I looking at?", initial)?.kind === "describe";
+  function classify(element: HTMLElement, fill: boolean): keyof ControlAudit["counts"] {
+    if (dom.isScreenTargetProtected(element)) return "protected";
+    if (element.matches(":disabled") || element.closest("[aria-disabled=true]") || (fill && element.closest("[readonly],[aria-readonly=true]"))) return "disabled";
+    if (dom.screenObserveOnly(element) || dom.screenControlVisit(element) === false) return "ownerOnly";
+    const seenControl = seen?.controls.find((one) => one.element === element)?.control;
+    if (element.matches("[aria-current=page],[aria-selected=true],[role=radio][aria-checked=true],input[type=radio]:checked")
+      || (seenControl?.value === "selected" && (seenControl.role === "tab" || seenControl.role === "option"))) return "selected";
+    if (!seenControl && (name === "wallet" || element.closest("[data-alpha-contacts-card-screen]")
+      || (name === "drive" && !element.hasAttribute("data-alpha-drive-navigation")))) return "protected";
+    const row = standalone && element.closest("[data-alpha-thin-row]");
+    if (!dom.screenFullyVisible(element) || (row && !dom.screenFullyVisible(row))) return "partial";
+    if (!available || !seenControl) return "absent";
+    const role = !fill && closedChoice(element) ? "button" : seenControl.role;
+    if ((role === "field") !== fill) return "absent";
+    const label = standalone && element instanceof HTMLTextAreaElement && element.placeholder === "Message"
+      && (thin?.offer?.layer === "slack-composer" || thin?.offer?.layer === "telegram-composer") ? element.placeholder : seenControl.label;
+    const words = fill ? `Fill ${label} with example` : `Press ${label}`;
+    const captured = standalone ? undefined : screenShown(name, 1, false, true, reviewWaits, words);
+    const offered = thin?.offer?.controls ?? captured?.description.controls ?? [];
+    const [match, duplicate] = offered.filter((one) => (one.role === "field") === fill && one.label.toLowerCase() === label.toLowerCase());
+    if (duplicate) return "ambiguous";
+    if (!match || match.role !== role || match.label !== label || match.disabled) return "absent";
+    if (standalone) {
+      if (!element.hasAttribute("data-alpha-thin-control")) return "absent";
+      if (match.role === "button" && thin?.reviewOffer?.controls.some((one) => one.label === label)) return "review";
+      if (!("id" in match && match.id)) return "absent";
+      return match.consequence ? "review" : "direct";
+    }
+    if (captured?.place?.kind !== "dom" || !captured.place.exposed.has(element)) return "absent";
+    const visit = screenVisit(captured, words);
+    const run = screenRunNow(fill ? { type: "screen_fill", label, value: "example" } : { type: "screen_press", label }, false, visit);
+    return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : "absent";
+  }
+  for (const element of document.querySelectorAll<HTMLElement>(targets)) {
+    const box = touchTarget(element);
+    if (!box) continue;
+    for (const fill of closedChoice(element) ? [true, false] : [element.matches(fields) || element.isContentEditable]) {
+      const kind = classify(element, fill);
+      counts[kind]++;
+      if (initial?.place?.kind === "dom" && (kind === "direct" || kind === "answer" || kind === "review")
+        && !initial.place.exposed.has(element)) result.namedOnly++;
+      if (kind === "absent" || kind === "ambiguous") {
+        gaps.push({ kind, role: fill ? "fill" : "press", bounds: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] });
+      }
+    }
+  }
+  return { ...result, ...(initial && { truncated: initial.description.truncated }), status: available ? "ok" : "unavailable" };
+}
 
 /** `picture` as the phone's editor makes it, by the same drawing Alpha's own editor uses; `picture` itself where nothing is asked. */
 async function edited(picture: EditPicture, { rotation = 0, filter = "none", cropRect }: PhotoEdit): Promise<EditPicture> {
@@ -43,7 +161,7 @@ base.files.tellsOwnWrites = true;
 const world = { ...base, phone: true, image: true, telephony: { ...developTelephony(now), holdMmsSubmission: true } };
 Object.defineProperty(world, "now", { get: () => Date.now(), set: () => {}, enumerable: true, configurable: true });
 /** The capture's hold on the fake phone (`test/capture/`): it shapes the world before the phone plugs in, then reaches it and the phone's buttons. */
-const capture = globalThis as { alphaCapturePrepare?: (phone: typeof world) => void; alphaCapture?: { world: typeof world; pressButton: typeof pressButton } };
+const capture = globalThis as { alphaCapturePrepare?: (phone: typeof world) => void; alphaCapture?: { world: typeof world; pressButton: typeof pressButton; auditControls: typeof auditControls } };
 capture.alphaCapturePrepare?.(world);
-capture.alphaCapture = { world, pressButton };
+capture.alphaCapture = { world, pressButton, auditControls };
 plugIn(plugins(world, { agent: servedUnder("/agent"), cloud: servedUnder("/cloud") }));

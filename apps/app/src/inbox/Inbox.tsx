@@ -7,7 +7,7 @@ import {
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
 import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type Folder, type Mailbox, accessOf, chooseFolder, loadMore, readable, refresh as readFirstPage, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
+import { type Folder, type Mailbox, accessOf, chooseFolder, closeSearch as leaveSearch, loadMore, readable, refresh as readFirstPage, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
@@ -34,7 +34,7 @@ import { useMachine as usePreferences } from "../../gen/app__settings__preferenc
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
-import { bindScreenFill, fillElement } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, fillElement } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
 import { useStandaloneAppSurface } from "../shell/ui.tsx";
@@ -319,17 +319,22 @@ function listVisitOf(list: Mailbox, owner: number, generation: number): string {
 }
 
 function ordinaryFolderAccess(list: Mailbox): boolean {
-  const { account, folder, query } = list.selected;
-  return account !== 0 && folder !== "DraftsFolder" && query === ""
+  const { account, folder } = list.selected;
+  return account !== 0 && folder !== "DraftsFolder"
     && !list.saved && list.chosen.length === 0 && readable(list) && searchableIn(folder, list);
 }
 
-function localSearchReady(list: Mailbox): boolean {
-  return ordinaryFolderAccess(list) && list.list.status === "Loaded";
+function searchReady(list: Mailbox): boolean {
+  return ordinaryFolderAccess(list) && list.list.status === "Loaded"
+    && (list.selected.query === "" || freshPage(list));
+}
+
+function freshPage(list: Mailbox): boolean {
+  return list.accounts.status === "Loaded" && list.failure === "Fine" && list.pages > 0 && !list.further;
 }
 
 function freshFolderReady(list: Mailbox): boolean {
-  return localSearchReady(list) && !searchOpen(list) && list.accounts.status === "Loaded" && list.failure === "Fine" && list.pages > 0 && !list.further;
+  return searchReady(list) && !searchOpen(list) && freshPage(list);
 }
 
 function retryableFolder(list: Mailbox): boolean {
@@ -664,6 +669,7 @@ function useInboxThinBindings({
   const refreshGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
   const pagingGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
   const folderGuardRef = useRef<InboxFolderGuard | undefined>(undefined);
+  const closeSearchGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
   const refreshEvent = { type: "refresh" } as const;
   const nextPage = { type: "loadMore" } as const;
   const refresh = canRefresh ? () => {
@@ -689,37 +695,61 @@ function useInboxThinBindings({
   };
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = { type: "closeSearch" } as const;
-  const searchVisit = standaloneInbox && !launcher && !readerOpen && !covered && !selecting && !reviewShowing
-    && localSearchReady(state) && can(searching ? closeSearch : openSearch)
-    ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
-  const searchIsCurrent = (open: boolean) => {
-    if (searchVisit === undefined || !mail.ownerConfirmed()) return false;
-    const current = runtime.runSync(Effect.flatMap(List, (machine) => machine.get()));
-    return localSearchReady(current) && searchOpen(current) === open
-      && listVisitOf(current, mail.generation(), mail.generation(current.selected.account)) === searchVisit;
+  const onCloseSearch = () => {
+    const guard = closeSearchGuardRef.current;
+    closeSearchGuardRef.current = undefined;
+    if (!can(closeSearch)) return;
+    if (guard === undefined) void send(closeSearch);
+    else void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(closeSearch, guard)));
   };
+  const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
+  const ownsFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
+    && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
+    && current.selected.account === account && current.selected.folder === currentFolder;
+  const submitted = state.selected.query !== "";
+  const searchVisit = standaloneInbox && !launcher && !readerOpen && !covered && !selecting && !reviewShowing
+    && searchReady(state) && can(searching ? closeSearch : openSearch)
+    ? listVisitOf(state, owner, generation) : undefined;
+  const searchSource = useMemo(() => ({ searchVisit, grant, revision: state.revision }), [searchVisit, grant, state.revision]);
+  const searchIsCurrent = (open: boolean, current = runtime.runSync(Effect.flatMap(List, (machine) => machine.get()))) =>
+    searchVisit !== undefined && ownsFolder(current, folder) && searchReady(current) && searchOpen(current) === open
+      && current.selected.query === state.selected.query && current.revision === state.revision
+      && listVisitOf(current, owner, generation) === searchVisit;
   const searchInput = "input[type='search'][data-alpha-thin-control]";
   const bindSearchVisit: RefCallback<HTMLButtonElement> = (button) => {
     if (button === null || searchVisit === undefined) return;
     return thinScreenDestination(button, () => {
       const pane = retainedListRef.current;
-      if (!pane?.contains(button) || pane.dataset.inboxSearchVisit !== searchVisit || !searchIsCurrent(searching)) return undefined;
+      if (!pane) return undefined;
+      const machine = runtime.runSync(List);
+      const before = runtime.runSync(machine.get());
+      const current = (now: Mailbox) => retainedListRef.current === pane && !pane.inert && pane.contains(button) && !button.disabled
+        && pane.dataset.inboxSearchVisit === searchVisit && searchIsCurrent(searching, now);
+      if (!current(before)) return undefined;
       const departed = searching ? pane.querySelector(searchInput) : button;
       if (departed === null) return undefined;
+      if (submitted) {
+        const ticket = leaveSearch(before).state.list.ticket;
+        closeSearchGuardRef.current = current;
+        return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert && !departed.isConnected
+          && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
+      }
       return (anchor) => retainedListRef.current === pane && pane.dataset.inboxSearchVisit === searchVisit
         && !pane.inert && !departed.isConnected && searchIsCurrent(!searching)
         && (searching ? anchor === pane && anchor.querySelector("button[data-alpha-thin-control='inbox-search']") !== null
           : anchor.parentElement === pane && anchor.querySelector(searchInput) !== null);
-    }, `${searchVisit}:${searching}`);
+    }, searchSource, submitted ? "read" : undefined);
   };
   const bindSearchForm: RefCallback<HTMLDivElement> = (form) => {
     const input = form?.querySelector<HTMLInputElement>(searchInput);
     if (!input || !form) return;
     const current = () => form.parentElement === retainedListRef.current && input.isConnected && searchIsCurrent(true);
-    return bindScreenFill(input, (value) => current() ? {
+    const releaseVisit = bindScreenControlVisit(input, searchSource);
+    const releaseFill = bindScreenFill(input, (value) => current() && (!submitted || value !== "") ? {
       apply: () => { fillElement(input, value); },
       confirmed: () => current() && input.value === value,
     } : undefined);
+    return () => { releaseFill(); releaseVisit(); };
   };
   const bindSearchClear: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || searchVisit === undefined) return;
@@ -740,10 +770,6 @@ function useInboxThinBindings({
     && hiddenCount === 0 ? listVisit : undefined;
   const folderReadVisit = freshFolderReady(state) ? ordinaryFolderVisit : undefined;
   const failedListVisit = canRefresh && retryableFolder(state) ? ordinaryFolderVisit : undefined;
-  const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
-  const ownsFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
-    && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
-    && current.selected.account === account && current.selected.folder === currentFolder;
   const ownedFolder = (current: Mailbox, currentFolder: Folder) => ownsFolder(current, currentFolder) && freshFolderReady(current);
   const firstPageShown = (pane: HTMLElement, current: Mailbox, target: Folder, ticket: number) => {
     if (!ownedFolder(current, target) || current.list.ticket !== ticket || current.pages !== 1
@@ -853,7 +879,7 @@ function useInboxThinBindings({
   };
   return {
     refresh, requestNextPage, selectFolder,
-    searchVisit, bindSearchVisit, bindSearchForm, bindSearchClear,
+    searchVisit, onCloseSearch, bindSearchVisit, bindSearchForm, bindSearchClear,
     folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh,
     pagingVisit, bindNextPage, bindFolder,
   };
@@ -1006,12 +1032,11 @@ function InboxReady({
   const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
   const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
   const openSearch = { type: "openSearch" } as const;
-  const closeSearch = { type: "closeSearch" } as const;
   const clearSearch = { type: "clearSearch" } as const;
   const nextPage = { type: "loadMore" } as const;
   const canLoadMore = can(nextPage);
   const {
-    refresh, requestNextPage, selectFolder, searchVisit, bindSearchVisit, bindSearchForm, bindSearchClear,
+    refresh, requestNextPage, selectFolder, searchVisit, onCloseSearch, bindSearchVisit, bindSearchForm, bindSearchClear,
     folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh, pagingVisit, bindNextPage, bindFolder,
   } = useInboxThinBindings({
     runtime, mail, state, standaloneInbox, launcher: canvas.launcher, readerOpen, covered, selecting,
@@ -1076,7 +1101,7 @@ function InboxReady({
             finishSelection();
             void send(openSearch);
           } : undefined}
-          onCloseSearch={() => { if (can(closeSearch)) void send(closeSearch); }}
+          onCloseSearch={onCloseSearch}
           thinSearch={searchVisit === undefined ? undefined : searching ? { to: "inbox-list", navigate: bindSearchVisit, form: bindSearchForm, clear: bindSearchClear }
             : { to: "inbox-search", navigate: bindSearchVisit }}
           onSearchChange={(text) => { if (text === "" && can(clearSearch)) void send(clearSearch); }}

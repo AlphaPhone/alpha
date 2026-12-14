@@ -121,6 +121,16 @@ function newestUnder(targets: readonly string[]): { readonly file: string; reado
   return newest;
 }
 
+export function agentPack(root: string): { readonly built: number; readonly newer: string | undefined } | undefined {
+  const bundle = path.join(root, "apps/agent/dist/bundle");
+  const manifest = fs.statSync(path.join(bundle, "manifest.json"), { throwIfNoEntry: false });
+  const agent = fs.statSync(path.join(bundle, "agent.mjs"), { throwIfNoEntry: false });
+  if (!manifest?.isFile() || !agent?.isFile()) return undefined;
+  const built = Math.min(manifest.mtimeMs, agent.mtimeMs);
+  const own = newestUnder(["apps/agent/src", "apps/agent/gen", "apps/agent/host", "apps/agent/package.json"].map((target) => path.join(root, target)));
+  return { built, newer: own.at > built ? path.relative(root, own.file) : undefined };
+}
+
 /** The newest file among a package's build inputs: what a build would read. */
 const newestInput = (dir: string) => newestUnder(inputs.map((input) => path.join(dir, input)));
 
@@ -311,17 +321,16 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
       }));
       failed ||= !ok;
     }
-    const packed = fs.statSync(path.join(root, "apps/agent/dist/bundle/manifest.json"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    const own = newestUnder(["apps/agent/src", "apps/agent/gen", "apps/agent/host", "apps/agent/package.json"].map((target) => path.join(root, target)));
-    const packInputs = [
-      ...ordered([...always, ...plugins], names).map((found) => ({ file: path.relative(eliza, path.join(found.dir, "dist")), at: builtAt(found.dir) ?? 0 })),
-      { file: path.relative(root, own.file), at: own.at },
-    ];
-    const newer = packInputs.filter((input) => input.at > packed).map((input) => input.file);
+    const pack = agentPack(root);
+    const newer = ordered([...always, ...plugins], names)
+      .filter((found) => (builtAt(found.dir) ?? 0) > (pack?.built ?? 0))
+      .map((found) => path.relative(eliza, path.join(found.dir, "dist")));
+    if (pack?.newer) newer.push(pack.newer);
     const source = pinPack ? clone : eliza;
-    if (newer.length === 0 && packedFrom(root) === source) return !failed;
+    if (pack && newer.length === 0 && packedFrom(root) === source) return !failed;
     if (!dry && !pinPack) fs.writeFileSync(path.join(eliza, ".alpha/pack.json"), JSON.stringify({ commit, plugins: plugins.filter((name) => name.startsWith("@elizaos/plugin-")).sort() }));
     const why = pinPack ? "asked for the pack of the pinned eliza, with none of this tree's eliza edits"
+      : !pack ? "the agent pack is missing or incomplete"
       : newer.length === 0 ? "the pack was last built from another eliza tree"
       : `${newer.slice(0, 4).join(", ")}${newer.length > 4 ? ` and ${newer.length - 4} more` : ""} changed since the pack was built`;
     const ok = await done("build the agent pack", why, (heard) => keeping(path.join(root, "apps/agent/dist"), () => ran(path.join(root, "apps/agent"), "pnpm", ["run", "build"], heard, pinPack ? qaTelegramIdentity : { ...qaTelegramIdentity, ALPHA_ELIZA_PACK_DIR: eliza })));

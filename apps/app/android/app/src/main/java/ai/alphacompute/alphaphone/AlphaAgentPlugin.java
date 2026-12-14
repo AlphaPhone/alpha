@@ -34,7 +34,14 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   @Override @PluginMethod public void stop(PluginCall call) {
-    runLifecycle(call, () -> lifecycle.stop(getContext(), Boolean.TRUE.equals(call.getData().opt("temporary"))));
+    runLifecycle(call, () -> lifecycle.stop(getContext(), call.getData()));
+  }
+
+  // spec/app/account/index.md, "Story: Reopen Alpha"
+  @PluginMethod public void checkStop(PluginCall call) {
+    JSObject result = new JSObject();
+    result.put("purpose", lifecycle.checkStop(getContext(), call.getData()));
+    call.resolve(result);
   }
 
   @Override @PluginMethod public void restart(PluginCall call) {

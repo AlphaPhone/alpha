@@ -67,14 +67,15 @@ import schedule as S from "./schedule"
 type Written = WriteLanded | WriteCollided | WriteFailed
 type Effect =
   | ReadOffer({ ticket: int, workflow: int })
-  | KeepDraft({ write: int, owner: int })
+  | KeepDraft({ write: int, owner: int, retry: bool })
   | ReadChoices({ ticket: int, op: T::Operation })
   | AskCalendarAccess
   | OpenSettings
   | SaveWorkflow({ id: int, workflow: int, version: int, revision: int })
   | ReadSaveRecord({ ticket: int, id: int })
+  | ReleaseSave({ owner: int, id: int })
 type Builder = {
-  owner: int, open: bool, workflow: int, version: int,
+  owner: int, open: bool, workflow: int, version: int, remoteOnly: bool,
   offer: R::Read, catalog: T::Offer, schedules: bool, generates: bool,
   draft: D::Draft, write: int, unwritable: bool,
   name: int, steps: List[T::Step], next: int, when: S::When,
@@ -87,7 +88,7 @@ pure val maxName = 80
 pure val nothingOffered: T::Offer = { speaks: false, reminders: false, runDay: false }
 
 pure val initial: Builder = {
-  owner: 0, open: false, workflow: 0, version: 0,
+  owner: 0, open: false, workflow: 0, version: 0, remoteOnly: false,
   offer: R::unread, catalog: nothingOffered, schedules: false, generates: false,
   draft: D::blank, write: 0, unwritable: false,
   name: 0, steps: List(), next: 1, when: { ...S::daily(0), preset: S::Manual },
@@ -135,31 +136,83 @@ pure val weight_confirmResend = 3
 ### A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished
 
 A draft of another workflow, or one not yet kept, is never written over:
-the owner discards it first. Opening reads what this agent offers and, for
-a saved workflow, the workflow as it is now.
+the owner discards it first. Choosing a schedule occupies the draft slot
+even before the owner adds a name or step. Opening reads what this agent
+offers and, for a saved workflow, the workflow as it is now.
+
+From a saved workflow the owner can edit its steps while no run is
+unfinished. The phone loads the current steps, name and schedule for
+that workflow. The first edit or confirmed save keeps the draft with
+the identity and version the owner opened. Saving updates that workflow
+in place and turns it off until the owner turns it on again. The
+review tells the owner this before confirmation. An edit never becomes
+a new workflow, even if the original version no longer exists.
+
+From that routine's details or finished run history, Ask Alpha can press
+**Edit steps**. It reports success only when the editor has loaded that
+owner's routine and version. Ask Alpha can fill **Name** in that local
+draft and open or cancel its review. The standalone screen offers the
+control labels without the routine name, identifiers or draft contents.
+Closing the editor or changing owners or versions ends the offer. Only
+the owner confirms a change to the saved workflow.
+
+A different version makes a restored draft read-only. The owner can
+check a pending save, release it after checking or discard an unlocked
+draft. No review, confirmation or resend can write a stale draft.
+Only a fresh read of the current version can start another edit.
+
+Removing every step, clearing the name and selecting Manual still
+leaves an edit of the original workflow. Until the owner discards or
+saves it, reopening keeps the same version and another workflow cannot
+use that slot. A failed first read leaves no draft behind.
+
+If the owner closes the editor during dispatch, reopening waits for
+the answer or the interruption. It cannot replace the record of a save
+in flight. An unanswered save can still be reopened for checking.
 
 ```quint
+pure def emptyDraft(b: Builder): bool =
+  b.steps.length() == 0 and b.name == 0 and b.when.preset == S::Manual
+
+pure def boundEdit(b: Builder): bool =
+  b.workflow >= 1 and not(b.remoteOnly)
+
 pure def slotFree(b: Builder, workflow: int): bool =
-  b.workflow == workflow or (b.steps.length() == 0 and b.name == 0 and not(D::unsaved(b.draft)))
+  b.workflow == workflow or (not(boundEdit(b)) and emptyDraft(b) and not(D::unsaved(b.draft)))
 
 pure def canOpenBuilder(b: Builder, workflow: int, version: int, unfinished: bool): bool =
-  not(b.open) and b.owner >= 1 and workflow >= 0 and slotFree(b, workflow)
+  not(b.open) and not(b.save.live) and b.owner >= 1 and workflow >= 0 and slotFree(b, workflow)
     and (workflow == 0 or (version >= 1 and not(unfinished)))
 
 pure def openBuilder(b: Builder, workflow: int, version: int, unfinished: bool): Moved =
   val asked = R::ask(b.offer)
-  { state: { ...b, open: true, workflow: workflow, version: if (workflow == 0) 0 else version, offer: asked },
+  { state: { ...b, open: true, workflow: workflow,
+      remoteOnly: workflow >= 1 and not(boundEdit(b)), version:
+      if (workflow == 0) 0 else if (boundEdit(b)) b.version else version,
+      offer: asked },
     out: List(ReadOffer({ ticket: asked.ticket, workflow: workflow })) }
+
+pure def lawReopeningAnEditKeepsItsTarget(b: Builder, workflow: int, version: int, unfinished: bool): bool =
+  (boundEdit(b) and canOpenBuilder(b, workflow, version, unfinished)) implies and {
+    workflow == b.workflow,
+    openBuilder(b, workflow, version, unfinished).state.version == b.version,
+    boundEdit(openBuilder(b, workflow, version, unfinished).state),
+  }
+
+pure def lawOpeningWaitsForDispatch(b: Builder, workflow: int, version: int, unfinished: bool): bool =
+  b.save.live implies not(canOpenBuilder(b, workflow, version, unfinished))
 
 pure def canOfferRead(b: Builder, ticket: int, steps: List[T::Step]): bool =
   R::canAnswer(b.offer, ticket) and T::shaped(steps)
 
 pure def offerRead(b: Builder, ticket: int, ok: bool, speaks: bool, reminders: bool, runDay: bool, schedules: bool,
-                   generates: bool, steps: List[T::Step], name: int, when: S::When): Builder =
-  val read = { ...b, offer: R::answer(b.offer, ok), catalog: { speaks: ok and speaks, reminders: ok and reminders, runDay: ok and runDay },
+                   generates: bool, submitted: bool, stale: bool, fromRemote: bool, steps: List[T::Step], name: int, when: S::When): Builder =
+  val read = { ...b, offer: R::answer(b.offer, ok and not(stale)), catalog: { speaks: ok and speaks, reminders: ok and reminders, runDay: ok and runDay },
     schedules: ok and schedules, generates: ok and generates }
-  val loads = ok and b.steps.length() == 0 and b.name == 0 and 0 <= name and name <= maxName and S::wellFormed(when)
-  if (loads) { ...read, steps: steps, name: name, when: when, next: steps.foldl(1, (n, s) => if (s.id >= n) s.id + 1 else n) } else read
+  val loads = ok and not(Q::kept(b.save)) and not(boundEdit(b)) and not(D::unsaved(b.draft)) and emptyDraft(b) and 0 <= name and name <= maxName and S::wellFormed(when)
+  val pending = submitted and name >= 1 and steps.length() >= 1 and Q::canFile(b.save)
+  val held = if (pending) Q::lose(Q::send(Q::file(b.save))) else b.save
+  if (loads) { ...read, remoteOnly: fromRemote and not(stale) and not(submitted) and b.workflow >= 1, save: held, steps: steps, name: name, when: when, next: steps.foldl(1, (n, s) => if (s.id >= n) s.id + 1 else n) } else read
 ```
 
 ### The draft changes only while the builder is open on the agent's offer, and never while its save is kept or its copy on the phone is in conflict
@@ -171,7 +224,7 @@ pure def unlocked(b: Builder): bool =
   b.open and b.offer.status == R::Loaded and not(Q::kept(b.save)) and b.draft.sync != D::Conflicted
 
 pure def changed(draft: D::Draft, b: Builder): Builder =
-  { ...b, draft: D::edit(draft), review: V::dismiss(V::revise(b.review)), discarding: false }
+  { ...b, draft: D::edit(draft), remoteOnly: false, review: V::dismiss(V::revise(b.review)), discarding: false }
 ```
 
 ### A draft name may be empty while editing; a saved workflow is named in 1 to 80 characters
@@ -206,6 +259,9 @@ pure def addStep(b: Builder, op: T::Operation, source: int, text: int, items: in
 
 If removing a step takes away the unfinished step's operation or its
 chosen input, its fields clear. A prefix never becomes supplied text.
+After reopening the draft, new steps take unused identifiers even if
+the remaining steps have gaps in their numbering. Earlier references
+keep pointing to the same input.
 
 ```quint
 pure def canRemoveStep(b: Builder): bool = unlocked(b) and b.steps.length() >= 1
@@ -270,8 +326,10 @@ pure def sometimesNotesAreChosen(b: Builder): bool = b.steps.some(s => s.op == T
 
 ### A workflow runs by hand unless the owner sets a schedule the agent offers
 
-A schedule is set only by the owner; a draft the agent writes never brings
-one.
+Only the owner sets a schedule. A draft the agent writes never brings one.
+If this agent no longer offers scheduled runs, a restored draft keeps
+the days and time the owner chose. The owner can switch it to Manual
+or wait for the offer to return. Until then the day, time and zone stay fixed.
 
 The standalone Steps builder can offer the available preset choices,
 the days of a Custom schedule and its Time field to Ask Alpha. A press
@@ -287,15 +345,15 @@ pure def canSetPreset(b: Builder, preset: S::Preset): bool =
 
 pure def setPreset(b: Builder, preset: S::Preset): Builder = changed(b.draft, { ...b, when: S::pickPreset(b.when, preset) })
 
-pure def canToggleDay(b: Builder, day: int): bool = unlocked(b) and S::canToggleDay(b.when, day)
+pure def canToggleDay(b: Builder, day: int): bool = unlocked(b) and b.schedules and S::canToggleDay(b.when, day)
 
 pure def toggleDay(b: Builder, day: int): Builder = changed(b.draft, { ...b, when: S::toggleDay(b.when, day) })
 
-pure def canSetTime(b: Builder, hour: int, minute: int): bool = unlocked(b) and S::canSetTime(b.when, hour, minute)
+pure def canSetTime(b: Builder, hour: int, minute: int): bool = unlocked(b) and b.schedules and S::canSetTime(b.when, hour, minute)
 
 pure def setTime(b: Builder, hour: int, minute: int): Builder = changed(b.draft, { ...b, when: S::setTime(b.when, hour, minute) })
 
-pure def canSetZone(b: Builder, zone: int): bool = unlocked(b) and S::canSetZone(b.when, zone)
+pure def canSetZone(b: Builder, zone: int): bool = unlocked(b) and b.schedules and S::canSetZone(b.when, zone)
 
 pure def setZone(b: Builder, zone: int): Builder = changed(b.draft, { ...b, when: S::setZone(b.when, zone) })
 ```
@@ -343,14 +401,32 @@ pure def sometimesAGeneratedDraftIsUsed(b: Builder): bool = b.steps.length() >= 
 ### The draft is kept on the phone after each change, one write at a time, and only the newest write's answer counts
 
 A write that failed keeps the edits in memory and says so until it is
-tried again.
+tried again. Reopening after a failed write keeps even an empty edit or
+a confirmed discard in memory. It cannot reload the old copy over that
+change. A failed read leaves the stored draft alone. While a save
+is pending, another window cannot replace its draft, even at the same
+revision. It keeps the newer edit in memory for retry.
+
+When the phone reads a copy it cannot decode, the owner can choose
+**Back up and keep draft**. Only that retry can replace the unreadable
+copy. The phone keeps the original bytes under this owner and the digest
+of that copy, verifies the backup and reads the original again. A pending
+save, a failed check or different bytes prevent replacement. A readable
+replacement is a conflict even if its revision starts over. The backup
+stays on the phone and is never sent with a workflow.
 
 ```quint
 pure def canKeepDraft(b: Builder): bool = D::canSave(b.draft) and b.owner >= 1
 
 pure def keepDraft(b: Builder): Moved =
   { state: { ...b, draft: D::save(b.draft), write: b.write + 1, unwritable: false },
-    out: List(KeepDraft({ write: b.write + 1, owner: b.owner })) }
+    out: List(KeepDraft({ write: b.write + 1, owner: b.owner, retry: b.unwritable })) }
+
+pure def lawOnlyAFailedDraftWriteCanBeRetried(b: Builder): bool =
+  canKeepDraft(b) implies keepDraft(b).out.every(e => match e {
+    | KeepDraft(a) => a.retry == b.unwritable
+    | _ => false
+  })
 
 pure def canDraftKept(b: Builder, write: int): bool = D::canLand(b.draft) and write == b.write
 
@@ -365,6 +441,12 @@ pure def draftKept(b: Builder, write: int, result: Written, held: int): Builder 
 Taking the saved copy restores its name, steps and schedule together.
 The unfinished step, source choices and prompt belong to the previous copy.
 
+If the owner discards an edit just as another window keeps a newer
+copy of that edit, the phone reports the conflict. Keeping the discard
+requires that same target. Taking the saved edit leaves its copy on the
+phone and closes the empty editor. The owner can resume the edit from
+the original workflow. It can never fill a new workflow.
+
 ```quint
 pure def canKeepMine(b: Builder): bool = D::canChoose(b.draft)
 
@@ -374,7 +456,7 @@ pure def canTakeSaved(b: Builder, steps: List[T::Step], name: int, when: S::When
   D::canChoose(b.draft) and not(Q::kept(b.save)) and T::shaped(steps) and 0 <= name and name <= maxName and S::wellFormed(when)
 
 pure def takeSaved(b: Builder, steps: List[T::Step], name: int, when: S::When): Builder =
-  { ...b, draft: D::takeSaved(b.draft), steps: steps, name: name, when: when,
+  { ...b, draft: D::takeSaved(b.draft), remoteOnly: false, steps: steps, name: name, when: when,
     discarding: false, choices: { ...b.choices, status: R::Idle },
     next: steps.foldl(b.next, (n, s) => if (s.id >= n) s.id + 1 else n),
     review: V::dismiss(V::revise(b.review)) }
@@ -382,14 +464,14 @@ pure def takeSaved(b: Builder, steps: List[T::Step], name: int, when: S::When): 
 
 ### Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for
 
-A draft whose save is kept, or in conflict, cannot be discarded. The
-first tap keeps the fields intact. Confirmation clears the unfinished
+A draft whose save is kept, or in conflict, cannot be discarded. A schedule
+alone is enough to discard. The first tap keeps the fields intact. Confirmation clears the unfinished
 step, its sources and the prompt as well. A fresh schedule starts at
 the default time. An earlier field handle cannot edit the new draft.
 
 ```quint
 pure def canDiscard(b: Builder): bool =
-  b.open and not(Q::kept(b.save)) and b.draft.sync != D::Conflicted and (b.steps.length() >= 1 or b.name >= 1 or b.workflow >= 1)
+  b.open and not(Q::kept(b.save)) and b.draft.sync != D::Conflicted and (not(emptyDraft(b)) or b.workflow >= 1)
 
 pure def discard(b: Builder): Builder =
   if (b.discarding) { ...changed(b.draft, b), steps: List(), name: 0, workflow: 0, version: 0,
@@ -426,16 +508,24 @@ kept draft. For a new manual or scheduled workflow made of supplied or composed 
 Ask Alpha can offer Save workflow for approval on the phone. That approval
 names the exact kept draft, its trigger and the resident Workflows
 destination. A scheduled trigger shows its selected days, local time and
-time zone. The normal save is sent once, only from that same live review.
+time zone. The owner's save and resend dialogs show the same schedule.
+The normal save is sent once, only from that same live review.
 A missing answer leaves the save unconfirmed. The draft's name and schedule
 stay private to the owner. Sending an unconfirmed request again remains
 with the owner.
 
+A save answer or receipt check clears only the copy sent. The phone
+compares the held revision and the digest of the reviewed content before
+removing the draft. A newer copy stays. Releasing a submission requires
+the same receipt, even if another window used the same local number.
+
 ### Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished
 
 ```quint
+pure def triggerOffered(b: Builder): bool = b.when.preset == S::Manual or b.schedules
+
 pure def canReviewSave(b: Builder, unfinished: bool): bool =
-  unlocked(b) and b.steps.length() >= 1 and b.name >= 1 and T::wellFormed(b.steps, b.catalog)
+  unlocked(b) and triggerOffered(b) and b.steps.length() >= 1 and b.name >= 1 and T::wellFormed(b.steps, b.catalog)
     and b.draft.sync == D::Kept and not(b.review.showing) and not(unfinished)
 
 pure def reviewSave(b: Builder, unfinished: bool): Builder =
@@ -448,14 +538,44 @@ pure def cancelSave(b: Builder): Builder = { ...b, review: V::dismiss(b.review) 
 
 ### Confirming records the save of what was shown, on the version read, and sends it once
 
+Before handing the save to the resident client, the phone reads back the
+exact submission and checks the current agent, account and live review
+again. A missing or replaced submission or a change of owner stops dispatch.
+A late failure can leave only its own attempt unanswered.
+
 ```quint
 pure def canConfirmSave(b: Builder, unfinished: bool): bool =
-  V::canConfirm(b.review) and Q::canFile(b.save) and b.draft.sync == D::Kept and not(unfinished)
+  b.offer.status == R::Loaded and V::canConfirm(b.review) and Q::canFile(b.save) and triggerOffered(b) and b.draft.sync == D::Kept and not(unfinished)
 
 pure def confirmSave(b: Builder, unfinished: bool): Moved =
   val filed = Q::file(b.save)
-  { state: { ...b, review: V::confirm(b.review), save: Q::send(filed) },
+  { state: { ...b, review: V::confirm(b.review), remoteOnly: false, save: Q::send(filed) },
     out: List(SaveWorkflow({ id: filed.attempt.id, workflow: b.workflow, version: b.version, revision: b.shown })) }
+```
+
+### A timed draft needs a current offer or an explicit switch to Manual before a new save
+
+A missing offer blocks review and confirmation of a new timed save.
+Switching to Manual keeps the name and steps. This leaves saved workflows
+and the recovery of a save already sent alone.
+
+```quint
+pure def lawNoTimedEditsWithoutAnOffer(b: Builder, day: int, hour: int, minute: int, zone: int): bool =
+  not(b.schedules) implies and {
+    not(canToggleDay(b, day)),
+    not(canSetTime(b, hour, minute)),
+    not(canSetZone(b, zone)),
+  }
+
+pure def lawAnUnavailableScheduleHasAManualFallback(b: Builder, unfinished: bool): bool =
+  (not(b.schedules) and b.when.preset != S::Manual) implies and {
+    not(canReviewSave(b, unfinished)),
+    not(canConfirmSave(b, unfinished)),
+    unlocked(b) implies canSetPreset(b, S::Manual),
+    unlocked(b) implies setPreset(b, S::Manual).when.preset == S::Manual,
+    unlocked(b) implies setPreset(b, S::Manual).name == b.name,
+    unlocked(b) implies setPreset(b, S::Manual).steps == b.steps,
+  }
 ```
 
 ### The agent's answer settles the save: saved clears the draft, refused (a newer version, or an operation no longer offered) unlocks it
@@ -464,8 +584,9 @@ pure def confirmSave(b: Builder, unfinished: bool): Moved =
 pure def canSaveAnswered(b: Builder, id: int): bool = Q::canAnswer(b.save, id)
 
 pure def committed(save: Q::Request, b: Builder): Builder =
-  { ...b, save: save, steps: List(), name: 0, workflow: 0, version: 0, when: { ...b.when, preset: S::Manual, days: Set() },
-    draft: D::edit(b.draft), saved: b.saved + 1, open: false, choices: { ...b.choices, status: R::Idle }, review: V::dismiss(b.review) }
+  { ...b, save: save, remoteOnly: false, steps: List(), name: 0, workflow: 0, version: 0, when: { ...b.when, preset: S::Manual, days: Set() },
+    draft: { ...D::blank, edits: b.draft.edits + 1, carried: b.draft.edits + 1 }, unwritable: false,
+    saved: b.saved + 1, open: false, choices: { ...b.choices, status: R::Idle }, review: V::dismiss(b.review) }
 
 pure def saveAnswered(b: Builder, id: int, applied: bool): Builder =
   val answered = Q::answer(b.save, applied)
@@ -474,13 +595,25 @@ pure def saveAnswered(b: Builder, id: int, applied: bool): Builder =
 
 ### A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked
 
-Not found while the agent's step compiler is unchanged, the same save is
-offered to be sent again; after the agent was updated it can never apply.
+When the phone reopens a submitted draft, it treats the stored submission
+as unanswered. **Check save** uses the original mutation, digest and compiler
+revision. The local attempt number may change after a restart. Opening the
+draft sends no save. Only the owner can release an unresolved save after
+checking it, and releasing it clears only that owner's matching receipt.
+
+When there is no record, the same save can be offered again only if
+the compiler revision and the reviewed content still match. An edit
+also requires the original workflow and version. A changed compiler,
+a removed workflow or a changed version ends the offer. An unavailable
+check or a different draft leaves the save unresolved.
 
 ```quint
-pure def canSaveUnanswered(b: Builder): bool = b.save.live
+pure def canSaveUnanswered(b: Builder, id: int): bool = Q::canAnswer(b.save, id)
 
-pure def saveUnanswered(b: Builder): Builder = { ...b, save: Q::lose(b.save) }
+pure def saveUnanswered(b: Builder, id: int): Builder = { ...b, save: Q::lose(b.save) }
+
+pure def lawOnlyTheCurrentSaveCanLoseItsAnswer(b: Builder, id: int): bool =
+  canSaveUnanswered(b, id) implies (b.save.live and b.save.attempt.id == id)
 
 pure def canCheckSave(b: Builder): bool = Q::canCheck(b.save)
 
@@ -496,17 +629,25 @@ pure def saveChecked(b: Builder, ticket: int, ok: bool, found: bool, updated: bo
 
 pure def canLetGo(b: Builder): bool = Q::canRelease(b.save) and not(b.review.showing)
 
-pure def letGo(b: Builder): Builder = { ...b, save: Q::release(b.save) }
+pure def letGo(b: Builder): Moved =
+  { state: { ...b, save: Q::release(b.save) },
+    out: List(ReleaseSave({ owner: b.owner, id: b.save.attempt.id })) }
 ```
 
 ### A save offered again is confirmed again and sent under its own number
 
 ```quint
-pure def canReviewResend(b: Builder): bool = b.open and Q::canResend(b.save) and not(b.review.showing)
+pure def canReviewResend(b: Builder): bool = b.open and b.offer.status == R::Loaded and Q::canResend(b.save) and not(b.review.showing)
 
 pure def reviewResend(b: Builder): Builder = { ...b, review: V::present(b.review), shown: b.draft.edits }
 
-pure def canConfirmResend(b: Builder): bool = V::canConfirm(b.review) and Q::canResend(b.save)
+pure def canConfirmResend(b: Builder): bool = b.offer.status == R::Loaded and V::canConfirm(b.review) and Q::canResend(b.save)
+
+pure def lawAFailedOfferCannotAuthorizeASave(b: Builder, unfinished: bool): bool =
+  b.offer.status == R::Failed implies and {
+    not(canReviewSave(b, unfinished)), not(canConfirmSave(b, unfinished)),
+    not(canReviewResend(b)), not(canConfirmResend(b)),
+  }
 
 pure def confirmResend(b: Builder): Moved =
   { state: { ...b, review: V::confirm(b.review), save: Q::resend(b.save) },
@@ -515,14 +656,14 @@ pure def confirmResend(b: Builder): Moved =
 pure val eval_witness_canReviewResend = (
   ("ownerChanged", 1),
   ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true,
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false,
     List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("rename", 1),
   "keepDraft",
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, true, false, false),
   "reviewResend",
@@ -531,14 +672,14 @@ pure val eval_witness_canReviewResend = (
 pure val eval_witness_canConfirmResend = (
   ("ownerChanged", 1),
   ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true,
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false,
     List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("rename", 1),
   "keepDraft",
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, true, false, false),
   "reviewResend",
@@ -569,10 +710,18 @@ pure def stepAKeptSaveFreezesTheDraft(before: Builder, via: str, after: Builder)
 
 ### Each save is applied at most once: a draft is cleared once per save the agent applied
 
+A confirmed save clears the editor without scheduling a write of an empty
+draft. The phone removes only the matching submission and the matching
+draft revision and content. A different copy stays available on reopening.
+If cleanup stopped after removing the draft, the phone checks the original
+mutation with the agent before clearing the leftover submission. A failed
+read, a missing confirmation or a replacement leaves the submission alone.
+
 ```quint
 pure def stepASaveIsAppliedOnce(before: Builder, via: str, after: Builder): bool =
   after.saved != before.saved implies and {
     after.saved == before.saved + 1, after.save.attempt.outcome == A::Confirmed,
+    after.draft.sync == D::Kept, not(after.unwritable),
     before.save.attempt.outcome == A::Sent, after.save.attempt.id == before.save.attempt.id,
   }
 ```
@@ -602,14 +751,14 @@ pure def sometimesASaveIsOfferedAgain(b: Builder): bool = b.save.offered and b.s
 pure val eval_witness_sometimesASaveIsOfferedAgain = (
   ("ownerChanged", 1),
   ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true,
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false,
     List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("rename", 1),
   "keepDraft",
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, true, false, false),
 )
@@ -622,45 +771,45 @@ pure def sometimesASaveIsLetGo(b: Builder): bool = b.save.attempt.outcome == A::
 
 pure val eval_witness_sometimesASaveIsApplied = (
   ("ownerChanged", 1), ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("reviewSave", false), ("confirmSave", false), ("saveAnswered", 1, true)
 )
 
 pure val eval_witness_sometimesALostSaveIsFound = (
   ("ownerChanged", 1), ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
-  ("reviewSave", false), ("confirmSave", false), "saveUnanswered", "checkSave", ("saveChecked", 1, true, true, false)
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
+  ("reviewSave", false), ("confirmSave", false), ("saveUnanswered", 1), "checkSave", ("saveChecked", 1, true, true, false)
 )
 
 pure val eval_witness_sometimesASaveIsRefused = (
   ("ownerChanged", 1), ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("reviewSave", false), ("confirmSave", false), ("saveAnswered", 1, false)
 )
 
 pure val eval_witness_sometimesASavedWorkflowIsEdited = (
   ("ownerChanged", 1), ("openBuilder", 1, 1, false),
-  ("offerRead", 1, true, true, true, true, true, true, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("reviewSave", false), ("confirmSave", false)
 )
 
 pure val eval_witness_canCancelSave = (
   ("ownerChanged", 1), ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("reviewSave", false), "cancelSave"
 )
 
 pure val eval_witness_sometimesASaveIsLetGo = (
   ("ownerChanged", 1),
   ("openBuilder", 0, 0, false),
-  ("offerRead", 1, true, true, true, true, true, true,
+  ("offerRead", 1, true, true, true, true, true, true, false, false, false,
     List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
   ("rename", 1),
   "keepDraft",
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, false, false, false),
   "letGo",
@@ -674,18 +823,27 @@ pure val eval_witness_sometimesASaveIsLetGo = (
 
 ### A restart closes the builder and keeps the draft and its save
 
-Closing the builder stops waiting for the phone's list.
+Closing the builder retires its outstanding reads. If the owner opened
+a saved workflow and made no edit or submission, closing it or restarting
+releases that view without occupying a draft slot. A restored draft or
+a held save survives either event.
 
 ```quint
-pure def restart(b: Builder): Builder = {
-  ...b, open: false, offer: { ...b.offer, status: R::Idle }, choices: { ...b.choices, status: R::Idle }, discarding: false, review: V::dismiss(b.review),
-  save: Q::restart(b.save), draft: if (b.draft.sync == D::Saving) D::keepMine(b.draft) else b.draft,
-}
+pure def untouchedView(b: Builder): bool =
+  b.remoteOnly and not(Q::kept(b.save)) and b.draft.sync == D::Kept
 
 pure def canCloseBuilder(b: Builder): bool = b.open
 
 pure def closeBuilder(b: Builder): Builder =
-  { ...b, open: false, choices: { ...b.choices, status: R::Idle }, discarding: false, review: V::dismiss(b.review) }
+  val closed = { ...b, open: false, offer: { ...b.offer, status: R::Idle },
+    choices: { ...b.choices, status: R::Idle }, discarding: false, review: V::dismiss(b.review) }
+  if (untouchedView(b)) { ...closed, workflow: 0, version: 0, remoteOnly: false,
+    name: 0, steps: List(), when: initial.when } else closed
+
+pure def restart(b: Builder): Builder = {
+  ...closeBuilder(b),
+  save: Q::restart(b.save), draft: if (b.draft.sync == D::Saving) D::keepMine(b.draft) else b.draft,
+}
 ```
 
 ### When another owner signs in, the builder shows that owner's own slot, and a save of the previous owner is let go
@@ -710,11 +868,15 @@ pure def stepAKeptSaveIsLetGoOnlyWhenSettled(before: Builder, via: str, after: B
 
 ### The draft's steps change only by the owner's own edits, a draft the owner used, a saved copy the owner took, the workflow loaded, or a save applied
 
+Leaving an unedited remote view clears only the loaded steps. Local
+edits and unresolved submissions keep their contents.
+
 ```quint
 pure def stepStepsChangeOnlyByTheOwner(before: Builder, via: str, after: Builder): bool =
   after.steps != before.steps implies
     (via == "addStep" or via == "removeStep" or via == "useGenerated" or via == "takeSaved" or via == "discard"
-      or via == "offerRead" or via == "saveAnswered" or via == "saveChecked" or via == "ownerChanged")
+      or via == "offerRead" or via == "saveAnswered" or via == "saveChecked" or via == "ownerChanged"
+      or ((via == "closeBuilder" or via == "restart") and untouchedView(before) and emptyDraft(after) and after.workflow == 0))
 ```
 
 ## Story: Keep the workflow draft I was writing before this version
@@ -729,32 +891,43 @@ slot `workflow-draft:v1:` followed by the SHA-256 of the JSON `[origin, owner, a
 resident session it was written under. When the draft builder opens on the phone, that slot is read.
 A draft for this session, of the previous format, whose steps this version reads as a phone workflow,
 is kept as this version's draft only when this phone keeps no draft of its own: a draft written
-since wins, and the previous one waits in its slot until none is kept. A draft whose save the
+since wins, and the previous one waits in its slot until none is kept.
+A name longer than the builder's 80 characters stays in that earlier slot. A draft whose save the
 previous version had sent and not yet seen answered comes in with that save kept under its own
-mutation id, so the first thing offered is asking the agent for it, never a second save. The slot is
-cleared only once the draft this phone keeps reads back as exactly that draft, so a draft taken in
-whose slot could not be cleared is never taken in a second time; a slot that cannot be read as such
-a draft is never cleared. The draft is taken in only while the agent's phone catalog can be read,
+mutation id, so the first thing offered is asking the agent for it, never a second save.
+The phone writes and verifies that receipt before copying the submitted draft.
+After an interruption it fills in only the missing half when the saved draft
+matches byte for byte or the receipt matches the mutation, digest and compiler.
+A failed read cannot establish an empty slot. Once the copy and any
+submission read back, the phone records the digest of the original slot
+for this owner. Only after that digest reads back can it clear the matching
+slot. If clearing fails, the phone can retry cleanup without importing that
+copy again, even after the owner saved it. Different contents need their
+own check. An unreadable draft is never cleared.
+The draft is taken in only while the agent's phone catalog can be read,
 since a draft is kept with the compiler revision it is saved under. A development browser build
 never kept one, so nothing moves there.
 
 ```quint
 type PreviousDraft = NoPreviousDraft | UnreadablePreviousDraft | PreviousDraftHeld | PreviousSaveSent
 
-pure def previousDraftAdopted(previous: PreviousDraft, kept: bool): bool =
-  not(kept) and (previous == PreviousDraftHeld or previous == PreviousSaveSent)
+pure def previousDraftAdopted(previous: PreviousDraft, kept: bool, recorded: bool): bool =
+  not(kept) and not(recorded) and (previous == PreviousDraftHeld or previous == PreviousSaveSent)
 
 pure def previousDraftSlotClears(previous: PreviousDraft, readBack: bool): bool =
   (previous == PreviousDraftHeld or previous == PreviousSaveSent) and readBack
 
-pure def previousSaveKept(previous: PreviousDraft, kept: bool): bool =
-  previousDraftAdopted(previous, kept) and previous == PreviousSaveSent
+pure def previousSaveKept(previous: PreviousDraft, kept: bool, recorded: bool): bool =
+  previousDraftAdopted(previous, kept, recorded) and previous == PreviousSaveSent
 
 pure val previousValues = Set(NoPreviousDraft, UnreadablePreviousDraft, PreviousDraftHeld, PreviousSaveSent)
 pure val readBackValues = Set(true, false)
 
 pure def lawADraftWrittenSinceIsNeverReplaced(previous: PreviousDraft): bool =
-  not(previousDraftAdopted(previous, true))
+  not(previousDraftAdopted(previous, true, false)) and not(previousDraftAdopted(previous, true, true))
+
+pure def lawAnImportedDraftCannotReturnAfterSaving(previous: PreviousDraft): bool =
+  not(previousDraftAdopted(previous, false, true)) and not(previousSaveKept(previous, false, true))
 
 pure def lawAnUnreadableDraftStaysInItsSlot(readBack: bool): bool =
   not(previousDraftSlotClears(UnreadablePreviousDraft, readBack))

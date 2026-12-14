@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import static ai.alphacompute.ipc.AlphaIpcContract.SHEET_SUFFIX;
+
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayDraftStore.Slot;
 import android.os.ResultReceiver;
@@ -88,6 +90,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import androidx.annotation.MainThread;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -127,7 +130,6 @@ public final class AlphaFloatingOverlayController implements
     private static final float COMPOSER_SP = 15f;
     private static final int COMPOSER_LINES = 4;
     private static final float SEARCH_SP = 14f;
-    private static final String SHEET_SUFFIX = " on the Ask Alpha sheet";
     private static final String VOICE_DICTATION = "Voice dictation";
     private static final long ENV_RESTORE_DEBOUNCE_MS = 80L;
     private static final long PLACEMENT_SETTLE_DEBOUNCE_MS = 110L;
@@ -3024,23 +3026,22 @@ public final class AlphaFloatingOverlayController implements
     }
 
     /** Reconciles the ambient window with the foreground app's signed lifecycle report. */
+    @MainThread
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
-        mainHandler.post(() -> {
-            String nextAppBarPkg = AlphaContextRegistryService.currentForegroundAppBarOwnerPackage();
-            if (!nextAppBarPkg.equals(lastForegroundAppBarPackage)) {
-                lastForegroundAppBarPackage = nextAppBarPkg;
-                appBarStowDeclined = false;
-            }
-            reconcileAssistantSheet();
-            if (rootView == null) ensureWindowAttached(pendingExpand != null);
-            else {
-                updatePillAppearance();
-                updateWindowParamsForCurrentMode(false);
-                applyVisibilityState();
-            }
-            flushPendingExpandIfAttached();
-        });
+        String nextAppBarPkg = AlphaContextRegistryService.currentForegroundAppBarOwnerPackage();
+        if (!nextAppBarPkg.equals(lastForegroundAppBarPackage)) {
+            lastForegroundAppBarPackage = nextAppBarPkg;
+            appBarStowDeclined = false;
+        }
+        reconcileAssistantSheet();
+        if (rootView == null) ensureWindowAttached(pendingExpand != null);
+        else {
+            updatePillAppearance();
+            updateWindowParamsForCurrentMode(false);
+            applyVisibilityState();
+        }
+        flushPendingExpandIfAttached();
     }
 
     @Override public void onControlStep(String packageName, String opType, boolean active) {
@@ -6463,6 +6464,11 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private static final String HISTORY_POSITION = "Open chat in position ";
+    private record HistoryRow(int index, DraftBinding binding, AlphaOverlayChatClient.ConversationSummary chat) {
+        String label() { return HISTORY_POSITION + (index + 1); }
+    }
+
     private void renderSheetHistoryItems(List<AlphaOverlayChatClient.ConversationSummary> items, DraftBinding origin) {
         if (sheetHistoryList == null || sheetHistoryStatus == null || sheetHistoryPanel == null) return;
         sheetHistoryList.removeAllViews();
@@ -6489,6 +6495,7 @@ public final class AlphaFloatingOverlayController implements
                 dp(12)
             ));
             row.setContentDescription("Open chat " + item.title());
+            row.setTag(new HistoryRow(i, origin, item));
             row.setMinimumHeight(dp(48));
             row.setOnClickListener(view -> {
                 if (view.getParent() == sheetHistoryList && view.isShown() && origin.equals(currentDraftBinding())) {
@@ -6720,6 +6727,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
+        selectHistoryConversation(summary, () -> true);
+    }
+
+    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary, BooleanSupplier current) {
         if (summary == null || !canChangeChat()) return;
         ChatOrigin origin = chatOrigin();
         if (origin.binding() == null) {
@@ -6737,14 +6748,14 @@ public final class AlphaFloatingOverlayController implements
         chatClient.fetchConversationMessages(summary, origin.binding().owner().epoch(),
             messages -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
-                if (!origin.equals(chatOrigin())) {
+                if (!current.getAsBoolean() || !origin.equals(chatOrigin())) {
                     chatSwitchNotice("The current chat changed. Choose a chat again.");
                     return;
                 }
                 prepareChatSwitch(summary, messages, origin);
             }),
             error -> mainHandler.post(() -> {
-                if (gen == sheetHistoryGeneration) chatSwitchNotice(error);
+                if (gen == sheetHistoryGeneration && current.getAsBoolean()) chatSwitchNotice(error);
             })
         );
     }
@@ -6805,6 +6816,9 @@ public final class AlphaFloatingOverlayController implements
             clearSheetMessagesForSwitch();
             if (!origin.equals(currentDraftBinding())) return;
             chatClient.activateConversation(target, origin.owner().epoch());
+            DraftBinding opened = currentDraftBinding();
+            if (opened == null || !origin.owner().equals(opened.owner()) || shownOnSheet(sheetHistoryPanel)
+                || !target.id().equals(opened.route().conversation()) || !target.roomId().equals(opened.route().room())) return;
             for (var message : messages) {
                 if (message.failure() == null) {
                     appendMessageEntry(message.user(), message.text(), false, "", List.of());
@@ -8883,9 +8897,7 @@ public final class AlphaFloatingOverlayController implements
                     reply.accept(null);
                     return;
                 }
-                visit.describe(description -> reply.accept(description == null ? null
-                    : new AlphaNativeScreen.Description(description.metadata(), description.summary(),
-                        () -> current.getAsBoolean() && permitted.getAsBoolean() && description.current().getAsBoolean())));
+                visit.describe(() -> current.getAsBoolean() && permitted.getAsBoolean(), reply);
             });
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(permitted,
@@ -8948,7 +8960,7 @@ public final class AlphaFloatingOverlayController implements
         BooleanSupplier live = () -> currentComposer(visit, speakReply) && assist.localBrowser() && consent.getAsBoolean()
             && revision == composerRevision && !controlActive && !protectedForeground && origin.equals(chatOrigin());
         if (read) {
-            assist.describe(shown -> {
+            assist.describe(live, shown -> {
                 if (!live.getAsBoolean()) return;
                 var observation = shown == null ? null : shown.metadata().optJSONObject("observation");
                 boolean available = observation != null && "browser".equals(observation.optString("view"))
@@ -9008,7 +9020,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean handleLocalSheetFill(String request, boolean typed) {
-        String literal = AlphaIpcContract.localDraft(request, "Message Alpha");
+        String literal = AlphaIpcContract.localComposerDraft(request);
         boolean search = literal == null;
         if (search) literal = AlphaIpcContract.localDraft(request, "Search messages" + SHEET_SUFFIX);
         if (literal == null) {
@@ -9093,6 +9105,33 @@ public final class AlphaFloatingOverlayController implements
             sheetSearchNextButton, sheetSearchCloseButton, attachButton, inputField, sendButton };
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    private HistoryRow visibleHistoryRow(ComposerVisit visit, int index) {
+        if (!seeScreenEnabled || protectedForeground || hasPendingComposerWork() || !shownOnSheet(sheetHistoryPanel) || sheetHistoryList == null) return null;
+        View row = sheetHistoryList.getChildAt(index);
+        if (!currentComposerControl(visit, row) || !row.isClickable() || !(row.getTag() instanceof HistoryRow entry)
+            || entry.index() != index || !entry.binding().equals(currentDraftBinding()) || entry.chat().roomId().isBlank()) return null;
+        Rect visible = new Rect();
+        return row.getGlobalVisibleRect(visible) && visible.width() == row.getWidth() && visible.height() == row.getHeight()
+            ? entry : null;
+    }
+
+    private void pressHistoryRow(ComposerVisit visit, String name, String request) {
+        if (sheetHistoryList == null) return;
+        for (int index = 0; index < sheetHistoryList.getChildCount(); index++) {
+            HistoryRow row = visibleHistoryRow(visit, index);
+            if (row == null || !row.label().equalsIgnoreCase(name)) continue;
+            if (!row.binding().equals(draftBinding)) return;
+            long generation = sheetHistoryGeneration;
+            BooleanSupplier consent = ambientScreenConsent();
+            BooleanSupplier current = () -> consent.getAsBoolean() && !composerBusy() && visibleHistoryRow(visit, row.index()) == row;
+            if (clearSheetCommand(visit, request) && generation == sheetHistoryGeneration && current.getAsBoolean()) {
+                selectHistoryConversation(row.chat(), current);
+            }
+            return;
+        }
+    }
+
     private boolean handleLocalSheetRequest(String request, Submission source) {
         String text = request.trim();
         boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(text)
@@ -9106,6 +9145,12 @@ public final class AlphaFloatingOverlayController implements
             for (View control : sheetControls()) {
                 if (mountedSheetControl(visit, control)) controls.add(control.getContentDescription());
             }
+            if (sheetHistoryList != null) {
+                for (int index = 0; index < sheetHistoryList.getChildCount(); index++) {
+                    HistoryRow row = visibleHistoryRow(visit, index);
+                    if (row != null) controls.add(row.label());
+                }
+            }
             appendMessageEntry(true, text, false, "", List.of());
             appendMessageEntry(false, controls.toString(), false, "", List.of());
             scrollToLatestMessage();
@@ -9114,6 +9159,10 @@ public final class AlphaFloatingOverlayController implements
         int end = text.length() - SHEET_SUFFIX.length();
         boolean scoped = end > 6 && text.regionMatches(true, end, SHEET_SUFFIX, 0, SHEET_SUFFIX.length());
         String name = hide ? "" : text.substring(6, scoped ? end : text.length());
+        if (name.regionMatches(true, 0, HISTORY_POSITION, 0, HISTORY_POSITION.length())) {
+            if (source == Submission.TYPED && (scoped || !hasAppBehindSheet())) pressHistoryRow(visit, name, request);
+            return true;
+        }
         if ("Talk".equalsIgnoreCase(name) || "Send".equalsIgnoreCase(name)) return scoped || !hasAppBehindSheet();
         for (View control : sheetControls()) {
             if (control == null || control == sendButton || control instanceof EditText) continue;
@@ -10752,7 +10801,9 @@ public final class AlphaFloatingOverlayController implements
         return keyguardHidden
             || isSensitiveHidden()
             || systemOverlayHidden
-            || (isAssistantSurfaceActive() && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
+            || (mode == Mode.PILL && !controlActive && !isVoiceSessionActive()
+                && (isAssistantSurfaceActive() || (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                    && AlphaContextRegistryService.splitSheetOwnsRestingDock())))
             || cameraHidesDock()
             || (externalImeVisible && mode != Mode.SHEET)
             || dodging

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 import { Ellipsis } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Menu, MenuContent, MenuItem, MenuTrigger, type MenuContentProps, type MenuItemProps } from "../Menu.tsx";
@@ -8,6 +8,8 @@ export type WorkflowActionsProps = Pick<MenuContentProps, "align" | "className">
   label: string;
   /** The standalone app's screen scope for this menu. */
   thinLayer?: string;
+  /** Binds the opener to this menu on an eligible standalone screen. */
+  thinTrigger?: RefCallback<HTMLButtonElement>;
   /** The menu's `WorkflowAction`s. */
   children: ReactNode;
 };
@@ -18,11 +20,12 @@ export type WorkflowActionProps = MenuItemProps & {
 };
 
 /** A workflow's further actions, behind a round "…" button beside its run button; choosing one closes the menu. */
-export function WorkflowActions({ label, align = "start", className, children, thinLayer }: WorkflowActionsProps) {
+export function WorkflowActions({ label, align = "start", className, children, thinLayer, thinTrigger }: WorkflowActionsProps) {
   return (
     <Menu modal={false}>
       <MenuTrigger asChild>
-        <button type="button" aria-label={label} title={label} className={cn(focusRing, "grid size-11 place-items-center rounded-full bg-secondary")}>
+        <button type="button" aria-label={label} title={label} ref={thinTrigger} data-alpha-thin-control={thinTrigger ? thinLayer : undefined}
+          className={cn(focusRing, "grid size-11 place-items-center rounded-full bg-secondary")}>
           <Ellipsis aria-hidden className="size-5.5" />
         </button>
       </MenuTrigger>
