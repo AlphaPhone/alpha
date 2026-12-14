@@ -171,13 +171,13 @@ function unreadAnswer(result: ActionResult, limit: number, channels: boolean): s
   const gap = "Slack may not have counted every conversation."
   if (counted.length === 0) {
     if (partial) return `${unreadUnavailable} ${gap}`
-    return channels ? `Slack returned no unread channels in ${page.workspace}.`
+    return channels ? `Slack returned no unread channels in ${page.workspace}. ${gap}`
       : `No unread conversations appeared in the ${page.workspace} list. ${gap}`
   }
   const lines = counted.map(({ kind, title, unread, unreadAtLeast }) =>
     `${kind === "channel" || kind === "private" ? "#" : ""}${title} — ${unreadAtLeast ? "at least " : ""}${unread} unread`)
   if (partial) lines.push("There may be more unread conversations.")
-  else if (!channels) lines.push(gap)
+  else lines.push(gap)
   return [`Unread in ${page.workspace}`, ...lines].join("\n")
 }
 
